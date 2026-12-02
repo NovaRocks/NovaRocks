@@ -532,6 +532,15 @@ pub struct SortExpression {
     pub nulls_first: bool,
 }
 
+/// The rows covered by one LIMIT counter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LimitScope {
+    /// All rows of the input, gathered to one driver.
+    WholeInput,
+    /// One Task's input, counted across all drivers of this node.
+    PerInstance,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetOpKind {
     Intersect,
@@ -664,6 +673,7 @@ pub enum ProgramNodeKind {
         input: ProgramNodeId,
         limit: Option<usize>,
         offset: usize,
+        scope: LimitScope,
     },
     Scan {
         source: ProgramScanSource,
@@ -3115,6 +3125,58 @@ mod tests {
     }
 
     #[test]
+    fn a_project_above_an_instance_limit_has_no_direct_root_bound() {
+        let (values, layout) = values();
+        let instance_limit = ProgramNodeId::new(1);
+        let project = ProgramNodeId::new(2);
+        let graph = LocalProgramGraph::try_new(
+            vec![
+                ProgramNode::new(0, ProgramNodeKind::Values { values }, layout.clone()),
+                ProgramNode::new(
+                    1,
+                    ProgramNodeKind::Limit {
+                        input: ProgramNodeId::new(0),
+                        limit: Some(15),
+                        offset: 0,
+                        scope: LimitScope::PerInstance,
+                    },
+                    layout.clone(),
+                ),
+                ProgramNode::new(
+                    2,
+                    ProgramNodeKind::Project {
+                        input: instance_limit,
+                        is_subordinate: false,
+                        validate_final_result_input: false,
+                        exprs: vec![crate::test_support::root(0, 0)],
+                        expr_slot_ids: vec![SlotId::new(1)],
+                        expr_slot_schemas: None,
+                        output_indices: None,
+                    },
+                    layout.clone(),
+                ),
+            ],
+            project,
+            &read_units(&layout),
+            profile(&layout),
+            BindingRequirements::try_new(vec![]).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            graph.nodes()[graph.root().index()].kind(),
+            ProgramNodeKind::Project { input, .. } if *input == instance_limit
+        ));
+        assert!(matches!(
+            graph.nodes()[instance_limit.index()].kind(),
+            ProgramNodeKind::Limit {
+                scope: LimitScope::PerInstance,
+                limit: Some(15),
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn rejects_cycle_before_any_runtime_binding() {
         let (values, layout) = values();
         let exprs = Vec::new();
@@ -3126,6 +3188,7 @@ mod tests {
                     input: ProgramNodeId::new(1),
                     limit: Some(1),
                     offset: 0,
+                    scope: crate::LimitScope::WholeInput,
                 },
                 layout.clone(),
             ),
@@ -3283,6 +3346,7 @@ mod tests {
                         input: ProgramNodeId::new(ordinal - 1),
                         limit: Some(1),
                         offset: 0,
+                        scope: crate::LimitScope::WholeInput,
                     },
                     layout.clone(),
                 ));
@@ -3336,6 +3400,7 @@ mod tests {
                         input: ProgramNodeId::new(ordinal),
                         limit: Some(1),
                         offset: 0,
+                        scope: crate::LimitScope::WholeInput,
                     },
                     layout.clone(),
                 ));
@@ -3367,7 +3432,6 @@ mod tests {
                 novarocks_execution_contract::DataStreamPartitionType::Random,
                 vec![],
                 vec![SlotId::new(1)],
-                None,
                 crate::StaticStreamContract {
                     role: crate::ProgramOutputRole::Relational,
                     delivery:
@@ -3733,7 +3797,6 @@ mod tests {
                 novarocks_execution_contract::DataStreamPartitionType::Random,
                 vec![],
                 vec![SlotId::new(1)],
-                None,
                 crate::StaticStreamContract {
                     role: crate::ProgramOutputRole::Relational,
                     delivery:

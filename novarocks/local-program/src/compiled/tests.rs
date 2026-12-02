@@ -786,7 +786,6 @@ fn stream_fixture(units: Vec<Arc<novarocks_expression::CompiledExprSet>>, split:
         DataStreamPartitionType::HashPartitioned,
         vec![crate::test_support::root(0, 0)],
         vec![SlotId::new(1)],
-        None,
         StaticStreamContract {
             role: ProgramOutputRole::Relational,
             delivery: ExchangeDeliveryRequirement::DemandDriven,

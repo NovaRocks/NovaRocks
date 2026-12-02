@@ -421,14 +421,17 @@ fn source(at: usize) -> p::PhysicalNode {
         3 => p::NodeKind::Limit {
             limit: None,
             offset: u64::MAX,
+            phase: p::LimitPhase::Single,
         },
         4 => p::NodeKind::Limit {
             limit: Some(0),
             offset: 1 << 63,
+            phase: p::LimitPhase::Single,
         },
         5 => p::NodeKind::Limit {
             limit: Some(u64::MAX),
             offset: 0,
+            phase: p::LimitPhase::Single,
         },
         6 => p::NodeKind::GenerateSeries {
             start: RootOrdinal::new(0),
@@ -514,14 +517,23 @@ fn expected(at: usize) -> wire::PhysicalNode {
         3 => wire::physical_node::Kind::Limit(wire::LimitNode {
             limit: None,
             offset: u64::MAX,
+            phase: Some(wire::LimitPhase {
+                kind: Some(wire::limit_phase::Kind::Single(Empty {})),
+            }),
         }),
         4 => wire::physical_node::Kind::Limit(wire::LimitNode {
             limit: Some(0),
             offset: 1 << 63,
+            phase: Some(wire::LimitPhase {
+                kind: Some(wire::limit_phase::Kind::Single(Empty {})),
+            }),
         }),
         5 => wire::physical_node::Kind::Limit(wire::LimitNode {
             limit: Some(u64::MAX),
             offset: 0,
+            phase: Some(wire::LimitPhase {
+                kind: Some(wire::limit_phase::Kind::Single(Empty {})),
+            }),
         }),
         6 => wire::physical_node::Kind::GenerateSeries(wire::GenerateSeriesNode {
             start_root: Some(0),
@@ -900,6 +912,7 @@ fn simple_nodes_empty_and_ragged_representation_is_not_a_shadow_fragment_proof()
         node.kind = p::NodeKind::Limit {
             limit: None,
             offset: 0,
+            phase: p::LimitPhase::Single,
         };
         c.arm(None);
         let (wire, facts) =
@@ -1114,6 +1127,68 @@ fn persistent_grouping_hash_preserves_order_and_the_empty_tuple() {
             };
             payload.algorithm = i32::MAX;
             assert!(decode_simple_node(&invalid, read, SOURCE, limits()).is_err());
+        }
+    });
+}
+
+#[test]
+fn limit_phase_preserves_presence_and_both_sequence_extremes() {
+    let fixture = Fixture::new();
+    let c = Control::default();
+    fixture.with_tokens(&c, |values, expressions, read| {
+        use wire::limit_phase::Kind;
+        for (phase, limit, offset, kind) in [
+            (p::LimitPhase::Single, Some(0), 7, Kind::Single(Empty {})),
+            (
+                p::LimitPhase::Partial {
+                    sequence: p::LimitSequenceId::new(0),
+                },
+                Some(15),
+                0,
+                Kind::PartialSequenceId(0),
+            ),
+            (
+                p::LimitPhase::Final {
+                    sequence: p::LimitSequenceId::new(u32::MAX),
+                },
+                Some(10),
+                5,
+                Kind::FinalSequenceId(u32::MAX),
+            ),
+        ] {
+            let mut node = source(5);
+            node.kind = p::NodeKind::Limit {
+                phase,
+                limit,
+                offset,
+            };
+            c.arm(None);
+            let (encoded, _) =
+                encode_simple_node(&node, values, expressions, SOURCE, limits()).unwrap();
+            assert_eq!(
+                encoded.kind,
+                Some(wire::physical_node::Kind::Limit(wire::LimitNode {
+                    limit,
+                    offset,
+                    phase: Some(wire::LimitPhase { kind: Some(kind) }),
+                }))
+            );
+            c.arm(None);
+            assert_eq!(
+                decode_simple_node(&encoded, read, SOURCE, limits())
+                    .unwrap()
+                    .0,
+                node
+            );
+        }
+        for phase in [None, Some(wire::LimitPhase { kind: None })] {
+            let mut node = expected(3);
+            let Some(wire::physical_node::Kind::Limit(limit)) = &mut node.kind else {
+                panic!("limit fixture")
+            };
+            limit.phase = phase;
+            c.arm(None);
+            assert!(decode_simple_node(&node, read, SOURCE, limits()).is_err());
         }
     });
 }

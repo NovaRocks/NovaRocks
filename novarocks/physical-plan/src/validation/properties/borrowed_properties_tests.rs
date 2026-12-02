@@ -80,7 +80,13 @@ fn fixture() -> Fragment {
     let mut child = source;
     for id in [0, 7, 1] {
         builder
-            .add_limit(NodeId::new(id), child, Some(1), 0)
+            .add_limit(
+                NodeId::new(id),
+                child,
+                Some(1),
+                0,
+                crate::LimitPhase::Single,
+            )
             .unwrap();
         child = NodeId::new(id);
     }

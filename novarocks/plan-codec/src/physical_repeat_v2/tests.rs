@@ -554,6 +554,7 @@ fn mandatory_wire_presence_and_every_payload_namespace_reference_refuse() {
         bad.kind = p::NodeKind::Limit {
             limit: None,
             offset: 0,
+            phase: p::LimitPhase::Single,
         };
         assert!(matches!(
             encode_repeat_node(&bad, encoded, SOURCE, limits()),

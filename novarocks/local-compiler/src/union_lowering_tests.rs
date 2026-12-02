@@ -463,7 +463,15 @@ pub(super) fn fixture(case: Case) -> Fixture {
             .unwrap();
         builder.finish_fixture_unit(filter);
         let limit = NodeId::new(20);
-        builder.add_limit(limit, filter, Some(7), 2).unwrap();
+        builder
+            .add_limit(
+                limit,
+                filter,
+                Some(7),
+                2,
+                novarocks_physical_plan::LimitPhase::Single,
+            )
+            .unwrap();
         (limit, values, Some(project))
     } else {
         (union, outputs, None)

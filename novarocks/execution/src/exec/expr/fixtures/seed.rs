@@ -358,7 +358,13 @@ fn package_with_dictionary(
         )
         .unwrap();
     builder
-        .add_limit(limit, second_project, Some(1), 0)
+        .add_limit(
+            limit,
+            second_project,
+            Some(1),
+            0,
+            novarocks_physical_plan::LimitPhase::Single,
+        )
         .unwrap();
     let mut work = CompileCheckpoints::try_new(&FixtureControl, CompilePhase::Validate).unwrap();
     declare_call_controls(

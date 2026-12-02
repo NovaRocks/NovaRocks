@@ -76,7 +76,13 @@ fn diamond() -> Fragment {
         .unwrap();
     for id in [0, 7] {
         builder
-            .add_limit(NodeId::new(id), child, Some(1), 0)
+            .add_limit(
+                NodeId::new(id),
+                child,
+                Some(1),
+                0,
+                crate::LimitPhase::Single,
+            )
             .unwrap();
     }
     builder
@@ -109,7 +115,9 @@ fn wide() -> Fragment {
         .unwrap();
     for raw in 0..319 {
         let parent = NodeId::new(raw);
-        builder.add_limit(parent, child, Some(1), 0).unwrap();
+        builder
+            .add_limit(parent, child, Some(1), 0, crate::LimitPhase::Single)
+            .unwrap();
         child = parent;
     }
     builder

@@ -44,7 +44,7 @@ use crate::{
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
 use novarocks_local_program::*;
 use novarocks_physical_plan::{
-    Distribution, EdgeKind, FragmentSink, JoinSide, NodeId, NodeKind, RowMultiplicity,
+    Distribution, EdgeKind, FragmentSink, JoinSide, LimitPhase, NodeId, NodeKind, RowMultiplicity,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType,
@@ -821,7 +821,7 @@ fn lower_with_creation<
         let changes = matches!(node.kind, NodeKind::ChangeEventExpand { .. });
         // A table function and a write layout key keep each outer row on its
         // driver and preserve the ordering of the pass-through occurrences.
-        let transparent = matches!(
+        let preserves_placement = matches!(
             node.kind,
             NodeKind::Project { .. }
                 | NodeKind::Filter { .. }
@@ -830,6 +830,16 @@ fn lower_with_creation<
                 | NodeKind::WriteLayoutKey { .. }
                 | NodeKind::PersistentGroupingHash { .. }
         );
+        // A partial LIMIT retains instance placement across its drivers but
+        // cannot certify a single ordered output stream.
+        let preserves_order = preserves_placement
+            && !matches!(
+                node.kind,
+                NodeKind::Limit {
+                    phase: LimitPhase::Partial { .. },
+                    ..
+                }
+            );
         let partial_rows = matches!(
             node.kind,
             NodeKind::TopN {
@@ -955,7 +965,7 @@ fn lower_with_creation<
             || partial_groups
             || variant_groups_placed
             || union_placed
-            || ((transparent || partial_rows)
+            || ((preserves_placement || partial_rows)
                 && node.inputs.len() == 1
                 && properties.get(&node.inputs[0]).is_some_and(|p| p.2))
             || probe_input.is_some_and(|probe| properties.get(&probe).is_some_and(|p| p.2));
@@ -1004,7 +1014,7 @@ fn lower_with_creation<
             node.kind,
             NodeKind::AssertOneRow(novarocks_physical_plan::RowCountAssertionSpec::Global { .. })
         );
-        let ordered = global || (sorted && (transparent || window || global_assertion));
+        let ordered = global || (sorted && (preserves_order || window || global_assertion));
         if !(node.output_properties.ordering.is_empty() || ordered) {
             return Err((FragmentCompileError::Unsupported {
                 node: Some(id),
@@ -1648,7 +1658,11 @@ fn lower_with_creation<
                     nodes[child.index()].output_layout().clone(),
                 )
             }
-            NodeKind::Limit { limit, offset } => {
+            NodeKind::Limit {
+                limit,
+                offset,
+                phase,
+            } => {
                 let child = *local_ids
                     .get(&node.inputs[0])
                     .ok_or(FragmentCompileError::Invalid("missing lowered child"))?;
@@ -1658,11 +1672,16 @@ fn lower_with_creation<
                     .map_err(|_| FragmentCompileError::Invalid("limit exceeds host range"))?;
                 let offset = usize::try_from(*offset)
                     .map_err(|_| FragmentCompileError::Invalid("offset exceeds host range"))?;
+                let scope = match phase {
+                    LimitPhase::Single | LimitPhase::Final { .. } => LimitScope::WholeInput,
+                    LimitPhase::Partial { .. } => LimitScope::PerInstance,
+                };
                 (
                     ProgramNodeKind::Limit {
                         input: child,
                         limit,
                         offset,
+                        scope,
                     },
                     nodes[child.index()].output_layout().clone(),
                 )

@@ -321,7 +321,15 @@ fn deep_node_paths_render_and_the_expression_budget_still_applies() {
     let limits = 191;
     for _ in 0..limits {
         let node = builder.reserve_node_id().unwrap();
-        builder.add_limit(node, root, Some(1), 0).unwrap();
+        builder
+            .add_limit(
+                node,
+                root,
+                Some(1),
+                0,
+                novarocks_physical_plan::LimitPhase::Single,
+            )
+            .unwrap();
         root = node;
     }
     let plan = finish(builder, root, value, ty, Vec::new());

@@ -17,9 +17,15 @@ use super::*;
 use crate::scenarios::native_create_hold::{HeldCreate, HoldListener};
 use std::time::Instant;
 
-const FAULT: &str = "create-task-before-worker-hold";
+pub(super) const FAULT: &str = "create-task-before-worker-hold";
 const CREATE_ACK_DROP: &str = "create-task-ack-drop";
-const QUERY: &str = "SELECT v FROM cbw_catalog.cbw_db.cbw_data LIMIT 0";
+const QUERIES: [(&str, &str); 2] = [
+    ("SELECT v FROM cbw_catalog.cbw_db.cbw_data LIMIT 0", "0"),
+    (
+        "SELECT v FROM cbw_catalog.cbw_db.cbw_data OFFSET 7 LIMIT 0",
+        "7",
+    ),
+];
 
 #[derive(Default)]
 pub(super) struct LimitZeroUnknownSender {
@@ -63,22 +69,19 @@ impl Scenario for LimitZeroUnknownSender {
         binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let mut statement = fault_statement(QUERY, FAULT);
-        statement
-            .faults
-            .extend((0..REQUIRED_BACKENDS).map(|index| (index, CREATE_ACK_DROP)));
-        statement.observations = (0..REQUIRED_BACKENDS)
-            .map(|index| {
-                (
-                    index,
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
-                    None,
-                )
+        let statements = QUERIES
+            .iter()
+            .map(|(sql, _)| {
+                let mut statement = fault_statement(sql, FAULT);
+                statement
+                    .faults
+                    .extend((0..REQUIRED_BACKENDS).map(|index| (index, CREATE_ACK_DROP)));
+                statement.observations = observed_statement(sql).observations;
+                statement
             })
             .collect();
         Ok(Some(self.intent.freeze(
-            vec![statement],
+            statements,
             &[],
             cluster_size,
             binary,
@@ -87,38 +90,53 @@ impl Scenario for LimitZeroUnknownSender {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        let result = run_fixture(context, &self.intent.take(0)?);
-        let cleared = context.handle().clear_query_lifecycle_faults();
-        crate::scenarios::paimon::scan_statement_actor::combine(result, cleared)
+        require_three_backends(context)?;
+        let warehouse =
+            crate::scenarios::connector::create_warehouse(context, "limit-zero-unknown-sender")?;
+        let mut control = crate::actors::sql::SqlSession::new(
+            context.sql_user(),
+            context.trino_port(),
+            context.deadline(),
+        )?;
+        crate::scenarios::connector::create_catalog(&mut control, "cbw_catalog", &warehouse)?;
+        control.execute("CREATE SCHEMA cbw_catalog.cbw_db")?;
+        control.execute("CREATE TABLE cbw_catalog.cbw_db.cbw_data (v BIGINT) WITH (statistics_collect_on_write = false)")?;
+        for value in [1, 2, 3] {
+            control.execute(format!(
+                "INSERT INTO cbw_catalog.cbw_db.cbw_data VALUES ROW({value})"
+            ))?;
+        }
+        use super::super::paimon::scan_statement_actor::combine;
+        let result = (|| {
+            for (index, (sql, offset)) in QUERIES.into_iter().enumerate() {
+                let result = run_fixture(context, &self.intent.take(index)?, sql, offset);
+                combine(result, context.handle().clear_query_lifecycle_faults())?;
+            }
+            Ok(())
+        })();
+        combine(
+            result,
+            control
+                .execute("DROP TABLE cbw_catalog.cbw_db.cbw_data")
+                .map(|_| ())
+                .map_err(Into::into),
+        )
     }
 }
 
-fn run_fixture(context: &mut ScenarioContext, selected: &SelectedStatement) -> Result<()> {
-    require_three_backends(context)?;
-    let warehouse =
-        crate::scenarios::connector::create_warehouse(context, "limit-zero-unknown-sender")?;
-    let mut control = crate::actors::sql::SqlSession::new(
-        context.sql_user(),
-        context.trino_port(),
-        context.deadline(),
-    )?;
-    crate::scenarios::connector::create_catalog(&mut control, "cbw_catalog", &warehouse)?;
-    control.execute("CREATE SCHEMA cbw_catalog.cbw_db")?;
-    control.execute("CREATE TABLE cbw_catalog.cbw_db.cbw_data (v BIGINT) WITH (statistics_collect_on_write = false)")?;
-    for value in [1, 2, 3] {
-        control.execute(format!(
-            "INSERT INTO cbw_catalog.cbw_db.cbw_data VALUES ROW({value})"
-        ))?;
-    }
-    drop(control);
-    context.action("created three independent Iceberg scan files before arming exact Create holds");
+fn run_fixture(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    sql: &str,
+    offset: &str,
+) -> Result<()> {
     let baseline = resource_snapshot(context)?;
     let listener = HoldListener::bind(&selected.token, context.process_ids().backends.len())?;
     let deadline = context.deadline();
     let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-    let pending = session.submit(QUERY)?;
+    let pending = session.submit(sql)?;
     let cancel = pending.cancel_handle();
-    let (pending, observation) = selected.arm_pending(context, pending, QUERY)?;
+    let (pending, observation) = selected.arm_pending(context, pending, sql)?;
     let (done_tx, done) = mpsc::sync_channel(1);
     let query = QueryRead(Some(thread::spawn(move || -> Result<()> {
         match done_tx.send(session.run_pending(pending)) {
@@ -334,6 +352,12 @@ fn run_fixture(context: &mut ScenarioContext, selected: &SelectedStatement) -> R
                 && line.contains("eos=true")),
             "completed empty result omitted the exact root EOS evidence: {root_fetch_identity}"
         );
+        super::distributed_limit::assert_zero_plan(
+            context,
+            &selected.token,
+            &held[root_index],
+            offset,
+        )?;
         context.action(format!("empty root result completed on exact attempt={execution} while {identity} remained unadmitted on live partitioned process={process}"));
         drop(restore);
         Ok(execution)
@@ -368,13 +392,20 @@ fn run_fixture(context: &mut ScenarioContext, selected: &SelectedStatement) -> R
     let drained = context
         .handle()
         .drain_query_lifecycle_statement_binding(&observation, deadline);
-    let (execution, terminal) = combine(terminal, drained)?;
-    ensure!(
-        terminal.execution_id.as_deref() == Some(execution.as_str()) && terminal.attempt_id == 1,
-        "LIMIT 0 cleanup must belong to the same frozen attempt: {terminal:?}"
-    );
-    await_resource_convergence(context, &baseline)?;
-    Ok(())
+    let exact_exit = terminal.and_then(|(execution, terminal)| {
+        ensure!(
+            terminal.execution_id.as_deref() == Some(execution.as_str())
+                && terminal.attempt_id == 1
+                && terminal.worker_participations_converged,
+            "LIMIT 0 cleanup must belong to the same frozen attempt and converge: {terminal:?}"
+        );
+        context.action(format!(
+            "the original zero-limit attempt {execution} converged after release"
+        ));
+        Ok(())
+    });
+    let convergence = await_resource_convergence(context, &baseline);
+    combine(exact_exit, combine(drained, convergence))
 }
 
 fn first_frontend_root_read<'a>(log: &'a str, execution: &str) -> Result<Option<&'a str>> {
@@ -396,7 +427,7 @@ fn first_frontend_root_read<'a>(log: &'a str, execution: &str) -> Result<Option<
     Ok(first)
 }
 
-fn release_observed_then_clear(
+pub(super) fn release_observed_then_clear(
     held: &mut [HeldCreate],
     clear: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
@@ -408,9 +439,9 @@ fn release_observed_then_clear(
     crate::scenarios::paimon::scan_statement_actor::combine(released, clear())
 }
 
-struct QueryRead(Option<thread::JoinHandle<Result<()>>>);
+pub(super) struct QueryRead(pub(super) Option<thread::JoinHandle<Result<()>>>);
 impl QueryRead {
-    fn join(mut self) -> Result<()> {
+    pub(super) fn join(mut self) -> Result<()> {
         self.0
             .take()
             .expect("query thread exists")

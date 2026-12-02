@@ -342,7 +342,6 @@ mod tests {
                 DataStreamPartitionType::Unpartitioned,
                 vec![],
                 columns,
-                None,
                 StaticStreamContract {
                     role,
                     delivery: ExchangeDeliveryRequirement::MustDrain,
@@ -425,7 +424,6 @@ mod tests {
                 partitioning,
                 Vec::new(),
                 vec![novarocks_types::SlotId::new(0)],
-                None,
                 novarocks_local_program::StaticStreamContract {
                     role: novarocks_local_program::ProgramOutputRole::Relational,
                     delivery:
@@ -653,7 +651,6 @@ mod tests {
                 partitioning,
                 vec![],
                 vec![SlotId::new(slot)],
-                None,
                 StaticStreamContract {
                     role: ProgramOutputRole::Relational,
                     delivery:

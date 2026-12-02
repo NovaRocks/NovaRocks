@@ -354,6 +354,65 @@ impl PreparedTaskValueObservation {
         ));
     }
 
+    pub(crate) fn emit_limits(
+        &self,
+        package: &novarocks_physical_plan::FragmentPackage,
+        program: &novarocks_local_program::LocalProgram,
+    ) {
+        use novarocks_local_program::ProgramNodeKind;
+        use novarocks_physical_plan::{FragmentSink, LimitPhase, NodeId, NodeKind};
+
+        let fragment = package.fragment();
+        let graph = program.graph();
+        let plan_version = u128::from_be_bytes(*package.version().as_bytes());
+        for (index, node) in graph.nodes().iter().enumerate() {
+            let ProgramNodeKind::Limit { scope, .. } = node.kind() else {
+                continue;
+            };
+            let [source] = node.physical_sources() else {
+                continue;
+            };
+            let Some(physical) = fragment.nodes().get(&NodeId::new(source.get())) else {
+                continue;
+            };
+            let NodeKind::Limit {
+                limit,
+                offset,
+                phase,
+            } = physical.kind
+            else {
+                continue;
+            };
+            let (phase, sequence) = match phase {
+                LimitPhase::Single => ("single", None),
+                LimitPhase::Partial { sequence } => ("partial", Some(sequence.get())),
+                LimitPhase::Final { sequence } => ("final", Some(sequence.get())),
+            };
+            let input = physical.inputs.first().copied();
+            let edge = if phase == "partial" {
+                match fragment.sink() {
+                    FragmentSink::Stream { edge } => Some(*edge),
+                    _ => None,
+                }
+            } else {
+                input
+                    .and_then(|id| fragment.nodes().get(&id))
+                    .and_then(|node| match node.kind {
+                        NodeKind::ExchangeSource { edge, .. } => Some(edge),
+                        _ => None,
+                    })
+            };
+            self.emit(
+                novarocks_failpoint::observation_marker::TASK_PREPARED_LIMIT,
+                fragment.id().get(),
+                format_args!(
+                    "plan_version={plan_version:032x} node_id={} root={} input_node={:?} phase={phase} sequence={sequence:?} row_limit={limit:?} offset={offset} edge={:?} scope={scope:?}",
+                    physical.id.get(), graph.root().index() == index, input.map(NodeId::get), edge.map(|id| id.get())
+                ),
+            );
+        }
+    }
+
     pub(crate) fn emit_values(
         &self,
         package: &novarocks_physical_plan::FragmentPackage,

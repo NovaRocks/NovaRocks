@@ -104,7 +104,6 @@ impl StaticSummaryBranch {
             && self.branch.partition_type == DataStreamPartitionType::Unpartitioned
             && matches!(self.branch.contract.routing, StaticStreamRouting::Ordinary)
             && self.branch.partition_exprs.is_empty()
-            && self.branch.limit.is_none()
             && self.branch.output_columns() == self.layout.slots();
         observe()?;
         if !valid {
@@ -308,7 +307,6 @@ pub struct StaticStreamBranch {
     partition_type: DataStreamPartitionType,
     partition_exprs: Arc<[ProgramRootRef]>,
     output_columns: Arc<[SlotId]>,
-    limit: Option<i64>,
 }
 
 impl StaticStreamBranch {
@@ -317,7 +315,6 @@ impl StaticStreamBranch {
         partition_type: DataStreamPartitionType,
         partition_exprs: Vec<ProgramRootRef>,
         output_columns: Vec<SlotId>,
-        limit: Option<i64>,
         contract: StaticStreamContract,
     ) -> Result<Self, StaticSinkError> {
         if dest_node_id < 0 {
@@ -343,11 +340,6 @@ impl StaticStreamBranch {
         {
             return Err(StaticSinkError::InvalidPartitionExpressions);
         }
-        if contract.delivery == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
-            && limit.is_some()
-        {
-            return Err(StaticSinkError::InvalidPartitionExpressions);
-        }
         if contract.role != ProgramOutputRole::Relational
             && contract.delivery
                 != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
@@ -370,7 +362,6 @@ impl StaticStreamBranch {
             partition_type,
             partition_exprs: Arc::from(partition_exprs),
             output_columns: Arc::from(output_columns),
-            limit,
         })
     }
 
@@ -397,9 +388,6 @@ impl StaticStreamBranch {
     }
     pub fn output_columns(&self) -> &[SlotId] {
         &self.output_columns
-    }
-    pub const fn limit(&self) -> Option<i64> {
-        self.limit
     }
 }
 
@@ -817,7 +805,6 @@ mod tests {
             DataStreamPartitionType::HashPartitioned,
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(1)],
-            Some(7),
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
@@ -834,7 +821,6 @@ mod tests {
         .unwrap();
         assert_eq!(split.split_exprs(), &[crate::test_support::root(0, 0); 2]);
         assert_eq!(split.branches().len(), 2);
-        assert_eq!(split.branches()[0].limit(), Some(7));
         assert!(split.fanout());
     }
 
@@ -846,7 +832,6 @@ mod tests {
             DataStreamPartitionType::Random,
             vec![],
             vec![SlotId::new(1), SlotId::new(1)],
-            None,
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
@@ -862,7 +847,6 @@ mod tests {
             DataStreamPartitionType::HashPartitioned,
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(1)],
-            None,
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
@@ -885,7 +869,6 @@ mod tests {
                     DataStreamPartitionType::HashPartitioned,
                     vec![crate::test_support::root(0, 2)],
                     vec![],
-                    None,
                     crate::StaticStreamContract {
                         role: crate::ProgramOutputRole::Relational,
                         delivery:
@@ -935,7 +918,6 @@ mod tests {
             DataStreamPartitionType::HashPartitioned,
             expressions,
             Vec::new(),
-            None,
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
@@ -1002,7 +984,7 @@ mod tests {
         assert!(
             sink.branches()
                 .iter()
-                .all(|branch| branch.limit().is_none() && branch.output_columns().is_empty())
+                .all(|branch| branch.output_columns().is_empty())
         );
     }
 
@@ -1067,14 +1049,13 @@ mod tests {
     }
 
     #[test]
-    fn compile_preserves_original_branch_limit_and_shared_arena_contract() {
+    fn compile_preserves_original_branch_columns_and_shared_arena_contract() {
         let source = fixture_units();
         let branch = StaticStreamBranch::try_new(
             7,
             DataStreamPartitionType::HashPartitioned,
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(9), SlotId::new(3)],
-            Some(-1),
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
@@ -1105,7 +1086,6 @@ mod tests {
             sink.branches()[0].output_columns(),
             [SlotId::new(9), SlotId::new(3)]
         );
-        assert_eq!(sink.branches()[0].limit(), Some(-1));
         let max = StaticSinkProgram::MultiCastDataStream {
             branches: (1..=MAX_STATIC_SINK_BRANCHES)
                 .map(|edge| multicast_branch(branch_empty(), edge as u32))
@@ -1215,7 +1195,6 @@ mod router_contract_tests {
             DataStreamPartitionType::Unpartitioned,
             vec![],
             columns,
-            None,
             StaticStreamContract {
                 role,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain,

@@ -1033,7 +1033,15 @@ fn definition_source_observes_each_unitless_node_on_the_original_caller_scope() 
     source(&mut builder, root, &[]);
     for _ in 1..320 {
         let node = builder.reserve_node_id().unwrap();
-        builder.add_limit(node, root, Some(1), 0).unwrap();
+        builder
+            .add_limit(
+                node,
+                root,
+                Some(1),
+                0,
+                novarocks_physical_plan::LimitPhase::Single,
+            )
+            .unwrap();
         root = node;
     }
     let fragment = builder

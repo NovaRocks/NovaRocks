@@ -45,6 +45,7 @@ numeric_id!(RuntimeFilterId);
 numeric_id!(RuntimeFilterWitnessId);
 numeric_id!(RuntimeFilterEqualityWitnessId);
 numeric_id!(TopNSequenceId);
+numeric_id!(LimitSequenceId);
 numeric_id!(ProviderReadOccurrenceId);
 
 /// Identity of one immutable physical-plan version.

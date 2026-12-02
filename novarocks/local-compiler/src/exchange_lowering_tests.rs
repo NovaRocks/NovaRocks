@@ -34,16 +34,17 @@ use novarocks_functions::{
     PureImplementationId, PureKernelAbi,
 };
 use novarocks_local_program::{
-    BindingRequirement, DataStreamPartitionType, KernelAbiVersion, LocalProgram,
+    BindingRequirement, DataStreamPartitionType, KernelAbiVersion, LimitScope, LocalProgram,
     ProgramChannelLayoutRole, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
 };
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
     FragmentBuilder, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
-    FrozenFragmentPruning, HashDefinition, HashPartitionScheme, NodeId, OutputPort,
-    PartitionCountDomain, PartitionCountParameter, PipelineDopDomain, PlanBuilder, PlanLimits,
-    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity,
-    ValueOrigin, ValueType, extract_fragment_packages,
+    FrozenFragmentPruning, HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId,
+    NodeId, NullOrdering, OutputPort, PartitionCountDomain, PartitionCountParameter,
+    PipelineDopDomain, PlanBuilder, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, SortMode, ValueOrigin,
+    ValueType, extract_fragment_packages,
 };
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, EvaluationDemand, PartitionCountParameterId,
@@ -68,6 +69,8 @@ impl PureCompileControl for FixtureControl {
 enum Shape {
     /// Stream edge, Singleton to Singleton, consumer publishes the result.
     Gather,
+    /// A checked Partial LIMIT sends a prefix of its sorted input to Final.
+    Limit,
     /// Reversed Boolean/Int64 source with only the Boolean import widened.
     WidenedGather,
     Hierarchical,
@@ -173,7 +176,30 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             outputs.into_boxed_slice(),
         )
         .unwrap();
-    let root = if repeated {
+    let sequence = LimitSequenceId::new(9);
+    let root = if shape == Shape::Limit {
+        let sort = NodeId::new(11);
+        let sort_key = producer
+            .fixture_value_root(sort, ty.clone(), ExprKind::input(a))
+            .unwrap();
+        producer
+            .add_sort(
+                sort,
+                VALUES,
+                Box::from([SortExpr {
+                    expr: sort_key,
+                    direction: SortDirection::Ascending,
+                    null_ordering: NullOrdering::Last,
+                }]),
+                SortMode::Global,
+            )
+            .unwrap();
+        let limit = NodeId::new(12);
+        producer
+            .add_limit(limit, sort, Some(15), 0, LimitPhase::Partial { sequence })
+            .unwrap();
+        limit
+    } else if repeated {
         let project = NodeId::new(11);
         let read_a = producer
             .fixture_value_root(project, ty.clone(), ExprKind::input(a))
@@ -251,7 +277,9 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
         Box::from([b, a])
     };
     let (source, destination) = match shape {
-        Shape::Gather | Shape::WidenedGather => (Distribution::Singleton, Distribution::Singleton),
+        Shape::Gather | Shape::WidenedGather | Shape::Limit => {
+            (Distribution::Singleton, Distribution::Singleton)
+        }
         Shape::Hash => (hash([b, a]), hash([ib, ia])),
         Shape::HashV2 => {
             let mut source = hash([b, a]);
@@ -307,9 +335,19 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             RowMultiplicity::SingleCopy,
         )
         .unwrap();
+    let consumer_root = if shape == Shape::Limit {
+        let limit = NodeId::new(21);
+        consumer
+            .add_limit(limit, RECEIVER, Some(10), 5, LimitPhase::Final { sequence })
+            .unwrap();
+        limit
+    } else {
+        RECEIVER
+    };
     let gather = matches!(
         shape,
         Shape::Gather
+            | Shape::Limit
             | Shape::WidenedGather
             | Shape::RepeatedHash
             | Shape::HashV2
@@ -325,7 +363,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
     };
     let consumer = consumer
         .finish_definition(
-            RECEIVER,
+            consumer_root,
             consumer_sink,
             dop(),
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
@@ -396,7 +434,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             scalar_schema: None,
             fragment: CONSUMER,
             output: OutputPort {
-                node: RECEIVER,
+                node: consumer_root,
                 columns: received,
             },
             fields: fields.into_boxed_slice(),
@@ -633,7 +671,6 @@ fn gather_producer_streams_and_consumer_receives_one_addressed_edge() {
     assert!(branch.partition_exprs().is_empty());
     // The reversed cut projection `[b, a]` names root slots in that order.
     assert_eq!(branch.output_columns(), &[root_slots[1], root_slots[0]]);
-    assert!(branch.limit().is_none());
     assert_eq!(
         branch.contract().routing,
         novarocks_local_program::StaticStreamRouting::Ordinary
@@ -702,6 +739,57 @@ fn gather_producer_streams_and_consumer_receives_one_addressed_edge() {
         consumer.graph().sink(),
         Some(StaticSinkProgram::Result)
     ));
+}
+
+#[test]
+fn paired_limit_packages_preserve_counts_scope_and_placement_without_partial_ordering() {
+    let mut packages = packages(Shape::Limit);
+    let producer = packages.remove(&PRODUCER).unwrap();
+    let fragment = producer.fragment();
+    let physical_root = &fragment.nodes()[&fragment.root()];
+    let physical_input = &fragment.nodes()[&physical_root.inputs[0]];
+    assert!(!physical_input.output_properties.ordering.is_empty());
+    assert!(physical_root.output_properties.ordering.is_empty());
+    assert_eq!(
+        physical_root.output_properties.distribution,
+        physical_input.output_properties.distribution
+    );
+    assert_eq!(
+        physical_root.output_properties.row_multiplicity,
+        RowMultiplicity::SingleCopy
+    );
+
+    let producer = compile(producer, None).unwrap();
+    let consumer = compile(packages.remove(&CONSUMER).unwrap(), Some(1)).unwrap();
+    let root = |program: &LocalProgram| program.graph().root().index();
+    let producer_node = &producer.graph().nodes()[root(&producer)];
+    let consumer_node = &consumer.graph().nodes()[root(&consumer)];
+    assert!(matches!(
+        producer_node.kind(),
+        ProgramNodeKind::Limit {
+            scope: LimitScope::PerInstance,
+            limit: Some(15),
+            offset: 0,
+            ..
+        }
+    ));
+    let ProgramNodeKind::Limit {
+        scope: LimitScope::WholeInput,
+        limit: Some(10),
+        offset: 5,
+        input,
+    } = consumer_node.kind()
+    else {
+        panic!(
+            "expected the whole-input limit, got {:?}",
+            consumer_node.kind()
+        );
+    };
+    assert!(matches!(
+        consumer.graph().nodes()[input.index()].kind(),
+        ProgramNodeKind::ExchangeSource { .. }
+    ));
+    assert_eq!(consumer.exchange_inputs()[input].edge, EDGE.get());
 }
 
 #[test]

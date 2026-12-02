@@ -1484,7 +1484,15 @@ impl TreeContext<'_> {
                     sort_items_text(self, fragment, node.id, order_by)
                 ))?;
             }
-            NodeKind::Limit { limit, offset } => {
+            NodeKind::Limit {
+                limit,
+                offset,
+                phase,
+            } => {
+                let label = match phase {
+                    novarocks_physical_plan::LimitPhase::Partial { .. } => "LOCAL LIMIT",
+                    _ => "LIMIT",
+                };
                 let parts = text(|f| {
                     if let Some(limit) = limit {
                         write!(f, "limit={limit}")?;
@@ -1497,7 +1505,7 @@ impl TreeContext<'_> {
                     }
                     Ok(())
                 });
-                out.push(format_args!("{prefix}LIMIT ({parts}){stats}"))?;
+                out.push(format_args!("{prefix}{label} ({parts}){stats}"))?;
             }
             NodeKind::Window(spec) => {
                 let functions = joined(&spec.calls, "; ", |call, f| {

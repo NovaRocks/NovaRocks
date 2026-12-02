@@ -465,6 +465,7 @@ pub(super) fn for_module(
             "query-lifecycle/distributed-baseline"
                 | "query-lifecycle/live-backend-partition"
                 | "query-lifecycle/limit-zero-unknown-sender"
+                | "query-lifecycle/distributed-limit-stages"
         ) {
             paths.extend(
                 [
@@ -710,9 +711,24 @@ pub(super) fn for_module(
             "tests/system-test-runner/src/scenarios/result_delivery_root_protocol.rs".into(),
         ]);
     }
-    if module == "query_lifecycle" && name == "query-lifecycle/limit-zero-unknown-sender" {
-        // Only ordinary setup uses the migrated shared catalog helper. The
-        // original target protocol and its P05 properties remain unported.
+    if module == "query_lifecycle"
+        && matches!(
+            name,
+            "query-lifecycle/limit-zero-unknown-sender"
+                | "query-lifecycle/distributed-limit-stages"
+        )
+    {
+        paths.extend([
+            "novarocks/physical-plan/**".into(),
+            "novarocks/plan-codec/**".into(),
+            "novarocks/sql/src/planner/distributed/**".into(),
+            "novarocks/local-compiler/**".into(),
+            "novarocks/local-program/**".into(),
+            "novarocks/execution/src/exec/operators/limit_processor.rs".into(),
+            "novarocks/execution/src/exec/pipeline/**".into(),
+            "novarocks/failpoint/src/observation_marker.rs".into(),
+            "tests/system-test-runner/src/scenarios/native_create_hold.rs".into(),
+        ]);
         paths.extend([
             "novarocks/trino-adapter/**".into(),
             "tests/system-test-runner/src/actors/sql.rs".into(),

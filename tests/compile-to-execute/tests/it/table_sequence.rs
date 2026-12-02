@@ -117,7 +117,15 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
 
     let root = if let Some(limit) = limit {
         let root = builder.reserve_node_id().unwrap();
-        builder.add_limit(root, series, Some(limit), 0).unwrap();
+        builder
+            .add_limit(
+                root,
+                series,
+                Some(limit),
+                0,
+                novarocks_physical_plan::LimitPhase::Single,
+            )
+            .unwrap();
         root
     } else {
         series

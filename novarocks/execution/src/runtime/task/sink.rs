@@ -139,11 +139,6 @@ fn materialize_stream_branch(
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
 ) -> Result<DataStreamSinkFactory, LocalTaskLaunchError> {
     let partition_keys = compiled_partition_keys(program, branch)?;
-    if let Some(limit) = branch.limit() {
-        return Err(materialization_contract(format!(
-            "compiled stream sink limit {limit} is not executable yet"
-        )));
-    }
     let plan_node_id = sink_failure::root_identity(program.graph().root().index())
         .map_err(materialization_error)?;
     let input = DataStreamSinkFactoryInput::try_from_static_program(

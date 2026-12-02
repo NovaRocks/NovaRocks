@@ -682,3 +682,26 @@ fn node_unit_roots_ports_claims_and_requests_preserve_actual_optional_references
     assert!(fragment.get_field_by_name("expressions").is_none());
     assert!(fragment.reserved_ranges().any(|range| range.contains(&4)));
 }
+
+#[test]
+fn limit_phase_has_tag_three_and_keeps_zero_sequence_presence() {
+    use novarocks_proto_models::physical_control_v2::Empty;
+    use novarocks_proto_models::physical_package_v2::{LimitNode, LimitPhase, limit_phase::Kind};
+    for (kind, bytes) in [
+        (Kind::Single(Empty {}), [0x1a, 2, 0x0a, 0]),
+        (Kind::PartialSequenceId(0), [0x1a, 2, 0x10, 0]),
+        (Kind::FinalSequenceId(0), [0x1a, 2, 0x18, 0]),
+    ] {
+        let node = LimitNode {
+            phase: Some(LimitPhase { kind: Some(kind) }),
+            ..Default::default()
+        };
+        assert_eq!(node.encode_to_vec(), bytes);
+        assert_eq!(LimitNode::decode(bytes.as_slice()).unwrap(), node);
+    }
+    assert_eq!(LimitNode::decode([].as_slice()).unwrap().phase, None);
+    assert_eq!(
+        LimitNode::decode([0x1a, 0].as_slice()).unwrap().phase,
+        Some(LimitPhase { kind: None })
+    );
+}
