@@ -89,8 +89,9 @@ pub(super) fn execute_async<'a>(
                 super::materialized_views::execute(&original, receiving, operation).await
             }
             ConnectorCatalogMutationOperation::AlterProperties { .. }
-            | ConnectorCatalogMutationOperation::SetTableProperties { .. } => {
-                properties(&original, receiving).await
+            | ConnectorCatalogMutationOperation::SetTableProperties { .. }
+            | ConnectorCatalogMutationOperation::AlterSchema { .. } => {
+                alter_table_metadata(&original, receiving).await
             }
             _ => unreachable!("only admitted async existing leaves construct this original"),
         }
@@ -191,6 +192,7 @@ async fn create_table(
         }
         Err(CreatePreparationFailure::Source(error)) => return Err(error),
         Ok(PreparedCreate::NoOp(seed)) => {
+            let seed = *seed;
             receiving.record_needed_committed(
                 ExternalMutationEffect::NoOp,
                 &seed,
@@ -399,17 +401,33 @@ pub(super) async fn publish_catalog_request(
     .await
 }
 
-async fn properties(
+// Column comments only need the observed schema. Other schema mutations
+// keep their original author, which may require data observations.
+pub(super) fn table_column_comment(
+    operation: &ConnectorCatalogMutationOperation,
+) -> Option<&ConnectorSchemaChange> {
+    let ConnectorCatalogMutationOperation::AlterSchema { changes, .. } = operation else {
+        return None;
+    };
+    match changes.as_slice() {
+        [change @ ConnectorSchemaChange::SetColumnComment { .. }] => Some(change),
+        _ => None,
+    }
+}
+
+async fn alter_table_metadata(
     original: &Original,
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
     let provider = &original.provider;
     let request = &original.request;
-    use ConnectorCatalogMutationOperation::{AlterProperties, SetTableProperties};
+    use ConnectorCatalogMutationOperation::{AlterProperties, AlterSchema, SetTableProperties};
 
     let table = match &request.operation {
-        AlterProperties { table, .. } | SetTableProperties { table, .. } => table,
-        _ => unreachable!("properties preparation requires a property operation"),
+        AlterProperties { table, .. }
+        | AlterSchema { table, .. }
+        | SetTableProperties { table, .. } => table,
+        _ => unreachable!("table metadata preparation requires an alteration"),
     };
     let prepared = provider
         .runtime()
@@ -448,7 +466,7 @@ async fn properties(
                 let OriginalTable::Physical(loaded) =
                     original.retain_table(OriginalTable::Physical(loaded))
                 else {
-                    unreachable!("property preparation retains its original physical table")
+                    unreachable!("table metadata preparation retains its original physical table")
                 };
                 let metadata = loaded.table.metadata();
                 let change = match &request.operation {
@@ -471,7 +489,13 @@ async fn properties(
                         validate_mv_property_target(&loaded.table, expected_mv.as_ref())?;
                         prepare_set_table_properties(metadata, properties, &request.context)?
                     }
-                    _ => unreachable!("properties preparation requires a property operation"),
+                    AlterSchema { .. } => {
+                        let change = table_column_comment(&request.operation)
+                            .expect("direct async schema alteration requires one column comment");
+                        reject_reserved_schema_change(change)?;
+                        prepare_schema_updates(metadata, change)?
+                    }
+                    _ => unreachable!("table metadata preparation requires an alteration"),
                 };
                 let frozen = crate::commit::staging::freeze_existing_change(
                     loaded.table.identifier().clone(),
@@ -523,6 +547,7 @@ async fn properties(
     }
     let catalog = Arc::clone(provider.runtime().novarocks_catalog());
     let policy = catalog.evidence_policy();
+    let operation = catalog_admission_request(request).operation;
     let pending = original
         .journal
         .publish_once_to_finalization(
@@ -531,12 +556,7 @@ async fn properties(
             move |descriptor, generation, context| async move {
                 catalog
                     .prepare_frozen_publication(
-                        frozen,
-                        CatalogOperation::AlterProperties,
-                        None,
-                        descriptor,
-                        generation,
-                        context,
+                        frozen, operation, None, descriptor, generation, context,
                     )
                     .await
             },

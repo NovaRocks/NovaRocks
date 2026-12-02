@@ -30,6 +30,7 @@ use crate::mv::domain::refresh::strategy::{
 };
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
+use novarocks_mv_application::persistence::codec::BindingDependency;
 use novarocks_spi::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     ConnectorChangeWindowPartitionImpact, ConnectorRequestContext,
@@ -1145,10 +1146,11 @@ async fn prepare_frontend_first_refresh_write(
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
+    // Saved SQL names the public view. The original capture carries the physical scan.
     let sql_pin = if effective_binding.dependencies.iter().any(|dependency| {
         matches!(
             dependency,
-            novarocks_mv_application::persistence::codec::BindingDependency::View { .. }
+            BindingDependency::View { .. } | BindingDependency::NestedMvView { .. }
         )
     }) {
         sql_pin.with_captured_sources()

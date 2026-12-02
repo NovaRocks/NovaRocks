@@ -261,7 +261,8 @@ impl ConnectorCatalogMutation for IcebergMetadata {
                 | ConnectorCatalogMutationOperation::MaterializedView(_)
                 | ConnectorCatalogMutationOperation::AlterProperties { .. }
                 | ConnectorCatalogMutationOperation::SetTableProperties { .. }
-        ) {
+        ) || async_existing::table_column_comment(&request.operation).is_some()
+        {
             return async_existing::execute_async(self, request, receiving);
         }
         Box::pin(async move {
@@ -1044,7 +1045,7 @@ impl From<crate::catalog::publication_dispatch::PreparationFailure> for CreatePr
 
 // Frozen facts are independent of the entry point's read transport.
 pub(in crate::catalog_control) enum PreparedCreate {
-    NoOp(ConnectorCatalogMutationReceipt),
+    NoOp(Box<ConnectorCatalogMutationReceipt>),
     Mutation(
         Box<(
             crate::catalog::catalog_request::FrozenCatalogPublication,
@@ -1188,7 +1189,7 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
                 request.context.check_active()?;
                 if exists {
                     return if policy == CreatePolicy::NoOpIfExists {
-                        Ok(PreparedCreate::NoOp(facts.seed))
+                        Ok(PreparedCreate::NoOp(Box::new(facts.seed)))
                     } else {
                         Err(PreparationFailure(ConnectorMutationFailure::new(
                             ConnectorMutationFailureKind::AlreadyExists,
@@ -1247,7 +1248,7 @@ fn execute_create_table(
         Ok(PreparedCreate::NoOp(receipt)) => Ok(ExternalMutationOutcome::KnownCommitted {
             cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
             effect: ExternalMutationEffect::NoOp,
-            receipt,
+            receipt: *receipt,
             finalization: ExternalMutationFinalization::Complete,
         }),
         Ok(PreparedCreate::Mutation(prepared)) => {
@@ -2865,7 +2866,7 @@ fn execute_view_publication(
     };
     use crate::rest_protocol::view_metadata::ViewObjectKind;
     enum PreparedView {
-        NoOp(ConnectorCatalogMutationReceipt),
+        NoOp(Box<ConnectorCatalogMutationReceipt>),
         Mutation(
             Box<(
                 crate::catalog::catalog_request::FrozenCatalogPublication,
@@ -2942,7 +2943,7 @@ fn execute_view_publication(
                         if document.is_some() {
                             match policy {
                                 CreateOrReplacePolicy::NoOpIfExists => {
-                                    return Ok(PreparedView::NoOp(seed));
+                                    return Ok(PreparedView::NoOp(Box::new(seed)));
                                 }
                                 CreateOrReplacePolicy::FailIfExists => {
                                     return Err(PreparationFailure(
@@ -2986,7 +2987,7 @@ fn execute_view_publication(
                     ConnectorCatalogMutationOperation::DropView { policy, .. } => {
                         if document.is_none() {
                             return if *policy == DropPolicy::NoOpIfMissing {
-                                Ok(PreparedView::NoOp(seed))
+                                Ok(PreparedView::NoOp(Box::new(seed)))
                             } else {
                                 Err(not_found("Iceberg view does not exist").into())
                             };
@@ -3037,7 +3038,7 @@ fn execute_view_publication(
         Ok(PreparedView::NoOp(receipt)) => Ok(ExternalMutationOutcome::KnownCommitted {
             cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
             effect: ExternalMutationEffect::NoOp,
-            receipt,
+            receipt: *receipt,
             finalization: ExternalMutationFinalization::Complete,
         }),
         Ok(PreparedView::Mutation(prepared)) => {

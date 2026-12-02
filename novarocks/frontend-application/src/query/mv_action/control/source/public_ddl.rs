@@ -71,26 +71,39 @@ impl ControlSource {
             .original_operation_control()
             .check_active()
             .map_err(connector)?;
-        let capability = planning.binding().view_metadata().ok_or_else(|| {
-            connector(ConnectorError::new(
-                ConnectorErrorKind::Unsupported,
-                "Catalog does not support views",
-            ))
-        })?;
-        let current = capability
-            .current_view(ConnectorViewRequest {
-                view: view.clone(),
-                context: context.clone(),
-            })
-            .await
-            .map_err(connector)?;
+        let comment_column = matches!(action, PublicMvDdl::CommentColumn { .. });
+        let current = match planning.binding().view_metadata() {
+            Some(capability)
+                if !comment_column
+                    || capability
+                        .view_capabilities(context.clone())
+                        .await
+                        .map_err(connector)?
+                        .load =>
+            {
+                capability
+                    .current_view(ConnectorViewRequest {
+                        view: view.clone(),
+                        context: context.clone(),
+                    })
+                    .await
+                    .map_err(connector)?
+            }
+            _ if comment_column => None,
+            _ => {
+                return Err(connector(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "Catalog does not support views",
+                )));
+            }
+        };
         let current = match current {
             Some(current)
                 if matches!(current.kind, ConnectorObjectKind::MaterializedView { .. }) =>
             {
                 current
             }
-            None if matches!(action, PublicMvDdl::CommentColumn { .. }) => {
+            None if comment_column => {
                 let PublicMvDdl::CommentColumn { column, value } = action else {
                     unreachable!();
                 };

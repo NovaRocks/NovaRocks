@@ -38,7 +38,7 @@ use ConnectorMaterializedViewMutation as Mutation;
 
 enum Prepared {
     NoOp(Option<Box<Result<ConnectorCurrentView, ConnectorError>>>),
-    Publish(CatalogPublicationRequest),
+    Publish(Box<CatalogPublicationRequest>),
 }
 
 fn require_capability(value: bool, description: &'static str) -> Result<(), ConnectorError> {
@@ -298,10 +298,12 @@ async fn prepare(
             Some(storage),
         )
         .map_err(invalid)?;
-        return Ok(Prepared::Publish(CatalogPublicationRequest::CreateView {
-            namespace: CatalogNamespaceName::discovery(view.namespace.clone()),
-            creation,
-        }));
+        return Ok(Prepared::Publish(Box::new(
+            CatalogPublicationRequest::CreateView {
+                namespace: CatalogNamespaceName::discovery(view.namespace.clone()),
+                creation,
+            },
+        )));
     }
     let Some(observed) = observed else {
         return if matches!(
@@ -325,8 +327,8 @@ async fn prepare(
                 "Iceberg view UUID changed before CREATE compensation",
             )));
         }
-        return Ok(Prepared::Publish(CatalogPublicationRequest::DropView(
-            catalog_name(view),
+        return Ok(Prepared::Publish(Box::new(
+            CatalogPublicationRequest::DropView(catalog_name(view)),
         )));
     }
     existing_materialized_view(
@@ -338,16 +340,18 @@ async fn prepare(
     )?;
     match operation {
         Mutation::Drop { .. } => {
-            return Ok(Prepared::Publish(CatalogPublicationRequest::DropView(
-                catalog_name(view),
+            return Ok(Prepared::Publish(Box::new(
+                CatalogPublicationRequest::DropView(catalog_name(view)),
             )));
         }
         Mutation::Rename { target, .. } => {
             check_table_name(provider, target, context).await?;
-            return Ok(Prepared::Publish(CatalogPublicationRequest::RenameView {
-                source: catalog_name(view),
-                destination: catalog_name(target),
-            }));
+            return Ok(Prepared::Publish(Box::new(
+                CatalogPublicationRequest::RenameView {
+                    source: catalog_name(view),
+                    destination: catalog_name(target),
+                },
+            )));
         }
         _ => {}
     }
@@ -388,9 +392,9 @@ async fn prepare(
         | Mutation::Rename { .. } => unreachable!(),
     };
     match commit.filter(|commit| !commit.is_empty()) {
-        Some(commit) => Ok(Prepared::Publish(
+        Some(commit) => Ok(Prepared::Publish(Box::new(
             CatalogPublicationRequest::CommitMaterializedView(commit),
-        )),
+        ))),
         None => Ok(Prepared::NoOp(Some(Box::new(current::project(
             request, &loaded,
         ))))),
@@ -418,7 +422,7 @@ pub(super) async fn execute(
         Err(error) => return Ok(known_uncommitted(error)),
     };
     let publication = match prepared {
-        Ok(Prepared::Publish(publication)) => publication,
+        Ok(Prepared::Publish(publication)) => *publication,
         Ok(Prepared::NoOp(view)) => {
             let receipt = match view {
                 Some(view) => seed.with_committed_view(*view),
