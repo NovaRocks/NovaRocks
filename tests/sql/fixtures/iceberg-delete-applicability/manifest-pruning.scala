@@ -86,7 +86,7 @@ object ManifestPruningFixture {
     val out = t.io().newOutputFile(metadataPath).create()
     try out.write(mapper.writeValueAsBytes(tree)) finally out.close()
     val id = org.apache.iceberg.catalog.TableIdentifier.of(namespace, prefix + "_without_summary")
-    val catalog = Spark3Util.loadIcebergCatalog(spark, "ice_rest")
+    val catalog = Spark3Util.loadIcebergCatalog(DeleteApplicabilityFixture.spark, "ice_rest")
     val registered = catalog.registerTable(id, metadataPath)
     require(metadata(registered).metadataFileLocation() == metadataPath)
     registered
