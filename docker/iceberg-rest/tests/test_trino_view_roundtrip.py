@@ -6,8 +6,10 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import trino_view_roundtrip as views
@@ -96,6 +98,9 @@ class RecordedCatalog:
     def path(self, name):
         return f"namespaces/{name}"
 
+    def server_view_root(self, namespace, name):
+        return f"s3://example/ordinary-warehouse/{namespace}/{name}"
+
     def request(self, method, path, *, missing):
         self.requests.append((method, path, missing))
         return self.entries.get(path) if method == "GET" else self.entries.pop(path.split("?")[0])
@@ -121,7 +126,7 @@ class ViewCleanupTests(unittest.TestCase):
         return {"metadata": {"location": location}, "metadata-location": location + "/metadata/v1.json"}
 
     def test_cleanup_resolves_unknown_create_then_drops_views_before_tables_and_schemas(self):
-        views.cleanup_catalog(self.probe, self.rest, "saved", "caller")
+        _, _, view_roots = views.cleanup_catalog(self.probe, self.rest, "saved", "caller")
         deleted = [path for method, path, _ in self.rest.requests if method == "DELETE"]
         self.assertEqual(deleted, [
             "namespaces/saved/views/nova_authored",
@@ -130,6 +135,10 @@ class ViewCleanupTests(unittest.TestCase):
             "namespaces/saved", "namespaces/caller",
         ])
         self.assertEqual(set(self.rest.entries), {"namespaces/unrelated"})
+        self.assertEqual(view_roots, [
+            "s3://example/ordinary-warehouse/saved/nova_authored",
+            "s3://example/ordinary-warehouse/saved/trino_authored",
+        ])
         for path in deleted:
             self.assertIn(("GET", path.split("?")[0]), [(method, target) for method, target, _ in self.rest.requests])
 
@@ -139,9 +148,41 @@ class ViewCleanupTests(unittest.TestCase):
             views.cleanup_catalog(self.probe, self.rest, "saved", "caller")
         self.assertFalse(any(method == "DELETE" for method, _, _ in self.rest.requests))
 
+    def test_server_assigned_view_allows_only_its_exact_warehouse_directory(self):
+        path = "namespaces/saved/views/nova_authored"
+        root = self.rest.server_view_root("saved", "nova_authored")
+        for location in (root, self.probe.scope + "/saved/nova_authored"):
+            with self.subTest(location=location):
+                self.rest.entries[path] = {"metadata": {"location": location},
+                                           "metadata-location": f"{location}/metadata/v1.json"}
+                self.assertEqual(views.owned_view(self.rest, "saved", "nova_authored", self.probe.scope + "/saved"),
+                                 (path, self.rest.entries[path], root))
+        for location in (root + "-sibling", root.replace("/saved/", "/unrelated/")):
+            with self.subTest(location=location):
+                self.rest.entries[path] = {"metadata": {"location": location},
+                                           "metadata-location": f"{location}/metadata/v1.json"}
+                with self.assertRaisesRegex(views.ViewContractError, "outside its original view locations"):
+                    views.owned_view(self.rest, "saved", "nova_authored", self.probe.scope + "/saved")
+
     def test_failed_write_does_not_clean_up_before_recovery(self):
         with tempfile.TemporaryDirectory() as root:
             probe = SimpleNamespace(root=Path(root), args=SimpleNamespace(mode="iceberg-view-roundtrip"))
             with self.assertRaisesRegex(views.ViewContractError, "awaits original cluster shutdown"):
                 views.cleanup(probe)
             self.assertEqual(list(probe.root.iterdir()), [])
+
+
+class RestCleanupReplyTests(unittest.TestCase):
+    def test_drop_requires_empty_success_from_both_supported_rest_versions(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(views, "_DeadlineConnection") as connection:
+            rest = views.Rest.__new__(views.Rest)
+            rest.port, rest.directory, rest.sequence = 8181, Path(root), 0
+            rest.monotonic, rest.deadline = time.monotonic, time.monotonic() + 60
+            for status in (204, 200):
+                connection.return_value.getresponse.return_value = Mock(status=status, **{"read.return_value": b""})
+                self.assertEqual(rest.request("DELETE", "namespaces/saved/views/nova_authored"), {})
+            connection.return_value.getresponse.return_value = Mock(
+                status=200, **{"read.return_value": b"<!doctype html>"},
+            )
+            with self.assertRaisesRegex(views.ViewContractError, "did not confirm the drop"):
+                rest.request("DELETE", "namespaces/saved/views/nova_authored")

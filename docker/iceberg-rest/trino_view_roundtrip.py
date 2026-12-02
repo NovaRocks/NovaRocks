@@ -13,7 +13,7 @@ from urllib.parse import quote, urlencode, urlsplit
 import fixture_runtime as runtime
 from machine_runtime import MachineOwner
 from scratch import (
-    MAX_REST_BYTES, RunStorageScope, ScratchSweeper, _DeadlineConnection, contains, s3_parts,
+    MAX_REST_BYTES, RunStorageScope, ScratchSweeper, _DeadlineConnection, canonical_s3, contains, s3_parts,
 )
 
 
@@ -39,12 +39,14 @@ VIEW_DIRECTIONS = (
 
 def resource_intent(probe):
     saved, caller = namespaces(probe)
+    warehouse = canonical_s3(probe.manifest["iceberg_rest"]["server_default_warehouse"])
     return {
         "catalog": probe.nova_catalog,
         "namespace_locations": {name: f"{probe.scope}/{name}" for name in (saved, caller)},
         "views": [[saved, view] for _, _, view, _, _ in VIEW_DIRECTIONS],
         "tables": [[name, "base"] for name in (saved, caller)],
         "storage_prefix": probe.scope,
+        "server_view_prefixes": [f"{warehouse}/{saved}/{view}" for _, _, view, _, _ in VIEW_DIRECTIONS],
     }
 
 
@@ -136,6 +138,10 @@ class Rest:
                 "published ordinary REST endpoint differs from the original machine")
         require(publication["warehouse"] == probe.values["NOVA_ENV_REST_WAREHOUSE_URI"],
                 "published ordinary REST warehouse differs from the Trino launch")
+        self.storage = RunStorageScope.from_record(probe.budget.identity, record)
+        self.warehouse = canonical_s3(publication["server_default_warehouse"])
+        require(self.storage.ranges["rest"]["warehouse"] == self.warehouse + "/",
+                "published ordinary REST server warehouse differs from the original machine")
         self.port, self.directory, self.deadline = endpoint.port, directory, deadline
         self.monotonic = probe.budget.monotonic
         self.sequence = 0
@@ -146,6 +152,13 @@ class Rest:
 
     def path(self, namespace):
         return self.namespace_path + quote(namespace, safe="")
+
+    def server_view_root(self, namespace, name):
+        require(self.storage.owns_namespace(namespace) and re.fullmatch(r"[a-z][a-z0-9_]*", name),
+                "server-assigned view location requires an original namespace and exact view name")
+        prefix = f"{self.warehouse}/{namespace}/{name}"
+        require(self.storage.belongs(prefix), "server-assigned view location is outside the original storage scope")
+        return prefix
 
     def request(self, method, path, *, missing=None):
         self.sequence += 1
@@ -167,9 +180,15 @@ class Rest:
                 require(error.get("code") == 404 and error.get("type") == missing,
                         f"REST {method} {path} did not confirm absence of the requested object")
                 return None
-            require(response.status == (200 if method == "GET" else 204),
+            if method == "DELETE":
+                # The Iceberg Java reference fixture through 1.10 returns
+                # empty 200 responses for drops. A body cannot confirm deletion.
+                require(response.status in (200, 204) and not raw,
+                        f"REST {method} {path} did not confirm the drop (HTTP {response.status}); see {directory}")
+                return {}
+            require(response.status == 200,
                     f"REST {method} {path} returned HTTP {response.status}; see {directory}")
-            return json.loads(raw) if raw else {}
+            return json.loads(raw)
         finally:
             if response is not None:
                 response.close()
@@ -191,6 +210,23 @@ def scoped_metadata(reply, scope, path):
     return reply
 
 
+def owned_view(rest, namespace, name, namespace_location):
+    """Load one exact view and resolve both permitted locations for its files."""
+    server_root = rest.server_view_root(namespace, name)
+    path = rest.path(namespace) + "/views/" + quote(name, safe="")
+    reply = rest.request("GET", path, missing="NoSuchViewException")
+    if reply is not None:
+        # Trino supplies an explicit location from the namespace property.
+        # The reference JdbcCatalog assigns an omitted location under its own
+        # warehouse, where it ignores the namespace's location property.
+        location = reply["metadata"]["location"]
+        root = next((candidate for candidate in (namespace_location, server_root)
+                     if contains(candidate, location)), None)
+        require(root is not None and contains(location, reply["metadata-location"]),
+                f"{path} points outside its original view locations")
+    return path, reply, server_root
+
+
 def run(probe):
     probe.require_catalog()
     config_directory = oracle_config(probe)
@@ -208,7 +244,8 @@ def run(probe):
         query(probe, "nova", "information_schema",
               f"CREATE SCHEMA {qualified} WITH (location = '{namespace_location}')", f"create-{role}-schema")
         query(probe, "nova", namespace,
-              f"CREATE TABLE {qualified}.base (id integer, amount decimal(8, 2))", f"create-{role}-base")
+              f"CREATE TABLE {qualified}.base (id integer, amount decimal(8, 2)) "
+              f"WITH (location = '{namespace_location}/base')", f"create-{role}-base")
         decimals = [f"CAST({amount} AS decimal(8, 2))" for amount in amounts]
         query(probe, "nova", namespace,
               f"INSERT INTO {qualified}.base VALUES (7, {decimals[0]}), (9, {decimals[1]})", f"insert-{role}-base")
@@ -241,8 +278,8 @@ def run(probe):
     with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
         rest = Rest(probe, record, directory, deadline)
         for _, _, view, selected_id, _ in VIEW_DIRECTIONS:
-            path = rest.path(saved) + "/views/" + view
-            loaded = scoped_metadata(rest.request("GET", path), f"{probe.scope}/{saved}", path)
+            path, loaded, _ = owned_view(rest, saved, view, f"{probe.scope}/{saved}")
+            require(loaded is not None, f"{path} is absent after the confirmed CREATE VIEW")
             reads[view]["current_view"] = current_view(loaded, catalog, saved, selected_id)
     runtime.atomic_json(probe.root / "view-roundtrip.json", {
         "status": "PASS", "catalog": catalog, "saved_schema": saved, "caller_schema": caller,
@@ -251,7 +288,7 @@ def run(probe):
 
 
 def cleanup_catalog(probe, rest, saved, caller):
-    namespace_paths, present = {}, []
+    namespace_paths, present, view_roots = {}, [], []
     for name in (saved, caller):
         path = rest.path(name)
         loaded = rest.request("GET", path, missing="NoSuchNamespaceException")
@@ -260,17 +297,22 @@ def cleanup_catalog(probe, rest, saved, caller):
             require(loaded.get("namespace") == [name] and loaded.get("properties", {}).get("location") == location,
                     f"{path} differs from the original namespace identity and location")
             namespace_paths[name] = path
-    resources = [(saved, f"views/{view}", "NoSuchViewException") for _, _, view, _, _ in VIEW_DIRECTIONS]
-    resources.extend((name, "tables/base", "NoSuchTableException") for name in (saved, caller))
     # Resolve even unknown CREATE outcomes and prove all loaded locations
     # before removing the first entry.
-    for namespace, resource, missing in resources:
-        if namespace in namespace_paths:
-            path = namespace_paths[namespace] + "/" + resource
-            loaded = rest.request("GET", path, missing=missing)
+    for _, _, view, _, _ in VIEW_DIRECTIONS:
+        if saved in namespace_paths:
+            path, loaded, server_root = owned_view(rest, saved, view, f"{probe.scope}/{saved}")
             if loaded is not None:
-                scoped_metadata(loaded, f"{probe.scope}/{namespace}", path)
-                present.append((path, missing))
+                present.append((path, "NoSuchViewException"))
+        else:
+            server_root = rest.server_view_root(saved, view)
+        view_roots.append(server_root)
+    for namespace, path in namespace_paths.items():
+        table_path = path + "/tables/base"
+        table = rest.request("GET", table_path, missing="NoSuchTableException")
+        if table is not None:
+            scoped_metadata(table, f"{probe.scope}/{namespace}/base", table_path)
+            present.append((table_path, "NoSuchTableException"))
     for path, missing in present:
         purge = "?purgeRequested=false" if missing == "NoSuchTableException" else ""
         rest.request("DELETE", path + purge, missing=missing)
@@ -279,7 +321,7 @@ def cleanup_catalog(probe, rest, saved, caller):
         rest.request("DELETE", path, missing="NoSuchNamespaceException")
         require(rest.request("GET", path, missing="NoSuchNamespaceException") is None,
                 f"{path} remains after delete")
-    return [path for path, _ in present], list(namespace_paths.values())
+    return [path for path, _ in present], list(namespace_paths.values()), view_roots
 
 
 def cleanup_storage(scope, owner, record, deadline):
@@ -313,9 +355,11 @@ def cleanup(probe):
                 and probe.scope == probe.budget.identity.scope_root + "/rest/" + probe.namespace
                 and storage.belongs(probe.scope), "view cleanup is outside the original storage scope")
         rest = Rest(probe, record, directory, deadline)
-        objects, schemas = cleanup_catalog(probe, rest, saved, caller)
-        cleanup_storage(probe.scope, owner, record, deadline)
+        objects, schemas, view_roots = cleanup_catalog(probe, rest, saved, caller)
+        prefixes = [probe.scope, *view_roots]
+        for prefix in prefixes:
+            cleanup_storage(prefix, owner, record, deadline)
     runtime.atomic_json(directory / "cleanup.json", {
         "complete": True, "catalog_objects_removed": objects, "schemas_removed": schemas,
-        "storage_prefix_absent": probe.scope,
+        "storage_prefixes_absent": prefixes,
     })

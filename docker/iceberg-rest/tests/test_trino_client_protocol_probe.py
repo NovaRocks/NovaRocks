@@ -369,6 +369,7 @@ class ReferenceInputTests(unittest.TestCase):
             value.scope = "s3://root/probe_scope"
             value.ledger = Mock()
             value.spark = Mock()
+            value.register_jdbc_view = Mock()
             value.query = Mock(return_value={})
             value.require_catalog = Mock()
             value.command = Mock(return_value=subprocess.CompletedProcess([], 0, output, b""))
@@ -390,6 +391,7 @@ class ReferenceInputTests(unittest.TestCase):
             value.ledger.assert_called_once()
             self.assertIn("ice_rest.probe_scope.jdbc_prepared", value.spark.call_args.args[0])
             value.require_catalog.assert_called_once()
+            value.register_jdbc_view.assert_called_once()
             command = value.command.call_args.args[0]
             self.assertEqual(command[command.index("--image") + 1], "exact-entry-image")
             self.assertEqual(command[command.index("--jdbc-jar") + 1], "/declared/driver.jar")

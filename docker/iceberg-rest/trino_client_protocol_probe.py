@@ -911,21 +911,40 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         return identity
 
     def cleanup_jdbc_view(self):
+        intent = self.root / "jdbc-view-intent.json"
+        if not intent.is_file():
+            return
         directory = Path(tempfile.mkdtemp(prefix="jdbc-view-cleanup-", dir=self.root))
         owner, original, deadline = trino_view_roundtrip.machine_owner(self, cleanup=True)
         with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
             rest = trino_view_roundtrip.Rest(self, record, directory, deadline)
+            server_prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
+            if json.loads(intent.read_bytes()) != self.jdbc_view_intent(server_prefix):
+                raise ProbeFailure("JDBC view cleanup differs from the original location intent")
             namespace = rest.path(self.namespace)
-            if rest.request("GET", namespace, missing="NoSuchNamespaceException") is None:
-                return
-            path = namespace + "/views/jdbc_order_view"
-            missing = "NoSuchViewException"
-            loaded = rest.request("GET", path, missing=missing)
-            if loaded is not None:
-                trino_view_roundtrip.scoped_metadata(loaded, self.scope, path)
-                rest.request("DELETE", path, missing=missing)
-                if rest.request("GET", path, missing=missing) is not None:
-                    raise ProbeFailure("original JDBC view remains after catalog cleanup")
+            if rest.request("GET", namespace, missing="NoSuchNamespaceException") is not None:
+                path, loaded, _ = trino_view_roundtrip.owned_view(
+                    rest, self.namespace, "jdbc_order_view", self.scope)
+                if loaded is not None:
+                    missing = "NoSuchViewException"
+                    rest.request("DELETE", path, missing=missing)
+                    if rest.request("GET", path, missing=missing) is not None:
+                        raise ProbeFailure("original JDBC view remains after catalog cleanup")
+            trino_view_roundtrip.cleanup_storage(server_prefix, owner, record, deadline)
+        write_json(directory / "cleanup.json", {"complete": True, "storage_prefix_absent": server_prefix})
+
+    def jdbc_view_intent(self, server_prefix):
+        return {"namespace": self.namespace, "view": "jdbc_order_view",
+                "requested_prefix": self.scope, "server_prefix": server_prefix}
+
+    def register_jdbc_view(self):
+        directory = self.root / "jdbc-view-prepare"
+        directory.mkdir()
+        owner, original, deadline = trino_view_roundtrip.machine_owner(self)
+        with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
+            rest = trino_view_roundtrip.Rest(self, record, directory, deadline)
+            prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
+            write_json(self.root / "jdbc-view-intent.json", self.jdbc_view_intent(prefix))
 
     def cli(self):
         def csv_rows(result):
@@ -1141,6 +1160,7 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                    + metadata_ddl, "prepare-jdbc-tables")
         nova_table = f"{self.nova_catalog}.{self.namespace}.jdbc_prepared"
         schema = f"{self.nova_catalog}.{self.namespace}"
+        self.register_jdbc_view()
         view = self.query("nova", f"CREATE VIEW {schema}.jdbc_order_view AS SELECT id, amount FROM {schema}.order_items",
                           "create-jdbc-view")
         if "error" in view:
