@@ -121,3 +121,31 @@ id	data	sim
 4	[0.12,0.11,0.32]	0.094
 3	[0.15,0.25,0.32]	0.073
 1	[0.1,0.2,0.3]	0.0
+
+-- query 17
+-- types	integer	bigint	varchar	bigint	decimal(38, 0)	decimal(38, 0)	varchar	varchar
+id	set_bits	encoded_n	decoded	bytes	alias_bytes	short_integer	short_double
+1	1	-1000000000000000000000000000000000000000000000000000000000000000	2	1536	1536	-9223.37Q	1K
+2	2	-7	255	0	0	-7	-12.35K
+3	99	safe	NULL	NULL	NULL	99	999
+4	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+-- query 18
+-- types	varchar(64)	varchar(64)	bigint	bigint
+converted	tried	characters	round_trip
+-1000000000000000000000000000000000000000000000000000000000000000	-1000000000000000000000000000000000000000000000000000000000000000	65	-9223372036854775808
+
+-- query 19
+-- types	bigint	varchar(64)	varchar(64)	bigint	decimal(38, 0)	varchar
+set_bits	negative_hex	base36	decoded	bytes	short_number
+2	-1f	z	31	1536	12.3K
+
+-- query 20
+-- types	decimal(38, 0)	decimal(38, 0)	decimal(38, 0)	bigint	bigint
+largest	precision_overflow	alias_precision_overflow	integer_overflow	width_overflow
+99999999999999999999999999999999999999	NULL	NULL	NULL	NULL
+
+-- query 21
+-- types	varchar	varchar	varchar	varchar	varchar	varchar	varchar
+negative	below_tie	exact_tie	rounded_without_rescaling	not_a_number	positive_infinity	negative_infinity
+-12.35K	1K	1.13K	1000K	0	9223Q	-9223.37Q

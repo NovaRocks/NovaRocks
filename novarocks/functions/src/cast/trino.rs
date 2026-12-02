@@ -18,6 +18,7 @@
 //! Standard SQL conversion using the existing prepared CAST and selected ABI.
 
 use super::*;
+use crate::unicode_decimal::bmp_decimal_digit;
 use arrow_schema::DataType;
 use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection, kernel_reason};
 use novarocks_type_contract::{
@@ -1095,7 +1096,7 @@ fn parse_decimal_outcome(
                 break;
             }
             _ => {
-                let Some(digit) = array_text::digit(ch, work)? else {
+                let Some(digit) = bmp_decimal_digit(ch, work)? else {
                     return Ok(DecimalInput::Invalid);
                 };
                 saw_digit = true;
@@ -1160,7 +1161,7 @@ fn parse_exponent(
     let mut exponent = 0_i64;
     for ch in value.chars() {
         work.step()?;
-        let Some(digit) = array_text::digit(ch, work)? else {
+        let Some(digit) = bmp_decimal_digit(ch, work)? else {
             return Ok(None);
         };
         exponent = exponent * 10 + digit;

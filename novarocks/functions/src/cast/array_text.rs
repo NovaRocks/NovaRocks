@@ -17,7 +17,7 @@
 
 //! The explicit array VARCHAR-to-INTEGER conversion value author.
 use super::*;
-use icu_properties::{CodePointMapData, props::GeneralCategory};
+use crate::unicode_decimal::bmp_decimal_digit;
 
 #[derive(Debug)]
 struct InvalidInteger;
@@ -36,31 +36,6 @@ impl novarocks_failure_contract::FailureProjection for InvalidInteger {
     }
 }
 
-// JDK Long.parseLong uses Character.digit(char), so supplementary Unicode
-// digits are rejected. Unicode UAX44 supplies contiguous ascending Nd ranges;
-// ICU owns their actual data. No normalization or Rust Unicode trim applies.
-pub(super) fn digit(
-    ch: char,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Option<i64>, KernelFailure> {
-    if ch.is_ascii_digit() {
-        return Ok(Some(i64::from(ch as u8 - b'0')));
-    }
-    if u32::from(ch) > 0xffff {
-        return Ok(None);
-    }
-    let categories = CodePointMapData::<GeneralCategory>::new();
-    if categories.get(ch) != GeneralCategory::DecimalNumber {
-        return Ok(None);
-    }
-    for range in categories.iter_ranges_for_value(GeneralCategory::DecimalNumber) {
-        work.step()?;
-        if range.contains(&u32::from(ch)) {
-            return Ok(Some(i64::from((u32::from(ch) - *range.start()) % 10)));
-        }
-    }
-    Err(internal("Unicode decimal digit has no property range"))
-}
 pub(super) fn parse_integer(
     value: &str,
     work: &mut EvaluationCheckpoints<'_>,
@@ -90,7 +65,7 @@ pub(super) fn parse_integer(
     let mut value = 0_i64;
     for ch in value_slice(bytes, start, end)?.chars() {
         work.step()?;
-        let Some(digit) = digit(ch, work)? else {
+        let Some(digit) = bmp_decimal_digit(ch, work)? else {
             return Ok(None);
         };
         let Some(next) = value.checked_mul(10).and_then(|n| n.checked_sub(digit)) else {

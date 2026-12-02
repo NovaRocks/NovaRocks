@@ -39,23 +39,31 @@ use crate::{
 
 use super::bitwise::BitwiseOp;
 
-/// Startup selection covers the four installed bitwise operations.
-/// Evaluation retains the private operation, never resolving a function name.
-pub(super) fn operation(name: &str) -> Option<BitwiseOp> {
-    Some(match name {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Operation {
+    Bitwise(BitwiseOp),
+    Count,
+}
+
+/// Startup selects the operation that the checked call retains for evaluation.
+pub(super) fn operation(name: &str) -> Option<Operation> {
+    Some(Operation::Bitwise(match name {
         "bitwise_and" => BitwiseOp::And,
         "bitwise_or" => BitwiseOp::Or,
         "bitwise_xor" => BitwiseOp::Xor,
         "bitwise_not" => BitwiseOp::Not,
+        "bit_count" => return Some(Operation::Count),
         _ => return None,
-    })
+    }))
 }
 
-/// NOT consumes one BIGINT and the other operations consume two BIGINTs.
-pub(super) fn effects() -> FunctionEffectDeclaration {
+pub(super) fn effects(operation: Operation) -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
-        own_row_error: FunctionIntrinsicRowError::NoRowError,
+        own_row_error: match operation {
+            Operation::Bitwise(_) => FunctionIntrinsicRowError::NoRowError,
+            Operation::Count => FunctionIntrinsicRowError::MayRaise,
+        },
         failure_behavior: FunctionFailureBehavior::Propagate,
         null_behavior: FunctionNullBehavior::Strict,
         argument_control: ArgumentControl::OrderedNull,
@@ -83,7 +91,7 @@ struct BitwiseOwner {
     resolver: Arc<BuiltinScalarResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
-    operation: BitwiseOp,
+    operation: Operation,
 }
 impl BitwiseOwner {
     fn new(
@@ -96,7 +104,7 @@ impl BitwiseOwner {
             value: name.into(),
         })?;
         let function = format!("builtin.scalar/{name}/v1");
-        let expected = effects();
+        let expected = effects(op);
         if declaration.function_id().as_str() != function
             || declaration.kind() != FunctionKind::Scalar
             || declaration.overloads().len() != 1
@@ -129,7 +137,7 @@ impl BitwiseOwner {
     }
 
     fn call_effects(&self, scope: CallProofScope) -> CallEffects {
-        let base = effects();
+        let base = effects(self.operation);
         CallEffects {
             value_stability: base.value_stability,
             own_row_error: base.own_row_error,
@@ -256,7 +264,7 @@ impl PureScalarImplementation for BitwiseOwner {
 #[derive(Debug)]
 struct PreparedBitwise {
     contract: Arc<ScalarCallContract>,
-    operation: BitwiseOp,
+    operation: Operation,
 }
 impl PreparedScalarKernel for PreparedBitwise {
     fn contract(&self) -> &Arc<ScalarCallContract> {
@@ -268,8 +276,11 @@ impl PreparedScalarKernel for PreparedBitwise {
         use arrow_schema::DataType;
         use novarocks_type_contract::ValueLogicalType;
 
+        let Operation::Bitwise(operation) = self.operation else {
+            return None;
+        };
         let mut arguments = self.contract.value_argument_types();
-        if arguments.len() != self.operation.arity() {
+        if arguments.len() != operation.arity() {
             return None;
         }
         let source = arguments.next()?;
@@ -293,8 +304,7 @@ impl PreparedScalarKernel for PreparedBitwise {
             _ => return None,
         };
         Some(crate::ScalarInvocationResourceProfile::bitwise(
-            self.operation,
-            width,
+            operation, width,
         ))
     }
 
@@ -310,7 +320,7 @@ impl PreparedScalarKernel for PreparedBitwise {
 }
 
 struct BitwiseInstance {
-    operation: BitwiseOp,
+    operation: Operation,
 }
 impl ScalarKernelInstance for BitwiseInstance {
     fn evaluate<'a>(
@@ -318,7 +328,12 @@ impl ScalarKernelInstance for BitwiseInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::bitwise::evaluate_bitwise(self.operation, input, control)
+        match self.operation {
+            Operation::Bitwise(operation) => {
+                super::bitwise::evaluate_bitwise(operation, input, control)
+            }
+            Operation::Count => super::bitwise::evaluate_count(input, control),
+        }
     }
 
     fn retained_bytes(&self) -> usize {

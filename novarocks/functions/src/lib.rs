@@ -134,6 +134,7 @@ mod table_call;
 mod table_kernel;
 mod temporal_call;
 pub mod temporal_carrier;
+mod unicode_decimal;
 pub mod variant_value;
 mod window_call;
 mod window_kernel;

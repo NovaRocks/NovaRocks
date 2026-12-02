@@ -93,3 +93,97 @@ SELECT a.id, b.id, a.data, b.data, round(cosine_similarity(a.data, b.data), 3) A
 -- euclidean_distance with literal vs table column, ordered by distance
 USE ${case_db};
 SELECT id, data, round(euclidean_distance(CAST([0.1, 0.2, 0.3] AS array<REAL>), data), 3) AS sim FROM test_vector ORDER BY sim desc, id;
+
+-- query 15
+-- @skip_result_check=true
+USE ${case_db};
+CREATE TABLE numeric_text_inputs (
+    id INTEGER, n BIGINT, bits BIGINT, radix BIGINT, encoded VARCHAR, size_text VARCHAR, approximate DOUBLE
+) WITH (format_version = 3);
+
+-- query 16
+-- @skip_result_check=true
+USE ${case_db};
+INSERT INTO numeric_text_inputs VALUES
+    (1, BIGINT '-9223372036854775808', 64, 2, '١٠', '١.٥kB', DOUBLE '1005.99'),
+    (2, -7, 4, 16, 'Ｆｆ', '0.9B', DOUBLE '-12345.99'),
+    (3, 99, 2, 1, '-', '1kb', DOUBLE '999.999'),
+    (4, NULL, NULL, NULL, NULL, NULL, NULL);
+
+-- query 17
+USE ${case_db};
+SELECT id,
+       IF(id = 3, BIGINT '99', bit_count(n, bits)) AS set_bits,
+       IF(id = 3, 'safe', CAST(to_base(n, radix) AS VARCHAR)) AS encoded_n,
+       TRY(from_base(encoded, radix)) AS decoded,
+       TRY(parse_data_size(size_text)) AS bytes,
+       TRY(parse_presto_data_size(size_text)) AS alias_bytes,
+       format_number(n) AS short_integer,
+       format_number(approximate) AS short_double
+FROM numeric_text_inputs
+ORDER BY id;
+
+-- query 18
+USE ${case_db};
+SELECT to_base(n, 2) AS converted,
+       TRY(to_base(n, 2)) AS tried,
+       length(to_base(n, 2)) AS characters,
+       from_base(to_base(n, 2), 2) AS round_trip
+FROM numeric_text_inputs
+WHERE id = 1;
+
+-- query 19
+SELECT bit_count(-7, 4) AS set_bits,
+       to_base(-31, 16) AS negative_hex,
+       to_base(35, 36) AS base36,
+       from_base('+1F', 16) AS decoded,
+       parse_presto_data_size('1.5kB') AS bytes,
+       format_number(12345) AS short_number;
+
+-- query 20
+SELECT parse_data_size('99999999999999999999999999999999999999B') AS largest,
+       TRY(parse_data_size('100000000000000000000000000000000000000B')) AS precision_overflow,
+       TRY(parse_presto_data_size('170141183460469231731687303715884105727B')) AS alias_precision_overflow,
+       TRY(from_base('9223372036854775808', 10)) AS integer_overflow,
+       TRY(bit_count(-3, 2)) AS width_overflow;
+
+-- query 21
+SELECT format_number(-12345) AS negative,
+       format_number(1005) AS below_tie,
+       format_number(1125) AS exact_tie,
+       format_number(999500) AS rounded_without_rescaling,
+       format_number(nan()) AS not_a_number,
+       format_number(infinity()) AS positive_infinity,
+       format_number(-infinity()) AS negative_infinity;
+
+-- query 22
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT bit_count(n, bits) FROM ${case_db}.numeric_text_inputs WHERE id = 3;
+
+-- query 23
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT to_base(n, radix) FROM ${case_db}.numeric_text_inputs WHERE id = 3;
+
+-- query 24
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_base('𝟙', 10);
+
+-- query 25
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT parse_data_size(size_text) FROM ${case_db}.numeric_text_inputs WHERE id = 3;
+
+-- query 26
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT parse_data_size('100000000000000000000000000000000000000B');
+
+-- query 27
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT parse_presto_data_size('170141183460469231731687303715884105727B');
+
+-- query 28
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT parse_data_size('170141183460469231731687303715884105728B');
+
+-- query 29
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT TRY(parse_presto_data_size('170141183460469231731687303715884105728B'));

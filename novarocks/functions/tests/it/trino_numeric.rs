@@ -18,7 +18,7 @@
 use super::scalar_rows::{Control, prepare};
 use arrow_array::{
     Array, ArrayRef, Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array,
+    Int32Array, Int64Array, StringArray, StringViewArray,
 };
 use arrow_schema::{DataType, Field};
 use novarocks_failure_contract::kernel_reason::INVALID_FUNCTION_ARGUMENT;
@@ -27,7 +27,7 @@ use novarocks_functions::{
     FunctionBindingError, FunctionBindingRequest, FunctionKind, Selection,
     builtin::catalogue::build_builtin_engine_function_catalog,
 };
-use novarocks_type_contract::FunctionValueType;
+use novarocks_type_contract::{CharacterKind, FunctionValueType, ValueKind};
 use std::sync::Arc;
 
 fn evaluate(
@@ -106,6 +106,183 @@ fn bitwise_sparse_rows_keep_selected_bigint_addresses() {
             .as_ref(),
         &[3, 32]
     );
+}
+
+#[test]
+fn bit_count_checks_the_signed_width_of_selected_bigints() {
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(-7),
+        Some(2), // Unselected invalid input for a two-bit signed integer.
+        Some(i64::MIN),
+        Some(-1),
+        Some(-2),
+        Some(-3),
+        Some(0),
+        None,
+        Some(1),
+    ]));
+    let widths: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(4),
+        Some(2),
+        Some(64),
+        Some(64),
+        Some(2),
+        Some(2),
+        Some(65),
+        Some(1),
+        None,
+    ]));
+    let selection = Selection::try_sparse(9, &[0, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+    let (values, errors) = evaluate("bit_count", &[values, widths], selection);
+    let values = values.as_any().downcast_ref::<Int64Array>().unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some(2), Some(1), Some(64), Some(1), None, None, None, None]
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| error.selected_ordinal())
+            .collect::<Vec<_>>(),
+        [4, 5]
+    );
+    assert!(
+        errors.iter().all(|error| {
+            error.reason() == DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+        })
+    );
+}
+
+#[test]
+fn radix_format_keeps_the_declared_width_and_the_full_signed_minimum() {
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(i64::MIN),
+        Some(9),
+        Some(-31),
+        Some(35),
+        Some(0),
+        Some(1),
+        None,
+    ]));
+    let radixes: ArrayRef = Arc::new(Int64Array::from(vec![2, 1, 16, 36, 2, 37, 1]));
+    let argument_types = [
+        FunctionArgument::Value {
+            value_type: FunctionValueType::new(DataType::Int64, true),
+            constant: None,
+        },
+        FunctionArgument::Value {
+            value_type: FunctionValueType::new(DataType::Int64, false),
+            constant: None,
+        },
+    ];
+    let mut instance = prepare("to_base", &argument_types);
+    let output_type = instance.contract().result_type();
+    let ValueKind::BoundedCharacter(character) = output_type.value_type().kind() else {
+        panic!("to_base must bind a bounded character type");
+    };
+    assert_eq!(character.kind(), CharacterKind::Varchar);
+    assert_eq!(character.length(), 64);
+    assert_eq!(output_type.data_type(), &DataType::Utf8View);
+
+    let input = [
+        EvaluatedArgument::Column(&values),
+        EvaluatedArgument::Column(&radixes),
+    ];
+    let selection = Selection::try_sparse(7, &[0, 2, 3, 4, 5, 6]).unwrap();
+    let result = instance.evaluate(selection, &input, &Control).unwrap();
+    let values = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    let signed_minimum = format!("-1{}", "0".repeat(63));
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [
+            Some(signed_minimum.as_str()),
+            Some("-1f"),
+            Some("z"),
+            Some("0"),
+            None,
+            None
+        ]
+    );
+    assert_eq!(result.errors().len(), 1);
+    assert_eq!(result.errors()[0].selected_ordinal(), 4);
+    assert_eq!(
+        result.errors()[0].reason(),
+        DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+    );
+}
+
+#[test]
+fn radix_parse_checks_jdk_digits_signed_limits_and_the_active_rows() {
+    let texts = [
+        Some("١٠"),
+        Some("0xff"), // Unselected invalid prefix.
+        Some("Ｆｆ"),
+        Some("Ｚ"),
+        Some("-8000000000000000"),
+        Some("+7fffffffffffffff"),
+        Some("9223372036854775808"),
+        Some("-9223372036854775809"),
+        Some("𝟙"),
+        Some(" 1"),
+        None,
+        Some("1"),
+        Some("1"),
+    ];
+    let radixes: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(2),
+        Some(16),
+        Some(16),
+        Some(36),
+        Some(16),
+        Some(16),
+        Some(10),
+        Some(10),
+        Some(10),
+        Some(10),
+        Some(1),
+        None,
+        Some(1),
+    ]));
+    let selection =
+        Selection::try_sparse(texts.len(), &[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).unwrap();
+    for text in [
+        Arc::new(StringArray::from(texts.to_vec())) as ArrayRef,
+        Arc::new(StringViewArray::from(texts.to_vec())) as ArrayRef,
+    ] {
+        let (values, errors) = evaluate("from_base", &[text, radixes.clone()], selection);
+        let values = values.as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            [
+                Some(2),
+                Some(255),
+                Some(35),
+                Some(i64::MIN),
+                Some(i64::MAX),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .map(|error| error.selected_ordinal())
+                .collect::<Vec<_>>(),
+            [5, 6, 7, 8, 11]
+        );
+        assert!(errors.iter().all(|error| {
+            error.reason() == DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+        }));
+    }
 }
 
 #[test]
