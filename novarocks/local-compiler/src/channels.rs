@@ -260,7 +260,12 @@ fn resolve_core_with_creation<H>(
         let (slots, port) = match &node.kind {
             NodeKind::Values { rows } if node.inputs.is_empty() => {
                 let mut slots = Vec::new();
-                reserve_vec(&mut slots, node.output.columns.len(), work)?;
+                crate::creation::reserve_vec(
+                    &mut slots,
+                    node.output.columns.len(),
+                    Some(creation),
+                    work,
+                )?;
                 let mut port = Port::new();
                 for (ordinal, &value) in node.output.columns.iter().enumerate() {
                     let output = fragment
@@ -299,13 +304,17 @@ fn resolve_core_with_creation<H>(
                         .checked_add(1)
                         .ok_or(ChannelLoweringError::Invalid("slot identity exhausted"))?;
                     slots.push(SlotId::new(slot));
-                    port.entry(value).or_insert(ordinal);
+                    if !port.contains_key(&value) {
+                        crate::creation::before_tree_insert::<ValueId, usize, H>(
+                            port.len(),
+                            Some(creation),
+                            work,
+                        )?;
+                        port.insert(value, ordinal);
+                    }
                     work.step()?;
                 }
-                work.flush()?;
-                let slots: Arc<[SlotId]> = Arc::from(slots);
-                work.flush()?;
-                (slots, port)
+                (retain_created_slots(slots, creation, work)?, port)
             }
             NodeKind::SystemRelation { .. } | NodeKind::ExchangeSource { .. }
                 if node.inputs.is_empty() =>
@@ -547,27 +556,19 @@ fn resolve_core_with_creation<H>(
                     }
                     work.step()?;
                 }
-                use novarocks_type_contract::owned_resources::layout::{
-                    LayoutResourceError, arc_layout,
-                };
-                let backing = std::alloc::Layout::array::<SlotId>(slots.len())
-                    .map_err(|_| LayoutResourceError::Arithmetic)?;
-                crate::creation::request(arc_layout(backing)?, creation, work)?;
-                let slots: Arc<[SlotId]> = Arc::from(slots);
-                work.flush()?;
-                (slots, port)
+                (retain_created_slots(slots, creation, work)?, port)
             }
             NodeKind::Filter { predicates } if !predicates.is_empty() => {
-                passthrough(fragment, node, &nodes, &ports, work)?
+                passthrough(fragment, node, &nodes, &ports, work, creation)?
             }
-            NodeKind::Limit { .. } => passthrough(fragment, node, &nodes, &ports, work)?,
+            NodeKind::Limit { .. } => passthrough(fragment, node, &nodes, &ports, work, creation)?,
             NodeKind::Sort {
                 mode:
                     novarocks_physical_plan::SortMode::Global
                     | novarocks_physical_plan::SortMode::Analytic { .. }
                     | novarocks_physical_plan::SortMode::PartitionTopN { .. },
                 ..
-            } => passthrough(fragment, node, &nodes, &ports, work)?,
+            } => passthrough(fragment, node, &nodes, &ports, work, creation)?,
             // A window passes its input occurrences through on their own
             // channels and produces each call's value on a fresh channel.
             NodeKind::Window(spec) => window_channels(
@@ -583,10 +584,10 @@ fn resolve_core_with_creation<H>(
             NodeKind::TopN {
                 reduction: novarocks_physical_plan::TopNReduction::Rows,
                 ..
-            } => passthrough(fragment, node, &nodes, &ports, work)?,
+            } => passthrough(fragment, node, &nodes, &ports, work, creation)?,
             NodeKind::AssertOneRow(spec) => {
                 let child = single_child(&node.inputs)?;
-                let planned = passthrough(fragment, node, &nodes, &ports, work)?;
+                let planned = passthrough(fragment, node, &nodes, &ports, work, creation)?;
                 let mut keys = Vec::new();
                 if let novarocks_physical_plan::RowCountAssertionSpec::PerKeyAtMostOne {
                     keys: source_keys,
@@ -1094,31 +1095,45 @@ fn single_child(inputs: &[NodeId]) -> Result<NodeId, ChannelLoweringError> {
     Ok(inputs[0])
 }
 
-fn passthrough(
+fn retain_created_slots<H>(
+    slots: Vec<SlotId>,
+    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Arc<[SlotId]>, crate::FragmentCreationError<H>> {
+    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    let backing = std::alloc::Layout::array::<SlotId>(slots.len())
+        .map_err(|_| LayoutResourceError::Arithmetic)?;
+    crate::creation::request(arc_layout(backing)?, creation, work)?;
+    let slots = Arc::from(slots);
+    work.flush()?;
+    Ok(slots)
+}
+
+fn passthrough<H>(
     fragment: &novarocks_physical_plan::Fragment,
     node: &novarocks_physical_plan::PhysicalNode,
     nodes: &BTreeMap<NodeId, NodeChannels>,
     ports: &BTreeMap<NodeId, Port>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(Arc<[SlotId]>, Port), ChannelLoweringError> {
+    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+) -> Result<(Arc<[SlotId]>, Port), crate::FragmentCreationError<H>> {
     let child = single_child(&node.inputs)?;
     let child_node = &fragment.nodes()[&child];
     if node.output.columns.len() != child_node.output.columns.len() {
-        return Err(ChannelLoweringError::Invalid(
-            "passthrough occurrence width differs",
-        ));
+        return Err(ChannelLoweringError::Invalid("passthrough occurrence width differs").into());
     }
     for (actual, expected) in node.output.columns.iter().zip(&child_node.output.columns) {
         let same = actual == expected;
         work.step()?;
         if !same {
-            return Err(ChannelLoweringError::Invalid(
-                "passthrough occurrence order differs",
-            ));
+            return Err(
+                ChannelLoweringError::Invalid("passthrough occurrence order differs").into(),
+            );
         }
     }
     let mut port = Port::new();
     for (&value, &ordinal) in &ports[&child] {
+        crate::creation::before_tree_insert::<ValueId, usize, H>(port.len(), Some(creation), work)?;
         port.insert(value, ordinal);
         work.step()?;
     }
