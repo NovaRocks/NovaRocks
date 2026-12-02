@@ -100,6 +100,7 @@ fn numeric_unary_public_transport_same_original_source_and_all_consumers() {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
         )
@@ -114,6 +115,7 @@ fn numeric_unary_public_transport_same_original_source_and_all_consumers() {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
             wrong_columns,

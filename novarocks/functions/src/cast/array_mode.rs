@@ -150,11 +150,13 @@ pub(super) fn prepare_common(
             Some(ArrayCastFailureMode::ReportError),
         ));
     }
-    if matches!(
-        (source.value_type().kind(), result.value_type().kind()),
-        (ValueKind::Map { .. }, ValueKind::Map { .. })
-            | (ValueKind::Struct(_), ValueKind::Struct(_))
-    ) {
+    if result.logical_type() == ValueLogicalType::Number
+        || matches!(
+            (source.value_type().kind(), result.value_type().kind()),
+            (ValueKind::Map { .. }, ValueKind::Map { .. })
+                | (ValueKind::Struct(_), ValueKind::Struct(_))
+        )
+    {
         return super::trino::prepare_value(source, result, TrinoCastMode::Implicit, work);
     }
     if matches!(
@@ -465,9 +467,8 @@ pub(super) fn evaluate<'a>(
             CastBody::JsonStructure | CastBody::Variant(super::variant_mode::Operation::Structure)
         ) && !selection.is_empty()
         {
-            let host = allocator.ok_or_else(|| {
-                invalid("JSON CAST requires its original expression allocation scope")
-            })?;
+            let host = allocator
+                .ok_or_else(|| invalid("CAST requires its original expression allocation scope"))?;
             Some(OpaqueRetainedCharge::try_new(Arc::clone(host))?)
         } else {
             None
@@ -625,11 +626,10 @@ pub(super) fn evaluate<'a>(
         let out = if arrays.is_empty() {
             work.flush()?;
             new_empty_array(recipe.result.data_type())
-        } else if recipe.uses_native_json_conversion() {
-            let host = allocator.ok_or_else(|| {
-                invalid("JSON CAST requires its original expression allocation scope")
-            })?;
-            collect_hosted_json_cast(&arrays, host, &mut work)?
+        } else if recipe.uses_hosted_value_conversion() {
+            let host = allocator
+                .ok_or_else(|| invalid("CAST requires its original expression allocation scope"))?;
+            collect_hosted_cast(&arrays, host, &mut work)?
         } else {
             selected_copy::preflight_guarded_interleave(
                 recipe.result.data_type(),
@@ -661,7 +661,7 @@ pub(super) fn evaluate<'a>(
     work.finish_result(outcome)
 }
 
-fn collect_hosted_json_cast(
+fn collect_hosted_cast(
     arrays: &[ArrayRef],
     host: &Arc<dyn crate::AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,

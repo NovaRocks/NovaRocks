@@ -67,7 +67,10 @@ impl Scenario for ShowMetadataTypeSignatures {
             &context.scenario_root().join("trino-http"),
         )?;
         probe_show_signatures(&actor)?;
-        context.action("verified raw SHOW signatures, filtered empty results, paused provider and terminal pages");
+        probe_number_signatures(&actor)?;
+        context.action(
+            "verified raw SHOW signatures, NUMBER capability, paused provider and terminal pages",
+        );
         await_idle(context, "trino", "after", epoch)?;
         Ok(())
     }
@@ -136,6 +139,53 @@ fn probe_show_signatures(actor: &TrinoClient) -> Result<()> {
         "{final_page}"
     );
     ensure!(final_page.get("nextUri").is_none());
+    Ok(())
+}
+
+fn probe_number_signatures(actor: &TrinoClient) -> Result<()> {
+    use serde_json::json;
+
+    let sql = "SELECT NUMBER '1.5' AS n, CAST(ROW(NUMBER '1.5') AS ROW(v NUMBER)) AS r, \
+               ARRAY[NUMBER '1.5', NULL] AS a, \
+               MAP(ARRAY['x'], ARRAY[NUMBER '1.5']) AS m, CAST(NULL AS NUMBER) AS z";
+    let capable = actor.with_session(&[("x-trino-client-capabilities", "NUMBER")]);
+    for (client, leaf_name) in [(actor, "varchar"), (&capable, "number")] {
+        let (columns, rows) = query(client, sql)?;
+        let leaf = json!({"rawType": leaf_name, "arguments": []});
+        let key = json!({"rawType": "varchar", "arguments": [{"kind": "LONG", "value": 1}]});
+        let expected = [
+            ("n", leaf_name.to_owned(), leaf.clone()),
+            (
+                "r",
+                format!("row(v {leaf_name})"),
+                json!({"rawType": "row", "arguments": [{"kind": "NAMED_TYPE", "value": {
+                    "fieldName": {"name": "v"}, "typeSignature": leaf.clone()
+                }}]}),
+            ),
+            (
+                "a",
+                format!("array({leaf_name})"),
+                json!({"rawType": "array", "arguments": [{"kind": "TYPE", "value": leaf.clone()}]}),
+            ),
+            (
+                "m",
+                format!("map(varchar(1), {leaf_name})"),
+                json!({"rawType": "map", "arguments": [
+                    {"kind": "TYPE", "value": key}, {"kind": "TYPE", "value": leaf.clone()}
+                ]}),
+            ),
+            ("z", leaf_name.to_owned(), leaf),
+        ];
+        ensure!(columns.len() == expected.len(), "{columns:?}");
+        for (column, (name, ty, signature)) in columns.into_iter().zip(expected) {
+            ensure!(column["name"] == name && column["type"] == ty, "{column}");
+            ensure!(column["typeSignature"] == signature, "{column}");
+        }
+        ensure!(
+            rows == [json!(["1.5", ["1.5"], ["1.5", null], {"x": "1.5"}, null])],
+            "{rows:?}"
+        );
+    }
     Ok(())
 }
 

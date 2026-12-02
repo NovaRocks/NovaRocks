@@ -81,8 +81,10 @@ fn root_domain_matches(field: &ResultField) -> bool {
     // replace any node of the complete declaration.
     matches!(
         (field.domain, field.ty.logical_type()),
-        (Domain::Plain, V::Physical | V::LargeInt | V::Uuid)
-            | (Domain::Json, V::Json)
+        (
+            Domain::Plain,
+            V::Physical | V::LargeInt | V::Uuid | V::Number
+        ) | (Domain::Json, V::Json)
             | (Domain::Variant, V::Variant)
             | (Domain::Hll, V::Hll)
             | (Domain::Bitmap, V::Bitmap)
@@ -249,6 +251,7 @@ fn kind(value: &ValueTypeRef, layout: &D) -> Result<Kind, String> {
         }
         ValueKind::Nominal(domain) => Kind::Leaf(match (domain, layout) {
             (V::Json, D::LargeBinary) => N::Json,
+            (V::Number, D::LargeBinary) => N::Number,
             (V::Variant, D::LargeBinary) => N::Variant,
             (V::LargeInt, D::FixedSizeBinary(16)) => N::LargeInt,
             (V::Uuid, D::FixedSizeBinary(16)) => N::Uuid,
@@ -504,6 +507,7 @@ mod tests {
             parametric_interval: false,
             variant: true,
             variant_binary: true,
+            number: false,
         };
         family_schema(fields, RenderFamilyRequest::TrinoJson(&facts))
     }
@@ -902,6 +906,7 @@ mod tests {
             parametric_interval: false,
             variant: true,
             variant_binary: true,
+            number: false,
         };
         let trino =
             client_render_schema_from_port(Some(&port), RenderFamilyRequest::TrinoJson(&facts))

@@ -7,3 +7,13 @@ true	false	false	true	false	false	NULL	hit	true
 -- types	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	bigint
 array_eq	array_identical	row_eq	map_eq	sequence_member	overlap_unknown	overlap_json_null	array_member	position
 NULL	true	true	true	true	NULL	true	true	1
+
+-- query 3
+-- types	varchar	varchar	varchar	varchar	varchar
+wide_number	scientific_number	infinity	nan	sql_null
+12345678901234567890123456789012345678901	1005000	"+Infinity"	"NaN"	NULL
+
+-- query 4
+-- types	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean
+nan_eq	nan_ne	nan_identical	nan_le	zero_lt_nan	negative_order	numeric_coercion	array_eq	row_identical	map_eq
+false	true	true	false	false	true	true	false	true	true

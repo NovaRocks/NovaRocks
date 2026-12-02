@@ -102,6 +102,8 @@ mod json_object_core;
 mod json_object_resources;
 pub mod json_path;
 pub mod json_value;
+mod number_hash;
+pub use number_hash::number_xxhash64;
 mod kernel_control;
 mod kernel_input;
 mod lambda_rows;

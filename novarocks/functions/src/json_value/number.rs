@@ -70,17 +70,33 @@ impl Coefficient {
                 result.len += 1;
             }
         }
-        if result.bytes[result.len - 1] & 128 != 0 {
-            if result.len == CAPACITY {
+        result.with_sign(negative)
+    }
+
+    pub(super) fn from_magnitude(big_endian: &[u8], negative: bool) -> Result<Self, Error> {
+        let mut result = Self::unsigned();
+        if big_endian.len() > result.bytes.len() {
+            return Err(Error::Scalar);
+        }
+        for (target, source) in result.bytes.iter_mut().zip(big_endian.iter().rev()) {
+            *target = *source;
+        }
+        result.len = big_endian.len().max(1);
+        result.with_sign(negative)
+    }
+
+    fn with_sign(mut self, negative: bool) -> Result<Self, Error> {
+        if self.bytes[self.len - 1] & 128 != 0 {
+            if self.len == CAPACITY {
                 return Err(Error::Scalar);
             }
-            result.len += 1;
+            self.len += 1;
         }
         if negative {
-            twos_complement(&mut result.bytes[..result.len]);
+            twos_complement(&mut self.bytes[..self.len]);
         }
-        result.len = minimal_signed(&result.bytes[..result.len]).len();
-        Ok(result)
+        self.len = minimal_signed(&self.bytes[..self.len]).len();
+        Ok(self)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -236,7 +252,7 @@ pub fn java_double_decimal(value: f64) -> Option<(i64, i32)> {
     Some((coefficient, scale))
 }
 
-fn java_real_decimal(value: f32) -> (i64, i32) {
+pub(crate) fn java_real_decimal(value: f32) -> (i64, i32) {
     let mut buffer = ryu::Buffer::new();
     let (coefficient, scale) = decimal_components(buffer.format_finite(value));
     if coefficient != 0 && coefficient.unsigned_abs() < 10 {

@@ -728,6 +728,7 @@ impl<'a> Position<'a> {
             Some(KeyLeaf::FixedBytes) => {
                 Value::Bytes(downcast::<FixedSizeBinaryArray>(array)?.value(row))
             }
+            Some(KeyLeaf::Number) => Value::Number(number_key(primitive!(LargeBinaryArray))?),
             Some(KeyLeaf::Json) => Value::Json(JsonKeyInput {
                 array: downcast(array)?,
                 row,
@@ -882,12 +883,17 @@ fn list_values(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, Range<usize>)
     })
 }
 
+fn number_key(bytes: &[u8]) -> Result<novarocks_type_contract::NumberRef<'_>, ValueError> {
+    novarocks_type_contract::NumberRef::decode(bytes).map_err(|_| invalid(ValueViolation::Layout))
+}
+
 enum Value<'a> {
     Null,
     Float32(f32),
     Float64(f64),
     Inline([u8; 32], usize),
     Bytes(&'a [u8]),
+    Number(novarocks_type_contract::NumberRef<'a>),
     Json(JsonKeyInput<'a>),
     Variant(VariantRef<'a>),
     Sequence(Sequence<'a>),
@@ -1001,6 +1007,7 @@ fn determinate<E>(position: Position<'_>, work: &mut Work<'_, E>) -> Result<bool
         | Value::Float64(_)
         | Value::Inline(..)
         | Value::Bytes(_)
+        | Value::Number(_)
         | Value::Json(_)
         | Value::Variant(_) => {}
     }
@@ -1077,6 +1084,7 @@ fn hash_key<E>(
         Value::Float64(value) => hash_bytes(&canonical_f64_bits(value).to_le_bytes(), work)?,
         Value::Inline(bytes, len) => hash_bytes(&bytes[..len], work)?,
         Value::Bytes(bytes) => hash_bytes(bytes, work)?,
+        Value::Number(value) => hash_bytes(value.xxhash64_input(), work)?,
         Value::Json(input) => hash_bytes(json_key(json, input)?, work)?,
         Value::Variant(value) => return hash_variant(value, work),
         Value::Sequence(sequence) => {
@@ -1148,6 +1156,10 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
             },
             (Value::Inline(a, a_len), Value::Inline(b, b_len)) => (a[..a_len] == b[..b_len]).into(),
             (Value::Bytes(a), Value::Bytes(b)) => equal_bytes(a, b, self.work)?.into(),
+            (Value::Number(a), Value::Number(b)) => match self.relation {
+                KeyRelation::Equal => a.sql_equal(b).into(),
+                KeyRelation::Identical => (a == b).into(),
+            },
             (Value::Json(left), Value::Json(right)) => {
                 let json = self
                     .json

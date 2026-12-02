@@ -293,12 +293,13 @@ pub(crate) fn valid_scalar(value: &FunctionValueType) -> bool {
                     | DataType::Float32
                     | DataType::Float64
                     | DataType::Date32
-            ) | ValueKind::Temporal(
-                novarocks_type_contract::TemporalType::Time(_)
-                    | novarocks_type_contract::TemporalType::TimeWithTimeZone(_)
-                    | novarocks_type_contract::TemporalType::Timestamp(_)
-                    | novarocks_type_contract::TemporalType::TimestampWithTimeZone(_)
-            )
+            ) | ValueKind::Nominal(ValueLogicalType::Number)
+                | ValueKind::Temporal(
+                    novarocks_type_contract::TemporalType::Time(_)
+                        | novarocks_type_contract::TemporalType::TimeWithTimeZone(_)
+                        | novarocks_type_contract::TemporalType::Timestamp(_)
+                        | novarocks_type_contract::TemporalType::TimestampWithTimeZone(_)
+                )
         )
         || matches!(value.data_type(), DataType::Decimal128(precision, scale)
         if *precision <= 38 && *scale >= 0)

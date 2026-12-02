@@ -1554,6 +1554,7 @@ mod client_render_error_tests {
             parametric_interval: false,
             variant: true,
             variant_binary: false,
+            number: false,
         });
         let FrozenRootOutput::ClientRows(schema) =
             root_output_for_read(purpose, Some(&family), Some(&port)).unwrap()

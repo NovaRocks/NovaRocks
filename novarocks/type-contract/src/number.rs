@@ -341,7 +341,7 @@ impl<'a> NumberRef<'a> {
 
     /// Sort-only bytes in numeric order. The exponent is biased and ordered
     /// before the zero-padded decimal digits. Negative finite values reverse
-    /// the magnitude order. The frozen NUMBER payload and its hash stay separate.
+    /// the magnitude order.
     pub fn order_bytes(self) -> [u8; NUMBER_ORDER_KEY_WIDTH] {
         let mut key = [0; NUMBER_ORDER_KEY_WIDTH];
         let (negative, scale, coefficient) = self.parts();
@@ -357,12 +357,13 @@ impl<'a> NumberRef<'a> {
             return key;
         }
 
-        let digits = BigUint::from_bytes_be(coefficient).to_radix_be(10);
+        let mut buffer = [0; PRECISION];
+        let digits = coefficient_digits(coefficient, &mut buffer);
         let exponent = digits.len() as i32 - 1 - i32::from(scale);
         let biased = (exponent + MAX_SCALE) as u16;
         key[1..3].copy_from_slice(&biased.to_be_bytes());
-        for (slot, pair) in key[3..].iter_mut().zip(digits.chunks(2)) {
-            *slot = (pair[0] << 4) | pair.get(1).copied().unwrap_or(0);
+        for (slot, pair) in key[3..].iter_mut().zip(digits.as_bytes().chunks(2)) {
+            *slot = ((pair[0] - b'0') << 4) | (pair.get(1).copied().unwrap_or(b'0') - b'0');
         }
         if negative {
             for byte in &mut key[1..] {
@@ -407,17 +408,14 @@ impl<'a> NumberRef<'a> {
                 .cmp(&other_coefficient.len())
                 .then_with(|| coefficient.cmp(other_coefficient))
         } else {
-            let lhs = BigUint::from_bytes_be(coefficient).to_radix_be(10);
-            let rhs = BigUint::from_bytes_be(other_coefficient).to_radix_be(10);
+            let (mut lhs_buffer, mut rhs_buffer) = ([0; PRECISION], [0; PRECISION]);
+            let lhs = coefficient_digits(coefficient, &mut lhs_buffer);
+            let rhs = coefficient_digits(other_coefficient, &mut rhs_buffer);
             let lhs_position = lhs.len() as i32 - i32::from(scale);
             let rhs_position = rhs.len() as i32 - i32::from(other_scale);
-            let width = lhs.len().max(rhs.len());
-            lhs_position.cmp(&rhs_position).then_with(|| {
-                lhs.into_iter()
-                    .chain(std::iter::repeat(0))
-                    .take(width)
-                    .cmp(rhs.into_iter().chain(std::iter::repeat(0)).take(width))
-            })
+            // Coefficients end in a nonzero digit. A shorter matching prefix
+            // has the smaller magnitude when the decimal positions agree.
+            lhs_position.cmp(&rhs_position).then_with(|| lhs.cmp(rhs))
         };
         if negative {
             magnitude.reverse()
@@ -425,6 +423,44 @@ impl<'a> NumberRef<'a> {
             magnitude
         }
     }
+}
+
+// Expansion of a checked, nonzero unsigned big-endian magnitude into
+// nine-digit decimal limbs. Each canonical coefficient fits in PRECISION.
+fn coefficient_digits<'a>(coefficient: &[u8], digits: &'a mut [u8; PRECISION]) -> &'a str {
+    const RADIX: u64 = 1_000_000_000;
+    const DIGITS_PER_LIMB: usize = 9;
+    let mut limbs = [0u32; PRECISION.div_ceil(DIGITS_PER_LIMB)];
+    let mut used = 1;
+    for &byte in coefficient {
+        let mut carry = u64::from(byte);
+        for limb in &mut limbs[..used] {
+            let next = (u64::from(*limb) << 8) + carry;
+            *limb = (next % RADIX) as u32;
+            carry = next / RADIX;
+        }
+        if carry != 0 {
+            limbs[used] = carry as u32;
+            used += 1;
+        }
+    }
+
+    let (last, lower) = limbs[..used].split_last().expect("positive coefficient");
+    let mut at = PRECISION;
+    for mut limb in lower.iter().copied() {
+        for _ in 0..DIGITS_PER_LIMB {
+            at -= 1;
+            digits[at] = b'0' + (limb % 10) as u8;
+            limb /= 10;
+        }
+    }
+    let mut last = *last;
+    while last != 0 {
+        at -= 1;
+        digits[at] = b'0' + (last % 10) as u8;
+        last /= 10;
+    }
+    std::str::from_utf8(&digits[at..]).expect("coefficient decimal digits are ASCII")
 }
 
 impl fmt::Display for NumberRef<'_> {
@@ -442,9 +478,10 @@ impl fmt::Display for NumberRef<'_> {
         if negative {
             f.write_str("-")?;
         }
-        let digits = BigUint::from_bytes_be(coefficient).to_str_radix(10);
+        let mut buffer = [0; PRECISION];
+        let digits = coefficient_digits(coefficient, &mut buffer);
         if scale == 0 {
-            return f.write_str(&digits);
+            return f.write_str(digits);
         }
         let point = digits.len() as i32 - i32::from(scale);
         let exponent = point - 1;
@@ -457,7 +494,7 @@ impl fmt::Display for NumberRef<'_> {
             for _ in point..0 {
                 f.write_str("0")?;
             }
-            return f.write_str(&digits);
+            return f.write_str(digits);
         }
         let (first, rest) = digits.split_at(1);
         f.write_str(first)?;

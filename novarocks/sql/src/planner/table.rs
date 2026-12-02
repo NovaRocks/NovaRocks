@@ -782,7 +782,8 @@ impl TableCompletionRetainedBytes {
             | SqlType::Time
             | SqlType::Temporal(_)
             | SqlType::Variant
-            | SqlType::Uuid => {}
+            | SqlType::Uuid
+            | SqlType::Number => {}
         }
     }
 

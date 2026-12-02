@@ -3192,12 +3192,22 @@ impl BuiltinDynamicScalarResolver {
                         borrow_creator(&mut creation),
                     )?;
                     work.step()?;
-                    with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                        super::value_conversion::conversion_intermediate_type_with_construction(
-                            source, &target, cx,
-                        )
-                        .map_err(super::scalar_construction::binding_owner_failure)
-                    })?;
+                    if target.value_type().contains_number_leaf() {
+                        if !novarocks_type_contract::array_common_coercion_types_valid_observed(
+                            source,
+                            &target,
+                            || work.step(),
+                        )? {
+                            return Err(FunctionBindingError::NoMatchingOverload.into());
+                        }
+                    } else {
+                        with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+                            super::value_conversion::conversion_intermediate_type_with_construction(
+                                source, &target, cx,
+                            )
+                            .map_err(super::scalar_construction::binding_owner_failure)
+                        })?;
+                    }
                     work.step()?;
                     Ok(FunctionArgumentType::Value(target))
                 })
@@ -3834,6 +3844,7 @@ pub fn contribute_builtin_functions(
                             ("real", "json"),
                             ("double", "json"),
                             ("decimal(p,s)", "json"),
+                            ("number", "json"),
                             ("varchar(x)", "json"),
                             ("char(x)", "json"),
                             ("date", "json"),

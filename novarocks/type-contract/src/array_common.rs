@@ -177,6 +177,18 @@ fn pair<E>(
             .with_nullable_with_construction(nullable, storage, creation.observer())
             .map_err(Into::into);
     }
+    if [left, right]
+        .into_iter()
+        .any(|value| value.logical_type() == ValueLogicalType::Number)
+    {
+        return crate::trino_common_type_with_construction(
+            left,
+            right,
+            storage,
+            creation.observer(),
+        )?
+        .ok_or_else(|| rule(ArrayCommonRuleFailure::IncompatibleScalarTypes));
+    }
     if left.logical_type() != right.logical_type() {
         return Err(rule(ArrayCommonRuleFailure::IncompatibleDomains));
     }
@@ -427,6 +439,10 @@ pub fn array_common_coercion_types_valid_observed<E>(
             (source.kind(), target.kind())
         {
             return Ok(source.is_lossless_widening_to(*target));
+        }
+        if target.domain() == Some(ValueLogicalType::Number) {
+            return Ok(target_layout == &DataType::LargeBinary
+                && crate::trino_can_coerce_scalar(source.kind(), target.kind()));
         }
         Ok(matches!(
             (source.kind(), target.kind()),

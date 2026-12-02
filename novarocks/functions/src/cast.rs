@@ -55,6 +55,7 @@ mod array_mode;
 mod array_text;
 mod json_input;
 mod json_mode;
+mod number;
 
 /// Cast the actual typed scalar reached by a SQL/JSON value operation.
 /// The caller owns ON ERROR, so ordinary cast Data is returned separately.
@@ -475,6 +476,7 @@ enum CastBody {
     ArrayText,
     ArrayDateText,
     NativeJson(json_mode::Operation),
+    Number(number::Operation),
     Variant(variant_mode::Operation),
     JsonStructure,
     Trino(trino::Scalar),
@@ -1292,6 +1294,7 @@ impl PreparedCastRecipe {
                 | CastBody::ExplicitRow { .. }
                 | CastBody::JsonStructure
                 | CastBody::ArrayNull
+                | CastBody::Number(_)
                 | CastBody::TemporalWiden(_)
                 | CastBody::NativeJson(
                     json_mode::Operation::To
@@ -1328,6 +1331,9 @@ impl PreparedCastRecipe {
                 array_mode::evaluate(self, argument, selection, inherited, control, allocator)
             }
             CastBody::Variant(operation) => variant_mode::evaluate_variable(
+                self, operation, argument, selection, inherited, control, allocator,
+            ),
+            CastBody::Number(operation) => number::evaluate(
                 self, operation, argument, selection, inherited, control, allocator,
             ),
             CastBody::NativeJson(operation) => json_mode::evaluate_variable(
@@ -1387,17 +1393,20 @@ impl PreparedCastRecipe {
         }
     }
 
-    fn uses_native_json_conversion(&self) -> bool {
+    pub(crate) fn uses_hosted_value_conversion(&self) -> bool {
         match &self.children {
             CastChildren::None => {
                 matches!(
                     self.body,
-                    CastBody::NativeJson(_) | CastBody::JsonStructure | CastBody::Variant(_)
+                    CastBody::NativeJson(_)
+                        | CastBody::JsonStructure
+                        | CastBody::Variant(_)
+                        | CastBody::Number(_)
                 )
             }
-            CastChildren::Array(child) => child.uses_native_json_conversion(),
-            CastChildren::Map(children) => children.iter().any(Self::uses_native_json_conversion),
-            CastChildren::Row(children) => children.iter().any(Self::uses_native_json_conversion),
+            CastChildren::Array(child) => child.uses_hosted_value_conversion(),
+            CastChildren::Map(children) => children.iter().any(Self::uses_hosted_value_conversion),
+            CastChildren::Row(children) => children.iter().any(Self::uses_hosted_value_conversion),
         }
     }
 
@@ -1413,6 +1422,7 @@ impl PreparedCastRecipe {
             CastBody::ExplicitRow { may_raise } => may_raise,
             CastBody::ArrayNull => false,
             CastBody::NativeJson(operation) => operation.may_raise(&self.source),
+            CastBody::Number(operation) => operation.may_raise(),
             CastBody::Variant(_) => true,
             CastBody::ArrayLeaf(leaf) => leaf.may_fail(),
             CastBody::ArrayText | CastBody::ArrayDateText | CastBody::JsonStructure => true,
@@ -1534,6 +1544,16 @@ impl PreparedCastRecipe {
         control.checkpoint(0)?;
         let mut work = EvaluationCheckpoints::new(control);
         let outcome = (|| {
+            if let CastBody::Number(number::Operation::ToVarchar(width)) = self.body {
+                return number::evaluate_varchar_scalar(
+                    self,
+                    argument,
+                    ordinal,
+                    logical_row,
+                    width,
+                    &mut work,
+                );
+            }
             if self.uses_selected_array() {
                 return Err(invalid(
                     "array CAST requires its actual selected invocation",

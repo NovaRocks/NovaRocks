@@ -83,6 +83,12 @@ pub fn trino_common_scalar_kind(left: &ValueKind, right: &ValueKind) -> Option<V
             Scalar(DataType::Date32),
             Temporal(kind @ (TemporalType::Timestamp(_) | TemporalType::TimestampWithTimeZone(_))),
         ) => Some(Temporal(*kind)),
+        (ValueKind::Nominal(crate::ValueLogicalType::Number), Scalar(ty))
+        | (Scalar(ty), ValueKind::Nominal(crate::ValueLogicalType::Number))
+            if can_promote_to_number(ty) =>
+        {
+            Some(ValueKind::Nominal(crate::ValueLogicalType::Number))
+        }
         (Scalar(left), Scalar(right)) => common_numeric(left, right).map(Scalar),
         (String, String) => Some(String),
         (ValueKind::Binary, ValueKind::Binary) => Some(ValueKind::Binary),
@@ -432,6 +438,11 @@ fn common_field<E>(
     creation.name(name.len())?;
     creation.exact(|| arc_layout(Layout::new::<Field>()))?;
     Ok(Arc::new(Field::new(name, carrier, nullable)))
+}
+
+fn can_promote_to_number(ty: &DataType) -> bool {
+    integer_rank(ty).is_some()
+        || matches!(ty, DataType::Decimal128(..) if decimal_shape(ty).is_some())
 }
 
 fn common_numeric(left: &DataType, right: &DataType) -> Option<DataType> {

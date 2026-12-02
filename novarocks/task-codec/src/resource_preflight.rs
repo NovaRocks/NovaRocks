@@ -1471,6 +1471,7 @@ mod root_preflight_tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
             columns,
