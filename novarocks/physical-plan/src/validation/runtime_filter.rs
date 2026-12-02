@@ -180,8 +180,8 @@ pub(crate) fn validate_runtime_filters_in(
     let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
     let mut scratch = RuntimeFilterScratch::default();
     let mut scope_scans = BTreeSet::new();
-    let attachments = runtime_filter_attachment_index(plan);
-    let inbound_edges = runtime_filter_inbound_edge_index(plan);
+    let attachments = runtime_filter_attachment_index_in(plan, &mut trace)?;
+    let inbound_edges = runtime_filter_inbound_edge_index_in(plan, &mut trace)?;
     for filter in plan.runtime_filters().values() {
         trace.visit()?;
         let path = format!("runtime_filters[{}]", filter.id.get());
@@ -424,31 +424,38 @@ pub(crate) fn runtime_filter_witness_index_in<'a>(
     Ok(RuntimeFilterWitnessIndex { witnesses, by_id })
 }
 
-pub(crate) fn runtime_filter_attachment_index(
+fn runtime_filter_attachment_index_in(
     plan: &PhysicalPlan,
-) -> BTreeMap<FragmentId, BTreeSet<crate::RuntimeFilterId>> {
-    plan.fragments()
-        .values()
-        .map(|fragment| {
-            (
-                fragment.id(),
-                fragment.runtime_filters().iter().copied().collect(),
-            )
-        })
-        .collect()
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<BTreeMap<FragmentId, BTreeSet<crate::RuntimeFilterId>>, CompileControlError> {
+    let mut index = BTreeMap::new();
+    for fragment in plan.fragments().values() {
+        trace.visit()?;
+        let mut attachments = BTreeSet::new();
+        for filter in fragment.runtime_filters() {
+            trace.visit()?;
+            attachments.insert(*filter);
+        }
+        index.insert(fragment.id(), attachments);
+    }
+    trace.flush()?;
+    Ok(index)
 }
 
-pub(crate) fn runtime_filter_inbound_edge_index(
+fn runtime_filter_inbound_edge_index_in(
     plan: &PhysicalPlan,
-) -> BTreeMap<FragmentId, BTreeSet<EdgeId>> {
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<BTreeMap<FragmentId, BTreeSet<EdgeId>>, CompileControlError> {
     let mut index = BTreeMap::<FragmentId, BTreeSet<EdgeId>>::new();
     for edge in plan.edges().values() {
+        trace.visit()?;
         index
             .entry(edge.destination.fragment)
             .or_default()
             .insert(edge.id);
     }
-    index
+    trace.flush()?;
+    Ok(index)
 }
 
 pub(crate) fn validate_runtime_filter_shape(

@@ -986,7 +986,6 @@ fn topn_reduction_ordinary_single_and_multilevel_paths_do_not_spend_grouped_fuel
         topn_reconverging_orderings(4, TopNFixtureMappings::Identical, Some(10)).unwrap();
     let limits = PlanLimits {
         plan_semantic_trace_work: 1,
-        ..PlanLimits::FROZEN
     };
     for plan in [&split, &multilevel] {
         validate_plan_with_limits(plan, limits).unwrap();

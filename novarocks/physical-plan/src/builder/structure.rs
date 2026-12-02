@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::validation::{
-    ValidationContext, bounded_count, validate_fragment_construction_observed,
-};
+use crate::validation::{ValidationContext, validate_fragment_construction_observed};
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlResourceError, PureCompileControl,
 };
@@ -88,17 +86,6 @@ impl FragmentBuilder {
         let result = (|| {
             self.ensure_units_finished()?;
             let mut errors = ValidationContext::for_construction(limits);
-            admit_structure_runtime_filter_count(
-                self.runtime_filters.len(),
-                limits,
-                &mut errors,
-                &mut work,
-            )?;
-            if !errors.is_empty() {
-                return Err(FragmentStructureError::Structure(
-                    ValidationErrors::from_collector(errors),
-                ));
-            }
             let (parts, runtime_filters) =
                 self.into_fragment_parts(root, sink, dop_domain, stage_placement);
             let source = Fragment::from(parts);
@@ -150,21 +137,4 @@ impl FragmentBuilder {
         work.finish()?;
         result
     }
-}
-
-/// The same runtime filter count gate for mutable and owned receiving inputs.
-pub(crate) fn admit_structure_runtime_filter_count(
-    runtime_filters: usize,
-    limits: crate::PlanLimits,
-    errors: &mut ValidationContext,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), FragmentStructureError> {
-    work.step()?;
-    bounded_count(
-        errors,
-        "runtime_filters",
-        runtime_filters,
-        limits.plan_runtime_filters,
-    );
-    Ok(())
 }

@@ -68,11 +68,11 @@ fn borrowed_structure_actual_success_and_original_rejections_preserve_every_cont
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     for case in 0..5 {
         let mut source = input(if case == 4 { 320 } else { 2 }, &mut fixture_constants);
-        let mut limits = PlanLimits::FROZEN;
+        let limits = PlanLimits::FROZEN;
         match case {
             1 => source.values.get_mut(&ValueId::new(0)).unwrap().id = ValueId::new(9),
             2 => source.nodes.get_mut(&NodeId::new(0)).unwrap().id = NodeId::new(9),
-            3 => limits.plan_runtime_filters = 1,
+            3 => source.dop_domain.min = 0,
             _ => {}
         }
         let baseline = Control::default();

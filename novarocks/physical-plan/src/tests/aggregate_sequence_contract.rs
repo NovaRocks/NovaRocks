@@ -1492,7 +1492,6 @@ fn grouped_topn_merges_new_exact_intermediate_states_in_both_sequences() {
 fn grouped_topn_fuel_bounds_grouped_and_mixed_row_paths() {
     let limits = PlanLimits {
         plan_semantic_trace_work: 1,
-        ..PlanLimits::FROZEN
     };
     for fixture in [
         GroupedReductionFixture::Valid,

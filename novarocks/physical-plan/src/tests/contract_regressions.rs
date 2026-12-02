@@ -1023,7 +1023,6 @@ fn required_scope_cut_uses_the_original_control_after_parent_indexing() {
     let validate = |control: &Control| {
         let mut errors = ValidationContext::with_limits(PlanLimits {
             plan_semantic_trace_work: 0,
-            ..PlanLimits::FROZEN
         });
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
         validate_fragment_cuts_into_in(&fragment, &cuts, &mut errors, &mut work)?;

@@ -673,28 +673,6 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
     let good = Control::default();
     let fragment = wide(&good).unwrap();
     assert_eq!(fragment.runtime_filters().len(), 320);
-    let with_filter_limit = |limit| {
-        let mut builder = empty_builder(u32::MAX);
-        for id in 0..320 {
-            builder
-                .attach_runtime_filter(RuntimeFilterId::new(id))
-                .unwrap();
-        }
-        finish(
-            builder,
-            u32::MAX,
-            PlanLimits {
-                plan_runtime_filters: limit,
-                ..PlanLimits::FROZEN
-            },
-            &Control::default(),
-        )
-    };
-    with_filter_limit(320).unwrap();
-    assert!(matches!(
-        with_filter_limit(319),
-        Err(FragmentStructureError::Structure(_))
-    ));
     assert!(
         good.trace
             .lock()

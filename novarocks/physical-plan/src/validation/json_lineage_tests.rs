@@ -380,7 +380,6 @@ fn json_lineage_keeps_late_cut_control_and_exact_type_on_replay() {
     let exact = plan(false);
     let no_fuel = crate::PlanLimits {
         plan_semantic_trace_work: 0,
-        ..crate::PlanLimits::FROZEN
     };
     crate::validate_plan_with_limits(&exact, no_fuel).unwrap();
     let recording = Control::default();

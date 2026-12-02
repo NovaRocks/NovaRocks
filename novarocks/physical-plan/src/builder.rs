@@ -38,7 +38,6 @@ mod nullability_rebind;
 mod structure;
 pub use nullability_rebind::{NullabilityRebindError, UnpublishedNullabilityEditor};
 pub use structure::FragmentStructureError;
-pub(crate) use structure::admit_structure_runtime_filter_count;
 
 #[cfg(test)]
 #[path = "builder/structure_tests.rs"]

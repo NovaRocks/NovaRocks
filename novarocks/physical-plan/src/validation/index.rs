@@ -984,17 +984,3 @@ fn project_trace_values(
     }
     Ok(Some(mapped))
 }
-
-pub(crate) fn bounded_count(
-    errors: &mut ValidationContext,
-    path: &str,
-    actual: usize,
-    maximum: usize,
-) {
-    if actual > maximum {
-        errors.push(ValidationError::resource_limit(
-            path,
-            format!("contains {actual} items, exceeding {maximum}"),
-        ));
-    }
-}

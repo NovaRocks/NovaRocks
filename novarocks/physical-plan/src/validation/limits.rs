@@ -40,8 +40,6 @@
 /// them is a deployment decision, not a per-query one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlanLimits {
-    /// Runtime filters in one plan.
-    pub plan_runtime_filters: usize,
     /// Work limit for TopN traces with outstanding grouped proof obligations.
     pub plan_semantic_trace_work: usize,
 }
@@ -51,7 +49,6 @@ impl PlanLimits {
     /// `PlanLimits::FROZEN` sees that the numbers are a decision, not a
     /// property of the code.
     pub const FROZEN: Self = Self {
-        plan_runtime_filters: 65_536,
         plan_semantic_trace_work: 1 << 20,
     };
 }

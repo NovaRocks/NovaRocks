@@ -19,8 +19,7 @@ use super::*;
 #[path = "owned_tests.rs"]
 mod owned_tests;
 use crate::{
-    Distribution, NodeKind, OutputPort, PhysicalProperties, RowMultiplicity,
-    ValidationErrorCategory, ValueOrigin, ValueType,
+    Distribution, NodeKind, OutputPort, PhysicalProperties, RowMultiplicity, ValueOrigin, ValueType,
 };
 use arrow_schema::DataType;
 use novarocks_type_contract::CompileControlError;
@@ -242,25 +241,14 @@ fn receiving_structure_preserves_zero_max_namespaces_and_original_ordered_fields
     );
 }
 #[test]
-fn receiving_structure_rejects_key_drift_and_keeps_original_count_graph_and_dop_gates() {
+fn receiving_structure_preserves_graph_and_dop_gates() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let exact = PlanLimits {
-        plan_runtime_filters: 2,
-        ..PlanLimits::FROZEN
-    };
-    construct(input(2, &mut fixture_constants), exact, &Control::default()).unwrap();
-    let below = PlanLimits {
-        plan_runtime_filters: 1,
-        ..exact
-    };
-    let Err(FragmentStructureError::Structure(errors)) =
-        construct(input(2, &mut fixture_constants), below, &Control::default())
-    else {
-        panic!("expected the runtime filter count refusal")
-    };
-    assert!(errors.errors().iter().any(|e| {
-        e.path() == "runtime_filters" && e.category() == ValidationErrorCategory::ResourceLimit
-    }));
+    construct(
+        input(2, &mut fixture_constants),
+        PlanLimits::FROZEN,
+        &Control::default(),
+    )
+    .unwrap();
     for fault in 0..5 {
         let mut s = input(2, &mut fixture_constants);
         match fault {
@@ -276,7 +264,7 @@ fn receiving_structure_rejects_key_drift_and_keeps_original_count_graph_and_dop_
         }
         assert!(
             matches!(
-                construct(s, exact, &Control::default()),
+                construct(s, PlanLimits::FROZEN, &Control::default()),
                 Err(FragmentStructureError::Structure(_))
             ),
             "fault {fault}"

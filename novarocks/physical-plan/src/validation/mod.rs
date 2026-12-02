@@ -333,12 +333,6 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
             ),
         ));
     }
-    bounded_count(
-        &mut errors,
-        "runtime_filters",
-        plan.runtime_filters().len(),
-        limits.plan_runtime_filters,
-    );
     if plan.fragments().is_empty() {
         errors.push(ValidationError::new("fragments", "plan has no fragments"));
     }
