@@ -76,13 +76,22 @@ fn backend_evidence_requires_live_work_and_observations_for_all_three_backends()
         }})
     };
     let idle = backend(1, 0, 0, 0);
-    let sample = |work| json!({"coordinator_active":{"statement":1}, "backends":[idle,work,idle]});
+    let sample = |work| {
+        json!({
+            "coordinator_active":{"statement":2,"background":0},
+            "coordinator_governance":{"admitted_queries":1},
+            "backends":[idle,work,idle]
+        })
+    };
     assert!(!original_be_work(&sample(idle.clone()), false));
     assert!(original_be_work(&sample(backend(1, 1, 0, 0)), false));
     assert!(!original_be_work(&sample(backend(1, 1, 0, 3)), true));
     assert!(original_be_work(&sample(backend(1, 1, 1, 3)), true));
     assert!(!original_be_work(&sample(backend(0, 1, 1, 3)), true));
     let mut competing = sample(backend(1, 1, 1, 3));
-    competing["coordinator_active"]["statement"] = json!(2);
+    competing["coordinator_governance"]["admitted_queries"] = json!(2);
+    assert!(!original_be_work(&competing, true));
+    competing["coordinator_governance"]["admitted_queries"] = json!(1);
+    competing["coordinator_active"]["background"] = json!(1);
     assert!(!original_be_work(&competing, true));
 }

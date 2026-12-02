@@ -8,6 +8,7 @@ from importlib.metadata import version
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 import sysconfig
 import time
@@ -27,11 +28,16 @@ FROM (VALUES (BIGINT '7', DECIMAL '12.30'), (BIGINT '9', CAST(NULL AS DECIMAL(4,
 ORDER BY id"""
 CANCEL_SQL = ("SELECT sequential_number, rpad('', 1024 + sequential_number, 'q') AS payload "
               "FROM TABLE(sequence(1, 8192)) ORDER BY sequential_number")
+CONTINUATION_URI = re.compile(r"""(?:https?://[^/\s'"<>]+)?/v1/statement/(?:queued|executing)/[^\s'"<>]+""")
 
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def failure_detail(error):
+    return CONTINUATION_URI.sub("[Trino continuation URI]", str(error))
 
 
 class ObservedSession(requests.Session):
@@ -41,14 +47,18 @@ class ObservedSession(requests.Session):
         self.requests = []
 
     def send(self, request, **kwargs):
-        request_event = {"method": request.method, "path_segments": urlsplit(request.url).path.split("/")}
+        path = urlsplit(request.url).path.split("/")
+        query_id = None
+        if len(path) == 7 and path[1:3] == ["v1", "statement"] and path[3] in ("queued", "executing"):
+            query_id = path[4]
+        request_event = {"method": request.method, "query_id": query_id}
         self.requests.append(request_event)
         response = super().send(request, **kwargs)
         request_event["status"] = response.status_code
         return response
 
     def cancellation_receipts(self, query_id, since=0):
-        return [{"is_original_query": query_id in event["path_segments"], "status": event.get("status")}
+        return [{"is_original_query": query_id == event["query_id"], "status": event.get("status")}
                 for event in self.requests[since:] if event["method"] == "DELETE"]
 
 
@@ -109,7 +119,7 @@ def run(args, remaining):
                     and receipts[0]["status"] == 204,
                     "explicit cancel did not issue one successful DELETE for its original query")
         except Exception as cause:
-            error = str(cause)
+            error = failure_detail(cause)
         publish(args.handoff, "action", {"id": action_id, "error": error,
                                          "deletes": session.cancellation_receipts(action_id, request_offset)})
         # Even a failed explicit call must remain separate from the closing
@@ -118,7 +128,7 @@ def run(args, remaining):
         require(error is None and confirmation["id"] == action_id,
                 "explicit cancellation did not produce the original terminal result")
     except Exception as error:
-        primary = str(error)
+        primary = failure_detail(error)
     finally:
         cleanup_offset = len(session.requests)
         for owner in (cursor, connection, session):
@@ -126,7 +136,7 @@ def run(args, remaining):
                 try:
                     owner.close()
                 except Exception as error:
-                    cleanup_errors.append(str(error))
+                    cleanup_errors.append(failure_detail(error))
         publish(args.output, "cleanup", {"complete": not cleanup_errors, "errors": cleanup_errors,
                                          "deletes": session.cancellation_receipts(action_id, cleanup_offset) if action_id else []})
     return primary, cleanup_errors
@@ -145,7 +155,7 @@ def main():
     try:
         primary, cleanup = run(args, lambda: max(0, deadline - time.monotonic()))
     except Exception as error:
-        primary, cleanup = str(error), []
+        primary, cleanup = failure_detail(error), []
         if not (args.output / "cleanup.json").is_file():
             publish(args.output, "cleanup", {"complete": False, "errors": ["cursor cleanup was not observed"]})
     status = "FAIL" if primary or cleanup else "PASS"

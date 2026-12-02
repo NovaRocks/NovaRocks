@@ -107,7 +107,8 @@ fn observe(
         deadline,
         &root.join("history-http"),
     )?
-    .with_session(&[("x-trino-source", "trc9-cancellation-observer")]);
+    .with_session(&[("x-trino-source", "trc9-cancellation-observer")])
+    .with_status_only_evidence();
     let backend_http = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(1))
@@ -204,7 +205,10 @@ fn original_be_work(snapshot: &Value, python: bool) -> bool {
     let Some(backends) = snapshot["backends"].as_array() else {
         return false;
     };
-    snapshot["coordinator_active"]["statement"] == 1
+    // The completed observation can still own a statement root while its
+    // terminal HTTP response retires. It no longer holds an execution permit.
+    snapshot["coordinator_governance"]["admitted_queries"] == 1
+        && snapshot["coordinator_active"]["background"] == 0
         && backends.len() == 3
         && backends
             .iter()
