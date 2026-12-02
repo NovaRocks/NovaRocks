@@ -122,7 +122,7 @@ fn custom_buffer_metadata_facts() -> Result<usize, ScalarResourceError> {
 /// A type-structure envelope for the custody route before a result exists.
 /// Original scalar output has at most three data buffers and one validity
 /// buffer per node; its child tables contain at most one entry per child node.
-pub(crate) fn custody_type_metadata_upper_bound(nodes: usize) -> Result<usize, KernelFailure> {
+pub fn custody_type_metadata_upper_bound(nodes: usize) -> Result<usize, KernelFailure> {
     let concrete_body = [
         size_of::<arrow_array::StructArray>(),
         size_of::<arrow_array::MapArray>(),

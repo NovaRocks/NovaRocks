@@ -22,7 +22,7 @@ use super::*;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_SNAPSHOT,
-    ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
+    EXCHANGE_WORK_PUBLISH_REFUSED, ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
 };
 
 const RETAINED_TABLE: &str = "exchange_flow.native_flow.retained_rows";
@@ -982,7 +982,12 @@ impl RetainedCase {
             low_backlog.backend,
             "cte-retained-low-limit-work-retired.json",
         )?;
-        verify_ingress_publication_refusal(context, &low, &failed["work_limit"], &retirement)?;
+        verify_exchange_work_publication_refusal(
+            context,
+            &low,
+            &failed["work_limit"],
+            &retirement,
+        )?;
         short_query(context)?;
         Ok(())
     }
@@ -1027,7 +1032,7 @@ fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<Un
     Ok(UnheldCommitment { max_queued, work })
 }
 
-fn verify_ingress_publication_refusal(
+fn verify_exchange_work_publication_refusal(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
     terminal: &Value,
@@ -1043,7 +1048,9 @@ fn verify_ingress_publication_refusal(
         .context("Work commitment")?;
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_SNAPSHOT)
-            && line.contains("event=unit_work_publish_refused ")
+            && line
+                .split_whitespace()
+                .any(|field| field.strip_prefix("event=") == Some(EXCHANGE_WORK_PUBLISH_REFUSED))
             && line.split_whitespace().any(|field| field == execution)
     }) {
         if scalar::<u64>(line, "destination_stage")? == stage

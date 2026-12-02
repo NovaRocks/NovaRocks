@@ -76,5 +76,6 @@ pub use reader_geometry::{ReaderStructureClass, ReaderStructureFailure, ReaderSt
 
 mod reader_array_geometry;
 pub use reader_array_geometry::{
-    ReaderArrayHeaderClass, ReaderArrayStructureObserver, original_reader_buffer_header_upper_bound,
+    FlatFixedRecordBounds, ReaderArrayHeaderClass, ReaderArrayStructureObserver,
+    original_reader_buffer_header_upper_bound,
 };

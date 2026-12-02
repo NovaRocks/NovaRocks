@@ -32,13 +32,44 @@ use novarocks_type_contract::{
 };
 use std::alloc::Layout;
 
+#[path = "fixed_decode_bound.rs"]
+mod fixed_bound;
+#[path = "unit_funding.rs"]
+mod funding;
 #[path = "online_window.rs"]
 mod window;
+
+#[cfg(test)]
+#[path = "online_unit_tests.rs"]
+mod tests;
+
+pub(crate) use funding::{
+    ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeWireFunding,
+    RetainedExchangeUnit,
+};
 
 pub(crate) struct ExchangeRecipe {
     pub(super) value: BatchRecipe,
     storage: ValueTypeStorageLifetime,
     declarations: Vec<FunctionValueType>,
+    fixed_decode: Option<fixed_bound::FixedDecodeBound>,
+}
+
+impl ExchangeRecipe {
+    /// Decode funding before optional read-ahead, derived without reading
+    /// wire contents. Unknown layouts keep the ordinary first-unit path.
+    pub(crate) fn fixed_decode_bound(&self, wire_bytes: u64) -> Option<usize> {
+        self.fixed_decode?.for_wire_bytes(wire_bytes)
+    }
+
+    pub(crate) fn can_deliver_as_complete_chunk(
+        &self,
+        wire_bytes: u64,
+        policy: novarocks_spi::connector::ScanOutputPolicy,
+    ) -> bool {
+        self.fixed_decode
+            .is_some_and(|bound| bound.can_deliver_as_complete_chunk(wire_bytes, policy))
+    }
 }
 
 impl NominalBinaryCellObserver for UnitConstruction<'_> {
@@ -184,12 +215,67 @@ fn observe_work(owner: &dyn InputConstructionOwner) -> Result<(), ExchangeFailur
     Ok(())
 }
 
+/// The original constructor still owns resource observations. This wrapper
+/// supplies the consuming driver's stop check during the same operations.
+struct DecodeConstruction<'a> {
+    owner: Box<dyn InputConstructionOwner>,
+    control: Option<&'a dyn novarocks_functions::KernelEvaluationControl>,
+}
+
+impl DecodeConstruction<'_> {
+    fn checkpoint(&self) -> Result<(), ConstructionFailure> {
+        if let Some(control) = self.control {
+            control
+                .checkpoint(0)
+                .map_err(crate::runtime::task::ExecutionFailure::from)?;
+        }
+        Ok(())
+    }
+}
+
+impl InputConstructionOwner for DecodeConstruction<'_> {
+    fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
+        self.owner.storage_lifetime()
+    }
+
+    fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
+        self.checkpoint()?;
+        self.owner.request(layout)
+    }
+
+    fn observe_opaque_upper_bound(&self, bytes: usize) -> Result<(), ConstructionFailure> {
+        self.checkpoint()?;
+        self.owner.observe_opaque_upper_bound(bytes)
+    }
+
+    fn observe(
+        &self,
+        occurrence: usize,
+        path: &[crate::exec::chunk::ArrayPathStep],
+        step: crate::exec::chunk::ArrayNormalizationStep<'_>,
+    ) -> Result<(), ConstructionFailure> {
+        self.checkpoint()?;
+        self.owner.observe(occurrence, path, step)
+    }
+}
+
 struct UnitConstruction<'a> {
     schema: &'a dyn InputConstructionOwner,
     constructing_schema: bool,
     retained: &'a dyn InputConstructionOwner,
     temporary: &'a dyn InputConstructionOwner,
     control: Option<&'a dyn novarocks_functions::KernelEvaluationControl>,
+    ordinary_work: Option<&'a novarocks_memory::Account>,
+}
+
+impl UnitConstruction<'_> {
+    fn check_actual_backing(&self) -> Result<(), ExchangeFailure> {
+        if let Some(work) = self.ordinary_work {
+            work.check_work_publication()
+                .map_err(funding::capacity_failure)?;
+        }
+        Ok(())
+    }
 }
 impl UnitObserver for UnitConstruction<'_> {
     type Error = ExchangeFailure;
@@ -218,23 +304,37 @@ impl UnitObserver for UnitConstruction<'_> {
                 units: metadata.len(),
             },
         )?;
-        self.checkpoint()
+        self.checkpoint()?;
+        self.check_actual_backing()
     }
     fn copy_body(&mut self, body: &[u8]) -> Result<arrow::buffer::Buffer, Self::Error> {
-        let rounded = body.len().checked_add(63).ok_or(
+        let rounded = body.len().checked_next_multiple_of(64).ok_or(
             novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
-        )? & !63;
+        )?;
         if rounded != 0 {
             self.retained
-                .request(Layout::from_size_align(rounded, 64).map_err(|_| {
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
-            })?)?;
+                .request(Layout::from_size_align(rounded, arrow::alloc::ALIGNMENT).map_err(
+                    |_| {
+                        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+                    },
+                )?)?;
         }
         self.retained.observe_opaque_upper_bound(
             novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
         )?;
-        let output = arrow::buffer::Buffer::from_slice_ref(body);
+        // This is the same aligned payload allocation as from_slice_ref,
+        // with the allocation refusal kept on the original Resource path.
+        let mut output =
+            arrow::buffer::MutableBuffer::try_with_capacity(body.len()).map_err(|cause| {
+                failure::arrow(
+                    failure::ArrowOperation::Decode,
+                    arrow::error::ArrowError::MemoryError(cause.to_string()),
+                )
+            })?;
+        output.extend_from_slice(body);
+        let output = output.into();
         self.checkpoint()?;
+        self.check_actual_backing()?;
         Ok(output)
     }
     fn before_recipe(&mut self, fields: &[RecipeField<'_>]) -> Result<(), Self::Error> {
@@ -324,6 +424,7 @@ impl UnitObserver for UnitConstruction<'_> {
             GeometryProfile::Online,
             &mut GeometryObserver(self.temporary),
         )?;
+        self.check_actual_backing()?;
         drop(checked);
         Ok(())
     }
@@ -409,6 +510,7 @@ pub(crate) fn prepare_recipe(
         retained: owner.as_ref(),
         temporary: temporary.as_ref(),
         control: None,
+        ordinary_work: None,
     };
     let count = if output_columns.is_empty() {
         schema.slots().len()
@@ -465,6 +567,7 @@ pub(crate) fn prepare_recipe(
     }
     let value = BatchRecipe::try_new(&fields, &mut observer)
         .map_err(|error| codec_error(error, failure::ArrowOperation::Construct))?;
+    let fixed_decode = fixed_bound::FixedDecodeBound::prepare(&value);
     let storage = owner
         .storage_lifetime()
         .retaining_observed(&schema.storage_lifetime(), |layout| owner.request(layout))?;
@@ -477,6 +580,7 @@ pub(crate) fn prepare_recipe(
         value,
         storage,
         declarations: values,
+        fixed_decode,
     }))
 }
 
@@ -494,6 +598,7 @@ pub(crate) fn encode(
         retained: retained.as_ref(),
         temporary: temporary.as_ref(),
         control: Some(control),
+        ordinary_work: None,
     };
     if recipe.declarations.len() != chunk.chunk_schema().slots().len() {
         return Err(failure::contract(
@@ -523,25 +628,100 @@ pub(crate) fn encode(
         .map_err(|error| codec_error(error, failure::ArrowOperation::Encode))
 }
 
+#[cfg(test)]
 pub(crate) fn decode(
     recipe: &ExchangeRecipe,
     bytes: &[u8],
     expected: &ChunkSchemaRef,
     factory: &dyn InputConstructionFactory,
 ) -> Result<Vec<Chunk>, ExchangeFailure> {
-    let schema = factory.begin_typed_construction(expected)?;
-    let retained = factory.begin_typed_construction(expected)?;
-    let output = factory.begin_typed_construction(expected)?;
-    let temporary = factory.begin_typed_construction(expected)?;
+    let chunk = decode_chunk(
+        recipe,
+        bytes,
+        expected,
+        factory,
+        None,
+        &ValueTypeStorageLifetime::pure(),
+        None,
+    )?;
+    Ok(vec![chunk])
+}
+
+pub(crate) fn decode_retained(
+    recipe: &ExchangeRecipe,
+    wire: &RetainedExchangeUnit,
+    expected: &ChunkSchemaRef,
+    factory: &dyn InputConstructionFactory,
+    control: &dyn novarocks_functions::KernelEvaluationControl,
+    funding: Option<ExchangeConstructionFunding>,
+    ordinary_work: Option<&novarocks_memory::Account>,
+) -> Result<Chunk, ExchangeFailure> {
+    if !wire.accepts_decode_funding(funding.as_ref()) {
+        return Err(failure::contract(
+            "exchange wire and decoder do not share the original funding",
+        ));
+    }
+    match funding {
+        Some(funding) => funding.run(|backing| {
+            decode_chunk(
+                recipe,
+                wire.as_slice(),
+                expected,
+                factory,
+                Some(control),
+                &backing,
+                None,
+            )
+        }),
+        None => decode_chunk(
+            recipe,
+            wire.as_slice(),
+            expected,
+            factory,
+            Some(control),
+            &ValueTypeStorageLifetime::pure(),
+            ordinary_work,
+        ),
+    }
+}
+
+fn decode_chunk(
+    recipe: &ExchangeRecipe,
+    bytes: &[u8],
+    expected: &ChunkSchemaRef,
+    factory: &dyn InputConstructionFactory,
+    control: Option<&dyn novarocks_functions::KernelEvaluationControl>,
+    backing: &ValueTypeStorageLifetime,
+    ordinary_work: Option<&novarocks_memory::Account>,
+) -> Result<Chunk, ExchangeFailure> {
+    let begin = || -> Result<_, ExchangeFailure> {
+        if let Some(control) = control {
+            control
+                .checkpoint(0)
+                .map_err(crate::runtime::task::ExecutionFailure::from)?;
+        }
+        Ok(DecodeConstruction {
+            owner: factory.begin_typed_construction(expected)?,
+            control,
+        })
+    };
+    let schema = begin()?;
+    let retained = begin()?;
+    let output = begin()?;
+    let temporary = begin()?;
     let mut observer = UnitConstruction {
-        schema: schema.as_ref(),
+        schema: &schema,
         constructing_schema: true,
-        retained: retained.as_ref(),
-        temporary: temporary.as_ref(),
+        retained: &retained,
+        temporary: &temporary,
+        // All owned decode scopes above observe the driver, including
+        // nested geometry work and retained array backing traversal.
         control: None,
+        ordinary_work,
     };
     let batch = novarocks_arrow_batch_codec::decode_unit(&recipe.value, bytes, &mut observer)
         .map_err(|error| codec_error(error, failure::ArrowOperation::Decode))?;
+    observer.check_actual_backing()?;
     for (column, declaration) in batch.columns().iter().zip(&recipe.declarations) {
         visit_nominal_binary_cells(column.as_ref(), declaration.value_type(), &mut observer)
             .map_err(|error| codec_error(error, failure::ArrowOperation::Decode))?;
@@ -551,7 +731,8 @@ pub(crate) fn decode(
         .retaining_observed(&schema.storage_lifetime(), |layout| {
             retained.request(layout)
         })?
-        .retaining_observed(&recipe.storage, |layout| retained.request(layout))?;
+        .retaining_observed(&recipe.storage, |layout| retained.request(layout))?
+        .retaining_observed(backing, |layout| retained.request(layout))?;
     // Adopt every actual decoder-produced array before publication. This
     // includes newly aligned/synthetic buffers, not only original body slices.
     output.request(Layout::array::<ArrayRef>(batch.num_columns()).map_err(|_| {
@@ -559,12 +740,13 @@ pub(crate) fn decode(
     })?)?;
     let mut columns = Vec::with_capacity(batch.num_columns());
     for array in batch.columns() {
-        observe_work(temporary.as_ref())?;
+        observer.checkpoint()?;
         columns.push(factory.retain_decoded_source(
             Arc::clone(array),
             body_storage.clone(),
-            temporary.as_ref(),
+            &temporary,
         )?);
+        observer.check_actual_backing()?;
     }
     let batch = RecordBatch::try_new_with_options(
         batch.schema(),
@@ -583,8 +765,9 @@ pub(crate) fn decode(
     let source = schema
         .storage_lifetime()
         .retaining_observed(&recipe.storage, |layout| schema.request(layout))?;
-    let source =
-        source.retaining_observed(&output.storage_lifetime(), |layout| schema.request(layout))?;
+    let source = source
+        .retaining_observed(&output.storage_lifetime(), |layout| schema.request(layout))?
+        .retaining_observed(backing, |layout| schema.request(layout))?;
     let chunk = materialize_chunk_for_wire_meta(
         expected,
         batch,
@@ -592,7 +775,7 @@ pub(crate) fn decode(
         false,
         DecodeCarrierContract::Exchange,
         &ExchangeHeaderCreation::RuntimeWithSource {
-            owner: output.as_ref(),
+            owner: &output,
             storage: source.clone(),
         },
     )?;
@@ -605,8 +788,11 @@ pub(crate) fn decode(
             |layout| Ok(output.request(layout)?),
         )?
     };
-    output.request(Layout::array::<Chunk>(1).map_err(|_| {
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
-    })?)?;
-    Ok(vec![chunk])
+    observer.checkpoint()?;
+    observer.check_actual_backing()?;
+    if control.is_none() {
+        // The legacy fixture projection still creates a one-item Vec.
+        output.request(Layout::new::<Chunk>())?;
+    }
+    Ok(chunk)
 }

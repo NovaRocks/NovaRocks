@@ -14,23 +14,32 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Consumes ordered chunks and Unit/End boundaries from the registered receiver.
-//! The receiver owns decoding. This source reports actual handoff and waits for
-//! receiver progress or Task control without an input idle deadline.
+//! Decodes claimed Units in the receiving driver. Each candidate keeps its
+//! per-stream prefix until the execution edge publishes it.
 
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::runtime::task::ExecutionResult;
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_contract::{ExchangeSource, ExchangeStreamIdentity};
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+
+use crate::exec::chunk::{
+    Chunk,
+    output_batch::{OutputBatchBuilder, OutputBatchRows},
+};
 use crate::exec::node::table_writer::PositionShardWriterSources;
 use crate::exec::pipeline::binding::ExchangeBinding;
-use crate::exec::pipeline::operator::Operator;
+use crate::exec::pipeline::operator::{InputConstructionFactory, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::shape::{Source, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
-use crate::runtime::exchange;
+use crate::runtime::exchange::{self, ExchangeUnitPoll};
+use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::ExchangeReceiverKey;
 use novarocks_types::UniqueId;
@@ -119,6 +128,7 @@ pub struct ExchangeSourceFactory {
     binding: ExchangeBinding,
     receiver_progress: Arc<ExchangeReceiverProgress>,
     position_shards: Option<Arc<PositionShardWriterSources>>,
+    output_policy: ScanOutputPolicy,
     #[cfg(novarocks_dev_controls)]
     observed_edge: Option<(u32, u32)>,
 }
@@ -142,6 +152,7 @@ impl ExchangeSourceFactory {
             binding,
             receiver_progress: Arc::new(ExchangeReceiverProgress::new()),
             position_shards: None,
+            output_policy: ENGINE_OUTPUT_POLICY,
             #[cfg(novarocks_dev_controls)]
             observed_edge: None,
         }
@@ -149,6 +160,11 @@ impl ExchangeSourceFactory {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_observed_edge(mut self, edge: u32, source_fragment: u32) -> Self {
         self.observed_edge = Some((edge, source_fragment));
+        self
+    }
+
+    pub(crate) fn with_output_policy(mut self, policy: ScanOutputPolicy) -> Self {
+        self.output_policy = policy;
         self
     }
 
@@ -174,6 +190,12 @@ impl ExchangeSourceFactory {
             driver_id,
             position_shards: self.position_shards.clone(),
             receiver: None,
+            construction: None,
+            memory: None,
+            builder: OutputBatchBuilder::new(self.output_policy),
+            pending: None,
+            contributions: VecDeque::new(),
+            position_source: None,
             receiver_progress: Arc::clone(&self.receiver_progress),
             source_observable: Arc::clone(&source_observable),
             logged_first_pull: false,
@@ -189,7 +211,7 @@ impl ExchangeSourceFactory {
             #[cfg(novarocks_dev_controls)]
             observed_edge: self.observed_edge,
             #[cfg(novarocks_dev_controls)]
-            witnessed_data_sources: std::collections::BTreeSet::new(),
+            witnessed_data_sources: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
         }));
         (operator, source_observable)
     }
@@ -216,6 +238,12 @@ struct ExchangeSourceOperator {
     driver_id: i32,
     position_shards: Option<Arc<PositionShardWriterSources>>,
     receiver: Option<exchange::ExchangeReceiverPin>,
+    construction: Option<Arc<dyn InputConstructionFactory>>,
+    memory: Option<QueryMemoryBinding>,
+    builder: OutputBatchBuilder,
+    pending: Option<PendingUnit>,
+    contributions: VecDeque<Contribution>,
+    position_source: Option<ExchangeSource>,
     source_observable: Arc<Observable>,
     receiver_progress: Arc<ExchangeReceiverProgress>,
     logged_first_pull: bool,
@@ -231,7 +259,23 @@ struct ExchangeSourceOperator {
     #[cfg(novarocks_dev_controls)]
     observed_edge: Option<(u32, u32)>,
     #[cfg(novarocks_dev_controls)]
-    witnessed_data_sources: std::collections::BTreeSet<novarocks_execution_contract::TaskIdentity>,
+    witnessed_data_sources:
+        Arc<Mutex<std::collections::BTreeSet<novarocks_execution_contract::TaskIdentity>>>,
+}
+
+struct PendingUnit {
+    stream: ExchangeStreamIdentity,
+    sequence: ExchangeUnitSequence,
+    chunk: Option<Chunk>,
+    next_row: usize,
+    rows: usize,
+}
+
+struct Contribution {
+    stream: ExchangeStreamIdentity,
+    sequence: ExchangeUnitSequence,
+    rows: usize,
+    completes: bool,
 }
 
 impl ExchangeSourceOperator {
@@ -289,6 +333,7 @@ impl OperatorLifecycle for ExchangeSourceOperator {
         )?;
         self.receiver_progress
             .attach_receiver(&receiver.observable());
+        self.construction = Some(receiver.construction_factory()?);
         self.receiver = Some(receiver);
         debug!(
             "ExchangeSource prepared: task_key={} node_id={} expected_senders={}",
@@ -301,6 +346,7 @@ impl OperatorLifecycle for ExchangeSourceOperator {
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.receiver_mem_tracker_root = state.mem_tracker();
+        self.memory = state.query_memory().cloned();
         #[cfg(novarocks_dev_controls)]
         {
             self.test_observer = state.exchange_test_observer();
@@ -323,191 +369,344 @@ impl SourceKernel for ExchangeSourceOperator {
         if !self.receiver_mem_tracker_ready {
             self.receiver_mem_tracker_ready = true;
             if let Some(root) = self.receiver_mem_tracker_root.as_ref() {
-                self.binding
-                    .receiver_port
-                    .ensure_mem_tracker(receiver_key(self.binding.key), root)?;
+                self.receiver
+                    .as_ref()
+                    .expect("prepared receiver")
+                    .ensure_mem_tracker(root)?;
             }
-        }
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
         }
         let observed_generation = self.source_observable.generation();
         if !self.logged_first_pull {
             self.logged_first_pull = true;
             debug!(
-                "ExchangeSource first pull: node_id={} driver_id={}",
-                self.node.node_id, self.driver_id
+                node_id = self.node.node_id,
+                driver_id = self.driver_id,
+                "ExchangeSource first pull"
             );
         }
+        let factory = Arc::clone(
+            self.construction
+                .as_ref()
+                .expect("prepared construction factory"),
+        );
 
-        let receiver = self.receiver.as_ref().expect("receiver");
-        let out = receiver.try_pop_sourced_with_stats(self.binding.expected_senders)?;
-
-        match out {
-            Some(exchange::SourcedExchangePopResult::Chunk(item)) => {
-                let (source, mut chunk) = item.into_parts();
-                if let Some(roster) = &self.position_shards {
-                    let source = source.ok_or_else(|| {
-                        crate::exec::fragment::error::program_binding_failure(
-                            crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
-                            "Position shards require their authenticated native source",
-                        )
-                    })?;
-                    chunk.set_position_shard_source(roster.authenticate(source)?);
-                }
-                let input_rows = chunk.len();
-                if chunk.is_empty() {
-                    debug!(
-                        "ExchangeSource filtered empty chunk: node_id={} driver_id={} input_rows={}",
-                        self.node.node_id, self.driver_id, input_rows
-                    );
-                    return Ok(StepResult::new(None, NextStep::Runnable, input_rows as u64));
-                }
-                // Record the first nonempty handoff from each original source
-                // Task on this driver. Grants and empty Units cannot witness data.
-                #[cfg(novarocks_dev_controls)]
-                if let (
-                    Some(source),
-                    Some(destination),
-                    Some(observer),
-                    Some((edge, source_fragment)),
-                ) = (
-                    source,
-                    self.destination_task,
-                    self.test_observer
-                        .as_deref()
-                        .filter(|observer| observer.is_active()),
-                    self.observed_edge,
-                ) && source.task().query_execution_id() == destination.query_execution_id()
-                    && self.witnessed_data_sources.insert(source.task())
-                {
-                    let sender = source.task();
-                    let execution = destination.query_execution_id();
-                    exchange::emit_exchange_snapshot_marker(Some(observer), || {
-                        format!(
-                            "event=source_data_handoff execution_id={}:{}:{} edge={edge} source_fragment={source_fragment} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} driver_id={} task_key={} sender_ordinal={} rows={input_rows}",
-                            execution.query_id().high(),
-                            execution.query_id().low(),
-                            execution.attempt_id().get(),
-                            sender.backend_process_id(),
-                            sender.stage_id().get(),
-                            sender.task_id().get(),
-                            destination.backend_process_id(),
-                            destination.stage_id().get(),
-                            destination.task_id().get(),
-                            self.binding.key.node_id,
-                            self.driver_id,
-                            self.binding.key.task_key_uuid(),
-                            source.sender_ordinal(),
-                        )
-                    });
-                }
-                debug!(
-                    "ExchangeSource output chunk: node_id={} driver_id={} input_rows={} output_rows={}",
-                    self.node.node_id,
-                    self.driver_id,
-                    input_rows,
-                    chunk.len()
-                );
-                Ok(StepResult::new(
-                    Some(chunk),
-                    NextStep::Runnable,
-                    input_rows as u64,
-                ))
+        loop {
+            if self.builder.is_full() {
+                return self.flush_candidate(ctx, factory.as_ref());
             }
-            Some(exchange::SourcedExchangePopResult::Finished(stats)) => {
-                receiver.complete_input_consumption(self.binding.expected_senders)?;
-                #[cfg(novarocks_dev_controls)]
-                if let Some(observer) = self
-                    .test_observer
-                    .as_ref()
-                    .filter(|observer| observer.is_active())
-                {
-                    let snapshot = self
-                        .binding
-                        .receiver_port
-                        .snapshot(receiver_key(self.binding.key));
-                    exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
-                        format!(
-                            "event=source_finished task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
-                            self.binding.key.task_key_uuid(),
-                            self.node.node_id,
-                            self.driver_id,
-                            self.binding.expected_senders,
-                            snapshot,
-                            self.source_observable.generation(),
-                        )
+            if let Some(pending) = &mut self.pending {
+                if pending.rows == 0 {
+                    if !self.builder.is_empty() {
+                        return self.flush_candidate(ctx, factory.as_ref());
+                    }
+                    let empty = self
+                        .pending
+                        .take()
+                        .expect("the zero-row Unit is in custody");
+                    let obligation = self
+                        .receiver
+                        .as_ref()
+                        .expect("prepared receiver")
+                        .handoff(vec![(empty.stream, empty.sequence)])?;
+                    return Ok(StepResult::new(None, NextStep::Runnable, 0)
+                        .with_exchange_handoff(obligation));
+                }
+                let accepted = self.builder.append(
+                    &mut pending.chunk,
+                    OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows),
+                    factory.as_ref(),
+                    &ctx.kernel_control(),
+                )?;
+                if accepted == 0 {
+                    return self.flush_candidate(ctx, factory.as_ref());
+                }
+                pending.next_row += accepted;
+                let completes = pending.next_row == pending.rows;
+                self.contributions.push_back(Contribution {
+                    stream: pending.stream,
+                    sequence: pending.sequence,
+                    rows: accepted,
+                    completes,
+                });
+                if self.position_shards.is_some() {
+                    self.position_source = Some(pending.stream.source());
+                }
+                if completes {
+                    self.pending = None;
+                }
+                continue;
+            }
+            if !ctx.work().try_consume(1) {
+                return Ok(StepResult::new(None, NextStep::Yield, 0));
+            }
+            let receiver = self.receiver.as_ref().expect("prepared receiver");
+            match receiver.poll_unit(
+                self.binding.expected_senders,
+                if self.builder.is_empty() {
+                    None
+                } else {
+                    self.position_source
+                },
+                &ctx.kernel_control(),
+            )? {
+                ExchangeUnitPoll::Unit(unit) => {
+                    let mut chunk = unit.chunk;
+                    if let Some(roster) = &self.position_shards {
+                        chunk.set_position_shard_source(roster.authenticate(unit.stream.source())?);
+                    }
+                    self.pending = Some(PendingUnit {
+                        stream: unit.stream,
+                        sequence: unit.sequence,
+                        rows: chunk.len(),
+                        chunk: Some(chunk),
+                        next_row: 0,
                     });
                 }
-                debug!(
-                    "ExchangeSource finished: task_key={} node_id={} driver_id={} request_received={} bytes_received={} deserialize_ns={} chunks_received={} rows_received={}",
+                ExchangeUnitPoll::Finished(stats) => return self.finish_source(stats),
+                ExchangeUnitPoll::Pending if !self.builder.is_empty() => {
+                    return self.flush_candidate(ctx, factory.as_ref());
+                }
+                ExchangeUnitPoll::Pending => return Ok(self.wait_for_input(observed_generation)),
+            }
+        }
+    }
+}
+
+impl ExchangeSourceOperator {
+    fn flush_candidate(
+        &mut self,
+        ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        factory: &dyn InputConstructionFactory,
+    ) -> ExecutionResult<StepResult> {
+        #[cfg(novarocks_dev_controls)]
+        let mut observed_units = self
+            .test_observer
+            .as_ref()
+            .filter(|observer| observer.is_active())
+            .map(|_| {
+                self.builder.observe_next_flush();
+                0usize
+            });
+        let chunk = self
+            .builder
+            .flush(factory, &ctx.kernel_control(), self.memory.as_ref())?
+            .expect("only a nonempty prefix can flush");
+        if self.builder.is_empty() && self.pending.is_none() {
+            self.position_source = None;
+        }
+
+        let mut through = Vec::<(ExchangeStreamIdentity, ExchangeUnitSequence)>::new();
+        #[cfg(novarocks_dev_controls)]
+        let mut sources = Vec::<(ExchangeSource, usize)>::new();
+        let mut remaining = chunk.len();
+        while remaining != 0 {
+            let part = self
+                .contributions
+                .front_mut()
+                .expect("the output retains its Unit contributions");
+            let rows = remaining.min(part.rows);
+            part.rows -= rows;
+            remaining -= rows;
+            #[cfg(novarocks_dev_controls)]
+            if let Some(count) = &mut observed_units {
+                *count += 1;
+                if let Some((_, count)) = sources
+                    .iter_mut()
+                    .find(|(source, _)| *source == part.stream.source())
+                {
+                    *count += rows;
+                } else {
+                    sources.push((part.stream.source(), rows));
+                }
+            }
+            if part.rows == 0 {
+                let complete = self
+                    .contributions
+                    .pop_front()
+                    .expect("the exhausted contribution remains in order");
+                if complete.completes {
+                    if let Some((_, sequence)) = through
+                        .iter_mut()
+                        .find(|(stream, _)| *stream == complete.stream)
+                    {
+                        *sequence = complete.sequence;
+                    } else {
+                        through.push((complete.stream, complete.sequence));
+                    }
+                }
+            }
+        }
+        let obligation = self
+            .receiver
+            .as_ref()
+            .expect("prepared receiver")
+            .handoff(through)?;
+        #[cfg(novarocks_dev_controls)]
+        let obligation = {
+            let details = self.builder.take_flush_observation();
+            self.observe_candidate(obligation, sources, observed_units.zip(details))
+        };
+        let rows = chunk.len() as u64;
+        Ok(
+            StepResult::new(Some(chunk), NextStep::Runnable, rows)
+                .with_exchange_handoff(obligation),
+        )
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn observe_candidate(
+        &self,
+        obligation: exchange::ExchangeHandoffObligation,
+        sources: Vec<(ExchangeSource, usize)>,
+        batch: Option<(
+            usize,
+            crate::exec::chunk::output_batch::OutputBatchObservation,
+        )>,
+    ) -> exchange::ExchangeHandoffObligation {
+        let (Some(destination), Some(observer), Some((edge, source_fragment))) = (
+            self.destination_task,
+            self.test_observer
+                .as_ref()
+                .filter(|observer| observer.is_active()),
+            self.observed_edge,
+        ) else {
+            return obligation;
+        };
+        let observer = Arc::clone(observer);
+        let witnessed = Arc::clone(&self.witnessed_data_sources);
+        let driver_id = self.driver_id;
+        let key = self.binding.key;
+        let rows: usize = sources.iter().map(|(_, rows)| rows).sum();
+        obligation.with_observation(move || {
+            if let Some((units, batch)) = batch {
+                let event = novarocks_failpoint::observation_marker::EXCHANGE_SOURCE_BATCH;
+                let execution = destination.query_execution_id();
+                exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
+                    format!(
+                        "event={event} execution_id={}:{}:{} edge={edge} destination_stage={} destination_task={} node_id={} driver_id={driver_id} units={units} rows={rows} builder_logical_bytes={} path={:?} copied_value_bytes={:?} materialized_backing_upper_bytes={:?}",
+                        execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
+                        destination.stage_id().get(), destination.task_id().get(), key.node_id,
+                        batch.logical_bytes, batch.path, batch.copied_value_bytes, batch.materialized_backing_upper_bytes,
+                    )
+                });
+            }
+            for (source, rows) in sources {
+                let sender = source.task();
+                if sender.query_execution_id() != destination.query_execution_id()
+                    || !witnessed.lock().expect("exchange diagnostics").insert(sender)
+                {
+                    continue;
+                }
+                let execution = destination.query_execution_id();
+                let event = novarocks_failpoint::observation_marker::EXCHANGE_SOURCE_HANDOFF;
+                exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
+                    format!(
+                        "event={event} execution_id={}:{}:{} edge={edge} source_fragment={source_fragment} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} driver_id={} task_key={} sender_ordinal={} rows={rows}",
+                        execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
+                        sender.backend_process_id(), sender.stage_id().get(), sender.task_id().get(),
+                        destination.backend_process_id(), destination.stage_id().get(), destination.task_id().get(),
+                        key.node_id, driver_id, key.task_key_uuid(), source.sender_ordinal(),
+                    )
+                });
+            }
+        })
+    }
+
+    fn finish_source(&self, stats: exchange::ExchangeRecvStats) -> ExecutionResult<StepResult> {
+        self.receiver
+            .as_ref()
+            .expect("prepared receiver")
+            .complete_input_consumption(self.binding.expected_senders)?;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = self
+            .test_observer
+            .as_ref()
+            .filter(|observer| observer.is_active())
+        {
+            let snapshot = self
+                .binding
+                .receiver_port
+                .snapshot(receiver_key(self.binding.key));
+            exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
+                format!(
+                    "event=source_finished task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
                     self.binding.key.task_key_uuid(),
                     self.node.node_id,
                     self.driver_id,
-                    stats.request_received,
-                    stats.bytes_received,
-                    stats.deserialize_ns,
-                    stats.chunks_received,
-                    stats.rows_received
-                );
-                Ok(StepResult::new(None, NextStep::Finished, 0))
+                    self.binding.expected_senders,
+                    snapshot,
+                    self.source_observable.generation(),
+                )
+            });
+        }
+        debug!(
+            "ExchangeSource finished: task_key={} node_id={} driver_id={} request_received={} bytes_received={} deserialize_ns={} chunks_received={} rows_received={}",
+            self.binding.key.task_key_uuid(),
+            self.node.node_id,
+            self.driver_id,
+            stats.request_received,
+            stats.bytes_received,
+            stats.deserialize_ns,
+            stats.chunks_received,
+            stats.rows_received
+        );
+        Ok(StepResult::new(None, NextStep::Finished, 0))
+    }
+
+    fn wait_for_input(&mut self, observed_generation: u64) -> StepResult {
+        let first_none = !self.logged_first_none;
+        if first_none {
+            self.logged_first_none = true;
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = self
+            .test_observer
+            .as_ref()
+            .filter(|observer| observer.is_active())
+        {
+            let snapshot = self
+                .binding
+                .receiver_port
+                .snapshot(receiver_key(self.binding.key));
+            if first_none {
+                let first_snapshot = snapshot.clone();
+                exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
+                    format!(
+                        "event=source_first_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
+                        self.binding.key.task_key_uuid(),
+                        self.node.node_id,
+                        self.driver_id,
+                        self.binding.expected_senders,
+                        first_snapshot,
+                        self.source_observable.generation(),
+                    )
+                });
             }
-            None => {
-                let first_none = !self.logged_first_none;
-                if first_none {
-                    self.logged_first_none = true;
-                }
-                #[cfg(novarocks_dev_controls)]
-                if let Some(observer) = self
-                    .test_observer
-                    .as_ref()
-                    .filter(|observer| observer.is_active())
-                {
-                    let snapshot = self
-                        .binding
-                        .receiver_port
-                        .snapshot(receiver_key(self.binding.key));
-                    if first_none {
-                        let first_snapshot = snapshot.clone();
-                        exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
-                            format!(
-                                "event=source_first_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
-                                self.binding.key.task_key_uuid(),
-                                self.node.node_id,
-                                self.driver_id,
-                                self.binding.expected_senders,
-                                first_snapshot,
-                                self.source_observable.generation(),
-                            )
-                        });
-                    }
-                    if let Some(snapshot) = snapshot
-                        && snapshot.finished_senders > self.last_partial_eos_marker_count
-                        && snapshot.finished_senders < self.binding.expected_senders
-                    {
-                        self.last_partial_eos_marker_count = snapshot.finished_senders;
-                        exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
-                            format!(
-                                "event=source_partial_eos_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
-                                self.binding.key.task_key_uuid(),
-                                self.node.node_id,
-                                self.driver_id,
-                                self.binding.expected_senders,
-                                snapshot,
-                                self.source_observable.generation(),
-                            )
-                        });
-                    }
-                }
-                if first_none {
-                    debug!(
-                        "ExchangeSource no output yet: node_id={} driver_id={}",
-                        self.node.node_id, self.driver_id
-                    );
-                }
-                Ok(self.waiting(observed_generation))
+            if let Some(snapshot) = snapshot
+                && snapshot.finished_senders > self.last_partial_eos_marker_count
+                && snapshot.finished_senders < self.binding.expected_senders
+            {
+                self.last_partial_eos_marker_count = snapshot.finished_senders;
+                exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
+                    format!(
+                        "event=source_partial_eos_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
+                        self.binding.key.task_key_uuid(),
+                        self.node.node_id,
+                        self.driver_id,
+                        self.binding.expected_senders,
+                        snapshot,
+                        self.source_observable.generation(),
+                    )
+                });
             }
         }
+        if first_none {
+            debug!(
+                "ExchangeSource no output yet: node_id={} driver_id={}",
+                self.node.node_id, self.driver_id
+            );
+        }
+        self.waiting(observed_generation)
     }
 }
 

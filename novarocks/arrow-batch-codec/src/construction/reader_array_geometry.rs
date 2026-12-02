@@ -45,6 +45,17 @@ pub enum ReaderArrayHeaderClass {
     Temporary,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct FlatFixedRecordBounds {
+    pub buffer_descriptors: usize,
+    /// The widest single value vector bounds the whole row count even when
+    /// the original IPC descriptors overlap.
+    pub widest_value_bits: usize,
+    /// The logical uncompressed fixed values, with Boolean accounting for
+    /// one byte per value in row-oriented consumers.
+    pub logical_bytes_per_row: usize,
+}
+
 /// Pure request geometry returned by the same original decoder traversal.
 /// No source tree, allocation grant or retained owner is constructed here.
 #[derive(Clone, Copy, Default)]
@@ -1090,6 +1101,63 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
     ) -> Result<(), ReaderStructureFailure<H>> {
         self.record_batch_inner(schema, batch, body, root_class, dictionary_present, false)
     }
+
+    /// Header and scratch requests for a flat fixed-width batch can be
+    /// described before any message arrives. The caller prices buffer
+    /// payloads separately from the admitted wire length.
+    pub fn flat_fixed_record_batch_headers(
+        &mut self,
+        schema: &Schema,
+    ) -> Result<FlatFixedRecordBounds, ReaderStructureFailure<H>> {
+        use crate::record_geometry::{Layout as ValueLayout, RecursiveNodeGeometry, layout};
+
+        let class = ReaderArrayHeaderClass::Temporary;
+        let fields = schema.fields();
+        // The online preflight creates these same two scratch tables.
+        self.array::<&arrow_schema::Field>(fields.len(), class)?;
+        self.array::<RecursiveNodeGeometry<'_>>(fields.len(), class)?;
+        let mut bounds = FlatFixedRecordBounds::default();
+        let mut rows = None::<std::iter::Empty<i64>>;
+        let mut variadic = std::iter::empty();
+        for field in fields {
+            let (descriptors, bits, logical) = match layout(field.data_type()) {
+                Ok(ValueLayout::Null) => (0, 0, 0),
+                Ok(ValueLayout::Bits) => (2, 1, 1),
+                Ok(ValueLayout::Fixed(width)) => (
+                    2,
+                    width
+                        .checked_mul(8)
+                        .ok_or(LayoutResourceError::Arithmetic)?,
+                    width,
+                ),
+                _ => {
+                    return Err(ReaderStructureFailure::SourceModel(
+                        "flat fixed-width IPC layout required",
+                    ));
+                }
+            };
+            bounds.buffer_descriptors = bounds
+                .buffer_descriptors
+                .checked_add(descriptors)
+                .ok_or(LayoutResourceError::Arithmetic)?;
+            bounds.widest_value_bits = bounds.widest_value_bits.max(bits);
+            bounds.logical_bytes_per_row = bounds
+                .logical_bytes_per_row
+                .checked_add(logical)
+                .ok_or(LayoutResourceError::Arithmetic)?;
+            self.read_node(
+                field,
+                ReaderArrayHeaderClass::Retained,
+                &mut rows,
+                &mut variadic,
+                &mut |_| Ok(false),
+            )?;
+        }
+        self.private_headers(bounds.buffer_descriptors, ReaderArrayHeaderClass::Retained)?;
+        self.pushes::<ArrayRef>(fields.len(), class)?;
+        Ok(bounds)
+    }
+
     pub fn record_batch_with_repair_payload(
         &mut self,
         schema: &Schema,
@@ -1273,6 +1341,58 @@ mod tests {
             &bytes[body_start..body_start + message.bodyLength() as usize],
         )
     }
+
+    #[test]
+    fn flat_fixed_bound_covers_actual_nullable_reader_headers() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("fixed", DataType::Int64, true),
+            Field::new("bit", DataType::Boolean, true),
+            Field::new("null", DataType::Null, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![Some(3), None])),
+                Arc::new(BooleanArray::from(vec![Some(false), None])),
+                Arc::new(NullArray::new(2)),
+            ],
+        )
+        .unwrap();
+        let bytes = write(&batch);
+        let reader =
+            arrow_ipc::reader::StreamReader::try_new(Cursor::new(bytes.as_slice()), None).unwrap();
+        let (metadata, body) = record(&bytes, reader.get_ref().position() as usize);
+        let cost = std::cell::Cell::new(0);
+        let mut request = |layout: Layout, _| {
+            cost.set(cost.get() + layout.size());
+            Ok::<_, ()>(())
+        };
+        let mut opaque = |bytes, _| {
+            cost.set(cost.get() + bytes);
+            Ok(())
+        };
+        let mut observer = ReaderArrayStructureObserver {
+            request: &mut request,
+            opaque: &mut opaque,
+            work: &mut || Ok(()),
+        };
+        let bound = observer.flat_fixed_record_batch_headers(&schema).unwrap();
+        assert_eq!(bound.buffer_descriptors, metadata.buffers().unwrap().len());
+        assert_eq!(bound.widest_value_bits, 64);
+        assert_eq!(bound.logical_bytes_per_row, 9);
+        let upper = cost.replace(0);
+        observer
+            .record_batch(
+                &schema,
+                metadata,
+                body,
+                ReaderArrayHeaderClass::Retained,
+                |_| Ok(false),
+            )
+            .unwrap();
+        assert!(upper >= cost.get());
+    }
+
     #[test]
     fn reader_array_headers_preserve_real_map_run_union_and_nested_view_roundtrip() {
         for array in sources() {

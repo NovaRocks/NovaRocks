@@ -99,6 +99,14 @@ use ObservationAction::{
     ReaderMarker, TaskProtocol, WriterMarker,
 };
 
+// Event names carried inside the ExchangeSnapshot observation marker.
+pub const EXCHANGE_CUSTODY_COMMITTED: &str = "unit_custody_committed";
+pub const EXCHANGE_DECODE_BEGIN: &str = "unit_decode_begin";
+pub const EXCHANGE_DECODE_EXITED: &str = "unit_decode_exited";
+pub const EXCHANGE_WORK_PUBLISH_REFUSED: &str = "unit_work_publish_refused";
+pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
+pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
+
 marker_registry! {
     TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
     MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),

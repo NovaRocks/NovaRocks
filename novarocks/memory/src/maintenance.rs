@@ -126,8 +126,14 @@ impl MemoryAuthority {
                     // this cutoff invalidates actionable coverage until recheck.
                     let cutoff = domain.0.lane.record().sequence.load(Ordering::Acquire);
                     domain.settle();
-                    if domain.0.state.lock().unwrap().active {
-                        domain.0.state.lock().unwrap().drain_requested = true;
+                    let deferred_active = {
+                        let mut state = domain.0.state.lock().unwrap();
+                        if state.active {
+                            state.drain_requested = true;
+                        }
+                        state.active
+                    };
+                    if deferred_active {
                         deferred += 1;
                         domain.0.covered_sequence.store(cutoff, Ordering::Relaxed);
                         domain.0.covered_epoch.store(epoch, Ordering::Release);
@@ -409,7 +415,7 @@ impl FundingDomain {
             if self.affiliation().id() != account.id() {
                 continue;
             }
-            if s.active || s.awaiting_first_scope {
+            if s.active || s.awaiting_funded_scope {
                 return 0;
             }
             // Floor-backed lanes return idle to the protected account pool;

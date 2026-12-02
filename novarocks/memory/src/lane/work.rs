@@ -60,6 +60,7 @@ pub(crate) struct WorkCommitment {
     wide_delta: AtomicU64,
     peak: AtomicU64,
     independent_funding: AtomicU64,
+    refund_revision: AtomicU64,
     coverage_faults: AtomicU64,
     authority: Option<WorkAuthority>,
     published: AtomicU64,
@@ -248,7 +249,7 @@ impl WorkCommitment {
         loop {
             if state & WIDE != 0 {
                 self.wide_delta.fetch_sub(bytes, Ordering::AcqRel);
-                return;
+                break;
             }
             match self.bytes.compare_exchange_weak(
                 state,
@@ -256,10 +257,17 @@ impl WorkCommitment {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return,
+                Ok(_) => break,
                 Err(current) => state = current,
             }
         }
+        // Hook paths publish a passive fact only. Waiting and rechecking the
+        // original request belong to the consumer of this generation.
+        self.refund_revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn refund_revision(&self) -> u64 {
+        self.refund_revision.load(Ordering::Acquire)
     }
 
     pub(crate) fn add_independent_funding(&self, bytes: u64) {

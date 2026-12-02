@@ -814,6 +814,12 @@ impl BackendApplicationHost {
         self.announce_task.announce_drain();
     }
 
+    pub fn reconsider_exchange_work_refunds(&self) {
+        self.execution_runtime
+            .exchange_registry()
+            .poll_waiting_work_refunds();
+    }
+
     pub fn poll_failure(
         &mut self,
     ) -> Result<Option<BackendApplicationError>, BackendApplicationError> {

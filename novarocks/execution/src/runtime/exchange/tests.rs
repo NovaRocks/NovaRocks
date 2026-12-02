@@ -589,7 +589,7 @@ fn receiver_uses_required_wire_recipe_and_nullable_local_schema() {
     fixture.receive(frame).unwrap();
     let decoded = fixture
         .receiver_pin()
-        .try_pop_next_with_stats(1)
+        .consume_unit_for_fixture(1)
         .unwrap()
         .unwrap();
     let ExchangePopResult::Chunk(decoded) = decoded else {
@@ -2235,7 +2235,7 @@ fn installed_expected_schema_retags_queued_wire_chunks() {
     f.register(&frame);
     f.receive(frame).unwrap();
     let Some(ExchangePopResult::Chunk(chunk)) =
-        f.receiver_pin().try_pop_next_with_stats(1).unwrap()
+        f.receiver_pin().consume_unit_for_fixture(1).unwrap()
     else {
         panic!("expected queued chunk")
     };
@@ -2252,7 +2252,7 @@ fn installed_expected_schema_preserves_queued_zero_column_row_count() {
     f.register(&frame);
     f.receive(frame).unwrap();
     let Some(ExchangePopResult::Chunk(chunk)) =
-        f.receiver_pin().try_pop_next_with_stats(1).unwrap()
+        f.receiver_pin().consume_unit_for_fixture(1).unwrap()
     else {
         panic!("expected queued zero-column chunk")
     };
@@ -2463,7 +2463,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
     unit.receive(frame).unwrap();
     let receiver_pin = unit.receiver_pin();
     let Some(ExchangePopResult::Chunk(retagged)) = receiver_pin
-        .try_pop_next_with_stats(1)
+        .consume_unit_for_fixture(1)
         .expect("pop queued chunk")
     else {
         panic!("expected the queued chunk");
@@ -2546,7 +2546,7 @@ fn native_exchange_decode_failure_does_not_advance_and_unit_replays_are_idempote
             .custody_through,
         0
     );
-    assert_eq!(invalid_fixture.slots().snapshot().decoding, 0);
+    assert_eq!(invalid_fixture.slots().snapshot().preparing, 0);
     assert_eq!(
         invalid_fixture.registry.receivers.lock().unwrap()[&invalid_fixture.key]
             .mu
@@ -2640,7 +2640,7 @@ fn native_exchange_decode_failure_does_not_advance_and_unit_replays_are_idempote
     assert!(
         reordered
             .receiver_pin()
-            .try_pop_next_with_stats(1)
+            .consume_unit_for_fixture(1)
             .unwrap()
             .is_none()
     );
@@ -2705,14 +2705,14 @@ fn native_exchange_consumed_requires_source_exhaustion_and_retains_final_data_en
     );
     assert!(receiver_pin.complete_input_consumption(1).is_err());
     let Some(SourcedExchangePopResult::Chunk(data)) =
-        receiver_pin.try_pop_sourced_with_stats(1).unwrap()
+        receiver_pin.consume_sourced_unit_for_fixture(1).unwrap()
     else {
         panic!("source data is retained")
     };
     assert_eq!(data.source(), Some(stream.source()));
     assert_eq!(data.len(), chunk.len());
     assert!(matches!(
-        receiver_pin.try_pop_sourced_with_stats(1).unwrap(),
+        receiver_pin.consume_sourced_unit_for_fixture(1).unwrap(),
         Some(SourcedExchangePopResult::Finished(_))
     ));
     assert_eq!(
@@ -2903,7 +2903,7 @@ fn native_exchange_one_stream_decoder_does_not_serialize_other_sources() {
     entered
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("first actual decoder entered");
-    assert_eq!(f.slots().snapshot().decoding, 1);
+    assert_eq!(f.slots().snapshot().preparing, 1);
     let (sent, received) = std::sync::mpsc::channel();
     let registry = f.registry.clone();
     let other = std::thread::spawn(move || sent.send(registry.receive_unit(key, second)).unwrap());
@@ -2933,7 +2933,7 @@ fn native_exchange_cancellation_retains_slots_until_actual_decoder_exit() {
         .expect("actual decoder entered");
     let slots = f.slots();
     f.registry.cancel_exchange_key(key);
-    assert_eq!(slots.snapshot().decoding, 1);
+    assert_eq!(slots.snapshot().preparing, 1);
     assert_eq!(slots.snapshot().in_use, 1);
     assert_eq!(
         slots.facts(f.streams[0]).unwrap().receiver_closed,
@@ -2941,7 +2941,7 @@ fn native_exchange_cancellation_retains_slots_until_actual_decoder_exit() {
     );
     release.send(()).unwrap();
     worker.join().unwrap().unwrap();
-    assert_eq!(slots.snapshot().decoding, 0);
+    assert_eq!(slots.snapshot().preparing, 0);
     assert_eq!(slots.snapshot().in_use, 0);
     assert!(
         f.task.accepted().is_none(),

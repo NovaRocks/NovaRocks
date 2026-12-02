@@ -45,7 +45,9 @@ pub(crate) struct FundingState {
     pub committed: u64,
     pub active: bool,
     pub registered_active: bool,
-    pub awaiting_first_scope: bool,
+    // Awaiting an already-paid first scope or an explicit paid continuation.
+    // Ordinary reactivation does not hold idle backing across maintenance.
+    pub awaiting_funded_scope: bool,
     pub generation: u64,
     pub blocked: Option<CapacityError>,
     pub drain_requested: bool,
@@ -136,7 +138,7 @@ impl Account {
                 committed: authorized,
                 active: false,
                 registered_active: true,
-                awaiting_first_scope: matches!(
+                awaiting_funded_scope: matches!(
                     admission,
                     DomainAdmission::ExplicitScope
                         | DomainAdmission::NodeRequest { first_scope: true }
@@ -153,7 +155,7 @@ impl Account {
         if let Some(s) = &source_state {
             if source.unwrap().affiliation().id() != self.id()
                 || s.active
-                || s.awaiting_first_scope
+                || s.awaiting_funded_scope
                 || source.unwrap().lane().production_state()
                     != crate::lane::ProductionState::Producing
             {

@@ -68,6 +68,7 @@ use tracing::debug;
 pub(crate) mod online_unit;
 mod reader_structure;
 mod unit_ingress;
+pub(crate) use unit_ingress::{ExchangeHandoffObligation, ExchangeInputUnit, ExchangeUnitPoll};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ExchangeKey {
@@ -210,6 +211,12 @@ impl Default for ExecutionExchangeRegistry {
 }
 
 impl ExecutionExchangeRegistry {
+    /// Reconsiders grants whose originally bound Work actually refunded.
+    /// Called by the existing BE memory-maintenance owner.
+    pub fn poll_waiting_work_refunds(&self) {
+        self.unit_slots.poll_waiting_refunds();
+    }
+
     pub fn try_flow_snapshot(&self) -> Option<super::exchange_slots::ExchangeFlowSnapshot> {
         self.unit_slots.try_flow_snapshot()
     }
@@ -357,6 +364,7 @@ struct ReceiverState {
 
 struct Receiver {
     unit_owner: Mutex<Option<unit_ingress::UnitReceiverOwner>>,
+    next_consumer: AtomicU64,
     mu: Mutex<ReceiverState>,
     observable: Arc<Observable>,
 }
@@ -447,6 +455,7 @@ fn get_or_create(registry: &ExecutionExchangeRegistry, key: ExchangeKey) -> Arc<
         .or_insert_with(|| {
             Arc::new(Receiver {
                 unit_owner: Mutex::new(None),
+                next_consumer: AtomicU64::new(0),
                 mu: Mutex::new(ReceiverState::default()),
                 observable: Arc::new(Observable::new()),
             })
@@ -787,7 +796,20 @@ impl ExecutionExchangeRegistry {
             return Err(exchange_stopped());
         }
         let receiver = get_or_create(self, key);
-        let mut st = receiver.mu.lock().expect("exchange receiver lock");
+        receiver.ensure_mem_tracker(key, root)
+    }
+}
+
+impl Receiver {
+    fn ensure_mem_tracker(
+        &self,
+        key: ExchangeKey,
+        root: &Arc<MemTracker>,
+    ) -> Result<Arc<MemTracker>, ExchangeFailure> {
+        let mut st = self.mu.lock().expect("exchange receiver lock");
+        if st.canceled {
+            return Err(exchange_stopped());
+        }
         if let Some(existing) = st.mem_tracker.as_ref() {
             return Ok(Arc::clone(existing));
         }
@@ -800,7 +822,6 @@ impl ExecutionExchangeRegistry {
         for chunk in st.chunks.iter_mut() {
             chunk.transfer_to(&tracker);
         }
-        st.units.transfer_to(&tracker);
         st.mem_tracker = Some(Arc::clone(&tracker));
         Ok(tracker)
     }
@@ -829,40 +850,35 @@ pub enum ExchangePopResult {
 /// removal. Consumption and routing retirement still use their explicit paths.
 pub struct ExchangeReceiverPin {
     key: ExchangeKey,
+    consumer: u64,
     receiver: Arc<Receiver>,
 }
 
 impl ExchangeReceiverPin {
-    pub fn try_pop_next_with_stats(
+    pub(crate) fn ensure_mem_tracker(&self, root: &Arc<MemTracker>) -> Result<(), ExchangeFailure> {
+        self.receiver.ensure_mem_tracker(self.key, root)?;
+        Ok(())
+    }
+
+    /// Exercises one real receive and publication in a caller-owned fixture.
+    #[doc(hidden)]
+    pub fn consume_unit_for_fixture(
         &self,
         expected_senders: usize,
     ) -> Result<Option<ExchangePopResult>, ExchangeFailure> {
         Ok(self
-            .try_pop_sourced_with_stats(expected_senders)?
+            .consume_sourced_unit_for_fixture(expected_senders)?
             .map(|item| match item {
                 SourcedExchangePopResult::Chunk(item) => ExchangePopResult::Chunk(item.chunk),
                 SourcedExchangePopResult::Finished(stats) => ExchangePopResult::Finished(stats),
             }))
     }
 
-    pub fn try_pop_sourced_with_stats(
+    fn consume_sourced_unit_for_fixture(
         &self,
         expected_senders: usize,
     ) -> Result<Option<SourcedExchangePopResult>, ExchangeFailure> {
-        let owner = self.receiver.unit_owner().ok_or_else(|| {
-            if self
-                .receiver
-                .mu
-                .lock()
-                .expect("exchange receiver lock")
-                .canceled
-            {
-                exchange_stopped()
-            } else {
-                exchange_contract("exchange source has no installed Unit owner")
-            }
-        })?;
-        self.try_pop_unit(&owner, expected_senders)
+        self.try_pop_unit(expected_senders)
     }
 
     /// Called by the input owner only after its real source has exhausted
@@ -891,10 +907,10 @@ impl ExchangeReceiverPin {
         let r = &self.receiver;
         let st = r.mu.lock().expect("exchange receiver lock");
         let canceled = st.canceled;
-        let has_chunks = !st.chunks.is_empty() || st.units.has_pending_transfers();
+        let has_chunks = !st.chunks.is_empty() || st.units.claimable(self.consumer, None).is_some();
         let expected = st.expected_senders.max(expected_senders);
         let finished = st.units.finished_senders();
-        let finished_ready = expected == 0 || finished >= expected;
+        let finished_ready = st.units.exhausted(expected);
         let res = canceled || has_chunks || finished_ready;
         if res && should_log_exchange_ready() {
             let (unit_chunks, unit_rows) = st.units.ready_extent();
@@ -960,7 +976,15 @@ impl ExecutionExchangeRegistry {
                 ));
             }
         }
-        Ok(ExchangeReceiverPin { key, receiver })
+        let consumer = receiver
+            .next_consumer
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| exchange_contract("exchange consumer identity space exhausted"))?;
+        Ok(ExchangeReceiverPin {
+            key,
+            consumer,
+            receiver,
+        })
     }
 }
 
@@ -2193,14 +2217,14 @@ impl ExecutionExchangeRegistry {
         self.close_observer(key)?.stream_close_facts(expected)
     }
 
+    #[cfg(test)]
     pub fn decode_chunks_for_sender(
         &self,
         key: ExchangeKey,
         _sender: ExchangeSenderIdentity,
         bytes: &[u8],
     ) -> Result<Vec<Chunk>, ExchangeFailure> {
-        // Unit ingress already owns the unique grant/decoder claim and exact
-        // frozen sender membership. No first-payload metadata can alter it.
+        // Codec-focused tests pin the same frozen decode declaration.
         let receiver = self
             .receivers
             .lock()

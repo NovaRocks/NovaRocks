@@ -100,13 +100,13 @@ fn claim(
     stream: ExchangeStreamIdentity,
     n: u64,
     end: bool,
-) -> ExchangeDecodeSlotPermit {
+) -> ExchangeCustodySlotObligation {
     match instance.begin_admission(stream, unit(n, end)).unwrap() {
-        ExchangeSlotAdmission::Decode(lease) => lease,
+        ExchangeSlotAdmission::Prepare(lease) => lease,
         other => panic!("expected one decode lease, got {other:?}"),
     }
 }
-fn commit(lease: ExchangeDecodeSlotPermit) -> ExchangeSlotDecodeResult {
+fn commit(lease: ExchangeCustodySlotObligation) -> ExchangeSlotCustodyResult {
     lease.finish_with(|result| result).unwrap()
 }
 fn transfer(instance: &ExchangeSlotInstance, stream: ExchangeStreamIdentity, n: u64) {
@@ -123,7 +123,7 @@ fn retire(instance: &ExchangeSlotInstance, streams: &[ExchangeStreamIdentity]) {
 }
 
 #[test]
-fn flow_observation_keeps_retired_decoding_positions_until_actual_lease_exit() {
+fn flow_observation_keeps_retired_preparing_positions_until_actual_lease_exit() {
     let registry = ExchangeSlotRegistry::new(limits(1, 2, 1));
     let config = registration(900, 1, 1);
     let stream = config.streams[0];
@@ -167,7 +167,7 @@ fn flow_observation_keeps_retired_decoding_positions_until_actual_lease_exit() {
         (
             exited.live_instances,
             exited.in_use,
-            exited.decoding,
+            exited.preparing,
             exited.floating_in_use,
             exited.pending_demands
         ),
@@ -424,7 +424,7 @@ fn in_progress_replay_has_one_decode_and_stop_fences_late_work() {
         instance.begin_admission(stream, unit(1, false)).unwrap(),
         ExchangeSlotAdmission::Observed(_)
     ));
-    assert_eq!(instance.snapshot().decoding, 1);
+    assert_eq!(instance.snapshot().preparing, 1);
     instance.stop_sender(stream).unwrap();
     assert!(
         instance
@@ -445,7 +445,7 @@ fn in_progress_replay_has_one_decode_and_stop_fences_late_work() {
     exit.wait();
     assert_eq!(
         work.join().unwrap().disposition,
-        ExchangeDecodeCommit::Committed
+        ExchangeCustodyCommit::Committed
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     transfer(&instance, stream, 1);
@@ -476,7 +476,7 @@ fn retirement_keeps_the_decode_slot_until_actual_exit() {
     assert!(retained.upgrade().is_some());
     let result = commit(lease);
     assert!(retained.upgrade().is_none());
-    assert_eq!(result.disposition, ExchangeDecodeCommit::Discarded);
+    assert_eq!(result.disposition, ExchangeCustodyCommit::Discarded);
     assert_eq!(result.receipt.facts.custody_through, 0);
     assert_eq!(registry.snapshot().registered_instances, 0);
 }
