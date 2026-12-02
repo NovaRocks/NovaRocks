@@ -259,6 +259,7 @@ fn receiver_close_pins_storage_preparation_and_never_manufactures_consumption() 
     );
     assert_eq!(receipt.occupied_positions(), 1);
     assert_eq!(receipt.preparing_positions(), 1);
+    assert!(receipt.take_finished_replay_storage().is_none());
     assert_eq!(receipt.facts().custody_through, 0);
     assert_eq!(receipt.handed_off_through(), 0);
     assert_eq!(
@@ -267,6 +268,8 @@ fn receiver_close_pins_storage_preparation_and_never_manufactures_consumption() 
     );
     assert_eq!(receipt.occupied_positions(), 0);
     assert_eq!(receipt.facts().custody_through, 0);
+    assert!(receipt.take_finished_replay_storage().is_some());
+    assert!(receipt.take_finished_replay_storage().is_none());
     assert!(
         receipt
             .close_receiver(ExchangeUnitCloseDisposition::Withdrawn)
@@ -365,6 +368,7 @@ fn claim_reuses_one_position_but_retains_replay_evidence_until_publication() {
     receipt.hand_off_through(sequence(2)).unwrap();
     assert_eq!(receipt.handed_off_through(), 2);
     assert_eq!(receipt.outstanding_demands().next(), None);
+    assert!(receipt.take_finished_replay_storage().is_none());
     assert_eq!(
         receipt.hand_off_through(sequence(2)),
         Err(ExchangeReceiptError::HandoffGap)
@@ -372,6 +376,15 @@ fn claim_reuses_one_position_but_retains_replay_evidence_until_publication() {
     receipt.complete_input_consumption().unwrap();
     assert_eq!(receipt.handed_off_through(), 3);
     assert_eq!(receipt.claimed_through(), 2);
+    let finished = receipt.facts();
+    assert!(receipt.take_finished_replay_storage().is_some());
+    assert!(receipt.take_finished_replay_storage().is_none());
+    assert_eq!(receipt.facts(), finished);
+    assert_eq!(
+        receipt.begin_admission(unit(2, true)).unwrap(),
+        ExchangeAdmissionStart::Observed(ExchangeAdmissionVerdict::Idempotent)
+    );
+    receipt.complete_input_consumption().unwrap();
 }
 
 #[test]

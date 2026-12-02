@@ -680,6 +680,11 @@ fn an_invalid_close_set_cannot_close_a_prefix_of_streams() {
     instance
         .complete_input_consumption(config.streams[0])
         .unwrap();
+    {
+        let state = instance.instance.state.lock().unwrap();
+        assert!(!state.replay_settlement.contains_key(&config.streams[0]));
+        assert!(state.replay_settlement.contains_key(&config.streams[1]));
+    }
     let closes: Vec<_> = config
         .streams
         .iter()
@@ -702,6 +707,15 @@ fn an_invalid_close_set_cannot_close_a_prefix_of_streams() {
         assert_eq!(instance.facts(*stream).unwrap().receiver_closed, None);
     }
     retire(&instance, &config.streams);
+    assert!(
+        instance
+            .instance
+            .state
+            .lock()
+            .unwrap()
+            .replay_settlement
+            .is_empty()
+    );
 }
 
 #[derive(Default)]

@@ -519,6 +519,22 @@ impl ExchangeStreamReceiverState {
         replacement
     }
 
+    /// Return the allocation when this stream can no longer prepare data.
+    /// The cumulative receipt remains available to late observers. A live
+    /// custody obligation still needs its original record and backing.
+    pub fn take_finished_replay_storage(&mut self) -> Option<ExchangeReceiptStorage> {
+        if self.units.capacity() == 0
+            || !self.units.is_empty()
+            || !(self.receiver_retired()
+                || self.end.is_some_and(|end| self.handed_off == end.get()))
+        {
+            return None;
+        }
+        Some(ExchangeReceiptStorage {
+            records: std::mem::take(&mut self.units),
+        })
+    }
+
     /// Consume the exact slot and previously prepared replay record position.
     /// This transition performs no allocation.
     pub fn grant_next(&mut self) -> Result<Option<ExchangeUnitDemand>, ExchangeReceiptError> {

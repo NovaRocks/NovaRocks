@@ -496,6 +496,33 @@ impl InstanceLedger {
             .ok_or(ExchangeSlotError::UnknownStream(stream))
     }
 
+    fn take_finished_replay_storage(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+    ) -> Option<PreparedReplayStorage> {
+        let storage = self
+            .streams
+            .get_mut(&stream)?
+            .take_finished_replay_storage()?;
+        Some(PreparedReplayStorage {
+            storage,
+            settlement: self.replay_settlement.remove(&stream).flatten(),
+        })
+    }
+
+    fn take_finished_replay_storages(&mut self) -> Vec<PreparedReplayStorage> {
+        self.streams
+            .iter_mut()
+            .filter_map(|(stream, receipt)| {
+                let storage = receipt.take_finished_replay_storage()?;
+                Some(PreparedReplayStorage {
+                    storage,
+                    settlement: self.replay_settlement.remove(stream).flatten(),
+                })
+            })
+            .collect()
+    }
+
     fn observation(
         &self,
         stream: ExchangeStreamIdentity,
@@ -1699,12 +1726,16 @@ impl ExchangeSlotInstance {
         &self,
         stream: ExchangeStreamIdentity,
     ) -> Result<(), ExchangeSlotError> {
-        self.instance
-            .state
-            .lock()
-            .expect("exchange slot instance lock")
-            .receipt_mut(stream)?
-            .complete_input_consumption()?;
+        let retired = {
+            let mut state = self
+                .instance
+                .state
+                .lock()
+                .expect("exchange slot instance lock");
+            state.receipt_mut(stream)?.complete_input_consumption()?;
+            state.take_finished_replay_storage(stream)
+        };
+        drop(retired);
         Ok(())
     }
 
@@ -1738,6 +1769,9 @@ impl ExchangeSlotInstance {
         for receipt in state.streams.values_mut() {
             receipt.complete_input_consumption()?;
         }
+        let retired = state.take_finished_replay_storages();
+        drop(state);
+        drop(retired);
         Ok(true)
     }
 
@@ -1797,6 +1831,7 @@ impl ExchangeSlotInstance {
     ) -> Result<(), ExchangeSlotError> {
         let mut changes = Vec::new();
         let grants;
+        let retired;
         {
             let mut state = self
                 .instance
@@ -1861,10 +1896,12 @@ impl ExchangeSlotInstance {
             state.unfunded = None;
             state.outstanding = 0;
             clear_queue();
+            retired = state.take_finished_replay_storages();
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
         drop(grants);
+        drop(retired);
         // Hand off the final cumulative close facts before removing this
         // authoritative entry. The listener keeps values, never retired keys.
         self.core.finish_transition(&self.instance, changes);
@@ -1949,6 +1986,7 @@ impl ExchangeCustodySlotObligation {
         commit_queue: impl FnOnce(ExchangeSlotCustodyResult) -> R,
     ) -> Result<R, ExchangeSlotError> {
         let mut changes = Vec::new();
+        let retired;
         let result = {
             let mut state = self
                 .instance
@@ -2003,10 +2041,12 @@ impl ExchangeCustodySlotObligation {
             if observation.facts != before {
                 changes.push(observation);
             }
+            retired = state.take_finished_replay_storage(self.stream);
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
             result
         };
+        drop(retired);
         self.core.finish_transition(&self.instance, changes);
         result
     }
@@ -2024,6 +2064,7 @@ impl Drop for ExchangeCustodySlotObligation {
             return;
         };
         let mut changes = Vec::new();
+        let retired;
         {
             let mut state = self
                 .instance
@@ -2051,9 +2092,11 @@ impl Drop for ExchangeCustodySlotObligation {
             if observation.facts != before {
                 changes.push(observation);
             }
+            retired = state.take_finished_replay_storage(self.stream);
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
+        drop(retired);
         self.core.finish_transition(&self.instance, changes);
     }
 }
