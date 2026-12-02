@@ -36,10 +36,11 @@ use novarocks_execution::{
         task::ExecutionFailureCause,
     },
 };
-use novarocks_local_compiler::{ProjectMetadataScope, ProjectOutputRequestFacts};
+use novarocks_local_compiler::{
+    FragmentCompileError, ProjectMetadataScope, ProjectOutputRequestFacts,
+};
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_plan_codec::physical_package_v2::decode_fragment_package_with_type_host;
 use novarocks_type_contract::{CompleteMetadataRequestFacts, MetadataRequestError};
 use novarocks_types::{
     QueryId,
@@ -223,7 +224,6 @@ fn project_metadata_explicit_direct_product_cannot_lend_rpc_provenance() {
 fn assert_actual_schema_body_error_keeps_owned_bytes(
     compiled: CompiledTaskProgram,
     site: CompiledSchemaSite,
-    binding: &QueryMemoryBinding,
     loan: &novarocks_worker::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) {
@@ -348,7 +348,6 @@ fn project_metadata_original_body_error_keeps_owned_bytes_through_the_real_host(
     assert_actual_schema_body_error_keeps_owned_bytes(
         compiled,
         CompiledSchemaSite::Project(node),
-        &binding,
         &loan,
         &mut journal,
     );
@@ -597,7 +596,6 @@ fn analytic_schema_original_body_error_keeps_owned_bytes_through_the_real_host()
     assert_actual_schema_body_error_keeps_owned_bytes(
         compiled,
         CompiledSchemaSite::AnalyticOutput(node),
-        &binding,
         &loan,
         &mut journal,
     );
