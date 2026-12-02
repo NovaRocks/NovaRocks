@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Selected Trino byte operations over their original physical carriers.
+//! Selected byte operations for encodings, binary conversions, digests, and hashes.
 
 use std::sync::Arc;
 
@@ -48,7 +48,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::builtin) enum TrinoByteOp {
+pub(in crate::builtin) enum ByteOperation {
     ToUtf8,
     FromUtf8,
     ToBigEndian64,
@@ -71,7 +71,7 @@ pub(in crate::builtin) enum TrinoByteOp {
     Crc32,
 }
 
-impl TrinoByteOp {
+impl ByteOperation {
     pub(in crate::builtin) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "to_utf8" => Self::ToUtf8,
@@ -150,7 +150,7 @@ impl TrinoByteOp {
 type Host = (OpaqueRetainedCharge, HostAggregateAllocator);
 
 pub(super) fn evaluate<'a>(
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     input: ScalarCallInput<'_, 'a>,
     control: &dyn KernelEvaluationControl,
     allocator: Option<&HostAggregateAllocator>,
@@ -180,7 +180,7 @@ pub(super) fn evaluate<'a>(
                 ))
             })
             .transpose()?;
-        if operation == TrinoByteOp::Crc32 {
+        if operation == ByteOperation::Crc32 {
             let rows = input.selection().len();
             let bytes = rows
                 .checked_mul(size_of::<i64>())
@@ -322,7 +322,7 @@ pub(super) fn evaluate<'a>(
 }
 
 fn build_views<'a>(
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     input: ScalarCallInput<'_, 'a>,
     layout: ByteLayout,
     source: &Reader<'a>,
@@ -488,7 +488,7 @@ enum Secondary<'a> {
 }
 
 fn row_reader<'a>(
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     arguments: &[EvaluatedArgument<'a>],
     types: &[crate::FunctionArgumentType],
 ) -> Result<Reader<'a>, KernelFailure> {
@@ -566,12 +566,12 @@ impl<'a> Reader<'a> {
 }
 
 fn measure(
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     row: ByteRow<'_>,
     char_width: Option<usize>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Result<usize, &'static str>, KernelFailure> {
-    use TrinoByteOp as Op;
+    use ByteOperation as Op;
     let result = match (operation, row) {
         (Op::ToBigEndian64, ByteRow::Integer(_)) => 8,
         (Op::SpookyHash32, _) => 4,
@@ -598,13 +598,13 @@ fn measure(
 }
 
 fn visit(
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     row: ByteRow<'_>,
     char_width: Option<usize>,
     work: &mut EvaluationCheckpoints<'_>,
     mut emit: impl FnMut(&[u8]) -> Result<(), KernelFailure>,
 ) -> Result<Result<(), &'static str>, KernelFailure> {
-    use TrinoByteOp as Op;
+    use ByteOperation as Op;
     let (bytes, replacement) = match row {
         ByteRow::Bytes(bytes, replacement) => (bytes, replacement),
         ByteRow::Keyed { bytes, key } => {
@@ -685,7 +685,9 @@ fn visit(
             // Padding is optional, but Java requires a complete final quad
             // if the input contains padding.
             if (bytes.last() == Some(&b'=') && !bytes.len().is_multiple_of(4))
-                || !super::base64(bytes, &super::TRINO_BASE64, work, |byte| emit(&[byte]))?
+                || !super::base64(bytes, &super::BASE64_STANDARD_FINAL_QUAD, work, |byte| {
+                    emit(&[byte])
+                })?
             {
                 return Ok(Err("Invalid Base64 input"));
             }
@@ -757,7 +759,7 @@ mod tests {
     }
 
     fn apply(
-        operation: TrinoByteOp,
+        operation: ByteOperation,
         row: ByteRow<'_>,
         char_width: Option<usize>,
     ) -> Result<Vec<u8>, &'static str> {
@@ -783,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn trino_big_endian_binary_is_exact_twos_complement() {
+    fn big_endian_binary_is_exact_twos_complement() {
         for (number, expected) in [
             (0, "0000000000000000"),
             (26, "000000000000001A"),
@@ -791,31 +793,32 @@ mod tests {
             (i64::MIN, "8000000000000000"),
             (i64::MAX, "7FFFFFFFFFFFFFFF"),
         ] {
-            let result = apply(TrinoByteOp::ToBigEndian64, ByteRow::Integer(number), None).unwrap();
+            let result =
+                apply(ByteOperation::ToBigEndian64, ByteRow::Integer(number), None).unwrap();
             assert_eq!(result.len(), 8);
             assert_eq!(hex::encode_upper(result), expected);
         }
     }
 
     #[test]
-    fn trino_hex_and_base64_have_binary_and_empty_results() {
+    fn hex_and_base64_have_binary_and_empty_results() {
         for (op, input, expected) in [
-            (TrinoByteOp::FromHex, &b"fF00"[..], &b"\xff\x00"[..]),
-            (TrinoByteOp::ToHex, b"\xff\x00", b"FF00"),
-            (TrinoByteOp::FromBase64, b"/wA=", b"\xff\x00"),
-            (TrinoByteOp::FromBase64, b"/wA", b"\xff\x00"),
-            (TrinoByteOp::FromBase64, b"/w", b"\xff"),
-            (TrinoByteOp::FromBase64, b"/x==", b"\xff"),
-            (TrinoByteOp::ToBase64, b"\xff\x00", b"/wA="),
-            (TrinoByteOp::FromHex, b"", b""),
-            (TrinoByteOp::ToHex, b"", b""),
-            (TrinoByteOp::FromBase64, b"", b""),
-            (TrinoByteOp::ToBase64, b"", b""),
+            (ByteOperation::FromHex, &b"fF00"[..], &b"\xff\x00"[..]),
+            (ByteOperation::ToHex, b"\xff\x00", b"FF00"),
+            (ByteOperation::FromBase64, b"/wA=", b"\xff\x00"),
+            (ByteOperation::FromBase64, b"/wA", b"\xff\x00"),
+            (ByteOperation::FromBase64, b"/w", b"\xff"),
+            (ByteOperation::FromBase64, b"/x==", b"\xff"),
+            (ByteOperation::ToBase64, b"\xff\x00", b"/wA="),
+            (ByteOperation::FromHex, b"", b""),
+            (ByteOperation::ToHex, b"", b""),
+            (ByteOperation::FromBase64, b"", b""),
+            (ByteOperation::ToBase64, b"", b""),
         ] {
             assert_eq!(apply(op, bytes(input), None).unwrap(), expected);
         }
         for invalid in [&b"F"[..], b"**", b"00\xffF"] {
-            assert!(apply(TrinoByteOp::FromHex, bytes(invalid), None).is_err());
+            assert!(apply(ByteOperation::FromHex, bytes(invalid), None).is_err());
         }
         for invalid in [
             &b"A"[..],
@@ -825,19 +828,19 @@ mod tests {
             b"YWJj====",
             b"\xff===",
         ] {
-            assert!(apply(TrinoByteOp::FromBase64, bytes(invalid), None).is_err());
+            assert!(apply(ByteOperation::FromBase64, bytes(invalid), None).is_err());
         }
         let long = [0x80u8; 385];
-        let encoded = apply(TrinoByteOp::ToBase64, bytes(&long), None).unwrap();
+        let encoded = apply(ByteOperation::ToBase64, bytes(&long), None).unwrap();
         assert_eq!(
-            apply(TrinoByteOp::FromBase64, bytes(&encoded), None).unwrap(),
+            apply(ByteOperation::FromBase64, bytes(&encoded), None).unwrap(),
             long
         );
     }
 
     #[test]
-    fn trino_utf8_handles_maximal_invalid_sequence_and_replacement() {
-        use TrinoByteOp::{FromUtf8, ToUtf8};
+    fn utf8_handles_maximal_invalid_sequence_and_replacement() {
+        use ByteOperation::{FromUtf8, ToUtf8};
         let invalid = b"A\xc0\xaf\xed\xa0\x80\xffB";
         for (replacement, expected) in [
             (Replacement::Default, "A���B"),
@@ -893,15 +896,15 @@ mod tests {
     }
 
     #[test]
-    fn trino_md5_and_sha2_return_raw_digest_bytes() {
+    fn md5_and_sha2_return_raw_digest_bytes() {
         for (operation, expected) in [
-            (TrinoByteOp::Md5, "e0e8bfafbb0689563b2fba789c97b3cc"),
+            (ByteOperation::Md5, "e0e8bfafbb0689563b2fba789c97b3cc"),
             (
-                TrinoByteOp::Sha256,
+                ByteOperation::Sha256,
                 "ea5dbf9596d187e9500f23e9a680109475341cf4e81f7e043f7d97152c10772f",
             ),
             (
-                TrinoByteOp::Sha512,
+                ByteOperation::Sha512,
                 "823ff44c829aa3b7ca7926fb0f864f86b2a8e4ea4b4b3f2da6e25e7df5985a1eaa6bbb40460de1e6703b9405f7c0a0f3ceb20ede771d4241d55bd4b6f459f464",
             ),
         ] {
@@ -913,13 +916,13 @@ mod tests {
     }
 
     #[test]
-    fn trino_noncryptographic_hashes_observe_stop_inside_one_selected_value() {
+    fn noncryptographic_hashes_observe_stop_inside_one_selected_value() {
         let input = [0x80u8; 4096];
         for operation in [
-            TrinoByteOp::Murmur3,
-            TrinoByteOp::SpookyHash32,
-            TrinoByteOp::SpookyHash64,
-            TrinoByteOp::XxHash64,
+            ByteOperation::Murmur3,
+            ByteOperation::SpookyHash32,
+            ByteOperation::SpookyHash64,
+            ByteOperation::XxHash64,
         ] {
             let control = Control {
                 polls: AtomicUsize::new(0),
@@ -937,16 +940,20 @@ mod tests {
     }
 
     #[test]
-    fn trino_binary_digest_observes_stop_inside_one_selected_value() {
+    fn binary_digest_observes_stop_inside_one_selected_value() {
         let control = Control {
             polls: AtomicUsize::new(0),
             stop_at: Some(3),
         };
         let mut work = EvaluationCheckpoints::new(&control);
         let input = [0x80u8; 4096];
-        let result = visit(TrinoByteOp::Sha256, bytes(&input), None, &mut work, |_| {
-            panic!("cancelled digest must not publish output")
-        });
+        let result = visit(
+            ByteOperation::Sha256,
+            bytes(&input),
+            None,
+            &mut work,
+            |_| panic!("cancelled digest must not publish output"),
+        );
         assert!(matches!(result, Err(KernelFailure::Cancelled)));
     }
 }

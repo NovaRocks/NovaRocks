@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact installation of Trino's binary and UTF-8 overloads.
+//! Checked installation and preparation for byte operations.
 
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ use novarocks_type_contract::{
 };
 
 use super::super::catalogue::BuiltinScalarResolver;
-use super::trino::{self, TrinoByteOp};
+use super::byte_operations::{self, ByteOperation};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
@@ -42,11 +42,11 @@ use crate::{
 use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType};
 
 pub(in crate::builtin) fn effects(
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     signature: &str,
 ) -> FunctionEffectDeclaration {
     let may_raise = operation.may_raise()
-        && (operation != TrinoByteOp::FromUtf8 || signature.starts_with("(binary,"));
+        && (operation != ByteOperation::FromUtf8 || signature.starts_with("(binary,"));
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
         own_row_error: if may_raise {
@@ -64,36 +64,41 @@ pub(in crate::builtin) fn effects(
 }
 
 pub(in crate::builtin) fn definition(
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     name: &str,
     declaration: FunctionBindingDeclaration,
     resolver: BuiltinScalarResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
-    let owner = Arc::new(TrinoByteOwner::new(operation, name, declaration, resolver)?);
+    let owner = Arc::new(ByteOperationOwner::new(
+        operation,
+        name,
+        declaration,
+        resolver,
+    )?);
     FunctionDefinition::try_new_pure_scalar(name, FunctionVisibility::Public, owner).map_err(
         |error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "builtin Trino byte owner",
+            subject: "builtin byte operation owner",
             value: error.to_string().into(),
         },
     )
 }
 
-struct TrinoByteOwner {
-    operation: TrinoByteOp,
+struct ByteOperationOwner {
+    operation: ByteOperation,
     resolver: Arc<BuiltinScalarResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
 }
 
-impl TrinoByteOwner {
+impl ByteOperationOwner {
     fn new(
-        operation: TrinoByteOp,
+        operation: ByteOperation,
         name: &str,
         declaration: FunctionBindingDeclaration,
         resolver: BuiltinScalarResolver,
     ) -> Result<Self, FunctionCatalogError> {
         let function = format!("builtin.scalar/{name}/v1");
-        if TrinoByteOp::from_name(name) != Some(operation)
+        if ByteOperation::from_name(name) != Some(operation)
             || declaration.function_id().as_str() != function
             || declaration.kind() != FunctionKind::Scalar
             || declaration.overloads().iter().any(|overload| {
@@ -103,10 +108,11 @@ impl TrinoByteOwner {
             })
         {
             return Err(FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin Trino byte declaration",
+                subject: "builtin byte operation declaration",
                 value: declaration.function_id().as_str().into(),
             });
         }
+        // Retain the installed implementation identity across source refactors.
         let implementation =
             PureImplementationId::try_new(format!("builtin.scalar/{name}/trino-bytes-v1"))?;
         let implementations = declaration
@@ -147,7 +153,7 @@ impl TrinoByteOwner {
     }
 }
 
-impl FunctionBindingResolver for TrinoByteOwner {
+impl FunctionBindingResolver for ByteOperationOwner {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
@@ -176,7 +182,7 @@ impl FunctionBindingResolver for TrinoByteOwner {
     }
 }
 
-impl PureFunctionMetadataOwner for TrinoByteOwner {
+impl PureFunctionMetadataOwner for ByteOperationOwner {
     fn binding_resolver_owner(self: Arc<Self>) -> crate::FunctionBindingResolverOwner {
         crate::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
     }
@@ -190,7 +196,7 @@ impl PureFunctionMetadataOwner for TrinoByteOwner {
     }
 }
 
-impl FunctionEffectOwner for TrinoByteOwner {
+impl FunctionEffectOwner for ByteOperationOwner {
     crate::register_checked_effect_refinement!();
 
     type Error = FunctionBindingError;
@@ -229,7 +235,7 @@ impl FunctionEffectOwner for TrinoByteOwner {
     }
 }
 
-impl PureScalarImplementation for TrinoByteOwner {
+impl PureScalarImplementation for ByteOperationOwner {
     crate::register_checked_pure_preparation!(scalar, "string-binary-trino-profile-v1");
 
     fn prepare_scalar(
@@ -257,19 +263,19 @@ impl PureScalarImplementation for TrinoByteOwner {
 }
 
 #[derive(Debug)]
-struct PreparedTrinoBytes {
+struct PreparedByteOperation {
     contract: Arc<ScalarCallContract>,
-    operation: TrinoByteOp,
+    operation: ByteOperation,
     char_width: Option<usize>,
 }
 
-impl PreparedScalarKernel for PreparedTrinoBytes {
+impl PreparedScalarKernel for PreparedByteOperation {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
     }
 
     fn instance_retained_upper_bound(&self) -> usize {
-        size_of::<TrinoByteInstance>() + HostAggregateAllocator::metadata_allocation_bytes()
+        size_of::<ByteOperationInstance>() + HostAggregateAllocator::metadata_allocation_bytes()
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
@@ -285,13 +291,13 @@ impl PreparedScalarKernel for PreparedTrinoBytes {
             .map(|host| {
                 if host.opaque_allocation_host().is_none() {
                     return Err(invalid(
-                        "Trino byte evaluation requires the original opaque allocation host",
+                        "Byte operation evaluation requires the original opaque allocation host",
                     ));
                 }
                 HostAggregateAllocator::try_new(Arc::clone(host))
             })
             .transpose()?;
-        Ok(Box::new(TrinoByteInstance {
+        Ok(Box::new(ByteOperationInstance {
             operation: self.operation,
             char_width: self.char_width,
             allocator,
@@ -300,19 +306,19 @@ impl PreparedScalarKernel for PreparedTrinoBytes {
     }
 }
 
-struct TrinoByteInstance {
-    operation: TrinoByteOp,
+struct ByteOperationInstance {
+    operation: ByteOperation,
     char_width: Option<usize>,
     allocator: Option<HostAggregateAllocator>,
     host: Option<Arc<dyn AggregateStateAllocator>>,
 }
-impl ScalarKernelInstance for TrinoByteInstance {
+impl ScalarKernelInstance for ByteOperationInstance {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        trino::evaluate(
+        byte_operations::evaluate(
             self.operation,
             input,
             control,
@@ -331,7 +337,7 @@ impl ScalarKernelInstance for TrinoByteInstance {
     }
 }
 
-impl TrinoByteOwner {
+impl ByteOperationOwner {
     fn refine_selected_core(
         &self,
         input: CallEffectInput<'_>,
@@ -352,7 +358,7 @@ impl TrinoByteOwner {
                     && input.proof_scope != input.context.proof_scope()
             {
                 return Err(FunctionBindingError::InvalidBinding(
-                    "Trino byte has no environment dependencies and requires an exact proof scope"
+                    "Byte operation has no environment dependencies and requires an exact proof scope"
                         .into(),
                 )
                 .into());
@@ -392,17 +398,17 @@ impl TrinoByteOwner {
                 || contract.effects()
                     != &self
                         .call_effects(input)
-                        .map_err(|_| invalid("Trino byte overload effects are absent"))?
+                        .map_err(|_| invalid("Byte operation overload effects are absent"))?
                 || !input.environment.is_empty()
             {
                 return Err(invalid(
-                    "Trino byte preparation differs from its exact checked call",
+                    "Byte operation preparation differs from its exact checked call",
                 ));
             }
             work.flush().map_err(compile_failure)?;
             validate().map_err(|error| match error {
                 FunctionBindingError::Control(error) => compile_failure(error),
-                _ => invalid("Trino byte preparation has a stale selected binding"),
+                _ => invalid("Byte operation preparation has a stale selected binding"),
             })?;
             // The prepared object retains the same canonical contract. Its body is
             // a static pure implementation and needs no live resolver or authority.
@@ -431,11 +437,11 @@ impl TrinoByteOwner {
                     .accepts_result(contract.result_type().data_type())
             {
                 return Err(invalid(
-                    "Trino byte contract differs from its installed profile",
+                    "Byte operation contract differs from its installed profile",
                 ));
             }
             let char_width = match (self.operation, arguments) {
-                (TrinoByteOp::ToUtf8, [FunctionArgumentType::Value(source)]) => {
+                (ByteOperation::ToUtf8, [FunctionArgumentType::Value(source)]) => {
                     match source.value_type().kind() {
                         ValueKind::BoundedCharacter(character)
                             if character.kind() == CharacterKind::Char =>
@@ -447,7 +453,7 @@ impl TrinoByteOwner {
                 }
                 _ => None,
             };
-            Ok(Arc::new(PreparedTrinoBytes {
+            Ok(Arc::new(PreparedByteOperation {
                 contract,
                 operation: self.operation,
                 char_width,
