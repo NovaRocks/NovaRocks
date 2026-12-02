@@ -1250,18 +1250,9 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
                 account_field(field, usage, policy)?;
             }
         }
-        NodeKind::Values { rows } => {
-            // The node encoder and funded receiver account the actual row
-            // backing. Cell references still belong to this fragment's
-            // expression validation.
-            for row in rows {
-                if usage.exhausted() {
-                    return Ok(());
-                }
-                policy.visit()?;
-                usage.add_items(row.len());
-            }
-        }
+        // The node codec and funded preparation account the actual cell
+        // backing. Root validation still checks each cell in its original row.
+        NodeKind::Values { .. } => {}
         NodeKind::Repeat {
             rollup_keys,
             grouping_sets,

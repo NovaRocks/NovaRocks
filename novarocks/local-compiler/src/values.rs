@@ -29,6 +29,7 @@ use arrow_select::{
     interleave::interleave,
     take::{TakeOptions, take},
 };
+use novarocks_constant_contract::ConstantBackingIdentity;
 use novarocks_expression_contract::{ExprKind, RootOrdinal};
 use novarocks_functions::{
     ConstantError, ConstantValue, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
@@ -38,13 +39,22 @@ use novarocks_local_program::{
     ProgramNodeKind, ProgramRootRef, StaticLayout, StaticValues, StaticValuesCell,
 };
 use novarocks_physical_plan::{FragmentPackage, PhysicalNode};
+use novarocks_type_contract::owned_resources::{btree, layout::LayoutResourceError};
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueTypeVisit,
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    ValueTypeStorageHold, ValueTypeStorageLifetime, ValueTypeVisit,
     validate_arrow_carrier_parameters_observed,
     validate_value_type_structure_with_profile_observed,
 };
 use novarocks_types::SlotId;
 use std::sync::Arc;
+use std::{alloc::Layout, collections::BTreeMap};
+
+struct ValuesSourceStorage {
+    _sources: Vec<ValueTypeStorageLifetime>,
+    _construction: ValueTypeStorageLifetime,
+}
+impl ValueTypeStorageHold for ValuesSourceStorage {}
 
 /// One admitted Values cell: a compile-time constant materialized into the
 /// backing, or a dynamic cell kept as its own runtime root.
@@ -348,7 +358,8 @@ fn lower_core_with_creation<H>(
     }
     let mut typed_layout =
         crate::typed_layout::TypedLayoutBuilder::new_with_creation(slots.len(), work, creation)?;
-    let mut source_storage = creation.storage_lifetime();
+    let mut source_storage = BTreeMap::new();
+    let mut last_pool = None;
     let mut columns: Vec<ArrayRef> = Vec::new();
     reserve_created(&mut columns, slots.len(), work, creation)?;
     for (ordinal, output) in node.output.columns.iter().enumerate() {
@@ -412,17 +423,27 @@ fn lower_core_with_creation<H>(
                     continue;
                 };
                 let first = *first.get_or_insert(value);
-                same_backing &= value.pool().backing_identity() == first.pool().backing_identity();
-                let source = value.pool().array_projection();
-                source_storage = source_storage
-                    .retaining_observed::<crate::FragmentCreationError<H>>(
-                        &source.storage_lifetime(),
-                        |layout| {
-                            creation
-                                .request_layout(layout)
-                                .map_err(crate::FragmentCreationError::Creator)
-                        },
-                    )?;
+                let pool = value.pool().backing_identity();
+                same_backing &= pool == first.pool().backing_identity();
+                if last_pool != Some(pool) {
+                    // Array copies can share source types and buffers. Keep one
+                    // loan per actual pool, regardless of how many cells use it.
+                    let lookup = btree::lookup_work_typed(source_storage.len())
+                        .map_err(|_| LayoutResourceError::Arithmetic)?;
+                    for _ in 0..lookup {
+                        work.step()?;
+                    }
+                    let storage = value.pool().array_projection().storage_lifetime();
+                    if !storage.is_pure() && !source_storage.contains_key(&pool) {
+                        crate::creation::before_tree_insert::<
+                            ConstantBackingIdentity,
+                            ValueTypeStorageLifetime,
+                            H,
+                        >(source_storage.len(), Some(creation), work)?;
+                        source_storage.insert(pool, storage);
+                    }
+                    last_pool = Some(pool);
+                }
                 sources.push(Arc::clone(value.pool().array()));
                 choices.push((sources.len() - 1, value.ordinal() as usize));
                 raw_indices.push(u64::from(value.ordinal()));
@@ -508,6 +529,23 @@ fn lower_core_with_creation<H>(
         )?;
         columns.push(column);
         work.step()?;
+    }
+    let mut loans = Vec::new();
+    crate::creation::reserve_vec(&mut loans, source_storage.len(), Some(creation), work)?;
+    for source in source_storage.into_values() {
+        loans.push(source);
+        work.step()?;
+    }
+    let mut source_storage = creation.storage_lifetime();
+    if !loans.is_empty() {
+        let layout = novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+            ValuesSourceStorage,
+        >())?;
+        crate::creation::request(layout, creation, work)?;
+        source_storage = ValueTypeStorageLifetime::held(Arc::new(ValuesSourceStorage {
+            _sources: loans,
+            _construction: source_storage,
+        }));
     }
     work.flush()?;
     let layout = typed_layout.finish_with_creation(slots, work, creation)?;

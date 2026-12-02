@@ -425,6 +425,58 @@ fn is_control(error: FragmentCompileError, cause: CompileControlError) {
 }
 
 #[test]
+fn repeated_values_cells_keep_flat_source_custody_until_the_last_copy() {
+    use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Source(Arc<AtomicUsize>);
+    impl ValueTypeStorageHold for Source {}
+    impl Drop for Source {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let released = Arc::new(AtomicUsize::new(0));
+    let control = Control::good();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let ty = FunctionValueType::try_with_logical_type(
+        DataType::Int64,
+        false,
+        ValueLogicalType::Physical,
+    )
+    .unwrap();
+    let pools = [11, 29].map(|value| {
+        ConstantPool::try_new_owned_observed_in(
+            Arc::new(Field::new("original", DataType::Int64, false)),
+            ty.clone(),
+            Int64Array::from(vec![value]).to_data(),
+            policy(),
+            ValueTypeStorageLifetime::held(Arc::new(Source(Arc::clone(&released)))),
+            &mut |_| Ok::<(), std::convert::Infallible>(()),
+            &mut work,
+        )
+        .unwrap()
+    });
+    work.finish().unwrap();
+    let rows: Vec<_> = (0..31_100).map(|row| vec![(row % 2, 0)]).collect();
+    let program = compile(build(&pools, &rows, &[0], false), &control).unwrap();
+    let ProgramNodeKind::Values { values } = program.graph().nodes()[0].kind() else {
+        panic!("Values");
+    };
+    let values = values.clone();
+    drop(pools);
+    drop(program);
+    assert_eq!(released.load(Ordering::SeqCst), 0);
+    let column = values.batch().unwrap().column(0);
+    let column = column.as_any().downcast_ref::<Int64Array>().unwrap();
+    assert_eq!(column.len(), rows.len());
+    assert!(column.values().chunks_exact(2).all(|pair| pair == [11, 29]));
+    drop(values);
+    assert_eq!(released.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn values_materialize_real_rows_columns_selected_ordinals_float_bits_and_json() {
     let integers = checked_pool(
         Arc::new(Int64Array::from(vec![Some(900), None, Some(-7), Some(42)])),
