@@ -2329,6 +2329,7 @@ async fn prepare_frontend_incremental_write(
                 current_database,
                 FirstRefreshTargetFacts {
                     contract,
+                    projection: installed,
                     canonical_query,
                     base_table_object_ids: &rewrite.pinned_objects_by_occurrence()?,
                     repartition_transition: None,
@@ -2566,6 +2567,7 @@ async fn prepare_frontend_incremental_write(
                 current_database,
                 FirstRefreshTargetFacts {
                     contract,
+                    projection: installed,
                     canonical_query,
                     base_table_object_ids: &rewrite.pinned_objects_by_occurrence()?,
                     repartition_transition: None,
@@ -2761,6 +2763,7 @@ async fn prepare_frontend_incremental_write(
                 current_database,
                 FirstRefreshTargetFacts {
                     contract,
+                    projection: installed,
                     canonical_query,
                     base_table_object_ids: &rewrite.pinned_objects_by_occurrence()?,
                     repartition_transition: None,
