@@ -162,11 +162,12 @@ impl Scenario for StaticFileDisposableCarrier {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let frontend_before = context.process_launch_identities().0.clone();
-        let snapshot_path = context
-            .handle()
-            .runtime_dir()
-            .join("fe.toml.d/novarocks/catalog/lnp8_static.properties");
-        let snapshot_contents = fs::read(&snapshot_path).context("read launched FE snapshot")?;
+        let role_before = frontend_before
+            .ready
+            .as_ref()
+            .context("launched FE has no role-directory receipt")?;
+        let snapshot = PreparedRoleCatalogDirectory::digest(&role_before.etc_dir)
+            .context("read launched FE catalog snapshot")?;
         let mut connection = {
             context.remaining("connect StaticFile client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
@@ -257,8 +258,18 @@ impl Scenario for StaticFileDisposableCarrier {
             "StaticFile restart did not replace the frontend process"
         );
         let restarted_pid = frontend_after.pid;
+        let role_after = frontend_after
+            .ready
+            .as_ref()
+            .context("restarted FE has no role-directory receipt")?;
         ensure!(
-            fs::read(&snapshot_path).context("read restarted FE snapshot")? == snapshot_contents,
+            role_after.etc_dir == role_before.etc_dir,
+            "StaticFile restart used a different role directory"
+        );
+        ensure!(
+            PreparedRoleCatalogDirectory::digest(&role_after.etc_dir)
+                .context("read restarted FE catalog snapshot")?
+                == snapshot,
             "StaticFile launch snapshot contents changed after FE restart"
         );
         let state_after = context

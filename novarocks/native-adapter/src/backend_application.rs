@@ -1954,29 +1954,38 @@ mod tests {
     }
 
     #[test]
-    fn control_port_validation_precedes_native_budget_and_all_listener_binds() {
+    fn native_port_validation_precedes_native_budget_and_all_listener_binds() {
         let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
-        for collision in [0, 1, 2] {
-            let data_port = unused_port();
+        let reservations: [TcpListener; 3] =
+            std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+        let [data_port, control_port, metrics_port] = reservations
+            .each_ref()
+            .map(|listener| listener.local_addr().unwrap().port());
+        drop(reservations);
+
+        for (native_data, native_control) in
+            [(0, control_port), (data_port, 0), (data_port, data_port)]
+        {
             let mut config = backend_config(data_port, data_port);
-            let metrics_port = config.metrics_http_port;
-            config.control_grpc_port = match collision {
-                0 => 0,
-                1 => data_port,
-                _ => metrics_port,
-            };
-            // If validation moves behind stock construction, this different
-            // original-budget error wins and the oracle fails.
+            config.advertise_control_endpoint.port = control_port;
+            config.grpc_port = native_data;
+            config.control_grpc_port = native_control;
+            config.metrics_http_port = metrics_port;
+            // An insufficient retained budget exposes validation moved behind
+            // the bounded root capacity check.
+            let required = config.result_retained_limits.per_process().get();
             config.result_retained_limits =
-                WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024).unwrap();
+                WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
             let error = BackendApplicationHost::open(config, test_data_runtime()).unwrap_err();
             assert_eq!(error.kind(), BackendApplicationErrorKind::Configuration);
             assert!(
                 error
                     .to_string()
-                    .contains("control port must be nonzero and distinct")
+                    .contains("Native data and Control ports must be distinct and nonzero"),
+                "data={native_data}, control={native_control}: {error}"
             );
             let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
+            let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
             let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
         }
     }

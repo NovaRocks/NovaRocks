@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::actors::sql::{SqlSession, integer_column};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioHeavyReason,
-    ScenarioImpact, ScenarioLaunchConfig,
+    ScenarioLaunchConfig,
 };
 
 const INSTANCES: [&str; 4] = ["fe", "be0", "be1", "be2"];
@@ -64,57 +64,43 @@ impl Scenario for RoleDirectories {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration {
-            reference_inputs: self.reference_inputs().to_vec(),
-            impact: ScenarioImpact {
-                paths: [
-                    "novarocks-server/**",
-                    "novarocks/http-access/**",
-                    "novarocks/native-adapter/**",
-                    "novarocks/native-trust/**",
-                    "novarocks/frontend-application/**",
-                    "novarocks/trino-adapter/**",
-                    "tests/cluster-harness/**",
-                    "tests/system-test-runner/src/scenarios/role_directories.rs",
-                    "docker/iceberg-rest/**",
-                    "docker/fixture-inputs/**",
-                    "tools/ci/lib/server.sh",
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+        let mut declaration = super::declarations::for_module(
+            "role_directories",
+            self.name(),
+            self.is_explicit_stage(),
+            false,
+        );
+        declaration.reference_inputs = self.reference_inputs().to_vec();
+        declaration.env_inputs = vec![
+            ScenarioEnvironmentInput {
+                name: "NOVA_ENV_REST_ENV_FILE",
+                kind: "file-content",
             },
-            env_inputs: vec![
-                ScenarioEnvironmentInput {
-                    name: "NOVA_ENV_REST_ENV_FILE",
-                    kind: "file-content",
-                },
-                ScenarioEnvironmentInput {
-                    name: "NOVA_ENV_MANIFEST",
-                    kind: "file-content",
-                },
-                ScenarioEnvironmentInput {
-                    name: NOVA_ROLE_MOUNT,
-                    kind: "value",
-                },
-                ScenarioEnvironmentInput {
-                    name: "DOCKER_HOST",
-                    kind: "value",
-                },
-                ScenarioEnvironmentInput {
-                    name: "DOCKER_CONTEXT",
-                    kind: "value",
-                },
-            ],
-            initial_state: Some("isolated"),
-            basis: Some(
-                "One fixed publication, distinct role processes, and a fresh fixture-run namespace.",
-            ),
-            heavy: Some(ScenarioHeavyReason {
-                reason: "external-programs",
-                detail: "Requires a pinned Trino 484 image, the shared Docker REST and object-store publication, and network access between the host and fixture containers.",
-            }),
-        }
+            ScenarioEnvironmentInput {
+                name: "NOVA_ENV_MANIFEST",
+                kind: "file-content",
+            },
+            ScenarioEnvironmentInput {
+                name: NOVA_ROLE_MOUNT,
+                kind: "value",
+            },
+            ScenarioEnvironmentInput {
+                name: "DOCKER_HOST",
+                kind: "value",
+            },
+            ScenarioEnvironmentInput {
+                name: "DOCKER_CONTEXT",
+                kind: "value",
+            },
+        ];
+        declaration.basis = Some(
+            "One fixed publication, distinct role processes, and a fresh fixture-run namespace.",
+        );
+        declaration.heavy = Some(ScenarioHeavyReason {
+            reason: "external-programs",
+            detail: "Requires a pinned Trino 484 image, the shared Docker REST and object-store publication, and network access between the host and fixture containers.",
+        });
+        declaration
     }
 
     fn launch_config_with_fixture_run(
