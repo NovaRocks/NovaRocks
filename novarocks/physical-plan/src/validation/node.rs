@@ -419,12 +419,13 @@ fn validate_node_output_closure<S: FragmentStructureScratch>(
         validate_join_output_closure(fragment, node, indexes, path, errors);
         return Ok(());
     }
+    let output = node.output.columns.as_ref();
     let exact = match &node.kind {
         NodeKind::Scan {
             provider_outputs, ..
         } => {
             validate_scan_output_coverage(node, provider_outputs, indexes, path, errors, scratch)?;
-            None
+            true
         }
         NodeKind::Filter { .. }
         | NodeKind::Sort { .. }
@@ -433,9 +434,11 @@ fn validate_node_output_closure<S: FragmentStructureScratch>(
             ..
         }
         | NodeKind::Limit { .. }
-        | NodeKind::AssertOneRow(_) => Some(input_columns.to_vec()),
+        | NodeKind::AssertOneRow(_) => {
+            exact_output_matches(output, input_columns.iter().copied(), scratch)?
+        }
         NodeKind::Project { expressions } => {
-            Some(expressions.iter().map(|(_, value)| *value).collect())
+            exact_output_matches(output, expressions.iter().map(|(_, value)| *value), scratch)?
         }
         NodeKind::Aggregate {
             group_by, calls, ..
@@ -446,57 +449,55 @@ fn validate_node_output_closure<S: FragmentStructureScratch>(
                     group_by, calls, ..
                 },
             ..
-        } => Some(
+        } => exact_output_matches(
+            output,
             group_by
                 .iter()
                 .map(|(_, value)| *value)
-                .chain(calls.iter().map(|call| call.output))
-                .collect(),
-        ),
-        NodeKind::Window(spec) => Some(
+                .chain(calls.iter().map(|call| call.output)),
+            scratch,
+        )?,
+        NodeKind::Window(spec) => exact_output_matches(
+            output,
             input_columns
                 .iter()
                 .copied()
-                .chain(spec.calls.iter().map(|expression| expression.output))
-                .collect(),
-        ),
+                .chain(spec.calls.iter().map(|expression| expression.output)),
+            scratch,
+        )?,
         NodeKind::Repeat {
             grouping_values,
             grouping_outputs,
             ..
         } => {
             let replacements = grouping_values.iter().copied().collect::<BTreeMap<_, _>>();
-            Some(
+            exact_output_matches(
+                output,
                 input_columns
                     .iter()
                     .map(|value| replacements.get(value).copied().unwrap_or(*value))
-                    .chain(grouping_outputs.iter().map(|output| output.output))
-                    .collect(),
-            )
+                    .chain(grouping_outputs.iter().map(|output| output.output)),
+                scratch,
+            )?
         }
         // The explicit output port orders Unpivot's independently assigned
         // roles. validate_unpivot proves exact, distinct role coverage; the
         // value-origin checks below still bind every produced port ordinal.
-        NodeKind::Unpivot { .. } => None,
+        NodeKind::Unpivot { .. } => true,
         NodeKind::TableFunction { outputs, .. } => {
-            Some(outputs.iter().map(|output| output.value()).collect())
+            exact_output_matches(output, outputs.iter().map(|output| output.value()), scratch)?
         }
-        NodeKind::ExchangeSource { .. } => None,
-        NodeKind::TableWriter { target } => Some(
-            target
-                .output_schema
-                .fields
-                .iter()
-                .map(|field| field.value)
-                .collect(),
-        ),
-        NodeKind::TableFinish(spec) => Some(
-            spec.output_schema
-                .fields
-                .iter()
-                .map(|field| field.value)
-                .collect(),
-        ),
+        NodeKind::ExchangeSource { .. } => true,
+        NodeKind::TableWriter { target } => exact_output_matches(
+            output,
+            target.output_schema.fields.iter().map(|field| field.value),
+            scratch,
+        )?,
+        NodeKind::TableFinish(spec) => exact_output_matches(
+            output,
+            spec.output_schema.fields.iter().map(|field| field.value),
+            scratch,
+        )?,
         NodeKind::HashJoin { .. }
         | NodeKind::NestLoopJoin { .. }
         | NodeKind::SetOp { .. }
@@ -507,11 +508,9 @@ fn validate_node_output_closure<S: FragmentStructureScratch>(
         | NodeKind::PositionShard(_)
         | NodeKind::ContentApply(_)
         | NodeKind::PersistentGroupingHash { .. }
-        | NodeKind::WriteLayoutKey { .. } => None,
+        | NodeKind::WriteLayoutKey { .. } => true,
     };
-    if let Some(exact) = exact
-        && exact.as_slice() != node.output.columns.as_ref()
-    {
+    if !exact {
         errors.push(ValidationError::new(
             path,
             "node output port differs from its exact produced/pass-through sequence",
@@ -560,6 +559,23 @@ fn validate_node_output_closure<S: FragmentStructureScratch>(
         }
     }
     Ok(())
+}
+
+fn exact_output_matches<S: FragmentStructureScratch>(
+    actual: &[ValueId],
+    mut expected: impl Iterator<Item = ValueId>,
+    scratch: &mut S,
+) -> Result<bool, S::Error> {
+    for &value in actual {
+        let same = expected.next() == Some(value);
+        scratch.step()?;
+        if !same {
+            return Ok(false);
+        }
+    }
+    let exhausted = expected.next().is_none();
+    scratch.step()?;
+    Ok(exhausted)
 }
 
 fn validate_scan_output_coverage<S: FragmentStructureScratch>(
