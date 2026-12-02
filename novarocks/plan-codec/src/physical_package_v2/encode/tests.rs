@@ -193,6 +193,76 @@ fn whole_sender_preserves_original_control() {
 }
 
 #[test]
+fn zero_column_values_keep_each_original_row_in_the_package() {
+    let control = Control::default();
+    let id = p::FragmentId::new(1);
+    let mut fragment = p::FragmentBuilder::new(id);
+    let node = fragment.reserve_node_id().unwrap();
+    let values_rows = (0..1_024).map(|_| Box::default()).collect();
+    fragment
+        .add_values(node, values_rows, Box::default())
+        .unwrap();
+    let fragment = fragment
+        .finish_structure(
+            node,
+            p::FragmentSink::Result,
+            p::PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
+            p::PlanLimits::FROZEN,
+            &control,
+            p::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let mut plan = p::PlanBuilder::new(p::PlanVersionId::try_new([7; 16]).unwrap());
+    plan.add_fragment(fragment).unwrap();
+    plan.set_result_port(p::ResultPort {
+        scalar_schema: None,
+        fragment: id,
+        output: p::OutputPort {
+            node,
+            columns: Box::default(),
+        },
+        fields: Box::default(),
+    })
+    .unwrap();
+    let plan = plan.finish_observed(&control).unwrap();
+    let pruning = std::collections::BTreeMap::from([(
+        id,
+        p::FrozenFragmentPruning::try_new(id, Vec::new(), &control).unwrap(),
+    )]);
+    let packages = p::extract_fragment_packages_input_derived(
+        &plan,
+        &std::collections::BTreeMap::new(),
+        &std::collections::BTreeMap::new(),
+        &pruning,
+        p::PlanLimits::FROZEN,
+        &control,
+    )
+    .unwrap();
+    let encoded = encode_fragment_package(&packages[&id], &control)
+        .unwrap()
+        .encode_to_vec();
+    let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
+    let decoded = crate::physical_package_v2::decode_fragment_package(
+        &encoded,
+        &model,
+        &crate::physical_package_v2::PackageDecodeLimits::FROZEN,
+        &control,
+    )
+    .unwrap();
+    let physical = &decoded.fragment().nodes()[&node];
+    let p::NodeKind::Values { rows } = &physical.kind else {
+        panic!("a Values node must round-trip as Values");
+    };
+    assert!(physical.output.columns.is_empty());
+    assert_eq!(rows.len(), 1_024);
+    assert!(rows.iter().all(|row| row.is_empty()));
+}
+
+#[test]
 fn whole_package_preserves_declared_keyed_assertion_violation() {
     use crate::physical_package_v2::{decode_fragment_package, test_support};
     use novarocks_failure_contract::sql_reason;

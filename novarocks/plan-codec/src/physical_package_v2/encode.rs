@@ -325,8 +325,19 @@ fn encode_fragment_package_structural_in<'s>(
     writer_ids
         .try_reserve_exact(fragment.nodes().len())
         .map_err(|_| CompileControlError::ResourceExhausted)?;
+    let mut values_rows_backing = 0;
     for node in fragment.nodes().values() {
         writer_ids.push(definitions.writer_type_ids_in(node, &mut budget, work)?);
+        if let p::NodeKind::Values { rows } = &node.kind {
+            // Rows own an outer array even when every row has zero columns.
+            // Type and expression namespaces do not account for these boxes.
+            values_rows_backing = add(values_rows_backing, std::mem::size_of_val(rows.as_ref()))?;
+            for row in rows {
+                work.step()?;
+                values_rows_backing =
+                    add(values_rows_backing, std::mem::size_of_val(row.as_ref()))?;
+            }
+        }
         work.step()?;
     }
     // Every later component's source invoice includes the collection buffers
@@ -335,7 +346,10 @@ fn encode_fragment_package_structural_in<'s>(
         budget
             .facts()
             .coexisting_source_and_request_bytes_upper_bound,
-        result_source_backing(package.result(), work)?,
+        add(
+            result_source_backing(package.result(), work)?,
+            values_rows_backing,
+        )?,
     )?;
 
     // Original component encoders in hard dependency order. A completed
