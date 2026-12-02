@@ -116,16 +116,21 @@ fn request(
 fn run<T>(
     ready: &ReadyKernelMemory,
     phase_bytes: u64,
-    has_continuation: bool,
+    retained_live_upper: Option<u64>,
     body: impl FnOnce() -> Result<T, ExchangeFailure>,
 ) -> Result<T, ExchangeFailure> {
     let mut journal = KernelMemoryJournal::default();
     let value = ready
-        .run_phase(phase_bytes, has_continuation, &mut journal, body)
+        .run_phase(
+            phase_bytes,
+            retained_live_upper.is_some(),
+            &mut journal,
+            body,
+        )
         .map_err(capacity_failure)??;
     let receipt = journal.settlement.expect("successful funded scope settled");
     receipt.next_step.map_err(capacity_failure)?;
-    if receipt.debt != 0 || (has_continuation && receipt.accepted_live > phase_bytes) {
+    if receipt.debt != 0 || retained_live_upper.is_some_and(|upper| receipt.accepted_live > upper) {
         return Err(failure::contract(
             "exchange construction exceeded its prepaid backing envelope",
         ));
@@ -163,11 +168,19 @@ impl ExchangeWireFunding {
         binding: &QueryMemoryBinding,
         wire_bytes: u64,
         decode_peak: usize,
+        split: ExchangeSplitBudget,
     ) -> Result<(Self, ExchangeConstructionFunding), ExchangeFundingUnavailable> {
         let wire_bytes = usize::try_from(wire_bytes).map_err(|_| invalid_wire_size())?;
         let (capacity, physical) = compact_wire_layout(wire_bytes)?;
-        let total = physical
+        let decode_live_upper = physical
             .checked_add(decode_peak)
+            .ok_or_else(invalid_wire_size)?;
+        let split_stock = split
+            .peak_bytes
+            .checked_mul(split.windows)
+            .ok_or_else(invalid_wire_size)?;
+        let total = decode_live_upper
+            .checked_add(split_stock)
             .ok_or_else(invalid_wire_size)?;
         let ready = Arc::new(request(binding, total)?);
         Ok((
@@ -181,6 +194,8 @@ impl ExchangeWireFunding {
             ExchangeConstructionFunding {
                 ready,
                 decode_peak: decode_peak as u64,
+                decode_live_upper: decode_live_upper as u64,
+                split,
             },
         ))
     }
@@ -242,7 +257,7 @@ impl RetainedExchangeUnit {
         let bytes = run(
             &funding.ready,
             funding.wire_peak,
-            funding.has_continuation,
+            funding.has_continuation.then_some(funding.wire_peak),
             || copy(funding.capacity),
         )?;
         Ok(Self {
@@ -270,20 +285,67 @@ impl RetainedExchangeUnit {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ExchangeSplitBudget {
+    pub(super) peak_bytes: usize,
+    pub(super) windows: usize,
+}
+
 #[derive(Debug)]
 pub(crate) struct ExchangeConstructionFunding {
     ready: Arc<ReadyKernelMemory>,
     decode_peak: u64,
+    decode_live_upper: u64,
+    split: ExchangeSplitBudget,
 }
 
 impl ExchangeConstructionFunding {
     pub(crate) fn run<T>(
         self,
         body: impl FnOnce(ValueTypeStorageLifetime) -> Result<T, ExchangeFailure>,
-    ) -> Result<T, ExchangeFailure> {
+    ) -> Result<(T, Option<ExchangeSplitFunding>), ExchangeFailure> {
         let backing = self.ready.backing_storage();
-        run(&self.ready, self.decode_peak, false, || {
-            body(backing.clone())
+        let split = self.split.windows != 0;
+        let value = run(
+            &self.ready,
+            self.decode_peak,
+            split.then_some(self.decode_live_upper),
+            || body(backing),
+        )?;
+        let continuation = split.then(|| ExchangeSplitFunding {
+            ready: self.ready,
+            next_peak: self.split.peak_bytes as u64,
+            live_upper: self.decode_live_upper,
+            remaining: self.split.windows,
+        });
+        Ok((value, continuation))
+    }
+}
+
+/// The one driver building this Unit's mandatory contiguous output windows.
+/// Dropping it returns unused stock, even while prior data backing is aliased.
+#[derive(Debug)]
+pub(crate) struct ExchangeSplitFunding {
+    ready: Arc<ReadyKernelMemory>,
+    next_peak: u64,
+    live_upper: u64,
+    remaining: usize,
+}
+
+impl ExchangeSplitFunding {
+    pub(crate) fn run<T>(
+        &mut self,
+        body: impl FnOnce() -> Result<T, ExecutionFailure>,
+    ) -> Result<T, ExecutionFailure> {
+        self.remaining = self.remaining.checked_sub(1).ok_or_else(|| {
+            failure::contract("exchange output exceeded its prepaid split count").into_execution()
+        })?;
+        // The preceding phases can all retain backing into this one. This
+        // cumulative envelope fits the checked grant made before custody.
+        self.live_upper += self.next_peak;
+        run(&self.ready, self.next_peak, Some(self.live_upper), || {
+            body().map_err(ExchangeFailure::Execution)
         })
+        .map_err(ExchangeFailure::into_execution)
     }
 }

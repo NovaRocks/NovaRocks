@@ -395,14 +395,12 @@ impl GrantPolicy {
             return GrantPreparation::WaitForPrefix;
         }
         let wire_bytes = candidate.demand.wire_bytes;
-        let bound = self.recipe.fixed_decode_bound(wire_bytes).filter(|_| {
-            self.recipe.can_deliver_as_complete_chunk(
-                wire_bytes,
-                novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
-            )
-        });
-        if let Some(bound) = bound {
-            match ExchangeWireFunding::request_with_decode(&self.binding, wire_bytes, bound) {
+        let bound = self
+            .recipe
+            .fixed_read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY);
+        if let Some((decode, split)) = bound {
+            match ExchangeWireFunding::request_with_decode(&self.binding, wire_bytes, decode, split)
+            {
                 Ok((wire, decode)) => {
                     return GrantPreparation::Ready(Some(GrantFunding {
                         wire,

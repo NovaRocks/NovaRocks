@@ -949,6 +949,7 @@ pub(crate) struct ExchangeInputUnit {
     pub(crate) stream: ExchangeStreamIdentity,
     pub(crate) sequence: ExchangeUnitSequence,
     pub(crate) chunk: Chunk,
+    pub(crate) split: Option<online_unit::ExchangeSplitFunding>,
 }
 
 pub(crate) enum ExchangeUnitPoll {
@@ -1167,8 +1168,8 @@ impl ExchangeReceiverPin {
                 Err(_) => format!(" decode_ns={decode_ns} outcome=failed"),
             },
         );
-        let mut chunk = match checked {
-            Ok(unit) => unit.chunk,
+        let mut decoded = match checked {
+            Ok(unit) => unit,
             Err(failure) => {
                 #[cfg(novarocks_dev_controls)]
                 if let Some(account) = &owner.delivery
@@ -1194,16 +1195,17 @@ impl ExchangeReceiverPin {
             && let Some(tracker) = st.mem_tracker.clone()
         {
             drop(st);
-            chunk.transfer_to(&tracker);
+            decoded.chunk.transfer_to(&tracker);
             st = self.receiver.mu.lock().expect("exchange receiver lock");
         }
         st.recv_deserialize_ns = st.recv_deserialize_ns.saturating_add(decode_ns);
         st.recv_chunks = st.recv_chunks.saturating_add(1);
-        st.recv_rows = st.recv_rows.saturating_add(chunk.len() as u128);
+        st.recv_rows = st.recv_rows.saturating_add(decoded.chunk.len() as u128);
         Ok(ExchangeUnitPoll::Unit(ExchangeInputUnit {
             stream,
             sequence,
-            chunk,
+            chunk: decoded.chunk,
+            split: decoded.split,
         }))
     }
 
@@ -1916,83 +1918,192 @@ mod tests {
         (f, authority, work, LIMIT)
     }
 
-    #[test]
-    fn funded_fixed_window_can_take_three_units_with_a_missing_middle() {
-        let (fixture, authority, work, _) = governed_fixture();
-        let receiver = fixture.receiver();
-        let owner = receiver.consumer_owner().unwrap();
-        let binding = crate::runtime::query_memory::QueryMemoryBinding::try_new(
-            fixture.stream.destination().query_execution_id(),
-            authority,
-            work,
-        )
-        .unwrap();
-        owner.slots.install_grant_policy(
-            binding,
-            Arc::clone(&owner.expected.recipe),
-            Arc::clone(&owner.control),
-        );
-        let one = fixture.frame(1, &[11], false);
-        let two = fixture.frame(2, &[21, 22], false);
-        let three = fixture.frame(3, &[31], true);
-        for (sequence, frame) in [one.clone(), two.clone(), three.clone()].iter().enumerate() {
-            assert_eq!(
-                fixture.register(frame).facts.granted_through,
-                sequence as u64 + 1
-            );
+    struct HeldWorkAllocation(
+        std::ptr::NonNull<u8>,
+        std::alloc::Layout,
+        novarocks_memory::attribution::AttributingAllocator<std::alloc::System>,
+    );
+
+    impl Drop for HeldWorkAllocation {
+        fn drop(&mut self) {
+            use std::alloc::GlobalAlloc as _;
+            // SAFETY: The original allocator and exact layout own this block.
+            unsafe { self.2.dealloc(self.0.as_ptr(), self.1) };
         }
-        fixture.registry.receive_unit(fixture.key, one).unwrap();
-        let early = fixture
-            .registry
-            .receive_unit(fixture.key, three.clone())
-            .unwrap();
-        assert_eq!(early.facts.custody_through, 1);
-        assert_eq!(
-            fixture
-                .registry
-                .receive_unit(fixture.key, three)
-                .unwrap()
-                .verdict,
-            ExchangeAdmissionVerdict::Idempotent
-        );
-        fixture.registry.receive_unit(fixture.key, two).unwrap();
-        assert_eq!(
-            owner.slots.facts(fixture.stream).unwrap().custody_through,
-            4
-        );
-        for values in [vec![11], vec![21, 22], vec![31]] {
-            assert_eq!(fixture.values(&receiver), values);
-        }
-        assert!(matches!(
-            receiver.consume_unit_for_fixture(1).unwrap(),
-            Some(ExchangePopResult::Finished(_))
-        ));
-        receiver.complete_input_consumption(1).unwrap();
-        assert_eq!(
-            owner
-                .slots
-                .stream_snapshot(fixture.stream)
-                .unwrap()
-                .handed_off_through,
-            4
-        );
-        fixture.registry.remove_exchange_key(fixture.key);
     }
 
-    #[test]
-    fn optional_grant_resumes_on_actual_refund_while_the_prefix_is_outstanding() {
+    fn hold_work_until_only_1k_remains(work: &Account, limit: u64) -> HeldWorkAllocation {
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::ptr::NonNull;
 
-        struct Held(NonNull<u8>, Layout, AttributingAllocator<System>);
-        impl Drop for Held {
-            fn drop(&mut self) {
-                // SAFETY: the same allocator and exact layout own this block.
-                unsafe { self.2.dealloc(self.0.as_ptr(), self.1) };
-            }
-        }
+        let remaining = limit - work.work_committed_bytes().unwrap();
+        let bytes = usize::try_from(remaining - 1024).unwrap() - ATTRIBUTION_TOKEN_BYTES;
+        let layout = Layout::from_size_align(bytes, 8).unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let pointer = work
+            .run_work_scope(|| {
+                // SAFETY: Layout is valid and the returned owner releases the block.
+                NonNull::new(unsafe { allocator.alloc(layout) }).unwrap()
+            })
+            .unwrap();
+        assert!(work.check_work_publication().is_ok());
+        HeldWorkAllocation(pointer, layout, allocator)
+    }
 
+    #[test]
+    fn funded_fixed_window_can_split_the_middle_unit_under_tight_and_wide_budgets() {
+        use crate::exec::chunk::output_batch::{OutputBatchBuilder, OutputBatchRows};
+        use crate::exec::operators::compiled_expression::RuntimeKernelControl;
+        use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+
+        let cap = ENGINE_OUTPUT_POLICY.max_rows.get() as usize;
+        for tight in [true, false] {
+            let (fixture, authority, work, limit) = governed_fixture();
+            let receiver = fixture.receiver();
+            let owner = receiver.consumer_owner().unwrap();
+            let binding = crate::runtime::query_memory::QueryMemoryBinding::try_new(
+                fixture.stream.destination().query_execution_id(),
+                authority,
+                work.clone(),
+            )
+            .unwrap();
+            owner.slots.install_grant_policy(
+                binding.clone(),
+                Arc::clone(&owner.expected.recipe),
+                Arc::clone(&owner.control),
+            );
+            let one = fixture.frame(1, &[11], false);
+            let two = fixture.frame(2, &vec![21; cap + 1], false);
+            let three = fixture.frame(3, &[31; 1024], true);
+            let grant = || owner.slots.facts(fixture.stream).unwrap().granted_through;
+            let handed_off = || {
+                owner
+                    .slots
+                    .stream_snapshot(fixture.stream)
+                    .unwrap()
+                    .handed_off_through
+            };
+            assert_eq!(fixture.register(&one).facts.granted_through, 1);
+            assert_eq!(fixture.register(&two).facts.granted_through, 2);
+            let held = tight.then(|| hold_work_until_only_1k_remains(&work, limit));
+            assert_eq!(
+                fixture.register(&three).facts.granted_through,
+                if tight { 2 } else { 3 }
+            );
+            fixture.registry.receive_unit(fixture.key, one).unwrap();
+            if !tight {
+                let early = fixture
+                    .registry
+                    .receive_unit(fixture.key, three.clone())
+                    .unwrap();
+                assert_eq!(early.verdict, ExchangeAdmissionVerdict::Applied);
+                assert_eq!(early.facts.custody_through, 1);
+                assert_eq!(
+                    fixture
+                        .registry
+                        .receive_unit(fixture.key, three.clone())
+                        .unwrap()
+                        .verdict,
+                    ExchangeAdmissionVerdict::Idempotent
+                );
+            }
+            assert_eq!(fixture.values(&receiver), [11]);
+            assert_eq!(handed_off(), 1);
+            if tight {
+                assert_eq!(grant(), 2, "A1's exit alone cannot fund A3");
+            }
+            assert_eq!(
+                fixture
+                    .registry
+                    .receive_unit(fixture.key, two)
+                    .unwrap()
+                    .facts
+                    .custody_through,
+                if tight { 2 } else { 4 }
+            );
+            let control = RuntimeKernelControl::new(owner.control.clone());
+            let ExchangeUnitPoll::Unit(unit) = receiver.poll_unit(1, None, &control).unwrap()
+            else {
+                panic!("the previously funded A2 must be readable");
+            };
+            let mut split = unit.split.expect("A2 carries its original split stock");
+            let mut remaining = Some(unit.chunk);
+            let factory = owner.expected.creation_factory.as_ref();
+            let mut builder = OutputBatchBuilder::new(ENGINE_OUTPUT_POLICY);
+            let mut build_window = |range: std::ops::Range<usize>| {
+                let rows = range.len();
+                let accepted = split
+                    .run(|| {
+                        builder.append(
+                            &mut remaining,
+                            OutputBatchRows::ContiguousOrFlush(range),
+                            factory,
+                            &control,
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(accepted, rows);
+                let output = builder
+                    .flush(factory, &control, Some(&binding))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(output.len(), rows);
+                assert_eq!(handed_off(), 1, "a candidate cannot advance the stream");
+                output
+            };
+            let first = build_window(0..cap);
+            let alias = first.columns()[0].slice(10, 1);
+            drop(first);
+            if let Some(held) = held {
+                assert_eq!(grant(), 2);
+                drop(held);
+                fixture.registry.poll_waiting_work_refunds(None);
+                assert_eq!(grant(), 3);
+                let last = fixture.registry.receive_unit(fixture.key, three).unwrap();
+                assert_eq!(last.facts.custody_through, 4);
+            }
+            let last = build_window(cap..cap + 1);
+            assert_eq!(
+                last.columns()[0]
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .value(0),
+                21
+            );
+            drop(remaining);
+            drop(split);
+            receiver
+                .handoff(vec![(unit.stream, unit.sequence)])
+                .unwrap()
+                .publish()
+                .unwrap();
+            assert_eq!(handed_off(), 2);
+            drop(last);
+            assert_eq!(
+                alias
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .value(0),
+                21
+            );
+            drop(alias);
+            assert_eq!(fixture.values(&receiver), vec![31; 1024]);
+            assert!(matches!(
+                receiver.consume_unit_for_fixture(1).unwrap(),
+                Some(ExchangePopResult::Finished(_))
+            ));
+            receiver.complete_input_consumption(1).unwrap();
+            assert_eq!(handed_off(), 4);
+            fixture.registry.remove_exchange_key(fixture.key);
+            assert!(work.work_terminal_failure().is_none());
+        }
+    }
+
+    #[test]
+    fn optional_grant_resumes_on_actual_refund_while_the_prefix_is_outstanding() {
         let (fixture, authority, work, limit) = governed_fixture();
         let receiver = fixture.receiver();
         let owner = receiver.consumer_owner().unwrap();
@@ -2012,18 +2123,7 @@ mod tests {
         let three = fixture.frame(3, &[31], true);
         assert_eq!(fixture.register(&one).facts.granted_through, 1);
         assert_eq!(fixture.register(&two).facts.granted_through, 2);
-        let remaining = limit - work.work_committed_bytes().unwrap();
-        let bytes = usize::try_from(remaining - 1024).unwrap() - ATTRIBUTION_TOKEN_BYTES;
-        let layout = Layout::from_size_align(bytes, 8).unwrap();
-        let allocator = AttributingAllocator::new(System);
-        let pointer = work
-            .run_work_scope(|| {
-                // SAFETY: Layout is valid and Held owns this block.
-                NonNull::new(unsafe { allocator.alloc(layout) }).unwrap()
-            })
-            .unwrap();
-        let held = Held(pointer, layout, allocator);
-        assert!(work.check_work_publication().is_ok());
+        let held = hold_work_until_only_1k_remains(&work, limit);
         assert_eq!(fixture.register(&three).facts.granted_through, 2);
         assert_eq!(fixture.register(&three).facts.granted_through, 2);
         assert_eq!(owner.slots.snapshot().pending_demands, 1);

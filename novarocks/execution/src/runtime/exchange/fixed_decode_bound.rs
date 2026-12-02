@@ -17,6 +17,7 @@
 
 //! Read-ahead evidence for the existing uncompressed flat Arrow decoder.
 
+use super::funding::ExchangeSplitBudget;
 use crate::exec::{
     chunk::ChunkSlotSchema,
     pipeline::operator::input_construction::ObservedInputConstructionFactory,
@@ -129,22 +130,33 @@ impl FixedDecodeBound {
             .checked_add(each.checked_mul(self.geometry.buffer_descriptors.checked_add(1)?)?)
     }
 
-    pub(super) fn can_deliver_as_complete_chunk(
+    pub(super) fn split_budget(
         self,
         wire_bytes: u64,
         policy: ScanOutputPolicy,
-    ) -> bool {
-        // A count-only or all-Null batch may encode an arbitrary row count
-        // in the fixed header. A descriptor that validates a nonzero width
-        // gives a row bound independent of the other descriptors' overlap.
-        let Some(rows) =
-            (u128::from(wire_bytes) * 8).checked_div(self.geometry.widest_value_bits as u128)
-        else {
-            return false;
-        };
-        rows <= u128::from(policy.max_rows.get())
-            && rows * self.geometry.logical_bytes_per_row as u128
-                <= u128::from(policy.soft_target_new_column_bytes)
+    ) -> Option<ExchangeSplitBudget> {
+        // The widest validated value vector bounds rows even if descriptors
+        // overlap. Count-only and all-Null layouts have no such witness.
+        let rows =
+            (u128::from(wire_bytes) * 8).checked_div(self.geometry.widest_value_bits as u128)?;
+        let row_limit = u128::from(policy.max_rows.get());
+        let rows_per_window = u128::from(policy.soft_target_new_column_bytes)
+            .checked_div(self.geometry.logical_bytes_per_row as u128)
+            .map_or(row_limit, |rows| rows.clamp(1, row_limit));
+        if rows <= rows_per_window {
+            return Some(ExchangeSplitBudget::default());
+        }
+
+        // An empty builder uses the same fixed-width row policy and only
+        // slices these flat arrays. The already-priced decoder structures
+        // include the same concrete Arrow Arc per column, the column Vec,
+        // RecordBatch Arc and observed construction scope. The pinned slice
+        // shares the value and validity buffers without allocating either.
+        // Price each window, including the suffix, in case all stay live.
+        Some(ExchangeSplitBudget {
+            peak_bytes: self.structures,
+            windows: usize::try_from(rows.div_ceil(rows_per_window)).ok()?,
+        })
     }
 }
 

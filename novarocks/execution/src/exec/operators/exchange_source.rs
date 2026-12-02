@@ -271,6 +271,7 @@ struct PendingUnit {
     stream: ExchangeStreamIdentity,
     sequence: ExchangeUnitSequence,
     chunk: Option<Chunk>,
+    split: Option<exchange::online_unit::ExchangeSplitFunding>,
     next_row: usize,
     rows: usize,
 }
@@ -415,12 +416,21 @@ impl SourceKernel for ExchangeSourceOperator {
                     return Ok(StepResult::new(None, NextStep::Runnable, 0)
                         .with_exchange_handoff(obligation));
                 }
-                let accepted = self.builder.append(
-                    &mut pending.chunk,
-                    OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows),
-                    factory.as_ref(),
-                    &ctx.kernel_control(),
-                )?;
+                let empty = self.builder.is_empty();
+                let mut append = || {
+                    self.builder.append(
+                        &mut pending.chunk,
+                        OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows),
+                        factory.as_ref(),
+                        &ctx.kernel_control(),
+                    )
+                };
+                // A buffered predecessor can only take this Unit whole or
+                // flush. Mandatory split windows start in an empty builder.
+                let accepted = match &mut pending.split {
+                    Some(funding) if empty => funding.run(append),
+                    _ => append(),
+                }?;
                 if accepted == 0 {
                     return self.flush_candidate(ctx, factory.as_ref());
                 }
@@ -463,6 +473,7 @@ impl SourceKernel for ExchangeSourceOperator {
                         sequence: unit.sequence,
                         rows: chunk.len(),
                         chunk: Some(chunk),
+                        split: unit.split,
                         next_row: 0,
                     });
                 }

@@ -910,6 +910,7 @@ impl SourceBoundSummaryInput {
                 stream,
                 sequence,
                 chunk,
+                ..
             }) => {
                 let summary = self.read_summary(Some(stream.source()), &chunk)?;
                 let handoff = self

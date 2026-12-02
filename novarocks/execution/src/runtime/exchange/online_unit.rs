@@ -44,8 +44,8 @@ mod window;
 mod tests;
 
 pub(crate) use funding::{
-    ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeWireFunding,
-    RetainedExchangeUnit,
+    ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeSplitBudget,
+    ExchangeSplitFunding, ExchangeWireFunding, RetainedExchangeUnit,
 };
 
 pub(crate) struct ExchangeRecipe {
@@ -58,17 +58,31 @@ pub(crate) struct ExchangeRecipe {
 impl ExchangeRecipe {
     /// Decode funding before optional read-ahead, derived without reading
     /// wire contents. Unknown layouts keep the ordinary first-unit path.
+    #[cfg(test)]
     pub(crate) fn fixed_decode_bound(&self, wire_bytes: u64) -> Option<usize> {
         self.fixed_decode?.for_wire_bytes(wire_bytes)
     }
 
-    pub(crate) fn can_deliver_as_complete_chunk(
+    pub(crate) fn fixed_read_ahead(
+        &self,
+        wire_bytes: u64,
+        policy: novarocks_spi::connector::ScanOutputPolicy,
+    ) -> Option<(usize, ExchangeSplitBudget)> {
+        let bound = self.fixed_decode?;
+        Some((
+            bound.for_wire_bytes(wire_bytes)?,
+            bound.split_budget(wire_bytes, policy)?,
+        ))
+    }
+
+    #[cfg(test)]
+    fn can_deliver_as_complete_chunk(
         &self,
         wire_bytes: u64,
         policy: novarocks_spi::connector::ScanOutputPolicy,
     ) -> bool {
-        self.fixed_decode
-            .is_some_and(|bound| bound.can_deliver_as_complete_chunk(wire_bytes, policy))
+        self.fixed_read_ahead(wire_bytes, policy)
+            .is_some_and(|(_, split)| split.windows == 0)
     }
 }
 
@@ -660,6 +674,7 @@ pub(crate) fn decode(
 #[derive(Debug)]
 pub(super) struct DecodedExchangeUnit {
     pub(super) chunk: Chunk,
+    pub(super) split: Option<ExchangeSplitFunding>,
     /// Bytes actually copied into aligned IPC bodies. Arrow repair allocations
     /// and later output construction have separate owners.
     #[cfg(novarocks_dev_controls)]
@@ -681,17 +696,21 @@ pub(super) fn decode_retained(
         ));
     }
     match funding {
-        Some(funding) => funding.run(|backing| {
-            decode_chunk(
-                recipe,
-                wire.as_slice(),
-                expected,
-                factory,
-                Some(control),
-                &backing,
-                None,
-            )
-        }),
+        Some(funding) => {
+            let (mut decoded, split) = funding.run(|backing| {
+                decode_chunk(
+                    recipe,
+                    wire.as_slice(),
+                    expected,
+                    factory,
+                    Some(control),
+                    &backing,
+                    None,
+                )
+            })?;
+            decoded.split = split;
+            Ok(decoded)
+        }
         None => decode_chunk(
             recipe,
             wire.as_slice(),
@@ -817,6 +836,7 @@ fn decode_chunk(
     }
     Ok(DecodedExchangeUnit {
         chunk,
+        split: None,
         #[cfg(novarocks_dev_controls)]
         body_copied_bytes: observer.body_copied_bytes,
     })

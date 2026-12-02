@@ -175,7 +175,8 @@ fn paired_wire_funding_refuses_atomically_and_cannot_cross_units() {
     let committed = work.work_committed_bytes();
     let refunded = work.work_refund_revision();
 
-    let refused = ExchangeWireFunding::request_with_decode(&binding, 128, 4_096);
+    let refused =
+        ExchangeWireFunding::request_with_decode(&binding, 128, 4_096, Default::default());
     assert!(matches!(
         refused,
         Err(ExchangeFundingUnavailable::Refused(
@@ -188,9 +189,9 @@ fn paired_wire_funding_refuses_atomically_and_cannot_cross_units() {
 
     let bytes = [0_u8; 128];
     let (first_wire, first_decode) =
-        ExchangeWireFunding::request_with_decode(&binding, 128, 512).unwrap();
+        ExchangeWireFunding::request_with_decode(&binding, 128, 512, Default::default()).unwrap();
     let (second_wire, second_decode) =
-        ExchangeWireFunding::request_with_decode(&binding, 128, 512).unwrap();
+        ExchangeWireFunding::request_with_decode(&binding, 128, 512, Default::default()).unwrap();
     let first = RetainedExchangeUnit::copy_from(&bytes, Some(first_wire)).unwrap();
     let second = RetainedExchangeUnit::copy_from(&bytes, Some(second_wire)).unwrap();
     assert!(first.accepts_decode_funding(Some(&first_decode)));
