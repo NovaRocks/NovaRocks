@@ -234,6 +234,8 @@ impl DeleteSet {
             decision,
             cost,
             excluded_descriptor_variable_bytes,
+            _scan_retention: None,
+            _scan_index_retention: None,
         }
     }
 }
@@ -333,9 +335,19 @@ pub struct LoadView {
     decision: StatisticsDecision,
     cost: StatisticsCost,
     excluded_descriptor_variable_bytes: usize,
+    _scan_retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+    _scan_index_retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
 }
 
 impl LoadView {
+    pub(crate) fn retain_scan_storage(
+        &mut self,
+        retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+        index: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+    ) {
+        self._scan_retention = retention;
+        self._scan_index_retention = index;
+    }
     pub fn logical(&self) -> &DeleteSet {
         &self.logical
     }

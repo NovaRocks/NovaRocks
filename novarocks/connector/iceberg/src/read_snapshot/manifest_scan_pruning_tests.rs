@@ -22,6 +22,254 @@ fn pruning_partition(value: &str) -> Struct {
     Struct::from_iter([Some(Literal::string(value.to_owned()))])
 }
 
+#[derive(Default)]
+struct MetadataBackingProbe {
+    requests: Vec<u64>,
+    live: u64,
+    refuse: Option<usize>,
+}
+
+struct MetadataProbePort(Arc<std::sync::Mutex<MetadataBackingProbe>>);
+
+struct MetadataProbeReceipt {
+    probe: Arc<std::sync::Mutex<MetadataBackingProbe>>,
+    bytes: u64,
+}
+
+impl ConnectorMetadataBacking for MetadataProbeReceipt {
+    fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
+        let mut probe = self.probe.lock().unwrap();
+        probe.requests.push(additional);
+        if probe.refuse == Some(probe.requests.len()) {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                "test original metadata storage exhausted",
+            ));
+        }
+        probe.live += additional;
+        self.bytes += additional;
+        Ok(())
+    }
+
+    fn release_destroyed(&mut self, bytes: u64) {
+        self.probe.lock().unwrap().live -= bytes;
+        self.bytes -= bytes;
+    }
+}
+
+impl Drop for MetadataProbeReceipt {
+    fn drop(&mut self) {
+        self.release_destroyed(self.bytes);
+    }
+}
+
+impl novarocks_spi::connector::ConnectorIoAdmissionPort for MetadataProbePort {
+    fn poll_metadata_backing_ready(
+        &self,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), ConnectorError>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn reserve_metadata_backing(
+        &self,
+        bytes: u64,
+    ) -> Result<Box<dyn ConnectorMetadataBacking>, ConnectorError> {
+        let mut receipt = MetadataProbeReceipt {
+            probe: Arc::clone(&self.0),
+            bytes: 0,
+        };
+        receipt.try_grow(bytes)?;
+        Ok(Box::new(receipt))
+    }
+
+    fn request_owned(
+        &self,
+        _: NonZeroU64,
+    ) -> Result<novarocks_spi::connector::ConnectorIoRequest, ConnectorError> {
+        panic!("decoded scan backing must not enter the responsibility queue")
+    }
+
+    fn request(
+        &self,
+        _: novarocks_spi::connector::SharedDependency,
+    ) -> Result<novarocks_spi::connector::ConnectorIoRequest, ConnectorError> {
+        panic!("the local test FileIO has no separate dependency")
+    }
+
+    fn publication_obligation_started(&self) {}
+
+    fn retain_payload(&self) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
+        panic!("only the actual byte receipt can retain this backing")
+    }
+}
+
+#[tokio::test]
+async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
+    use novarocks_spi::connector::ConnectorStopOwner;
+    use std::time::{Duration, Instant};
+
+    let table = scan_pruning_table(2).await;
+    let snapshot = table.metadata().snapshot_by_id(77).unwrap();
+    let encoded_size = table
+        .file_io()
+        .new_input(snapshot.manifest_list())
+        .unwrap()
+        .metadata()
+        .await
+        .unwrap()
+        .size;
+    let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
+    let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
+    let owner = ConnectorStopOwner::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        owner.view(),
+        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    )
+    .unwrap()
+    .with_io_admission(port.clone());
+
+    let prepared = PreparedReadManifestList::prepare_original(&table, 77, Some(&context), true)
+        .await
+        .unwrap();
+    let shared = Arc::clone(&prepared);
+    let live = prepared.owned_bytes();
+    assert_eq!(probe.lock().unwrap().requests, [encoded_size, live]);
+    assert_eq!(probe.lock().unwrap().live, live);
+    drop(prepared);
+    assert_eq!(probe.lock().unwrap().live, live);
+    drop(shared);
+    assert_eq!(probe.lock().unwrap().live, 0);
+
+    for prepared in [true, false] {
+        *probe.lock().unwrap() = MetadataBackingProbe {
+            refuse: Some(2),
+            ..MetadataBackingProbe::default()
+        };
+        let error = if prepared {
+            PreparedReadManifestList::prepare_original(&table, 77, Some(&context), true)
+                .await
+                .unwrap_err()
+        } else {
+            scan_candidates(
+                &table,
+                read_domain_at(&table, 77).unwrap(),
+                Some(&context),
+                None,
+                &pruning_predicate(&table),
+            )
+            .await
+            .unwrap_err()
+        };
+        assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+        let probe = probe.lock().unwrap();
+        assert_eq!(probe.requests.len(), 2);
+        assert_eq!(probe.requests[0], encoded_size);
+        assert_eq!(probe.live, 0);
+    }
+}
+
+#[tokio::test]
+async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_backing() {
+    use novarocks_spi::connector::ConnectorStopOwner;
+    use std::time::{Duration, Instant};
+
+    let partition = pruning_partition("wanted");
+    let data = file("needle", DataContentType::Data, partition.clone())
+        .build()
+        .unwrap();
+    let delete = file(
+        "position-delete.parquet",
+        DataContentType::PositionDeletes,
+        partition,
+    )
+    .record_count(1)
+    .referenced_data_file(Some("needle".to_owned()))
+    .build()
+    .unwrap();
+    let table = table(vec![vec![(data, 5)], vec![(delete, 6)]], None, true).await;
+    let metadata = table.metadata();
+    let snapshot = metadata.snapshot_by_id(77).unwrap();
+    let list = crate::manifest::load_manifest_list(snapshot, table.file_io(), metadata)
+        .await
+        .unwrap();
+    let mut expected = Vec::new();
+    for descriptor in list.entries() {
+        let file = table
+            .file_io()
+            .new_input(&descriptor.manifest_path)
+            .unwrap();
+        let bytes = file.read().await.unwrap();
+        let manifest = crate::manifest::parse_manifest_checked(&bytes).unwrap();
+        let (entries, _) = manifest.into_parts();
+        let decoded_size = owned_backing::array_bytes::<crate::iceberg::spec::ManifestEntryRef>(
+            entries.capacity(),
+        )
+        .unwrap()
+            + owned_backing::arc_bytes::<crate::iceberg::spec::ManifestEntry>().unwrap()
+            + owned_backing::data_file_bytes(entries[0].data_file()).unwrap();
+        expected.push([bytes.len() as u64, decoded_size]);
+    }
+    let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
+    let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
+    let owner = ConnectorStopOwner::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        owner.view(),
+        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    )
+    .unwrap()
+    .with_io_admission(port.clone());
+    let domain = read_domain_at(&table, 77).unwrap();
+    let predicate = pruning_predicate(&table);
+    let run = || {
+        scan_candidates(
+            &table,
+            Arc::clone(&domain),
+            Some(&context),
+            None,
+            &predicate,
+        )
+    };
+    let candidates = run().await.unwrap();
+    assert_eq!(candidates.files[0].deletes.member_count(), 1);
+    let requests = probe.lock().unwrap().requests.clone();
+    let data_read = requests
+        .windows(2)
+        .position(|pair| pair == expected[0])
+        .unwrap();
+    let delete_read = requests
+        .windows(2)
+        .position(|pair| pair == expected[1])
+        .unwrap();
+    assert!(data_read < delete_read);
+    assert!(probe.lock().unwrap().live > 0);
+    drop(candidates);
+    assert_eq!(probe.lock().unwrap().live, 0);
+
+    for refusal in [
+        data_read + 1,
+        data_read + 2,
+        delete_read + 1,
+        delete_read + 2,
+    ] {
+        *probe.lock().unwrap() = MetadataBackingProbe {
+            refuse: Some(refusal),
+            ..MetadataBackingProbe::default()
+        };
+        assert_eq!(
+            run().await.unwrap_err().kind(),
+            ConnectorErrorKind::ResourceExhausted,
+        );
+        let probe = probe.lock().unwrap();
+        assert_eq!(probe.requests.len(), refusal);
+        assert_eq!(probe.live, 0);
+    }
+}
+
 pub(crate) fn pruning_predicate(table: &Table) -> TupleDomain<IcebergColumnHandle> {
     use novarocks_spi::connector::read_stack::{ConnectorValue, Domain};
     let schema = table.metadata().current_schema();

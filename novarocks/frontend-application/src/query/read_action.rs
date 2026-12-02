@@ -1073,6 +1073,57 @@ mod tests {
         drop((request, source));
         finish(control, root, driver);
     }
+
+    #[test]
+    fn decoded_metadata_reserves_actual_bytes_without_waiting_for_source_progress() {
+        use crate::query_execution::native_execution_adapter::source_cohort::tests::drive;
+        use novarocks_spi::connector::{ConnectorErrorKind, ConnectorIoAdmissionPort};
+
+        let (control, mut driver, _) = fixture();
+        let root = control
+            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .unwrap();
+        let profile = local_preparation_profile().unwrap();
+        let source = ReadMetadataIoSource::new(root.owner.scope(), profile.clone());
+        source.configure_read_source(&profile).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut ready = false;
+        for _ in 0..100 {
+            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            drive(&mut driver);
+            if ready {
+                break;
+            }
+        }
+        assert!(ready);
+        assert!(matches!(
+            source.poll_metadata_backing_ready(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        let binding = source.original().unwrap().root_capacity().unwrap();
+        let window = binding.window_alias();
+        let limit = window.payload_capacity_bytes();
+        let mut list = source.reserve_metadata_backing(limit - 2).unwrap();
+        let candidate = source.reserve_metadata_backing(2).unwrap();
+        assert_eq!(window.retained_payload_bytes(), limit);
+        assert_eq!(
+            list.try_grow(1).unwrap_err().kind(),
+            ConnectorErrorKind::ResourceExhausted
+        );
+        let Err(refused) = source.reserve_metadata_backing(1) else {
+            panic!("a decoded candidate must refuse rather than wait for capacity");
+        };
+        assert_eq!(refused.kind(), ConnectorErrorKind::ResourceExhausted);
+        assert_eq!(window.retained_payload_bytes(), limit);
+        drop(candidate);
+        list.try_grow(1).unwrap();
+        list.release_destroyed(1);
+        assert_eq!(window.retained_payload_bytes(), limit - 2);
+        drop(list);
+        assert_eq!(window.retained_payload_bytes(), 0);
+        drop((window, binding, source));
+        finish(control, root, driver);
+    }
     #[test]
     fn read_stage_deadline_stop_retains_original_cause_before_protocol_reconciliation() {
         use novarocks_execution_contract::failure::FailureEvidence;

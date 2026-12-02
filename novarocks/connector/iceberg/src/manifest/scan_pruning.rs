@@ -15,15 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::num::NonZeroU64;
-
+use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::{Range, TupleDomain};
-use novarocks_spi::connector::{ConnectorError, ConnectorOwnedMetadata};
 
 use crate::iceberg::spec::{
     FieldSummary, FormatVersion, ManifestContentType, ManifestFile, PartitionSpec, PrimitiveType,
     Schema, StructType, TableMetadata, Transform, Type,
 };
+use crate::read_snapshot::owned_backing::ScanBacking;
 use crate::typed_read::IcebergColumnHandle;
 
 use super::partition_types::legal_partition_type_join;
@@ -59,7 +58,7 @@ impl<'a> ScanManifestSelector<'a> {
         spec: &PartitionSpec,
         partition_type: &StructType,
         mut check: impl FnMut() -> Result<(), E> + Send,
-        backing: Option<&mut ConnectorOwnedMetadata>,
+        backing: Option<&mut ScanBacking<'_>>,
         map_error: fn(ConnectorError) -> E,
     ) -> Result<bool, E> {
         if manifest.content != ManifestContentType::Data {
@@ -123,7 +122,7 @@ impl<'a> ScanManifestSelector<'a> {
     async fn field_types<E>(
         &mut self,
         source: i32,
-        work: &mut ProjectionWork<'_, E>,
+        work: &mut ProjectionWork<'_, '_, E>,
     ) -> Result<Option<FieldTypes>, E> {
         if let Some((previous, result)) = &self.last_source
             && *previous == source
@@ -146,7 +145,7 @@ impl Summary<'_> {
     async fn references<E>(
         &self,
         source: i32,
-        work: &mut ProjectionWork<'_, E>,
+        work: &mut ProjectionWork<'_, '_, E>,
     ) -> Result<bool, E> {
         for field in self.spec.fields() {
             work.step().await?;
@@ -160,7 +159,7 @@ impl Summary<'_> {
     async fn null_may_match<E>(
         &self,
         source: i32,
-        work: &mut ProjectionWork<'_, E>,
+        work: &mut ProjectionWork<'_, '_, E>,
     ) -> Result<bool, E> {
         for ((field, summary), partition) in self
             .spec
@@ -187,7 +186,7 @@ impl Summary<'_> {
         source: i32,
         types: &FieldTypes,
         range: &Range,
-        work: &mut ProjectionWork<'_, E>,
+        work: &mut ProjectionWork<'_, '_, E>,
     ) -> Result<bool, E> {
         for writer in types.writers() {
             let mut matches = true;
@@ -224,8 +223,7 @@ impl Summary<'_> {
                 {
                     continue;
                 }
-                work.reserve_range(partition_type, summary, field.transform, range)
-                    .await?;
+                work.reserve_range(partition_type, summary, field.transform, range)?;
                 let bounds = ScanSummaryBounds::new(
                     partition_type,
                     summary,
@@ -265,7 +263,7 @@ impl FieldTypes {
         metadata: &TableMetadata,
         schema: &Schema,
         source: i32,
-        work: &mut ProjectionWork<'_, E>,
+        work: &mut ProjectionWork<'_, '_, E>,
     ) -> Result<Option<Self>, E> {
         let Some(field) = schema.field_by_id(source) else {
             return Ok(None);
@@ -329,18 +327,18 @@ impl FieldTypes {
     }
 }
 
-struct ProjectionWork<'a, E> {
+struct ProjectionWork<'a, 'request, E> {
     check: &'a mut (dyn FnMut() -> Result<(), E> + Send),
-    backing: Option<&'a mut ConnectorOwnedMetadata>,
+    backing: Option<&'a mut ScanBacking<'request>>,
     map_error: fn(ConnectorError) -> E,
     remaining: usize,
     reserved: u64,
 }
 
-impl<'a, E> ProjectionWork<'a, E> {
+impl<'a, 'request, E> ProjectionWork<'a, 'request, E> {
     fn new(
         check: &'a mut (dyn FnMut() -> Result<(), E> + Send),
-        backing: Option<&'a mut ConnectorOwnedMetadata>,
+        backing: Option<&'a mut ScanBacking<'request>>,
         map_error: fn(ConnectorError) -> E,
     ) -> Self {
         Self {
@@ -366,7 +364,7 @@ impl<'a, E> ProjectionWork<'a, E> {
         Ok(())
     }
 
-    async fn reserve_range(
+    fn reserve_range(
         &mut self,
         ty: &PrimitiveType,
         summary: &FieldSummary,
@@ -407,10 +405,7 @@ impl<'a, E> ProjectionWork<'a, E> {
         if peak > self.reserved
             && let Some(backing) = &mut self.backing
         {
-            backing
-                .reserve(NonZeroU64::new(peak).expect("increased selector peak is nonzero"))
-                .await
-                .map_err(self.map_error)?;
+            backing.reserve(peak).map_err(self.map_error)?;
             (self.check)()?;
             self.reserved = peak;
         }

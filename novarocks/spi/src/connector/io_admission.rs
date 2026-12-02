@@ -20,7 +20,7 @@
 //! These receipts carry custody of an existing cell, never Work authority.
 //! The frontend drives the same Root's paid proposal outside provider polls.
 
-use super::{ConnectorError, ConnectorRequestContext};
+use super::{ConnectorError, ConnectorOperationControl, ConnectorRequestContext};
 pub use novarocks_resource_contract::{
     HdfsServiceOrigin, NetworkServiceOrigin, SelectedThriftServiceOrigin, SharedDependency,
     ThriftServiceOrigin,
@@ -60,6 +60,26 @@ pub trait ConnectorIoAdmissionPort: Send + Sync {
         &self,
     ) -> Result<Option<Arc<ConnectorOwnedMetadataInventory>>, ConnectorError> {
         Ok(None)
+    }
+    /// Actual retained backing from the original Source. Receipt growth is
+    /// synchronous so a decoded result cannot wait outside the byte budget.
+    fn poll_metadata_backing_ready(
+        &self,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Result<(), ConnectorError>> {
+        Poll::Ready(Err(ConnectorError::new(
+            super::ConnectorErrorKind::Unsupported,
+            "Original metadata source has no retained backing author",
+        )))
+    }
+    fn reserve_metadata_backing(
+        &self,
+        _bytes: u64,
+    ) -> Result<Box<dyn ConnectorMetadataBacking>, ConnectorError> {
+        Err(ConnectorError::new(
+            super::ConnectorErrorKind::Unsupported,
+            "Original metadata source has no retained backing author",
+        ))
     }
     fn request(&self, dependency: SharedDependency) -> Result<ConnectorIoRequest, ConnectorError>;
     /// Called only after the original publication journal has recorded a real
@@ -240,6 +260,32 @@ impl std::fmt::Debug for ConnectorIoPermit {
     }
 }
 impl ConnectorRequestContext {
+    pub async fn prepare_metadata_backing(&self) -> Result<(), ConnectorError> {
+        self.check_active()?;
+        if let Some(port) = self.io_admission() {
+            let port = port.upgrade().ok_or_else(source_gone)?;
+            std::future::poll_fn(|cx| port.poll_metadata_backing_ready(cx)).await?;
+        }
+        self.check_active()
+    }
+
+    pub fn reserve_metadata_backing(
+        &self,
+        bytes: u64,
+    ) -> Result<Option<Box<dyn ConnectorMetadataBacking>>, ConnectorError> {
+        self.check_active()?;
+        let backing = self
+            .io_admission()
+            .map(|port| {
+                port.upgrade()
+                    .ok_or_else(source_gone)?
+                    .reserve_metadata_backing(bytes)
+            })
+            .transpose()?;
+        self.check_active()?;
+        Ok(backing)
+    }
+
     pub fn track_owned_metadata(&self) -> Result<Option<ConnectorOwnedMetadata>, ConnectorError> {
         let Some(source) = self.io_admission() else {
             return Ok(None);
@@ -306,6 +352,13 @@ impl ConnectorRequestContext {
             None => Ok(None),
         }
     }
+}
+
+/// An independently held backing, charged to the original Source until its
+/// last owner has destroyed it. Increasing it can fail without changing it.
+pub trait ConnectorMetadataBacking: Send + Sync {
+    fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError>;
+    fn release_destroyed(&mut self, bytes: u64);
 }
 
 /// Accounts concurrent backing allocations against the existing Source's

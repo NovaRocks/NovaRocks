@@ -166,9 +166,16 @@ fn promote_bound(bound: Datum, target: &PrimitiveType) -> Option<Datum> {
     Datum::try_from_bytes(&bound.to_bytes().ok()?, target.clone()).ok()
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct FileMetrics {
-    fields: BTreeMap<i32, FieldMetrics>,
+    fields: Vec<(i32, FieldMetrics)>,
+    _scan_retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+}
+
+impl PartialEq for FileMetrics {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields
+    }
 }
 
 impl FileMetrics {
@@ -183,22 +190,41 @@ impl FileMetrics {
         mut active: impl FnMut() -> std::result::Result<(), E>,
     ) -> std::result::Result<Self, E> {
         active()?;
-        let mut entries = Vec::with_capacity(fields.len());
-        for (id, metrics) in fields {
-            active()?;
-            entries.push((id, metrics.bind_bounds()));
-        }
-        let metrics = Self {
-            fields: entries.into_iter().collect(),
-        };
+        let metrics = Self::from_ordered(fields, &mut active)?;
         active()?;
         Ok(metrics)
     }
-    pub fn fields(&self) -> &BTreeMap<i32, FieldMetrics> {
+    pub(crate) fn from_ordered<E>(
+        fields: impl IntoIterator<Item = (i32, FieldMetrics), IntoIter: ExactSizeIterator>,
+        mut active: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let fields = fields.into_iter();
+        let mut entries = Vec::with_capacity(fields.len());
+        for (id, metrics) in fields {
+            active()?;
+            debug_assert!(entries.last().is_none_or(|(prior, _)| *prior < id));
+            entries.push((id, metrics.bind_bounds()));
+        }
+        Ok(Self {
+            fields: entries,
+            _scan_retention: None,
+        })
+    }
+    pub fn fields(&self) -> &[(i32, FieldMetrics)] {
         &self.fields
     }
+
+    pub(crate) fn retain_scan_storage(
+        &mut self,
+        retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+    ) {
+        self._scan_retention = retention;
+    }
     pub fn get(&self, field_id: i32) -> Option<&FieldMetrics> {
-        self.fields.get(&field_id)
+        self.fields
+            .binary_search_by_key(&field_id, |(id, _)| *id)
+            .ok()
+            .map(|index| &self.fields[index].1)
     }
 
     /// file_path is a required format field. Equal reliable outer bounds prove

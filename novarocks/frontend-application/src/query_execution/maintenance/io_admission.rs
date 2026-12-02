@@ -1396,6 +1396,27 @@ impl MetadataIoAdmission {
         Self::capacity_from_body(loan.body.as_ref().ok_or(WorkError::NotReady)?)
     }
 
+    pub(crate) fn poll_read_metadata_budget(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<novarocks_workload_control::ResultWindowAlias, WorkError>> {
+        let loan = match self.try_loan_body() {
+            Ok(loan) => loan,
+            Err(BodyLoanError::Borrowed) => {
+                self.observe_body_return(cx);
+                return Poll::Pending;
+            }
+            Err(BodyLoanError::Missing) => return Poll::Ready(Err(WorkError::Released)),
+        };
+        let body = loan.body.as_ref().ok_or(WorkError::Released)?;
+        let payload = body.payload.as_ref().ok_or(WorkError::NotReady)?;
+        Poll::Ready(
+            novarocks_workload_control::ResultWindowAlias::from_internal_payload(
+                &body.root, &body.root, payload,
+            ),
+        )
+    }
+
     fn capacity_from_body(body: &Body) -> Result<QueryResultCapacityBinding, WorkError> {
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
             return Err(WorkError::Released);

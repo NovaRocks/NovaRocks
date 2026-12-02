@@ -2004,10 +2004,11 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
                         .prepare_manifest_list(&physical.table, snapshot_id, context)
                         .await?
                 } else {
-                    PreparedReadManifestList::prepare(
+                    PreparedReadManifestList::prepare_original(
                         &physical.table,
                         snapshot_id,
                         self.request_context.as_ref(),
+                        request.purpose() == novarocks_spi::connector::read_stack::ConnectorReadRelationPurpose::OrdinaryBaseTableScan,
                     )
                     .await?
                 };

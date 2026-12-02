@@ -18,14 +18,17 @@
 //! Same statement Source, first seeded by an actual selected request or factory.
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use novarocks_spi::connector::*;
-use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
-use std::sync::{Arc, Mutex};
+use novarocks_workload_control::{
+    ResultPayloadBytes, ResultWindowAlias, WorkError, WorkOwner, WorkScope,
+};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 
 pub(crate) struct ReadMetadataIoSource {
     root: WorkScope,
     local_preparation: ConnectorMetadataMaintenanceIoProfile,
     original: Mutex<Option<Arc<MetadataIoAdmission>>>,
+    backing_budget: OnceLock<ResultWindowAlias>,
 }
 impl ReadMetadataIoSource {
     pub(crate) fn new(
@@ -36,6 +39,7 @@ impl ReadMetadataIoSource {
             root,
             local_preparation,
             original: Mutex::new(None),
+            backing_budget: OnceLock::new(),
         })
     }
     pub(crate) fn original(&self) -> Option<Arc<MetadataIoAdmission>> {
@@ -76,6 +80,24 @@ impl ReadMetadataIoSource {
         &self,
     ) -> Option<novarocks_query_application::api::StatementNativeHealthFailure> {
         self.original().and_then(|io| io.health_failure())
+    }
+}
+
+struct ReadMetadataBacking {
+    bytes: ResultPayloadBytes,
+    root: WorkScope,
+}
+
+impl ConnectorMetadataBacking for ReadMetadataBacking {
+    fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
+        self.root.check().map_err(work_error)?;
+        self.bytes.try_grow(additional).map_err(work_error)
+    }
+
+    fn release_destroyed(&mut self, bytes: u64) {
+        self.bytes
+            .release_destroyed(bytes)
+            .expect("metadata backing can release only its own charge");
     }
 }
 fn work_error(error: WorkError) -> ConnectorError {
@@ -127,6 +149,34 @@ impl ConnectorIoAdmissionPort for ReadMetadataIoSource {
         &self,
     ) -> Result<Option<Arc<ConnectorOwnedMetadataInventory>>, ConnectorError> {
         self.install()?.owned_metadata_inventory()
+    }
+    fn reserve_metadata_backing(
+        &self,
+        bytes: u64,
+    ) -> Result<Box<dyn ConnectorMetadataBacking>, ConnectorError> {
+        self.root.check().map_err(work_error)?;
+        let budget = self
+            .backing_budget
+            .get()
+            .ok_or_else(|| work_error(WorkError::NotReady))?;
+        let receipt = budget.reserve_payload_bytes(bytes).map_err(work_error)?;
+        Ok(Box::new(ReadMetadataBacking {
+            bytes: receipt,
+            root: self.root.clone(),
+        }))
+    }
+    fn poll_metadata_backing_ready(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), ConnectorError>> {
+        if self.backing_budget.get().is_none() {
+            let io = self
+                .original()
+                .ok_or_else(|| work_error(WorkError::NotReady))?;
+            let budget = std::task::ready!(io.poll_read_metadata_budget(cx)).map_err(work_error)?;
+            let _ = self.backing_budget.set(budget);
+        }
+        Poll::Ready(Ok(()))
     }
     fn publication_obligation_started(&self) {
         if let Some(io) = self.original() {
