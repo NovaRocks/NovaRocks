@@ -53,8 +53,8 @@ impl ReferenceRun {
         );
         let root = scenario.join("reference");
         fs::create_dir(&root)?;
-        let name = format!("nr-{}", budget.identity().resource_name("manifest")?);
-        let namespace = budget.identity().resource_name("manifest")?;
+        let namespace = budget.identity().resource_name("mp")?;
+        let name = format!("nr-{namespace}");
         let registration = register(
             scenario,
             "iceberg-manifest-reference",
