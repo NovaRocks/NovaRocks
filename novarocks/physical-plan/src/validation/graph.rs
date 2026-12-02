@@ -1661,25 +1661,30 @@ pub(crate) fn edge_kind_matches_sink(sink: &FragmentSink, kind: crate::EdgeKind)
     }
 }
 
-pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    let writers = plan
-        .fragments()
-        .values()
-        .flat_map(|fragment| {
-            fragment.nodes().values().filter_map(|node| {
-                matches!(node.kind, NodeKind::TableWriter { .. })
-                    .then_some((fragment.id(), node.id))
-            })
-        })
-        .collect::<BTreeSet<_>>();
+pub(crate) fn validate_writer_flows_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut writers = BTreeSet::new();
+    for fragment in plan.fragments().values() {
+        work.step()?;
+        for node in fragment.nodes().values() {
+            work.step()?;
+            if matches!(node.kind, NodeKind::TableWriter { .. }) {
+                writers.insert((fragment.id(), node.id));
+            }
+        }
+    }
     let mut writer_finish_counts = BTreeMap::<(FragmentId, NodeId), usize>::new();
 
     for fragment in plan.fragments().values() {
-        for finish_node in fragment
-            .nodes()
-            .values()
-            .filter(|node| matches!(node.kind, NodeKind::TableFinish(_)))
-        {
+        work.step()?;
+        for finish_node in fragment.nodes().values() {
+            work.step()?;
+            let NodeKind::TableFinish(finish) = &finish_node.kind else {
+                continue;
+            };
             let path = format!(
                 "fragments[{}].nodes[{}].writer_flow",
                 fragment.id().get(),
@@ -1691,25 +1696,26 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
                     "table finish must be the root of its fragment",
                 ));
             }
-            let NodeKind::TableFinish(finish) = &finish_node.kind else {
-                unreachable!();
-            };
-            let finish_values = finish
-                .input_schema
-                .fields
-                .iter()
-                .map(|field| field.value)
-                .collect::<Box<[_]>>();
-            let mut pending = finish_node
+            let mut finish_values = fragment_graph_scratch(finish.input_schema.fields.len(), work)?;
+            for field in &finish.input_schema.fields {
+                work.step()?;
+                finish_values.push(field.value);
+            }
+            let mut pending = Vec::new();
+            if let Some(&node) = finish_node
                 .inputs
                 .get(finish.inputs.writer_results as usize)
-                .iter()
-                .map(|node| **node)
-                .map(|node| (fragment.id(), node, finish_values.clone()))
-                .collect::<Vec<_>>();
+            {
+                push_graph_item(
+                    &mut pending,
+                    (fragment.id(), node, finish_values.as_slice()),
+                    work,
+                )?;
+            }
             let mut visited = BTreeSet::new();
             let mut finish_writers = Vec::new();
             while let Some((fragment_id, node_id, expected_values)) = pending.pop() {
+                work.step()?;
                 if !visited.insert((fragment_id, node_id)) {
                     errors.push(ValidationError::new(
                         &path,
@@ -1725,15 +1731,16 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
                 };
                 match &node.kind {
                     NodeKind::TableWriter { target } => {
-                        finish_writers.push((fragment_id, node_id, target));
+                        push_graph_item(&mut finish_writers, (fragment_id, node_id, target), work)?;
                         *writer_finish_counts
                             .entry((fragment_id, node_id))
                             .or_default() += 1;
-                        if !writer_schema_matches_finish_values(
+                        if !writer_flow_schema_matches_values(
                             &target.output_schema,
                             &finish.input_schema,
-                            &expected_values,
-                        ) {
+                            expected_values.iter().copied(),
+                            work,
+                        )? {
                             errors.push(ValidationError::new(
                                 &path,
                                 "table writer fields do not map exactly to its table finish input roles",
@@ -1742,32 +1749,45 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
                     }
                     NodeKind::ExchangeSource { edge, .. } => match plan.edges().get(edge) {
                         Some(edge_contract) if edge_contract.kind == crate::EdgeKind::Stream => {
-                            let source_values = edge_contract
-                                .destination
-                                .receive_mapping
-                                .iter()
-                                .zip(&expected_values)
-                                .map(|((source, destination), expected)| {
-                                    (*destination == *expected).then_some(*source)
-                                })
-                                .collect::<Option<Box<[_]>>>();
+                            let receives = &edge_contract.destination.receive_mapping;
+                            let mut matches_destinations = true;
+                            for ((_, destination), expected) in receives.iter().zip(expected_values)
+                            {
+                                work.step()?;
+                                if destination != expected {
+                                    matches_destinations = false;
+                                    break;
+                                }
+                            }
                             if let Some(source) =
                                 plan.fragments().get(&edge_contract.source.fragment)
                             {
+                                work.step()?;
                                 let Some(source_root) = source.nodes().get(&source.root()) else {
                                     continue;
                                 };
-                                match (&source_root.kind, source_values) {
-                                    (NodeKind::TableWriter { target }, Some(source_values)) => {
-                                        finish_writers.push((source.id(), source_root.id, target));
+                                match (&source_root.kind, matches_destinations) {
+                                    (NodeKind::TableWriter { target }, true) => {
+                                        push_graph_item(
+                                            &mut finish_writers,
+                                            (source.id(), source_root.id, target),
+                                            work,
+                                        )?;
                                         *writer_finish_counts
                                             .entry((source.id(), source_root.id))
                                             .or_default() += 1;
-                                        if !writer_schema_matches_finish_values(
+                                        // Keep the original zip's shorter prefix. The writer
+                                        // schema check owns its width and source validation.
+                                        let sources = receives
+                                            .iter()
+                                            .take(expected_values.len())
+                                            .map(|(source, _)| *source);
+                                        if !writer_flow_schema_matches_values(
                                             &target.output_schema,
                                             &finish.input_schema,
-                                            &source_values,
-                                        ) {
+                                            sources,
+                                            work,
+                                        )? {
                                             errors.push(ValidationError::new(
                                                 &path,
                                                 "streamed table writer fields do not map exactly to its table finish input roles",
@@ -1790,25 +1810,36 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
                         kind: crate::SetOperationKind::UnionAll,
                         input_mappings,
                     } => {
-                        if node.output.columns.as_ref() != expected_values.as_ref()
-                            || input_mappings.len() != node.inputs.len()
-                            || input_mappings
-                                .iter()
-                                .any(|mapping| mapping.len() != expected_values.len())
-                        {
+                        let same_outputs = writer_flow_items_match(
+                            node.output.columns.iter().copied(),
+                            expected_values.iter().copied(),
+                            work,
+                        )?;
+                        let mut exact = same_outputs && input_mappings.len() == node.inputs.len();
+                        if exact {
+                            for mapping in input_mappings {
+                                work.step()?;
+                                if mapping.len() != expected_values.len() {
+                                    exact = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !exact {
                             errors.push(ValidationError::new(
                                 &path,
                                 "writer UnionAll does not preserve the exact finish field occurrences",
                             ));
                             continue;
                         }
-                        pending.extend(
-                            node.inputs
-                                .iter()
-                                .copied()
-                                .zip(input_mappings.iter().cloned())
-                                .map(|(input, mapping)| (fragment_id, input, mapping)),
-                        );
+                        for (&input, mapping) in node.inputs.iter().zip(input_mappings) {
+                            work.step()?;
+                            push_graph_item(
+                                &mut pending,
+                                (fragment_id, input, mapping.as_ref()),
+                                work,
+                            )?;
+                        }
                     }
                     _ => errors.push(ValidationError::new(
                         &path,
@@ -1816,15 +1847,17 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
                     )),
                 }
             }
-            let actual_ordinals = finish_writers
-                .iter()
-                .map(|(_, _, target)| target.write_target_ordinal)
-                .collect::<BTreeSet<_>>();
+            let mut actual_ordinals = BTreeSet::new();
+            for (_, _, target) in &finish_writers {
+                work.step()?;
+                actual_ordinals.insert(target.write_target_ordinal);
+            }
             if actual_ordinals.len() != finish_writers.len()
-                || !actual_ordinals
-                    .iter()
-                    .copied()
-                    .eq(finish.expected_target_ordinals.iter().copied())
+                || !writer_flow_items_match(
+                    actual_ordinals.iter().copied(),
+                    finish.expected_target_ordinals.iter().copied(),
+                    work,
+                )?
             {
                 errors.push(ValidationError::new(
                     &path,
@@ -1832,7 +1865,8 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
                 ));
             }
             for (_, _, target) in finish_writers {
-                if !writer_schema_shapes_match(&target.output_schema, &finish.input_schema) {
+                work.step()?;
+                if !writer_flow_shapes_match(&target.output_schema, &finish.input_schema, work)? {
                     errors.push(ValidationError::new(
                         &path,
                         "table writer output schema differs from its table finish input schema",
@@ -1843,6 +1877,7 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
     }
 
     for writer in writers {
+        work.step()?;
         if writer_finish_counts.get(&writer).copied() != Some(1) {
             errors.push(ValidationError::new(
                 format!("fragments[{}].nodes[{}]", writer.0.get(), writer.1.get()),
@@ -1850,6 +1885,55 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
             ));
         }
     }
+    work.flush()
+}
+
+fn writer_flow_items_match<T: PartialEq>(
+    left: impl ExactSizeIterator<Item = T>,
+    right: impl ExactSizeIterator<Item = T>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    if left.len() != right.len() {
+        return Ok(false);
+    }
+    for (left, right) in left.zip(right) {
+        work.step()?;
+        if left != right {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn writer_flow_shapes_match(
+    writer: &crate::WriterRelationSchema,
+    finish: &crate::WriterRelationSchema,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    if writer.revision != finish.revision || writer.fields.len() != finish.fields.len() {
+        return Ok(false);
+    }
+    for (writer, finish) in writer.fields.iter().zip(&finish.fields) {
+        work.step()?;
+        if writer.name != finish.name || writer.ty != finish.ty || writer.role != finish.role {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn writer_flow_schema_matches_values(
+    writer: &crate::WriterRelationSchema,
+    finish: &crate::WriterRelationSchema,
+    expected: impl ExactSizeIterator<Item = ValueId>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    Ok(writer_flow_shapes_match(writer, finish, work)?
+        && writer_flow_items_match(
+            writer.fields.iter().map(|field| field.value),
+            expected,
+            work,
+        )?)
 }
 
 pub(crate) fn validate_result_in(
