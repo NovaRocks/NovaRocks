@@ -48,6 +48,13 @@ pub(super) enum Schema {
     PhysicalFieldBinding,
     ConfigurationDocument,
     BindingDocument,
+    ViewBindingFacts,
+    FieldUse,
+    QueryPathStep,
+    SourceTreeNode,
+    SourcePathReference,
+    SourceArguments,
+    SourceUnionAll,
     AggregateStateBinding,
     AggregateStateLayoutReference,
     AggregateStateLayout,
@@ -62,6 +69,7 @@ pub(super) enum Schema {
     AggregateStateEndpoint,
     DataVersionFormat,
     BindingOccurrence,
+    SourceEndpointVisibility,
     BoundSourcePath,
     BoundSourceNode,
     BoundOutput,
@@ -243,6 +251,7 @@ const INTERPRETATION: &[Field] = &[
     repeated_set_message(7, Schema::AggregateInterpretation, CanonicalKey::Bytes(1)),
     repeated_message(8, Schema::BranchInterpretation),
     message(9, Schema::TargetBinding),
+    bytes(10),
 ];
 const OUTPUT_BINDING: &[Field] = &[bytes(1), bytes(2), bytes(3), boolean(4)];
 const STATE_SLOT: &[Field] = &[
@@ -293,7 +302,32 @@ const BINDING: &[Field] = &[
     repeated_message(5, Schema::BindingDependency),
     message(6, Schema::BindingDigests),
     message(7, Schema::AggregateStateBinding),
+    message(8, Schema::ViewBindingFacts),
 ];
+const VIEW_BINDING: &[Field] = &[
+    bytes(1),
+    bytes(2),
+    bytes(3),
+    repeated_message(4, Schema::FieldUse),
+    repeated_message(5, Schema::SourceTreeNode),
+];
+const FIELD_USE: &[Field] = &[
+    repeated_message(1, Schema::QueryPathStep),
+    scalar(2),
+    scalar(3),
+    scalar(4),
+    scalar(5),
+];
+const QUERY_PATH_STEP: &[Field] = &[scalar(1), scalar(2)];
+const SOURCE_TREE_NODE: &[Field] = &[
+    boolean(1),
+    message(2, Schema::SourcePathReference),
+    message(3, Schema::SourceArguments),
+    message(4, Schema::SourceUnionAll),
+];
+const SOURCE_PATH_REFERENCE: &[Field] = &[scalar(1), repeated_bytes(2)];
+const SOURCE_ARGUMENTS: &[Field] = &[packed_varints(1)];
+const SOURCE_UNION_ALL: &[Field] = &[scalar(1), scalar(2)];
 const AGGREGATE_STATE_BINDING: &[Field] = &[
     bytes(1),
     bytes(2),
@@ -338,6 +372,7 @@ const AGGREGATE_STATE_RECORD: &[Field] = &[
     message(6, Schema::AggregateStateLayoutReference),
     message(7, Schema::AggregateStateEndpoints),
     message(8, Schema::AggregateStateEndpoints),
+    bytes(9),
 ];
 const AGGREGATE_STATE_ENDPOINTS: &[Field] = &[repeated_message(1, Schema::AggregateStateEndpoint)];
 const AGGREGATE_STATE_ENDPOINT: &[Field] = &[scalar(1), bytes(2), bytes(3)];
@@ -356,11 +391,15 @@ const BINDING_OCCURRENCE: &[Field] = &[
     bytes(12),
     repeated_message(13, Schema::BoundSourcePath),
     bytes(14),
+    bytes(15),
+    message(16, Schema::SourceEndpointVisibility),
 ];
+const SOURCE_ENDPOINT_VISIBILITY: &[Field] = &[boolean(1), scalar(2)];
 const BOUND_SOURCE_PATH: &[Field] = &[
     repeated_message(1, Schema::BoundSourceNode),
     bytes(2),
     boolean(3),
+    bytes(4),
 ];
 const BOUND_SOURCE_NODE: &[Field] = &[bytes(1), boolean(2), scalar(3), bytes(4)];
 const BOUND_OUTPUT: &[Field] = &[
@@ -386,7 +425,7 @@ const VIEW_DEPENDENCY: &[Field] = &[
     scalar(5),
     scalar(6),
 ];
-const NESTED_MV_DEPENDENCY: &[Field] = &[bytes(1), bytes(2), scalar(3)];
+const NESTED_MV_DEPENDENCY: &[Field] = &[bytes(1), bytes(2), scalar(3), scalar(4), bytes(5)];
 const BINDING_DIGESTS: &[Field] = &[bytes(1), bytes(2), bytes(3)];
 const STORAGE_MAPPING: &[Field] = &[scalar(1), repeated_message(2, Schema::StorageColumnMapping)];
 const STORAGE_COLUMN: &[Field] = &[
@@ -469,6 +508,13 @@ impl Schema {
             Self::PhysicalFieldBinding => PHYSICAL_FIELD,
             Self::ConfigurationDocument => CONFIGURATION,
             Self::BindingDocument => BINDING,
+            Self::ViewBindingFacts => VIEW_BINDING,
+            Self::FieldUse => FIELD_USE,
+            Self::QueryPathStep => QUERY_PATH_STEP,
+            Self::SourceTreeNode => SOURCE_TREE_NODE,
+            Self::SourcePathReference => SOURCE_PATH_REFERENCE,
+            Self::SourceArguments => SOURCE_ARGUMENTS,
+            Self::SourceUnionAll => SOURCE_UNION_ALL,
             Self::AggregateStateBinding => AGGREGATE_STATE_BINDING,
             Self::AggregateStateLayoutReference => AGGREGATE_STATE_LAYOUT_REFERENCE,
             Self::AggregateStateLayout => AGGREGATE_STATE_LAYOUT,
@@ -483,6 +529,7 @@ impl Schema {
             Self::AggregateStateEndpoint => AGGREGATE_STATE_ENDPOINT,
             Self::DataVersionFormat => DATA_VERSION_FORMAT,
             Self::BindingOccurrence => BINDING_OCCURRENCE,
+            Self::SourceEndpointVisibility => SOURCE_ENDPOINT_VISIBILITY,
             Self::BoundSourcePath => BOUND_SOURCE_PATH,
             Self::BoundSourceNode => BOUND_SOURCE_NODE,
             Self::BoundOutput => BOUND_OUTPUT,

@@ -9,8 +9,8 @@ package novarocks.mv.persistence.v1;
 import "persistence/definition.proto";
 import "persistence/interpretation.proto";
 
-// The reference envelope binds D, L and M. Ordered occurrences author the
-// compact publication payload, including repeated reads of the same object.
+// The v4 envelope binds L and M, and this body binds the public view.
+// Ordered occurrences author the compact publication input payload.
 message BindingDocument {
   optional uint32 format_version = 1;
   reserved 2;
@@ -18,8 +18,80 @@ message BindingDocument {
   repeated BoundOutput outputs = 4;
   repeated BindingDependency dependencies = 5;
   optional BindingDigests digests = 6;
-  // Required for binding v3, which keeps state in its own Iceberg table.
+  // Required for v3 and present for aggregate v4 bindings.
   optional AggregateStateBinding aggregate_state = 7;
+  optional ViewBindingFacts view = 8;
+}
+
+message ViewBindingFacts {
+  optional bytes definition_digest = 1;
+  optional bytes view_uuid = 2;
+  optional bytes reset_operation_id = 3;
+  repeated FieldUse uses = 4;
+  repeated SourceTreeNode source_nodes = 5;
+}
+
+message FieldUse {
+  repeated QueryPathStep query_path = 1;
+  optional UseLocationKind location = 2;
+  optional uint32 ordinal = 3;
+  optional uint32 secondary_ordinal = 4;
+  optional uint32 source_node = 5;
+}
+
+message QueryPathStep {
+  optional QueryPathKind kind = 1;
+  optional uint32 ordinal = 2;
+}
+
+enum QueryPathKind {
+  QUERY_PATH_KIND_UNSPECIFIED = 0;
+  QUERY_PATH_KIND_UNION_LEFT = 1;
+  QUERY_PATH_KIND_UNION_RIGHT = 2;
+  QUERY_PATH_KIND_FROM = 3;
+  QUERY_PATH_KIND_JOIN_LEFT = 4;
+  QUERY_PATH_KIND_JOIN_RIGHT = 5;
+  QUERY_PATH_KIND_SCALAR_SUBQUERY = 6;
+  QUERY_PATH_KIND_PREDICATE_SUBQUERY = 7;
+}
+
+enum UseLocationKind {
+  USE_LOCATION_KIND_UNSPECIFIED = 0;
+  USE_LOCATION_KIND_OUTPUT = 1;
+  USE_LOCATION_KIND_FILTER = 2;
+  USE_LOCATION_KIND_GROUP_KEY = 3;
+  USE_LOCATION_KIND_HAVING = 4;
+  USE_LOCATION_KIND_ORDER_BY = 5;
+  USE_LOCATION_KIND_JOIN_CONDITION = 6;
+  USE_LOCATION_KIND_SCALAR_PROBE = 7;
+  USE_LOCATION_KIND_RELATION_MARK_PROJECTION = 8;
+  USE_LOCATION_KIND_RELATION_MARK_PREDICATE = 9;
+  USE_LOCATION_KIND_PREDICATE_PROBE = 10;
+}
+
+// Nodes are interned in the first encounter's left-to-right postorder.
+// Each child index must be smaller than its parent's index.
+message SourceTreeNode {
+  oneof source {
+    bool empty = 1;
+    SourcePathReference field = 2;
+    SourceArguments arguments = 3;
+    SourceUnionAll union_all = 4;
+  }
+}
+
+message SourcePathReference {
+  optional uint32 occurrence_id = 1;
+  repeated bytes field_id_path = 2;
+}
+
+message SourceArguments {
+  repeated uint32 node = 1;
+}
+
+message SourceUnionAll {
+  optional uint32 left = 1;
+  optional uint32 right = 2;
 }
 
 message AggregateStateBinding {
@@ -95,6 +167,7 @@ message AggregateStateRecord {
   optional AggregateStateLayoutReference layout = 6;
   optional AggregateStateEndpoints from = 7;
   optional AggregateStateEndpoints to = 8;
+  optional bytes reset_operation_id = 9;
 }
 
 message AggregateStateEndpoints {
@@ -122,6 +195,15 @@ message BindingOccurrence {
   optional bytes declarations_fact = 12;
   repeated BoundSourcePath paths = 13;
   optional bytes occurrence_fact = 14;
+  optional bytes complete_name_mapping = 15;
+  optional SourceEndpointVisibility endpoint_visibility = 16;
+}
+
+message SourceEndpointVisibility {
+  oneof evidence {
+    bool no_snapshot = 1;
+    sint64 unproven_snapshot_id = 2;
+  }
 }
 
 enum ReadSelection {
@@ -136,6 +218,7 @@ message BoundSourcePath {
   repeated BoundSourceNode nodes = 1;
   optional bytes leaf_type = 2;
   optional bool whole_subtree = 3;
+  optional bytes read_declaration = 4;
 }
 
 message BoundSourceNode {
@@ -181,6 +264,8 @@ message NestedMvDependency {
   optional bytes object_id = 1;
   optional bytes definition_revision = 2;
   optional QueryDialect dialect = 3;
+  optional sint32 iceberg_version_id = 4;
+  optional bytes iceberg_uuid = 5;
 }
 
 message BindingDigests {

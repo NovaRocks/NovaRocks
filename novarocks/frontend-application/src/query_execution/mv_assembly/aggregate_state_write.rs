@@ -326,6 +326,9 @@ impl PreparedAggregateStateWrite {
             .ok_or_else(|| invalid("aggregate state write has no bound layout version"))?;
         let incremental = technique == ConnectorManagedPublicationTechnique::Incremental;
         let record = AggregateStateRecord {
+            generation: novarocks_mv_application::persistence::aggregate_state::AggregateStateGeneration::from_binding(
+                &versions.binding_document,
+            ),
             operation: ConnectorMutationOperationId::from_bytes(publication_id.to_bytes()),
             update: if incremental {
                 AggregateStateUpdate::Incremental

@@ -612,6 +612,7 @@ fn verify_rewrite_dependencies(
             } => nested
                 .iter()
                 .any(|(object, revision)| object == object_id && revision == definition_revision),
+            BindingDependency::NestedMvView { .. } => false,
         };
         if !proven {
             return Err("MV rewrite dependency lacks matching original statement evidence".into());

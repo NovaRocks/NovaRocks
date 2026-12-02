@@ -12,6 +12,7 @@ use super::aggregate_state::{
 };
 use super::codec::keyed::{
     AGGREGATE_BINDING_FORMAT_VERSION, BINDING_FORMAT_VERSION, KEYED_INTERPRETATION_FORMAT_VERSION,
+    VIEW_BINDING_FORMAT_VERSION, VIEW_INTERPRETATION_FORMAT_VERSION,
 };
 use super::codec::{DEFINITION_FORMAT_VERSION, STORAGE_MAPPING_FORMAT_VERSION};
 use super::documents::MvDocumentError;
@@ -29,6 +30,13 @@ pub(crate) struct BindingEnvelope<'a> {
     pub definition: &'a ConnectorDocumentVersion,
     pub interpretation: &'a ConnectorDocumentVersion,
     pub mapping: Option<&'a ConnectorDocumentVersion>,
+    pub aggregate_layout: Option<&'a ConnectorDocumentVersion>,
+}
+
+pub(crate) struct ViewBindingEnvelope<'a> {
+    pub binding: &'a ConnectorDocumentVersion,
+    pub interpretation: &'a ConnectorDocumentVersion,
+    pub mapping: &'a ConnectorDocumentVersion,
     pub aggregate_layout: Option<&'a ConnectorDocumentVersion>,
 }
 
@@ -115,16 +123,10 @@ pub(crate) fn inspect_binding(
         }
     };
     let aggregate_layout = if binding.format().version() == AGGREGATE_BINDING_FORMAT_VERSION {
-        let value = exact_envelope(
+        Some(layout_envelope(
             view,
             required_reference(binding, BINDING_LAYOUT_REFERENCE)?,
-            AGGREGATE_STATE_DOCUMENT_OWNER,
-            LAYOUT_NAME,
-        )?;
-        if value.format().version() != LAYOUT_FORMAT_VERSION || !value.references().is_empty() {
-            return Err(invalid("invalid aggregate state layout envelope"));
-        }
-        Some(value)
+        )?)
     } else {
         None
     };
@@ -136,6 +138,65 @@ pub(crate) fn inspect_binding(
         mapping,
         aggregate_layout,
     })
+}
+
+pub(crate) fn inspect_view_binding(
+    view: &KeyedDocumentView,
+    root: DocumentIdentity,
+) -> Result<ViewBindingEnvelope<'_>, MvDocumentError> {
+    let binding = exact_envelope(view, root, MV_DOCUMENT_OWNER, "binding")?;
+    if binding.format().version() != VIEW_BINDING_FORMAT_VERSION {
+        return Err(KeyedDocumentReadError::LegacyFormat {
+            key: format!("rev.{}", binding.identity().to_hex()),
+        }
+        .into());
+    }
+    let interpretation = exact_envelope(
+        view,
+        required_reference(binding, "interpretation")?,
+        MV_DOCUMENT_OWNER,
+        "interpretation",
+    )?;
+    let mapping = exact_envelope(
+        view,
+        required_reference(binding, "mapping")?,
+        MV_DOCUMENT_OWNER,
+        "mapping",
+    )?;
+    if interpretation.format().version() != VIEW_INTERPRETATION_FORMAT_VERSION
+        || !interpretation.references().is_empty()
+        || mapping.format().version() != STORAGE_MAPPING_FORMAT_VERSION
+        || !mapping.references().is_empty()
+    {
+        return Err(invalid(
+            "invalid view binding interpretation or mapping envelope",
+        ));
+    }
+    let aggregate_layout = binding
+        .references()
+        .get(BINDING_LAYOUT_REFERENCE)
+        .map(|id| layout_envelope(view, *id))
+        .transpose()?;
+    if binding.references().len() != 2 + usize::from(aggregate_layout.is_some()) {
+        return Err(invalid("unexpected view binding references"));
+    }
+    Ok(ViewBindingEnvelope {
+        binding,
+        interpretation,
+        mapping,
+        aggregate_layout,
+    })
+}
+
+fn layout_envelope(
+    view: &KeyedDocumentView,
+    id: DocumentIdentity,
+) -> Result<&ConnectorDocumentVersion, MvDocumentError> {
+    let layout = exact_envelope(view, id, AGGREGATE_STATE_DOCUMENT_OWNER, LAYOUT_NAME)?;
+    if layout.format().version() != LAYOUT_FORMAT_VERSION || !layout.references().is_empty() {
+        return Err(invalid("invalid aggregate state layout envelope"));
+    }
+    Ok(layout)
 }
 
 fn exact_envelope<'a>(

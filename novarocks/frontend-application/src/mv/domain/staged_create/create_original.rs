@@ -2009,6 +2009,7 @@ mod original_stage_tests {
                 source_type,
             ),
             whole_subtree: false,
+            read_declaration: None,
         }];
         let source_fields = vec![
             novarocks_mv_application::persistence::aggregate_bindings::MvCreateRelationObservation {
@@ -2033,6 +2034,7 @@ mod original_stage_tests {
                 .unwrap(),
             dependencies: Vec::new(),
             aggregate_state: None,
+            view: None,
         };
         // Pure captured facts use the same CREATE authors as the active reader.
         // These values grant neither Provider permission nor a management admission.

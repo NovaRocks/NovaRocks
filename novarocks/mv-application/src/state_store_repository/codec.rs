@@ -30,7 +30,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::persistence::codec::{decode_configuration, decode_definition, encode_configuration};
+use crate::persistence::codec::{
+    decode_configuration, decode_definition, encode_configuration, encode_definition,
+};
 use crate::persistence::definition::{
     MV_ACCELERATOR_PROJECTION_SUBJECT, MvAcceleratorCommittedVersionRevision,
     MvAcceleratorSourceRevision,
@@ -466,7 +468,12 @@ pub fn encode_keyed_projection(
         |n: u64| i64::try_from(n).map_err(|_| "file total exceeds Accelerator long".to_string());
     let dto = StoredMvProjectionAvro {
         mv_id: projection.mv_id,
-        definition: serde_bytes::ByteBuf::from(facts.versions.definition.content().to_vec()),
+        definition: serde_bytes::ByteBuf::from(match facts.versions.definition_document() {
+            Some(document) => document.content().to_vec(),
+            None => encode_definition(facts.definition())
+                .map_err(|error| error.to_string())?
+                .into_bytes(),
+        }),
         interpretation: serde_bytes::ByteBuf::from(
             facts.versions.interpretation.content().to_vec(),
         ),
@@ -584,27 +591,23 @@ pub(super) fn decode_projection_row(
         .binding
         .ok_or("legacy MV projection cannot be read through the keyed API")?;
     let definition = decode_definition(&d.definition).map_err(|e| e.to_string())?;
-    let interpretation =
-        decode_keyed_interpretation(&d.interpretation).map_err(|e| e.to_string())?;
     let binding = decode_binding(&binding).map_err(|e| e.to_string())?;
+    let interpretation = if binding.view.is_some() {
+        decode_view_interpretation(&d.interpretation)
+    } else {
+        decode_keyed_interpretation(&d.interpretation)
+    }
+    .map_err(|e| e.to_string())?;
     let mapping = decode_storage_mapping(d.mapping.as_deref().ok_or("missing keyed mapping")?)
         .map_err(|e| e.to_string())?;
-    let versions = match (
+    let layout = match (
         binding.aggregate_state.is_some(),
         d.aggregate_layout.as_deref(),
     ) {
-        (false, None) => build_keyed_versions(&definition, &interpretation, binding, mapping),
+        (false, None) => None,
         (true, Some(content)) => {
             let layout = decode_aggregate_state_layout(content).map_err(|e| e.to_string())?;
-            let version =
-                build_aggregate_state_layout_version(&layout).map_err(|e| e.to_string())?;
-            build_private_aggregate_keyed_versions(
-                &definition,
-                &interpretation,
-                binding,
-                mapping,
-                version,
-            )
+            Some(build_aggregate_state_layout_version(&layout).map_err(|e| e.to_string())?)
         }
         (true, None) => {
             return Err("keyed MV cache lacks its private aggregate state layout".into());
@@ -612,6 +615,19 @@ pub(super) fn decode_projection_row(
         (false, Some(_)) => {
             return Err("nonaggregate keyed MV cache carries an aggregate state layout".into());
         }
+    };
+    let versions = if binding.view.is_some() {
+        build_view_keyed_versions(&interpretation, binding, mapping, layout)
+    } else if let Some(layout) = layout {
+        build_private_aggregate_keyed_versions(
+            &definition,
+            &interpretation,
+            binding,
+            mapping,
+            layout,
+        )
+    } else {
+        build_keyed_versions(&definition, &interpretation, binding, mapping)
     }
     .map_err(|e| e.to_string())?;
     let configuration = decode_configuration(&d.configuration).map_err(|e| e.to_string())?;

@@ -200,8 +200,28 @@ pub enum AggregateStateUpdate {
     Complete,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AggregateStateGeneration {
+    DefinitionDocument,
+    PublicView {
+        reset_operation_id: Option<[u8; 16]>,
+    },
+}
+
+impl AggregateStateGeneration {
+    pub fn from_binding(binding: &BindingDocument) -> Self {
+        match &binding.view {
+            Some(view) => Self::PublicView {
+                reset_operation_id: view.reset_operation_id,
+            },
+            None => Self::DefinitionDocument,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AggregateStateRecord {
+    pub generation: AggregateStateGeneration,
     pub operation: ConnectorMutationOperationId,
     pub update: AggregateStateUpdate,
     pub binding: DocumentIdentity,
@@ -220,9 +240,12 @@ impl AggregateStateRecord {
         binding: &BindingDocument,
     ) -> Result<(), MvDocumentError> {
         if self.binding != binding_revision
+            || self.generation != AggregateStateGeneration::from_binding(binding)
             || binding.aggregate_state.as_ref().map(|state| state.layout) != Some(self.layout)
         {
-            return contract("aggregate state update names a different binding or layout");
+            return contract(
+                "aggregate state update names a different binding, generation, or layout",
+            );
         }
         super::codec::keyed::validate_publication_inputs(&self.to, binding)?;
         if self.update == AggregateStateUpdate::Incremental {

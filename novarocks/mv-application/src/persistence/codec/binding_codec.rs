@@ -12,7 +12,7 @@ use prost::Message;
 use super::binding_model::*;
 use super::{
     EncodedDocument, PersistenceCodecError, QueryDialect, SourceFieldReference, aggregate_state,
-    encode_message, enum_value, proto, required, wire,
+    binding_v4, encode_message, enum_value, proto, required, wire,
 };
 use crate::persistence::{
     exact_revision::decode_fact,
@@ -21,10 +21,13 @@ use crate::persistence::{
 
 pub const BINDING_FORMAT_VERSION: u32 = 2;
 pub const AGGREGATE_BINDING_FORMAT_VERSION: u32 = 3;
+pub const VIEW_BINDING_FORMAT_VERSION: u32 = 4;
 
 impl BindingDocument {
     pub const fn format_version(&self) -> u32 {
-        if self.aggregate_state.is_some() {
+        if self.view.is_some() {
+            VIEW_BINDING_FORMAT_VERSION
+        } else if self.aggregate_state.is_some() {
             AGGREGATE_BINDING_FORMAT_VERSION
         } else {
             BINDING_FORMAT_VERSION
@@ -49,6 +52,7 @@ pub fn encode_binding(value: &BindingDocument) -> Result<EncodedDocument, Persis
             .aggregate_state
             .as_ref()
             .map(aggregate_state::encode_binding),
+        view: value.view.as_ref().map(binding_v4::encode_view),
     })
 }
 
@@ -66,11 +70,26 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
             dto.aggregate_state,
             "binding.aggregate_state",
         )?)?),
+        VIEW_BINDING_FORMAT_VERSION => dto
+            .aggregate_state
+            .map(aggregate_state::decode_binding)
+            .transpose()?,
         _ => {
             return Err(PersistenceCodecError::UnknownFormatVersion {
                 document: "binding",
                 version,
             });
+        }
+    };
+    let view = match (version, dto.view) {
+        (VIEW_BINDING_FORMAT_VERSION, value) => {
+            Some(binding_v4::decode_view(required(value, "binding.view")?)?)
+        }
+        (_, None) => None,
+        (_, Some(_)) => {
+            return Err(malformed(
+                "a retired binding cannot include view-based facts",
+            ));
         }
     };
     let field = required(dto.digests, "binding.digests")?;
@@ -96,6 +115,7 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
             .map(decode_dependency)
             .collect::<Result<_, _>>()?,
         aggregate_state,
+        view,
     };
     if digests != value.digests() || encode_binding(&value)?.as_bytes() != bytes {
         return Err(malformed(
@@ -124,6 +144,17 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
             return Err(malformed("duplicate binding occurrence ID"));
         }
         occurrence.data_version.validate()?;
+        if occurrence.endpoint_visibility.is_some() != value.view.is_some()
+            || (occurrence.complete_name_mapping.is_some() && value.view.is_none())
+            || occurrence
+                .complete_name_mapping
+                .as_ref()
+                .is_some_and(Bytes::is_empty)
+        {
+            return Err(malformed(
+                "binding source occurrence has incompatible endpoint evidence",
+            ));
+        }
         let object = decode_fact(occurrence.object_id.as_bytes())
             .map_err(|cause| malformed(cause.to_string()))?;
         if object.provider != occurrence.data_version.provider {
@@ -145,6 +176,13 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         }
         for path in &occurrence.paths {
             validate_path(path)?;
+            if path.read_declaration.is_some() != value.view.is_some()
+                || path.read_declaration.as_ref().is_some_and(Bytes::is_empty)
+            {
+                return Err(malformed(
+                    "binding source path has incompatible read evidence",
+                ));
+            }
         }
         if !occurrence
             .paths
@@ -196,6 +234,24 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         return Err(malformed(
             "binding dependencies must have unique canonical facts",
         ));
+    }
+    for dependency in &value.dependencies {
+        match dependency {
+            BindingDependency::NestedMv { .. } if value.view.is_some() => {
+                return Err(malformed(
+                    "a view binding cannot reference a retired MV definition",
+                ));
+            }
+            BindingDependency::NestedMvView { .. } if value.view.is_none() => {
+                return Err(malformed(
+                    "a retired binding cannot reference the MV view version",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let Some(view) = &value.view {
+        binding_v4::validate_view(value, view)?;
     }
     Ok(())
 }
@@ -260,6 +316,11 @@ fn encode_occurrence(value: &BindingOccurrence) -> proto::BindingOccurrence {
         declarations_fact: Some(value.facts.read_declarations.to_vec()),
         paths: value.paths.iter().map(encode_path).collect(),
         occurrence_fact: Some(value.facts.occurrence.to_vec()),
+        complete_name_mapping: value
+            .complete_name_mapping
+            .as_ref()
+            .map(|bytes| bytes.to_vec()),
+        endpoint_visibility: value.endpoint_visibility.map(binding_v4::encode_visibility),
     }
 }
 
@@ -299,6 +360,11 @@ fn decode_occurrence(
             .into_iter()
             .map(decode_path)
             .collect::<Result<_, _>>()?,
+        complete_name_mapping: value.complete_name_mapping.map(Bytes::from),
+        endpoint_visibility: value
+            .endpoint_visibility
+            .map(binding_v4::decode_visibility)
+            .transpose()?,
     })
 }
 
@@ -321,6 +387,7 @@ fn encode_path(value: &BoundSourcePath) -> proto::BoundSourcePath {
             .collect(),
         leaf_type: Some(value.leaf_type.canonical_bytes()),
         whole_subtree: Some(value.whole_subtree),
+        read_declaration: value.read_declaration.as_ref().map(|bytes| bytes.to_vec()),
     }
 }
 
@@ -358,6 +425,7 @@ fn decode_path(value: proto::BoundSourcePath) -> Result<BoundSourcePath, Persist
         )?)
         .map_err(|cause| malformed(cause.to_string()))?,
         whole_subtree: required(value.whole_subtree, "binding.path.whole_subtree")?,
+        read_declaration: value.read_declaration.map(Bytes::from),
     })
 }
 
@@ -429,6 +497,20 @@ fn encode_dependency(value: &BindingDependency) -> proto::BindingDependency {
             object_id: Some(object_id.as_bytes().to_vec()),
             definition_revision: Some(definition_revision.as_bytes().to_vec()),
             dialect: Some(proto::QueryDialect::Trino as i32),
+            iceberg_version_id: None,
+            iceberg_uuid: None,
+        }),
+        BindingDependency::NestedMvView {
+            object_id,
+            view_uuid,
+            version_id,
+            ..
+        } => Kind::NestedMv(proto::NestedMvDependency {
+            object_id: Some(object_id.as_bytes().to_vec()),
+            definition_revision: None,
+            dialect: Some(proto::QueryDialect::Trino as i32),
+            iceberg_version_id: Some(*version_id),
+            iceberg_uuid: Some(view_uuid.to_vec()),
         }),
     };
     proto::BindingDependency {
@@ -470,18 +552,35 @@ fn decode_dependency(
                 canonical,
             }
         }
-        Kind::NestedMv(mv) => BindingDependency::NestedMv {
-            object_id: ObjectIdentity::try_new(required(
-                mv.object_id,
-                "binding.dependency.mv.object",
-            )?)?,
-            definition_revision: revision(
+        Kind::NestedMv(mv) => {
+            let object_id =
+                ObjectIdentity::try_new(required(mv.object_id, "binding.dependency.mv.object")?)?;
+            let dialect = dialect(mv.dialect)?;
+            match (
                 mv.definition_revision,
-                "binding.dependency.mv.definition_revision",
-            )?,
-            dialect: dialect(mv.dialect)?,
-            canonical,
-        },
+                mv.iceberg_uuid,
+                mv.iceberg_version_id,
+            ) {
+                (Some(revision_bytes), None, None) => BindingDependency::NestedMv {
+                    object_id,
+                    definition_revision: DocumentRevision::try_from_bytes(&revision_bytes)?,
+                    dialect,
+                    canonical,
+                },
+                (None, Some(view_uuid), Some(version_id)) => BindingDependency::NestedMvView {
+                    object_id,
+                    view_uuid: binding_v4::fixed_bytes(view_uuid)?,
+                    version_id,
+                    dialect,
+                    canonical,
+                },
+                _ => {
+                    return Err(malformed(
+                        "mixed or incomplete nested MV view and definition references",
+                    ));
+                }
+            }
+        }
     })
 }
 

@@ -89,6 +89,7 @@ pub(in crate::catalog_control) fn project_document(
             Ok(ConnectorCurrentView {
                 identity: request.view,
                 version: identity.version,
+                version_timestamp_ms: None,
                 kind: connector_object_kind(identity.kind),
                 storage_catalog_present: identity.storage_catalog_present,
                 definition_digest: Err(error.clone()),
@@ -134,6 +135,7 @@ pub(in crate::catalog_control) fn project(
             uuid: *metadata.uuid().as_bytes(),
             version_id: version.version_id(),
         },
+        version_timestamp_ms: Some(version.timestamp_ms()),
         kind,
         storage_catalog_present: version.storage_catalog_present(),
         definition_digest,

@@ -244,6 +244,7 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
     let mut binding = MvDocumentFixture::new().binding;
     binding.aggregate_state = Some(state_binding(&latest_layout, 2, Uuid::from_bytes([3; 16])));
     let record = AggregateStateRecord {
+        generation: AggregateStateGeneration::DefinitionDocument,
         operation: ConnectorMutationOperationId::from_bytes([5; 16]),
         update: AggregateStateUpdate::Complete,
         binding: DocumentIdentity::from_bytes([6; 32]),
@@ -317,11 +318,28 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
         assert!(decode_aggregate_state_payload(&original[..end]).is_err());
     }
     let mut unknown = original.to_vec();
-    unknown[1] = 2;
+    unknown[1] = 3;
     assert!(matches!(
         decode_aggregate_state_payload(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 2, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 3, .. })
     ));
+    for reset_operation_id in [None, Some([12; 16])] {
+        let view_record = AggregateStateRecord {
+            generation: AggregateStateGeneration::PublicView { reset_operation_id },
+            ..latest_record.clone()
+        };
+        let encoded = encode_aggregate_state_payload(&view_record).unwrap();
+        assert_eq!(&encoded.as_bytes()[..2], &[0x08, 2]);
+        assert_eq!(
+            decode_aggregate_state_payload(encoded.as_bytes()).unwrap(),
+            view_record
+        );
+        assert!(
+            view_record
+                .validate_against_binding(view_record.binding, &binding)
+                .is_err()
+        );
+    }
     let mut incremental_record = AggregateStateRecord {
         update: AggregateStateUpdate::Incremental,
         ..latest_record

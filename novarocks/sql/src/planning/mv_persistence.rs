@@ -23,6 +23,7 @@
 //! CREATE-time observations.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_functions::{
@@ -60,6 +61,7 @@ pub struct SqlMvCreatePersistenceFacts {
     partition_replacement_sources: Option<Vec<(SqlMvRelationOccurrenceId, Vec<bool>)>>,
     aggregate_partition_isolation: Option<SqlMvAggregatePartitionIsolation>,
     view_dependencies: Vec<SqlMvViewDependency>,
+    field_uses: Vec<SqlMvFieldUse>,
 }
 
 impl SqlMvCreatePersistenceFacts {
@@ -77,6 +79,10 @@ impl SqlMvCreatePersistenceFacts {
 
     pub fn view_dependencies(&self) -> &[SqlMvViewDependency] {
         &self.view_dependencies
+    }
+
+    pub fn field_uses(&self) -> &[SqlMvFieldUse] {
+        &self.field_uses
     }
 
     /// Ordered UNION ALL leaves. A non-UNION query has no branch records.
@@ -123,6 +129,7 @@ pub struct SqlMvPersistenceRelationOccurrenceFacts {
     binding: SqlTableBindingId,
     read_selection: SqlMvReadSelection,
     field_paths: Vec<SqlMvFieldPath>,
+    proof_paths: Vec<SqlMvFieldPath>,
     referenced_fields: Vec<SqlMvPersistenceSourceFieldFacts>,
 }
 
@@ -173,6 +180,12 @@ impl SqlMvPersistenceRelationOccurrenceFacts {
         &self.field_paths
     }
 
+    /// Every exact requested leaf, including fields below an independently
+    /// consumed subtree. The provider declares how that specific path reads.
+    pub fn proof_paths(&self) -> &[SqlMvFieldPath] {
+        &self.proof_paths
+    }
+
     /// Top-level referenced fields in source-schema order.
     pub fn referenced_fields(&self) -> &[SqlMvPersistenceSourceFieldFacts] {
         &self.referenced_fields
@@ -211,6 +224,104 @@ impl SqlMvFieldPath {
 
     pub fn whole_subtree(&self) -> bool {
         self.whole_subtree
+    }
+}
+
+/// A use in the analyzed definition, addressed independently of ColumnId.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqlMvFieldUse {
+    pub query_path: Vec<SqlMvQueryPathStep>,
+    pub location: SqlMvUseLocation,
+    pub sources: Arc<SqlMvFieldSources>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SqlMvQueryPathStep {
+    UnionLeft,
+    UnionRight,
+    From,
+    JoinLeft,
+    JoinRight,
+    ScalarSubquery(u32),
+    PredicateSubquery(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SqlMvUseLocation {
+    Output(u32),
+    Filter,
+    GroupKey(u32),
+    Having,
+    OrderBy(u32),
+    JoinCondition,
+    ScalarProbe(u32),
+    RelationMarkProjection(u32, u32),
+    RelationMarkPredicate(u32),
+    PredicateProbe(u32),
+}
+
+/// Ordered sources distinguish derived arguments and UNION branches.
+/// An empty argument occupies its original position and contributes no leaf.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SqlMvFieldSources {
+    #[default]
+    Empty,
+    Field {
+        occurrence: SqlMvRelationOccurrenceId,
+        path: SqlMvFieldPath,
+    },
+    Arguments(Vec<Arc<Self>>),
+    UnionAll([Arc<Self>; 2]),
+}
+
+impl SqlMvFieldSources {
+    fn map_fields(&self, transform: &impl Fn(&mut SqlMvFieldPath)) -> Arc<SqlMvFieldSources> {
+        Arc::new(match self {
+            Self::Empty => Self::Empty,
+            Self::Field { occurrence, path } => {
+                let mut path = path.clone();
+                transform(&mut path);
+                Self::Field {
+                    occurrence: *occurrence,
+                    path,
+                }
+            }
+            Self::Arguments(children) => Self::Arguments(
+                children
+                    .iter()
+                    .map(|child| child.map_fields(transform))
+                    .collect(),
+            ),
+            Self::UnionAll([left, right]) => {
+                Self::UnionAll([left.map_fields(transform), right.map_fields(transform)])
+            }
+        })
+    }
+
+    fn collect_fields<'a>(
+        &'a self,
+        seen: &mut BTreeSet<*const Self>,
+        fields: &mut BTreeSet<(SqlMvRelationOccurrenceId, &'a SqlMvFieldPath)>,
+    ) {
+        if !seen.insert(std::ptr::from_ref(self)) {
+            return;
+        }
+        match self {
+            Self::Empty => {}
+            Self::Field { occurrence, path } => {
+                fields.insert((*occurrence, path));
+            }
+            Self::Arguments(children) => {
+                for child in children {
+                    child.collect_fields(seen, fields);
+                }
+            }
+            Self::UnionAll(children) => {
+                for child in children {
+                    child.collect_fields(seen, fields);
+                }
+            }
+        }
     }
 }
 
@@ -405,6 +516,7 @@ type FieldUses = BTreeSet<FieldUse>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ColumnLineage {
     fields: FieldUses,
+    sources: Arc<SqlMvFieldSources>,
     passthrough: bool,
 }
 
@@ -1049,6 +1161,23 @@ pub(super) fn project_create_persistence_facts(
 
     let partition_replacement_sources = replacement_sources(query, &output_leaves, &builder);
     let aggregate_partition_isolation = aggregate_partition_isolation(query, &builder)?;
+    let field_uses = collect_field_uses(query, &builder)?;
+    let mut seen = BTreeSet::new();
+    let mut proof_paths = BTreeSet::new();
+    for field_use in &field_uses {
+        field_use
+            .sources
+            .collect_fields(&mut seen, &mut proof_paths);
+    }
+    for (occurrence, path) in proof_paths {
+        let occurrence = builder
+            .occurrences
+            .get_mut(occurrence.get() as usize)
+            .ok_or_else(|| {
+                AnalyzeError::internal("MV source usage references an unknown relation")
+            })?;
+        occurrence.proof_paths.push(path.clone());
+    }
     Ok(SqlMvCreatePersistenceFacts {
         relation_occurrences: builder.occurrences,
         outputs,
@@ -1057,6 +1186,7 @@ pub(super) fn project_create_persistence_facts(
         partition_replacement_sources,
         aggregate_partition_isolation,
         view_dependencies: view_dependencies.to_vec(),
+        field_uses,
     })
 }
 
@@ -1359,16 +1489,20 @@ fn register_grouping_masks(
             ));
         }
         let mut fields = FieldUses::new();
+        let mut sources = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let key = key_indices.get(argument).ok_or_else(|| {
                 AnalyzeError::internal("MV grouping mask argument is not an analyzed grouping key")
             })?;
-            fields.extend(expression_source_field_set(key, builder)?);
+            let lineage = expression_lineage(key, builder)?;
+            fields.extend(lineage.fields);
+            sources.push(lineage.sources);
         }
         bind_column_lineage(
             *id,
             ColumnLineage {
                 fields,
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
                 passthrough: false,
             },
             builder,
@@ -1384,12 +1518,17 @@ fn register_applies(
     for spec in &select.apply_specs {
         let lineages = register_query(&spec.inner, builder)?;
         let mut fields = lineages
-            .into_iter()
-            .flat_map(|lineage| lineage.fields)
+            .iter()
+            .flat_map(|lineage| lineage.fields.iter().cloned())
             .collect::<FieldUses>();
+        let mut sources = lineages
+            .into_iter()
+            .map(|lineage| lineage.sources)
+            .collect::<Vec<_>>();
         if let Some(probe) = &spec.mark_probe {
             let lineage = expression_lineage(probe, builder)?;
             fields.extend(lineage.fields.iter().cloned());
+            sources.push(Arc::clone(&lineage.sources));
             if let Some(mark) = &spec.relation_mark {
                 bind_column_lineage(mark.probe_column.column_id, lineage, builder)?;
             }
@@ -1399,30 +1538,41 @@ fn register_applies(
                 let lineage = expression_lineage(&item.expr, builder)?;
                 bind_column_lineage(item.output_column_id, lineage, builder)?;
             }
-            fields.extend(expression_source_field_set(&mark.predicate, builder)?);
+            let predicate = expression_lineage(&mark.predicate, builder)?;
+            fields.extend(predicate.fields);
+            sources.push(predicate.sources);
         }
         bind_column_lineage(
             spec.output_column.column_id,
             ColumnLineage {
                 fields,
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
                 passthrough: false,
             },
             builder,
         )?;
     }
     for spec in &select.predicate_apply_specs {
-        let mut fields = register_query(&spec.inner, builder)?
-            .into_iter()
-            .flat_map(|lineage| lineage.fields)
+        let lineages = register_query(&spec.inner, builder)?;
+        let mut fields = lineages
+            .iter()
+            .flat_map(|lineage| lineage.fields.iter().cloned())
             .collect::<FieldUses>();
+        let mut sources = lineages
+            .into_iter()
+            .map(|lineage| lineage.sources)
+            .collect::<Vec<_>>();
         if let Some(probe) = &spec.in_lhs {
-            fields.extend(expression_source_field_set(probe, builder)?);
+            let lineage = expression_lineage(probe, builder)?;
+            fields.extend(lineage.fields);
+            sources.push(lineage.sources);
         }
         builder.referenced_fields.extend(fields.iter().cloned());
         bind_column_lineage(
             spec.output_column.column_id,
             ColumnLineage {
                 fields,
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
                 passthrough: false,
             },
             builder,
@@ -1474,6 +1624,10 @@ fn register_relation(
                 bind_column_lineage(
                     *column_id,
                     ColumnLineage {
+                        sources: Arc::new(SqlMvFieldSources::Field {
+                            occurrence: reference.occurrence_id,
+                            path: reference.path.clone(),
+                        }),
                         fields: BTreeSet::from([reference]),
                         passthrough: true,
                     },
@@ -1497,6 +1651,7 @@ fn register_relation(
                     binding: source.binding,
                     read_selection: source.mv_read_selection(),
                     field_paths: Vec::new(),
+                    proof_paths: Vec::new(),
                     referenced_fields: Vec::new(),
                 });
             Ok(())
@@ -1538,6 +1693,7 @@ fn merge_output_lineages(
         .zip(right)
         .map(|(mut left, right)| {
             left.fields.extend(right.fields);
+            left.sources = Arc::new(SqlMvFieldSources::UnionAll([left.sources, right.sources]));
             left.passthrough &= right.passthrough;
             left
         })
@@ -1592,6 +1748,145 @@ fn column_lineage(
                 "MV persistence column {column_id} has no base occurrence lineage"
             ))
         })
+}
+
+fn collect_field_uses(
+    query: &ResolvedQuery,
+    builder: &ProjectionBuilder,
+) -> Result<Vec<SqlMvFieldUse>, AnalyzeError> {
+    let mut uses = Vec::new();
+    collect_query_field_uses(query, &[], builder, &mut uses)?;
+    Ok(uses)
+}
+
+fn append_field_use(
+    expression: &TypedExpr,
+    location: SqlMvUseLocation,
+    query_path: &[SqlMvQueryPathStep],
+    builder: &ProjectionBuilder,
+    uses: &mut Vec<SqlMvFieldUse>,
+) -> Result<(), AnalyzeError> {
+    uses.push(SqlMvFieldUse {
+        query_path: query_path.to_vec(),
+        location,
+        sources: expression_sources(expression, builder)?,
+    });
+    Ok(())
+}
+
+fn collect_query_field_uses(
+    query: &ResolvedQuery,
+    query_path: &[SqlMvQueryPathStep],
+    builder: &ProjectionBuilder,
+    uses: &mut Vec<SqlMvFieldUse>,
+) -> Result<(), AnalyzeError> {
+    use SqlMvQueryPathStep as Step;
+    use SqlMvUseLocation as Location;
+
+    let position = |index| u32_from_usize("MV source use ordinal", index);
+    let child_path = |step| [query_path, &[step]].concat();
+    let mut use_expression =
+        |expr, location| append_field_use(expr, location, query_path, builder, uses);
+    for (index, item) in query.order_by.iter().enumerate() {
+        use_expression(&item.expr, Location::OrderBy(position(index)?))?;
+    }
+    match &query.body {
+        QueryBody::Select(select) => {
+            for (index, item) in select.projection.iter().enumerate() {
+                use_expression(&item.expr, Location::Output(position(index)?))?;
+            }
+            if let Some(filter) = &select.filter {
+                use_expression(filter, Location::Filter)?;
+            }
+            for (index, key) in select.group_by.iter().enumerate() {
+                use_expression(key, Location::GroupKey(position(index)?))?;
+            }
+            if let Some(having) = &select.having {
+                use_expression(having, Location::Having)?;
+            }
+            for (index, spec) in select.apply_specs.iter().enumerate() {
+                let index = position(index)?;
+                if let Some(probe) = &spec.mark_probe {
+                    use_expression(probe, Location::ScalarProbe(index))?;
+                }
+                if let Some(mark) = &spec.relation_mark {
+                    for (projection, item) in mark.demand_projections.iter().enumerate() {
+                        use_expression(
+                            &item.expr,
+                            Location::RelationMarkProjection(index, position(projection)?),
+                        )?;
+                    }
+                    use_expression(&mark.predicate, Location::RelationMarkPredicate(index))?;
+                }
+            }
+            for (index, spec) in select.predicate_apply_specs.iter().enumerate() {
+                if let Some(probe) = &spec.in_lhs {
+                    use_expression(probe, Location::PredicateProbe(position(index)?))?;
+                }
+            }
+            if let Some(relation) = &select.from {
+                collect_relation_field_uses(relation, &child_path(Step::From), builder, uses)?;
+            }
+            for (index, spec) in select.apply_specs.iter().enumerate() {
+                collect_query_field_uses(
+                    &spec.inner,
+                    &child_path(Step::ScalarSubquery(position(index)?)),
+                    builder,
+                    uses,
+                )?;
+            }
+            for (index, spec) in select.predicate_apply_specs.iter().enumerate() {
+                collect_query_field_uses(
+                    &spec.inner,
+                    &child_path(Step::PredicateSubquery(position(index)?)),
+                    builder,
+                    uses,
+                )?;
+            }
+        }
+        QueryBody::SetOperation(set) => {
+            collect_query_field_uses(&set.left, &child_path(Step::UnionLeft), builder, uses)?;
+            collect_query_field_uses(&set.right, &child_path(Step::UnionRight), builder, uses)?;
+        }
+        QueryBody::Values(_) => {
+            return Err(AnalyzeError::unsupported_expression_without_span(
+                "MV persistence facts do not support VALUES",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_relation_field_uses(
+    relation: &Relation,
+    query_path: &[SqlMvQueryPathStep],
+    builder: &ProjectionBuilder,
+    uses: &mut Vec<SqlMvFieldUse>,
+) -> Result<(), AnalyzeError> {
+    match relation {
+        Relation::Join(join) => {
+            if let Some(condition) = &join.condition {
+                append_field_use(
+                    condition,
+                    SqlMvUseLocation::JoinCondition,
+                    query_path,
+                    builder,
+                    uses,
+                )?;
+            }
+            for (child, step) in [
+                (&join.left, SqlMvQueryPathStep::JoinLeft),
+                (&join.right, SqlMvQueryPathStep::JoinRight),
+            ] {
+                collect_relation_field_uses(child, &[query_path, &[step]].concat(), builder, uses)?;
+            }
+        }
+        Relation::Subquery { query, .. } => {
+            collect_query_field_uses(query, query_path, builder, uses)?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn collect_query_semantics(
@@ -1746,8 +2041,33 @@ fn expression_lineage(
     }
     Ok(ColumnLineage {
         fields: expression_source_field_set(expression, builder)?,
+        sources: expression_sources(expression, builder)?,
         passthrough: false,
     })
+}
+
+fn expression_sources(
+    expression: &TypedExpr,
+    builder: &ProjectionBuilder,
+) -> Result<Arc<SqlMvFieldSources>, AnalyzeError> {
+    if let Some(lineage) = path_lineage(expression, builder)? {
+        return Ok(lineage.sources);
+    }
+    if matches!(&expression.kind, ExprKind::SubqueryPlaceholder { .. }) {
+        return Err(AnalyzeError::internal(
+            "MV persistence has an unresolved subquery placeholder",
+        ));
+    }
+    let mut children = Vec::new();
+    visit_expression_children(expression, &mut |child| {
+        children.push(expression_sources(child, builder)?);
+        Ok::<(), AnalyzeError>(())
+    })?;
+    Ok(Arc::new(if children.is_empty() {
+        SqlMvFieldSources::Empty
+    } else {
+        SqlMvFieldSources::Arguments(children)
+    }))
 }
 
 fn path_lineage(
@@ -1792,15 +2112,19 @@ fn path_lineage(
                 ordinal: u32_from_usize("MV nested source field ordinal", ordinal)?,
                 name: field.name().clone(),
             };
+            let extend_path = |path: &mut SqlMvFieldPath| {
+                path.fields.push(coordinate.clone());
+                path.whole_subtree = is_container(field.data_type());
+            };
             lineage.fields = lineage
                 .fields
                 .into_iter()
                 .map(|mut use_| {
-                    use_.path.fields.push(coordinate.clone());
-                    use_.path.whole_subtree = is_container(field.data_type());
+                    extend_path(&mut use_.path);
                     use_
                 })
                 .collect();
+            lineage.sources = lineage.sources.map_fields(&extend_path);
             Ok(Some(lineage))
         }
         _ => Ok(None),
@@ -1981,9 +2305,16 @@ fn walk_expression<'a, E>(
     expression: &'a TypedExpr,
     visitor: &mut impl FnMut(&'a TypedExpr) -> Result<bool, E>,
 ) -> Result<(), E> {
-    if !visitor(expression)? {
-        return Ok(());
+    if visitor(expression)? {
+        visit_expression_children(expression, &mut |child| walk_expression(child, visitor))?;
     }
+    Ok(())
+}
+
+fn visit_expression_children<'a, E>(
+    expression: &'a TypedExpr,
+    visitor: &mut impl FnMut(&'a TypedExpr) -> Result<(), E>,
+) -> Result<(), E> {
     match &expression.kind {
         ExprKind::BooleanConnective { left, right, .. }
         | ExprKind::Let {
@@ -1991,15 +2322,15 @@ fn walk_expression<'a, E>(
             body: right,
             ..
         } => {
-            walk_expression(left, visitor)?;
-            walk_expression(right, visitor)
+            visitor(left)?;
+            visitor(right)
         }
         ExprKind::Cast { expr, .. }
         | ExprKind::IsNull { expr, .. }
         | ExprKind::Nested(expr)
         | ExprKind::Lambda { body: expr, .. }
-        | ExprKind::LambdaFunction { body: expr, .. } => walk_expression(expr, visitor),
-        ExprKind::FunctionCall { args, .. } => walk_expressions(args, visitor),
+        | ExprKind::LambdaFunction { body: expr, .. } => visitor(expr),
+        ExprKind::FunctionCall { args, .. } => args.iter().try_for_each(visitor),
         ExprKind::AggregateCall {
             args,
             order_by,
@@ -2007,10 +2338,10 @@ fn walk_expression<'a, E>(
             ..
         } => {
             if let Some(filter) = filter {
-                walk_expression(filter, visitor)?;
+                visitor(filter)?;
             }
-            walk_expressions(args, visitor)?;
-            walk_sort_items(order_by, visitor)
+            args.iter().try_for_each(&mut *visitor)?;
+            order_by.iter().try_for_each(|item| visitor(&item.expr))
         }
         ExprKind::Case {
             operand,
@@ -2019,14 +2350,14 @@ fn walk_expression<'a, E>(
             ..
         } => {
             if let Some(operand) = operand {
-                walk_expression(operand, visitor)?;
+                visitor(operand)?;
             }
             for (when, then) in when_then {
-                walk_expression(when, visitor)?;
-                walk_expression(then, visitor)?;
+                visitor(when)?;
+                visitor(then)?;
             }
             if let Some(else_expr) = else_expr {
-                walk_expression(else_expr, visitor)?;
+                visitor(else_expr)?;
             }
             Ok(())
         }
@@ -2037,10 +2368,12 @@ fn walk_expression<'a, E>(
             order_by,
             ..
         } => {
-            walk_expressions(args, visitor)?;
-            walk_sort_items(function_order_by, visitor)?;
-            walk_expressions(partition_by, visitor)?;
-            walk_sort_items(order_by, visitor)
+            args.iter().try_for_each(&mut *visitor)?;
+            function_order_by
+                .iter()
+                .try_for_each(|item| visitor(&item.expr))?;
+            partition_by.iter().try_for_each(&mut *visitor)?;
+            order_by.iter().try_for_each(|item| visitor(&item.expr))
         }
         ExprKind::ColumnRef { .. }
         | ExprKind::LocalValue(_)
@@ -2049,26 +2382,6 @@ fn walk_expression<'a, E>(
         | ExprKind::Constant(_)
         | ExprKind::SubqueryPlaceholder { .. } => Ok(()),
     }
-}
-
-fn walk_expressions<'a, E>(
-    expressions: &'a [TypedExpr],
-    visitor: &mut impl FnMut(&'a TypedExpr) -> Result<bool, E>,
-) -> Result<(), E> {
-    for expression in expressions {
-        walk_expression(expression, visitor)?;
-    }
-    Ok(())
-}
-
-fn walk_sort_items<'a, E>(
-    items: &'a [SortItem],
-    visitor: &mut impl FnMut(&'a TypedExpr) -> Result<bool, E>,
-) -> Result<(), E> {
-    for item in items {
-        walk_expression(&item.expr, visitor)?;
-    }
-    Ok(())
 }
 
 fn unwrap_nested(mut expression: &TypedExpr) -> &TypedExpr {
@@ -2092,7 +2405,7 @@ mod tests {
     use crate::planning::mv::SqlResolvedMvRefreshInput;
     use novarocks_types::schema::ColumnDef;
 
-    struct TestCatalog(DataType);
+    struct TestCatalog(DataType, bool);
 
     impl PlannerTableProvider for TestCatalog {
         fn resolve_table_for_analysis(
@@ -2101,7 +2414,7 @@ mod tests {
             database: &str,
             table: &str,
         ) -> Result<ResolvedAnalyzerTable, String> {
-            let planner = TableDef {
+            let mut planner = TableDef {
                 name: table.to_string(),
                 columns: vec![
                     column("id", DataType::Int64, false),
@@ -2139,6 +2452,9 @@ mod tests {
                     },
                 )),
             };
+            if self.1 {
+                planner.columns.swap(0, 2);
+            }
             Ok(ResolvedAnalyzerTable::from_planner(
                 catalog, database, planner,
             ))
@@ -2162,7 +2478,8 @@ mod tests {
     fn input_with_layout(sql: &str, carrier: DataType) -> SqlResolvedMvRefreshInput {
         let query = &novarocks_parser::parser::parse_query(sql).expect("parse query");
         let (resolved, _, _) =
-            crate::analyzer::analyze(query, &TestCatalog(carrier), "sales").expect("analyze query");
+            crate::analyzer::analyze(query, &TestCatalog(carrier, false), "sales")
+                .expect("analyze query");
         SqlResolvedMvRefreshInput::checked_for_test(resolved).expect("named MV output declaration")
     }
 
@@ -2170,6 +2487,93 @@ mod tests {
         input(sql)
             .create_persistence_facts()
             .expect("persistence facts")
+    }
+
+    #[test]
+    fn same_sql_retains_argument_order_after_source_ordinal_rebinding() {
+        fn predicate_source_names(sql: &str, reordered: bool) -> Vec<String> {
+            let query = novarocks_parser::parser::parse_query(sql).unwrap();
+            let (resolved, _, _) =
+                crate::analyzer::analyze(&query, &TestCatalog(DataType::Utf8, reordered), "sales")
+                    .unwrap();
+            let proof =
+                project_create_persistence_facts(&resolved, &["output".to_string()], &[]).unwrap();
+            let filter = proof
+                .field_uses()
+                .iter()
+                .find(|use_| use_.location == SqlMvUseLocation::Filter)
+                .unwrap();
+            let SqlMvFieldSources::Arguments(args) = filter.sources.as_ref() else {
+                panic!("expected two ordered comparison arguments");
+            };
+            args.iter()
+                .map(|arg| {
+                    let SqlMvFieldSources::Field { path, .. } = arg.as_ref() else {
+                        panic!("expected a direct field source");
+                    };
+                    path.fields()[0].name().to_owned()
+                })
+                .collect()
+        }
+
+        let positional = "SELECT x FROM orders AS q(x, r, y, a) WHERE x < y";
+        assert_eq!(predicate_source_names(positional, false), ["id", "amount"]);
+        assert_eq!(predicate_source_names(positional, true), ["amount", "id"]);
+
+        let named = "SELECT id FROM orders WHERE id < amount";
+        assert_eq!(predicate_source_names(named, false), ["id", "amount"]);
+        assert_eq!(predicate_source_names(named, true), ["id", "amount"]);
+    }
+
+    #[test]
+    fn definition_use_keeps_branch_arguments_and_repeated_leaves() {
+        fn leaves(sources: &SqlMvFieldSources) -> Vec<(u32, &str)> {
+            match sources {
+                SqlMvFieldSources::Empty => Vec::new(),
+                SqlMvFieldSources::Field { occurrence, path } => {
+                    vec![(occurrence.get(), path.fields().last().unwrap().name())]
+                }
+                SqlMvFieldSources::Arguments(children) => {
+                    children.iter().flat_map(|child| leaves(child)).collect()
+                }
+                SqlMvFieldSources::UnionAll(children) => {
+                    children.iter().flat_map(|child| leaves(child)).collect()
+                }
+            }
+        }
+        let proof = facts(
+            "SELECT delta, id-id AS repeated FROM (
+               SELECT id, amount-id AS delta FROM first_orders
+               UNION ALL
+               SELECT id, id-amount AS delta FROM other_orders
+             ) q WHERE id > 0",
+        );
+        let root = |location| {
+            &proof
+                .field_uses()
+                .iter()
+                .find(|use_| use_.query_path.is_empty() && use_.location == location)
+                .unwrap()
+                .sources
+        };
+        let SqlMvFieldSources::UnionAll([left, right]) = root(SqlMvUseLocation::Output(0)).as_ref()
+        else {
+            panic!("derived UNION output lost ordered input branches");
+        };
+        assert_eq!(leaves(left), [(0, "amount"), (0, "id")]);
+        assert_eq!(leaves(right), [(1, "id"), (1, "amount")]);
+        assert_eq!(
+            leaves(root(SqlMvUseLocation::Output(1))),
+            [(0, "id"), (1, "id"), (0, "id"), (1, "id")]
+        );
+        assert_eq!(
+            leaves(root(SqlMvUseLocation::Filter)),
+            [(0, "id"), (1, "id")]
+        );
+        assert!(proof.field_uses().iter().any(|use_| {
+            use_.query_path == [SqlMvQueryPathStep::From, SqlMvQueryPathStep::UnionRight]
+                && use_.location == SqlMvUseLocation::Output(1)
+        }));
     }
 
     #[test]

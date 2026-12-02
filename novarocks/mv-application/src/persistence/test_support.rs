@@ -73,6 +73,7 @@ fn field(id: u8, name: &str, signature: &str, nullable: bool) -> BoundSourcePath
         }],
         leaf_type: fixture_type(signature),
         whole_subtree: false,
+        read_declaration: None,
     }
 }
 
@@ -129,6 +130,8 @@ pub fn relation(occurrence_id: u32, object_value: u8, qualifier: &str) -> Bindin
             read_declarations: Bytes::from_static(b"fixture-declarations"),
         },
         object_id,
+        complete_name_mapping: None,
+        endpoint_visibility: None,
         paths: vec![
             field(1, "order_id", "bigint", false),
             field(2, "amount", "decimal(18,2)", true),
@@ -175,6 +178,7 @@ fn sample_binding() -> BindingDocument {
         }],
         dependencies: Vec::new(),
         aggregate_state: None,
+        view: None,
     }
 }
 
@@ -575,7 +579,7 @@ mod pure_document_fixture_tests {
         );
         assert_eq!(
             versions.interpretation.references().get("definition"),
-            Some(&versions.definition.identity())
+            Some(&versions.definition_document().unwrap().identity())
         );
     }
 
@@ -730,6 +734,7 @@ pub fn union_all_keyed_projection_fixture(
             .collect(),
         dependencies: Vec::new(),
         aggregate_state: None,
+        view: None,
     };
     let output_ids = binding
         .outputs

@@ -118,6 +118,10 @@ enum Request {
         planning_pin: ConnectorControlPlanningPin,
         request: novarocks_spi::connector::ConnectorViewRequest,
     },
+    CurrentView {
+        planning_pin: ConnectorControlPlanningPin,
+        request: novarocks_spi::connector::ConnectorViewRequest,
+    },
     Metadata {
         planning_pin: ConnectorControlPlanningPin,
         request: ConnectorTableRequest,
@@ -160,6 +164,9 @@ enum Response {
     ContentStatistics(Result<StatisticsEvidence, ConnectorError>),
     MetadataReady,
     ViewMetadataReady,
+    CurrentView(
+        Box<Result<Option<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError>>,
+    ),
     SourceRead(Result<(), ConnectorError>),
 }
 type Operation = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
@@ -736,6 +743,16 @@ impl MvRefreshPreparationIo {
                         drop(child);
                         Response::MetadataReady
                     }
+                    Request::CurrentView {
+                        planning_pin,
+                        request,
+                    } => {
+                        let capability = planning_pin
+                            .binding()
+                            .view_metadata()
+                            .expect("view capability admitted before requesting I/O");
+                        Response::CurrentView(Box::new(capability.current_view(request).await))
+                    }
                     Request::ViewMetadata {
                         planning_pin,
                         request,
@@ -1236,6 +1253,35 @@ impl MvRefreshPreparationIo {
             .unwrap_or_else(|e| e.into_inner())
             .take()
             .expect("original metadata result preceded its child exit")
+    }
+
+    pub(crate) async fn current_view(
+        &self,
+        planning_pin: &ConnectorControlPlanningPin,
+        request: novarocks_spi::connector::ConnectorViewRequest,
+    ) -> Result<Option<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError> {
+        let context =
+            crate::connector::context_for_planning_pin_typed(planning_pin, request.context)?;
+        context.original_operation_control().check_active()?;
+        planning_pin.binding().view_metadata().ok_or_else(|| {
+            ConnectorError::new(
+                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                "connector generation does not declare view metadata capability",
+            )
+        })?;
+        let Response::CurrentView(result) = self
+            .exchange(Request::CurrentView {
+                planning_pin: planning_pin.clone(),
+                request: novarocks_spi::connector::ConnectorViewRequest {
+                    view: request.view,
+                    context,
+                },
+            })
+            .await
+        else {
+            panic!("MV Current view response changed kind")
+        };
+        *result
     }
 
     pub(crate) async fn view_metadata(

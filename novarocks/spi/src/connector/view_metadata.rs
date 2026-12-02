@@ -63,6 +63,7 @@ pub struct ConnectorViewCapabilities {
 pub struct ConnectorCurrentView {
     pub identity: ConnectorViewIdentity,
     pub version: ConnectorIcebergViewVersion,
+    pub version_timestamp_ms: Option<i64>,
     pub kind: ConnectorObjectKind,
     pub storage_catalog_present: bool,
     pub definition_digest: Result<[u8; 32], ConnectorError>,

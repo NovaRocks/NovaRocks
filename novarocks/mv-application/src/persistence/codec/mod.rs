@@ -21,6 +21,7 @@
 mod aggregate_state;
 mod binding_codec;
 pub(crate) mod binding_model;
+mod binding_v4;
 pub mod keyed;
 pub(crate) mod mapping_codec;
 mod markers;
@@ -446,6 +447,7 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
     proto::InterpretationDocument {
         format_version: Some(keyed::KEYED_INTERPRETATION_FORMAT_VERSION),
         definition_revision: Some(document.definition_revision.as_bytes().to_vec()),
+        view_definition_digest: None,
         outputs: document
             .outputs
             .iter()
@@ -584,13 +586,11 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
 
 fn interpretation_from_proto(
     dto: proto::InterpretationDocument,
+    definition_revision: DocumentRevision,
 ) -> Result<InterpretationDocument, PersistenceCodecError> {
     let target = required(dto.target, "interpretation.target")?;
     Ok(InterpretationDocument {
-        definition_revision: DocumentRevision::try_from_bytes(&required(
-            dto.definition_revision,
-            "interpretation.definition_revision",
-        )?)?,
+        definition_revision,
         outputs: dto
             .outputs
             .into_iter()
