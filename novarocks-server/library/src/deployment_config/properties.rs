@@ -46,6 +46,15 @@ pub(super) enum PropertyErrorKind {
     NonUtf8Key,
 }
 
+pub(super) fn logger_level(value: &str) -> Option<String> {
+    let level = value.to_uppercase();
+    matches!(
+        level.as_str(),
+        "OFF" | "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
+    )
+    .then_some(level)
+}
+
 pub(super) fn read(input: &[u8]) -> Result<BTreeMap<String, RawProperty>, PropertyError> {
     read_properties(
         input,

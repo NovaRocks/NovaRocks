@@ -203,6 +203,7 @@ pub(super) fn installed_root_protocol(
                 "http://127.0.0.1:{}/metrics?type=json",
                 context.handle().runtime().be[backend].http
             ))
+            .header("X-Trino-User", "observer")
             .send()?
             .error_for_status()?
             .json()?;

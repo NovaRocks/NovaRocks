@@ -83,6 +83,10 @@ pub struct BackendServerConfig {
     pub grpc_port: u16,
     pub control_grpc_port: u16,
     pub metrics_http_port: u16,
+    pub metrics_bind_ip: std::net::IpAddr,
+    pub metrics_access: novarocks_http_access::HttpAccess,
+    pub installation_id: String,
+    pub environment: String,
     pub native_ingress: crate::native_server::NativeIngressConfig,
     pub advertise_endpoint: AdvertiseEndpoint,
     pub advertise_control_endpoint: AdvertiseEndpoint,
@@ -804,6 +808,8 @@ impl BackendApplicationHost {
     /// SIGTERM closes new-query admission and starts process teardown. Existing
     /// admitted lifecycle owners remain held through their actual physical exit.
     pub fn begin_drain(&self) {
+        self.metrics_http_server
+            .begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
         // One flag, set once, before anything reports it: the heartbeat this
         // BE answers and the announce it sends then read the same value.
         self.drain.begin_drain();
@@ -817,45 +823,46 @@ impl BackendApplicationHost {
     pub fn poll_failure(
         &mut self,
     ) -> Result<Option<BackendApplicationError>, BackendApplicationError> {
-        for (component, failure) in [
-            (
-                "execution_exit",
-                Ok(self
-                    .execution_runtime
-                    .execution_health()
-                    .failure()
-                    .map(|fault| fault.to_string())),
-            ),
-            ("grpc_listener", self.grpc_server.poll_failure()),
-            (
+        let observe = |component, failure: Result<Option<String>, String>| match failure {
+            Ok(Some(error)) => {
+                tracing::error!(component, %error, "supervised backend component failed");
+                Some(Ok(Some(BackendApplicationError::new(
+                    BackendApplicationErrorKind::Supervision,
+                    format!("{component}: {error}"),
+                ))))
+            }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::error!(component, %error, "supervised backend component failed");
+                Some(Err(BackendApplicationError::new(
+                    BackendApplicationErrorKind::Supervision,
+                    format!("{component}: {error}"),
+                )))
+            }
+        };
+        observe(
+            "execution_exit",
+            Ok(self
+                .execution_runtime
+                .execution_health()
+                .failure()
+                .map(|fault| fault.to_string())),
+        )
+        .or_else(|| observe("grpc_listener", self.grpc_server.poll_failure()))
+        .or_else(|| {
+            observe(
                 "control_grpc_listener",
                 self.control_grpc_server.poll_failure(),
-            ),
-            ("metrics_http", self.metrics_http_server.poll_failure()),
-            (
+            )
+        })
+        .or_else(|| observe("metrics_http", self.metrics_http_server.poll_failure()))
+        .or_else(|| {
+            observe(
                 "task_completion_supervisor",
                 Ok(self.task_completion_supervisor.poll_failure()),
-            ),
-        ] {
-            match failure {
-                Ok(Some(error)) => {
-                    tracing::error!(component, %error, "supervised backend component failed");
-                    return Ok(Some(BackendApplicationError::new(
-                        BackendApplicationErrorKind::Supervision,
-                        format!("{component}: {error}"),
-                    )));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::error!(component, %error, "supervised backend component failed");
-                    return Err(BackendApplicationError::new(
-                        BackendApplicationErrorKind::Supervision,
-                        format!("{component}: {error}"),
-                    ));
-                }
-            }
-        }
-        Ok(None)
+            )
+        })
+        .unwrap_or(Ok(None))
     }
 
     pub fn shutdown(mut self) -> Result<(), BackendApplicationError> {
@@ -864,6 +871,8 @@ impl BackendApplicationHost {
             tracing::debug!(process_id, stage, "Backend physical shutdown progressed");
         };
         observe_shutdown("started");
+        self.metrics_http_server
+            .begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
         #[cfg(novarocks_dev_controls)]
         let controls_result = self
             .test_session
@@ -966,6 +975,10 @@ impl BackendApplicationHost {
             grpc_port,
             control_grpc_port,
             metrics_http_port,
+            metrics_bind_ip,
+            metrics_access,
+            installation_id,
+            environment,
             native_ingress,
             advertise_endpoint,
             advertise_control_endpoint,
@@ -993,13 +1006,10 @@ impl BackendApplicationHost {
             static_plan_interpreter,
             process_memory,
         } = config;
-        if control_grpc_port == 0
-            || control_grpc_port == grpc_port
-            || control_grpc_port == metrics_http_port
-        {
+        if control_grpc_port == 0 || grpc_port == 0 || control_grpc_port == grpc_port {
             return Err(BackendApplicationError::new(
                 BackendApplicationErrorKind::Configuration,
-                "backend Native control port must be nonzero and distinct from data and management ports",
+                "backend Native data and Control ports must be distinct and nonzero",
             ));
         }
         let readiness_endpoint = novarocks_types::NativeEndpoint::from_host_port(
@@ -1246,10 +1256,16 @@ impl BackendApplicationHost {
                 .with_worker_node(services.task_control.clone())
                 .with_inbound_retention(Arc::clone(&services.task_inbound_capabilities)),
         );
-        let metrics_http_server =
-            MetricsHttpServer::start(&bind_host, metrics_http_port, metrics_registry).map_err(
-                |error| BackendApplicationError::new(BackendApplicationErrorKind::Start, error),
-            )?;
+        let metrics_http_server = MetricsHttpServer::start(
+            std::net::SocketAddr::new(metrics_bind_ip, metrics_http_port),
+            metrics_access,
+            metrics_registry,
+            #[cfg(novarocks_dev_controls)]
+            test_session
+                .as_ref()
+                .and_then(|session| session.management_response.clone()),
+        )
+        .map_err(|error| BackendApplicationError::new(BackendApplicationErrorKind::Start, error))?;
         // The participant owner, because an attempt is reachable only
         // through the one that installed it, and every intent's participant is
         // installed by the participation host.
@@ -1360,6 +1376,7 @@ impl BackendApplicationHost {
         ) {
             Ok(server) => server,
             Err(error) => {
+                metrics_http_server.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
                 grpc_server.begin_stop();
                 let primary = BackendApplicationError::new(
                     BackendApplicationErrorKind::Start,
@@ -1384,6 +1401,7 @@ impl BackendApplicationHost {
                 class,
                 readiness_timeout,
             ) {
+                metrics_http_server.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
                 grpc_server.begin_stop();
                 control_grpc_server.begin_stop();
                 let listener_result = grpc_server.stop();
@@ -1410,11 +1428,12 @@ impl BackendApplicationHost {
             announce_max_backoff,
         );
 
+        let main_http_port = metrics_http_server.bound_addr().port();
         Ok(Self {
             #[cfg(novarocks_dev_controls)]
             test_session,
             ready_marker: format!(
-                "{} role=be grpc_port={grpc_port} control_grpc_port={control_grpc_port} advertise_host={} pid={}",
+                "{} role=be grpc_port={grpc_port} control_grpc_port={control_grpc_port} advertise_host={} pid={} http_port={main_http_port} node_id={installation_id} environment={environment}",
                 novarocks_failpoint::observation_marker::READY,
                 advertise_endpoint.host,
                 std::process::id()
@@ -1629,7 +1648,7 @@ mod tests {
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Trino-User: observer\r\nConnection: close\r\n\r\n"
         )?;
         let mut response = String::new();
         stream.read_to_string(&mut response)?;
@@ -1649,6 +1668,14 @@ mod tests {
             grpc_port,
             control_grpc_port,
             metrics_http_port: unused_port(),
+            metrics_bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            metrics_access: novarocks_http_access::HttpAccess::primary(
+                novarocks_http_access::HttpRole::Backend,
+                novarocks_http_access::ForwardedPolicy::Reject,
+                true,
+            ),
+            installation_id: "backend_test".into(),
+            environment: "test".into(),
             native_ingress: crate::native_server::NativeIngressConfig::default(),
             advertise_endpoint: AdvertiseEndpoint {
                 host: "127.0.0.1".to_string(),

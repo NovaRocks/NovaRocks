@@ -45,9 +45,12 @@ ADR-0107 已裁决 Server 在 typed config 前解析 exact environment reference
 
 ## 裁决
 
-每份 deployable FE/BE config 必须有同一 deployment identity 与 static shared secret。Server 在 ENV resolution、
-typed validation、PEM read 后、任何 listener bind/outbound connect 前，分别为每个 role 构造 immutable
-`Arc<NativeTrust>`；all-in-one 构造两个独立 role instance，不使用 process-global trust 或 direct-call path。
+一套 FE/BE 角色目录使用同一个 `node.environment` 和部署独享的 `internal-communication.shared-secret`。
+Server 按 Trino 的完整环境名语法验证原值，再计算 `env1.` 加小写无填充 Base32 的 SHA-256。摘要输入依次为
+`novarocks/native-environment/v1`、一个零字节和完整环境名字节。同一派生域绑定 JWT audience、KDF 和成员描述符。
+原始环境名用于公开部署观测。原生诊断 JWT subject 使用固定 `fe` 或 `be`。共享秘密至少为 32 个 UTF-8 字节，
+原样交给 KDF，公开出口不记录材料或指纹。Server 在监听及拨号前为每个角色构造不可变 `Arc<NativeTrust>`。
+all-in-one 运行两份角色实例，共用进程而保留各自的 Native 能力。
 
 所有 FE→BE、BE→BE、BE→FE Native RPC 都只接受一个 strict HS256 compact JWT。token 只证明 deployment
 membership：`aud` 精确绑定 deployment、`sub` 仅作诊断、`iat`/`exp` 受短期和clock-skew规则限制；它不代表
@@ -60,6 +63,8 @@ TLS v1 不接受 TLS 1.2/h2c fallback、0-RTT、session resumption、client cert
 automatic mode 从 deployment secret和identity派生 deployment-wide Ed25519 key，但按每个精确 advertised IP/DNS
 reference生成自签 server leaf；PEM mode只信任 operator 明确 roots。typed endpoint必须保留原始 IP/DNS reference，
 DNS resolution不能替换 SAN identity或Channel cache key。
+Airlift 编码的 `.ip` 名称只在拨号解析阶段还原 IP，其原引用继续参与 TLS、成员匹配和连接复用。
+无法解码的普通 DNS 名称仍交给 DNS。
 
 ## 接受的妥协（诚实记录）
 

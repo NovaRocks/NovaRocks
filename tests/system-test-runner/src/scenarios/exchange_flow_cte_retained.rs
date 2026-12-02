@@ -146,20 +146,17 @@ impl Scenario for RetainedCase {
                     &format!("exchange_floating_slots = {LIMIT_FLOATING_SLOTS}\n"),
                 );
         }
-        config.child_environment.be.insert(
-            "NOVAROCKS_LOG_FILTER".into(),
-            "info,novarocks::query_work=debug".into(),
-        );
         for index in 0..3 {
-            config
-                .child_environment
-                .be_by_index
-                .entry(index)
-                .or_default()
-                .insert(
-                    "NOVAROCKS_LOG_DIR".into(),
-                    work_log_dir(root, index).to_string_lossy().into_owned(),
-                );
+            let log_dir = work_log_dir(root, index);
+            std::fs::create_dir_all(&log_dir)?;
+            let path = log_dir.canonicalize()?.join("novarocks.log");
+            let overlay = config.config_overlay.be_by_index.entry(index).or_default();
+            // Log levels remain test-runner inputs to the generated role directory.
+            let previous = std::mem::take(overlay);
+            *overlay = format!(
+                "log_filter = \"info,novarocks::query_work=debug\"\n{previous}\n[log]\npath = {:?}\n",
+                path.to_string_lossy(),
+            );
         }
         Ok(config)
     }
@@ -1097,7 +1094,7 @@ fn read_work_retirement(
     let query = format!("query={}", execution.query_id());
     let attempt = format!("attempt={}", execution.attempt_id().get());
     let process = format!("backend={}", context.handle().backend_process_id(backend)?);
-    let path = work_log_dir(context.scenario_root(), backend).join("novarocks.INFO");
+    let path = work_log_dir(context.scenario_root(), backend).join("novarocks.log");
     loop {
         context.remaining("observe original Work retirement on the paused producer's BE")?;
         let log = std::fs::read_to_string(&path)

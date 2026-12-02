@@ -15,6 +15,8 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod management_response_drain;
+
 const REQUIRED_BACKENDS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -24,6 +26,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(CatalogPartialReadiness),
         Box::new(GracefulDrain),
         Box::new(ForcedDrain),
+        Box::new(management_response_drain::ManagementResponseDrain::default()),
         Box::new(BlueGreenSessionCutover),
     ]
 }
@@ -522,15 +525,11 @@ fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
         let timeout = context
             .remaining("observe FE drain")?
             .min(Duration::from_secs(1));
-        let ready = context
-            .handle()
-            .frontend_management_get("/readyz", timeout)?;
-        let live = context
-            .handle()
-            .frontend_management_get("/livez", timeout)?;
+        let ready = context.handle().frontend_local_get("/readyz", timeout)?;
+        let live = context.handle().frontend_local_get("/livez", timeout)?;
         let state = context
             .handle()
-            .frontend_management_get("/v1/frontend/state", timeout)?;
+            .frontend_local_get("/v1/frontend/state", timeout)?;
         if ready.status == 503
             && live.status == 200
             && state.status == 200

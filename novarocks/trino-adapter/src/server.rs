@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{TrinoListenerSettings, host::require_local_host};
-use axum::{Json, Router, extract::State, middleware, routing::get};
+use crate::TrinoListenerSettings;
+use axum::{Json, Router, extract::State, routing::get};
 use futures::FutureExt;
+use novarocks_http_access::{AccessLevel, HttpAccess};
 use novarocks_query_application::serving_admission::{
     FrontendServingAdmission, FrontendServingState,
 };
@@ -30,15 +31,33 @@ use std::{
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
 #[derive(Clone)]
-struct InfoState {
+pub struct TrinoInfo {
     version: Arc<str>,
+    environment: Arc<str>,
     admission: FrontendServingAdmission,
     started: Instant,
 }
-async fn info(State(state): State<InfoState>) -> Json<serde_json::Value> {
+impl TrinoInfo {
+    pub fn new(version: String, environment: String, admission: FrontendServingAdmission) -> Self {
+        Self {
+            version: version.into(),
+            environment: environment.into(),
+            admission,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn routes(&self, access: HttpAccess) -> Router {
+        access
+            .route(Router::new(), "/v1/info", AccessLevel::Public, get(info))
+            .with_state(self.clone())
+    }
+}
+
+async fn info(State(state): State<TrinoInfo>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "nodeVersion": {"version": state.version.as_ref()},
-        "environment": "novarocks",
+        "environment": state.environment.as_ref(),
         "coordinator": true,
         "starting": state.admission.snapshot().state == FrontendServingState::Starting,
         "uptime": format!("{}ms", state.started.elapsed().as_millis()),
@@ -53,12 +72,12 @@ pub struct TrinoListener {
     join: Option<JoinHandle<io::Result<()>>>,
 }
 impl TrinoListener {
-    pub async fn bind(
+    pub async fn bind_with_access(
         settings: &TrinoListenerSettings,
-        version: String,
-        admission: FrontendServingAdmission,
         sessions: Arc<dyn novarocks_query_application::session::QuerySessionFactory>,
         control: novarocks_query_application::session_control::QueryControlService,
+        local_access: HttpAccess,
+        additional_routes: Router,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, settings.port)).await?;
         let bound = listener.local_addr()?;
@@ -68,19 +87,11 @@ impl TrinoListener {
             settings.user.clone(),
             settings.client_timeout,
         );
-        let state = InfoState {
-            version: version.into(),
-            admission,
-            started: Instant::now(),
-        };
-        let router = Router::new()
-            .route("/v1/info", get(info))
-            .with_state(state)
-            .merge(crate::routes::routes(
-                Arc::clone(&registry),
-                settings.query_max_length,
-            ))
-            .layer(middleware::from_fn(require_local_host));
+        let router = local_access.finish(additional_routes.merge(crate::routes::routes(
+            Arc::clone(&registry),
+            settings.query_max_length,
+            local_access,
+        )));
         let (shutdown, mut receiver) = watch::channel(false);
         let task_registry = Arc::clone(&registry);
         let join = tokio::spawn(async move {
@@ -158,70 +169,4 @@ impl Drop for TrinoListener {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    struct InfoOnlyFactory;
-    impl novarocks_query_application::session::QuerySessionFactory for InfoOnlyFactory {
-        fn open_statement_session(
-            &self,
-            _: novarocks_query_application::session::StatementSessionRequest,
-        ) -> Result<
-            Arc<dyn novarocks_query_application::session::QuerySession>,
-            novarocks_query_application::session_value::StatementSessionError,
-        > {
-            unreachable!("info-only test")
-        }
-        fn cancel_all(
-            &self,
-            _: novarocks_query_application::cancellation::QueryCancellationReason,
-        ) {
-        }
-    }
-    async fn request(address: SocketAddr, path: &str, host: Option<&str>) -> String {
-        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
-        let host = host.map_or(String::new(), |host| format!("Host: {host}\r\n"));
-        let request = format!("GET {path} HTTP/1.0\r\n{host}Connection: close\r\n\r\n");
-        socket.write_all(request.as_bytes()).await.unwrap();
-        let mut response = Vec::new();
-        socket.read_to_end(&mut response).await.unwrap();
-        String::from_utf8(response).unwrap()
-    }
-    #[tokio::test]
-    async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
-        let admission = FrontendServingAdmission::new();
-        let mut listener = TrinoListener::bind(
-            &TrinoListenerSettings {
-                port: 0,
-                ..Default::default()
-            },
-            "test-version".into(),
-            admission.clone(),
-            Arc::new(InfoOnlyFactory),
-            novarocks_query_application::session_control::QueryControlService::new(Arc::new(
-                novarocks_query_application::query_control::QueryApplicationControl::new(
-                    novarocks_types::FrontendProcessId::new_v7(),
-                ),
-            )),
-        )
-        .await
-        .unwrap();
-        assert!(listener.bound_addr().ip().is_loopback());
-        let starting = request(listener.bound_addr(), "/v1/info", Some("localhost")).await;
-        assert!(starting.starts_with("HTTP/1.0 200"));
-        let body: serde_json::Value =
-            serde_json::from_str(starting.split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!(body["starting"], true);
-        assert_eq!(body["nodeVersion"]["version"], "test-version");
-        admission.mark_ready().unwrap();
-        let ready = request(listener.bound_addr(), "/v1/info", Some("127.0.0.1:8080")).await;
-        assert!(ready.contains("\"starting\":false"));
-        for host in [None, Some("evil.example")] {
-            let response = request(listener.bound_addr(), "/v1/info", host).await;
-            assert!(response.starts_with("HTTP/1.0 403"), "{response}");
-        }
-        listener.begin_drain();
-        listener.finalize();
-        listener.wait_stopped().await.unwrap();
-    }
-}
+mod tests;

@@ -27,7 +27,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
@@ -35,6 +35,11 @@ use axum::response::{IntoResponse, Response};
 use axum::{Router, routing::get};
 use tokio::net::TcpListener as TokioTcpListener;
 use tokio::sync::watch;
+
+#[cfg(novarocks_dev_controls)]
+mod response_observation;
+#[cfg(novarocks_dev_controls)]
+pub use response_observation::{MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation};
 
 /// Role-local metrics exposed through the read-only management surface.
 ///
@@ -50,24 +55,42 @@ pub trait RoleMetricsRenderer: Send + Sync {
 /// Dedicated HTTP listener for one role's management metrics.
 pub struct MetricsHttpServer {
     bound_addr: SocketAddr,
-    shutdown_tx: Option<watch::Sender<bool>>,
+    shutdown_tx: watch::Sender<Option<Instant>>,
     failure_rx: mpsc::Receiver<String>,
     join_handle: Option<JoinHandle<()>>,
     stop_requested: Arc<AtomicBool>,
 }
 
 impl MetricsHttpServer {
+    pub fn start(
+        bind_addr: SocketAddr,
+        access: novarocks_http_access::HttpAccess,
+        metrics: Arc<dyn RoleMetricsRenderer>,
+        #[cfg(novarocks_dev_controls)] observation: Option<ManagementResponseObservation>,
+    ) -> Result<Self, String> {
+        let app = access
+            .route(
+                Router::new(),
+                "/metrics",
+                novarocks_http_access::AccessLevel::ManagementRead,
+                get(handle_metrics),
+            )
+            .with_state(metrics);
+        let app = access.finish(app);
+        #[cfg(novarocks_dev_controls)]
+        let app = ManagementResponseObservation::install(observation, app);
+        Self::start_router("backend-management-http", bind_addr, app)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "The management listener owns its service worker; see ADR-0218."
     )]
-    pub fn start(
-        host: &str,
-        port: u16,
-        metrics: Arc<dyn RoleMetricsRenderer>,
+    pub fn start_router(
+        thread_name: &'static str,
+        bind_addr: SocketAddr,
+        app: Router,
     ) -> Result<Self, String> {
-        let bind_addr = parse_metrics_bind_addr(host, port)
-            .map_err(|error| format!("parse metrics HTTP bind address failed: {error}"))?;
         let listener = TcpListener::bind(bind_addr).map_err(|error| {
             format!("bind metrics HTTP listener on {bind_addr} failed: {error}")
         })?;
@@ -77,14 +100,15 @@ impl MetricsHttpServer {
         listener.set_nonblocking(true).map_err(|error| {
             format!("configure metrics HTTP listener on {bind_addr} failed: {error}")
         })?;
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(None);
+        let graceful_rx = shutdown_rx.clone();
         let (failure_tx, failure_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let ready_success_tx = ready_tx.clone();
         let stop_requested = Arc::new(AtomicBool::new(false));
         let thread_stop_requested = Arc::clone(&stop_requested);
         let join_handle = std::thread::Builder::new()
-            .name("backend-management-http".to_string())
+            .name(thread_name.to_owned())
             .spawn(move || {
                 novarocks_memory::attribution::roles::enter_registered_thread_role(
                     "management_http",
@@ -100,29 +124,25 @@ impl MetricsHttpServer {
                         let listener = TokioTcpListener::from_std(listener).map_err(|error| {
                             format!("create Tokio backend management HTTP listener: {error}")
                         })?;
-                        let app = Router::new()
-                            .route("/metrics", get(handle_metrics))
-                            .with_state(metrics);
                         let _ = ready_success_tx.send(Ok(()));
-                        axum::serve(listener, app)
+                        let serving = axum::serve(listener, app)
                             .with_graceful_shutdown(async move {
-                                while !*shutdown_rx.borrow() {
-                                    if shutdown_rx.changed().await.is_err() {
-                                        break;
-                                    }
+                                let _ = shutdown_deadline(graceful_rx).await;
+                            });
+                        tokio::select! {
+                            biased;
+                            outcome = serving => outcome.map_err(|error| format!("management HTTP serve failed: {error}")),
+                            _ = async {
+                                if let Some(deadline) = shutdown_deadline(shutdown_rx).await {
+                                    tokio::time::sleep_until(deadline.into()).await;
                                 }
-                            })
-                            .await
-                            .map_err(|error| {
-                                format!("backend management HTTP serve future failed: {error}")
-                            })
+                            } => Ok(()),
+                        }
                     })
                 }));
-                if thread_stop_requested.load(Ordering::Acquire) {
-                    return;
-                }
                 let error = match outcome {
-                    Ok(Ok(())) => "backend management HTTP server exited unexpectedly".to_string(),
+                    Ok(Ok(())) if thread_stop_requested.load(Ordering::Acquire) => return,
+                    Ok(Ok(())) => "management HTTP server exited unexpectedly".to_string(),
                     Ok(Err(error)) => error,
                     Err(payload) => payload
                         .downcast_ref::<String>()
@@ -132,7 +152,7 @@ impl MetricsHttpServer {
                                 .downcast_ref::<&str>()
                                 .map(|value| (*value).to_string())
                         })
-                        .unwrap_or_else(|| "backend management HTTP server panicked".to_string()),
+                        .unwrap_or_else(|| "management HTTP server panicked".to_string()),
                 };
                 let _ = ready_tx.send(Err(error.clone()));
                 let _ = failure_tx.send(error);
@@ -146,14 +166,14 @@ impl MetricsHttpServer {
             }
             Err(error) => {
                 stop_requested.store(true, Ordering::Release);
-                let _ = shutdown_tx.send(true);
+                let _ = shutdown_tx.send(Some(Instant::now()));
                 let _ = join_handle.join();
                 return Err(format!("wait for metrics HTTP listener readiness: {error}"));
             }
         }
         Ok(Self {
             bound_addr,
-            shutdown_tx: Some(shutdown_tx),
+            shutdown_tx,
             failure_rx,
             join_handle: Some(join_handle),
             stop_requested,
@@ -171,37 +191,53 @@ impl MetricsHttpServer {
         }
     }
 
-    pub fn stop(mut self) -> Result<(), String> {
+    /// Freeze the common deadline once, at the role's first stop decision.
+    pub fn begin_stop(&self, timeout: Duration) {
         self.stop_requested.store(true, Ordering::Release);
-        if let Some(shutdown_tx) = self.shutdown_tx.take() {
-            let _ = shutdown_tx.send(true);
-        }
+        let now = Instant::now();
+        self.shutdown_tx.send_if_modified(|deadline| {
+            if deadline.is_some() {
+                return false;
+            }
+            *deadline = Some(now.checked_add(timeout).unwrap_or(now));
+            true
+        });
+    }
+
+    pub fn stop(mut self) -> Result<(), String> {
+        self.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+        self.join()
+    }
+
+    fn join(&mut self) -> Result<(), String> {
         if let Some(join_handle) = self.join_handle.take() {
             join_handle
                 .join()
-                .map_err(|_| "metrics HTTP server thread panicked".to_string())?;
+                .map_err(|_| "management HTTP server thread panicked".to_owned())?;
         }
-        Ok(())
+        // A failure after the supervisor's last poll still belongs to the
+        // role. Reading the same channel avoids reporting it twice.
+        match self.poll_failure()? {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
-fn parse_metrics_bind_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
-    let bare = if host.starts_with('[') && host.ends_with(']') {
-        &host[1..host.len() - 1]
-    } else {
-        host
-    };
-    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return Ok(SocketAddr::new(ip, port));
+impl Drop for MetricsHttpServer {
+    fn drop(&mut self) {
+        self.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+        let _ = self.join();
     }
-    let formatted = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    formatted
-        .parse::<SocketAddr>()
-        .map_err(|error| format!("parse metrics bind addr '{formatted}' failed: {error}"))
+}
+
+async fn shutdown_deadline(mut receiver: watch::Receiver<Option<Instant>>) -> Option<Instant> {
+    while receiver.borrow().is_none() {
+        if receiver.changed().await.is_err() {
+            return None;
+        }
+    }
+    *receiver.borrow()
 }
 
 async fn handle_metrics(
@@ -225,60 +261,4 @@ async fn handle_metrics(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::{Read, Write};
-    use std::net::{SocketAddr, TcpStream};
-    use std::sync::Arc;
-
-    use super::{MetricsHttpServer, RoleMetricsRenderer, parse_metrics_bind_addr};
-
-    struct StaticMetrics;
-
-    impl RoleMetricsRenderer for StaticMetrics {
-        fn render_prometheus(&self) -> Result<String, String> {
-            Ok("role_metric 1\n".to_string())
-        }
-
-        fn render_json(&self) -> Result<String, String> {
-            Ok("[{\"metric\":\"role_metric\"}]".to_string())
-        }
-    }
-
-    #[test]
-    fn metrics_bind_addr_accepts_ipv4_and_ipv6_literals() {
-        assert_eq!(
-            parse_metrics_bind_addr("127.0.0.1", 9070).expect("parse IPv4"),
-            "127.0.0.1:9070"
-                .parse::<SocketAddr>()
-                .expect("IPv4 address")
-        );
-        assert_eq!(
-            parse_metrics_bind_addr("::1", 9070).expect("parse bare IPv6"),
-            "[::1]:9070".parse::<SocketAddr>().expect("IPv6 address")
-        );
-        assert_eq!(
-            parse_metrics_bind_addr("[::]", 9070).expect("parse bracketed IPv6"),
-            "[::]:9070".parse::<SocketAddr>().expect("IPv6 wildcard")
-        );
-    }
-
-    #[test]
-    fn listener_reads_only_the_role_renderer() {
-        let server = MetricsHttpServer::start("127.0.0.1", 0, Arc::new(StaticMetrics))
-            .expect("start listener");
-        let mut stream = TcpStream::connect(server.bound_addr()).expect("connect listener");
-        stream
-            .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            .expect("write metrics request");
-        let mut response = String::new();
-        stream
-            .read_to_string(&mut response)
-            .expect("read metrics response");
-        assert!(
-            response.starts_with("HTTP/1.1 200"),
-            "response: {response:?}"
-        );
-        assert!(response.contains("role_metric 1"));
-        server.stop().expect("stop listener");
-    }
-}
+mod tests;

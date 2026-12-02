@@ -313,13 +313,11 @@ impl RootReplyFaultControl {
             !state.lifecycle_closed,
             "Exchange actor lifecycle is closed"
         );
-        for (position, (index, subject, process)) in peers.iter().enumerate() {
+        for (position, (index, _, process)) in peers.iter().enumerate() {
             ensure!(
                 peers[..position]
                     .iter()
-                    .all(|(old_index, old_subject, old_process)| old_index != index
-                        && old_subject != subject
-                        && old_process != process),
+                    .all(|(old_index, _, old_process)| old_index != index && old_process != process),
                 "Exchange actor roster repeats a backend identity"
             );
         }
@@ -2448,12 +2446,12 @@ mod tests {
         vec![
             (
                 0,
-                NativeCallerSubject::parse("be@127.0.0.1:1111").unwrap(),
+                NativeCallerSubject::parse("be").unwrap(),
                 stream.source().task().backend_process_id(),
             ),
             (
                 1,
-                NativeCallerSubject::parse("be@127.0.0.1:2222").unwrap(),
+                NativeCallerSubject::parse("be").unwrap(),
                 stream.destination().backend_process_id(),
             ),
         ]

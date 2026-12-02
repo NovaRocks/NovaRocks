@@ -112,7 +112,7 @@ impl PreparedIcebergDeclaration {
         registry: &DeclarationRegistry,
         role: ClusterRole,
         namespace_file: Option<&[u8]>,
-        lookup: impl FnMut(&str) -> Option<OsString>,
+        mut lookup: impl FnMut(&str) -> Option<OsString>,
     ) -> Result<IcebergRoleInputs> {
         let namespaces = EnvNamespaces::parse(namespace_file).map_err(|error| {
             anyhow!(
@@ -121,11 +121,26 @@ impl PreparedIcebergDeclaration {
                 error.kind
             )
         })?;
+        let mut environment = BTreeMap::new();
+        self.resolve_with_namespaces(registry, role, &namespaces, |key| {
+            environment
+                .entry(key.to_owned())
+                .or_insert_with(|| lookup(key))
+                .clone()
+        })
+    }
+
+    pub(in crate::deployment_config) fn resolve_with_namespaces(
+        &self,
+        registry: &DeclarationRegistry,
+        role: ClusterRole,
+        namespaces: &EnvNamespaces,
+        lookup: impl FnMut(&str) -> Option<OsString>,
+    ) -> Result<IcebergRoleInputs> {
         let mut resolver = RoleResolver {
             declared: &self.properties,
             namespaces,
             lookup,
-            environment: BTreeMap::new(),
             local: BTreeMap::new(),
         };
         let kind = if self.proprietary {
@@ -402,9 +417,8 @@ fn profile_id(
 
 struct RoleResolver<'a, Lookup> {
     declared: &'a BTreeMap<String, DeclaredProperty>,
-    namespaces: EnvNamespaces,
+    namespaces: &'a EnvNamespaces,
     lookup: Lookup,
-    environment: BTreeMap<String, Option<OsString>>,
     local: BTreeMap<String, LocalProperty>,
 }
 
@@ -417,16 +431,9 @@ impl<Lookup: FnMut(&str) -> Option<OsString>> RoleResolver<'_, Lookup> {
             let references = References::scan(&property.text);
             let mut private_ranges = Vec::new();
             let text = references
-                .resolve_with_substitutions(
-                    &self.namespaces,
-                    &mut |name| {
-                        self.environment
-                            .entry(name.to_owned())
-                            .or_insert_with(|| (self.lookup)(name))
-                            .clone()
-                    },
-                    |span| private_ranges.push(span),
-                )
+                .resolve_with_substitutions(self.namespaces, &mut self.lookup, |span| {
+                    private_ranges.push(span)
+                })
                 .map_err(|error| {
                     catalog_property_error(
                         self.declared,

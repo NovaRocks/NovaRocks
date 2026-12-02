@@ -16,6 +16,7 @@
 // under the License.
 
 //! Exact BE role-launch test composition and joined provider cleanup.
+use crate::management_http::{MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation};
 use crate::test_observation_controls::ParticipationObservationOutput;
 use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_failpoint::scope::{ProcessBinding, SessionScope};
@@ -57,10 +58,12 @@ impl BackendTestSessionConfig {
             "native-observation",
             "iceberg-observation",
             "storage-authority",
+            MANAGEMENT_RESPONSE_DOMAIN,
         ];
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported BE test-session domain".into());
         }
+        let management_response = ManagementResponseObservation::from_scope(scope)?;
         let native = Arc::new(crate::test_controls::NativeTestControls::from_grants(
             scope.grants_for("native"),
         )?);
@@ -118,6 +121,7 @@ impl BackendTestSessionConfig {
             role,
             native,
             observation,
+            management_response,
             participation_output,
             cleanup,
             failures: Vec::new(),
@@ -129,6 +133,7 @@ pub(crate) struct BackendTestSession {
     pub(crate) native: Arc<crate::test_controls::NativeTestControls>,
     pub(crate) observation:
         Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+    pub(crate) management_response: Option<ManagementResponseObservation>,
     participation_output: Option<ParticipationObservationOutput>,
     cleanup: Option<std::thread::JoinHandle<Result<(), String>>>,
     failures: Vec<String>,

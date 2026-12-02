@@ -55,6 +55,14 @@ fn backend_config(grpc_port: u16, advertise_port: u16) -> BackendServerConfig {
         grpc_port,
         control_grpc_port,
         metrics_http_port: unused_port(),
+        metrics_bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+        metrics_access: novarocks_http_access::HttpAccess::primary(
+            novarocks_http_access::HttpRole::Backend,
+            novarocks_http_access::ForwardedPolicy::Reject,
+            true,
+        ),
+        installation_id: "backend_test".into(),
+        environment: "test".into(),
         native_ingress: crate::native_server::NativeIngressConfig::default(),
         advertise_endpoint: AdvertiseEndpoint {
             host: "127.0.0.1".to_string(),

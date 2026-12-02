@@ -1084,6 +1084,7 @@ fn census(
             let mut bytes = Vec::with_capacity(METRIC_CAP + 1);
             client
                 .get(format!("http://127.0.0.1:{port}/metrics?type=json"))
+                .header("X-Trino-User", "observer")
                 .send()?
                 .error_for_status()?
                 .take((METRIC_CAP + 1) as u64)

@@ -32,15 +32,19 @@ mod plugins;
 mod prepare;
 mod report;
 mod resource;
+mod role_directory;
 mod value;
 
+pub(crate) use catalog_batch::prepare_role_catalogs;
 pub use catalog_batch::{
     PreparedCatalogDeployment, PreparedRoleCatalog, PreparedRoleIcebergCatalog, RoleIcebergCatalog,
 };
 pub use catalog_declaration::{
     IcebergRoleInputs, PreparedIcebergDeclaration, prepare_iceberg_catalog_definition,
 };
-pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles, CatalogFiles};
+pub use catalog_files::CatalogFiles;
+#[cfg(test)]
+pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
 pub use catalog_scope_files::{
     ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
 };
@@ -65,3 +69,4 @@ pub use resource::{
 pub use value::{OwnerValue, PreparedProperty};
 
 pub use references::WholeReferenceIdentity;
+pub(crate) use role_directory::{RoleDirectory, RoleValue};

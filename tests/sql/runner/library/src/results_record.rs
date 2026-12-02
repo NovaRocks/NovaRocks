@@ -128,13 +128,7 @@ impl ResultsWriter {
             files.insert("runner", path.clone());
         }
         if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
-            files.insert(
-                "frontend",
-                crate::cluster::resolve_base_frontend_config_path(root, config)?,
-            );
-            if let Some(path) = std::env::var_os("NOVAROCKS_BE_CONFIG") {
-                files.insert("backend", PathBuf::from(path));
-            }
+            files.insert("harness", crate::cluster::resolve_cluster_settings(root)?);
         }
         let mut source_hashes = BTreeMap::new();
         let mut env = BTreeMap::new();
@@ -145,9 +139,12 @@ impl ResultsWriter {
                 let name = &capture[1];
                 env.insert(
                     name.to_owned(),
-                    std::env::var_os(name)
-                        .map(|v| digest(v.as_encoded_bytes()))
-                        .unwrap_or_else(|| "unset".into()),
+                    if std::env::var_os(name).is_some() {
+                        "set"
+                    } else {
+                        "unset"
+                    }
+                    .to_owned(),
                 );
             }
         }
@@ -168,7 +165,27 @@ impl ResultsWriter {
         let configured_values = config
             .values
             .iter()
-            .map(|(k, v)| (k, digest(v.as_bytes())))
+            .map(|(k, v)| {
+                let name = k.to_ascii_lowercase();
+                let private = [
+                    "secret",
+                    "password",
+                    "credential",
+                    "access_key",
+                    "token",
+                    "private_key",
+                ]
+                .iter()
+                .any(|tag| name.contains(tag));
+                (
+                    k,
+                    if private {
+                        "redacted".to_owned()
+                    } else {
+                        digest(v.as_bytes())
+                    },
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         let cluster_values = config
             .cluster
@@ -1854,6 +1871,50 @@ mod lifecycle_tests {
 
     #[cfg(unix)]
     #[test]
+    fn external_coordinator_proof_rechecks_the_process_on_the_same_endpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let peer = TrinoSetupPeer::start();
+        let proof_path = root.path().join("proof.json");
+        let load = |node_id| {
+            fs::write(
+                &proof_path,
+                json!({
+                    "prepared":root.path().join("prepared.json"), "host":"127.0.0.1",
+                    "port":peer.port, "pid":std::process::id(), "node_id":node_id,
+                    "main_http_port":8080, "installation_id":"the-same-installed-role",
+                })
+                .to_string(),
+            )
+            .unwrap();
+            crate::preconfigured_catalogs::ExternalFixtureProof::load(&proof_path).unwrap()
+        };
+        let conn = crate::types::ConnectionConfig {
+            time_zone: "UTC".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: peer.port.to_string(),
+            user: "root".to_owned(),
+            catalog: None,
+            db: None,
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let stale = load("old-coordinator-process");
+        let replacement = load("unit-coordinator");
+        assert!(
+            stale
+                .require_serving(&conn, deadline)
+                .unwrap_err()
+                .to_string()
+                .contains("differs")
+        );
+        replacement.require_serving(&conn, deadline).unwrap();
+        assert_eq!(
+            peer.finish(),
+            ["SELECT node_id FROM system.runtime.nodes WHERE coordinator"; 2]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn cli_float_epsilon_records_effective_policy_and_still_compares() {
         in_cli_test_process(
             "results_record::lifecycle_tests::cli_float_epsilon_records_effective_policy_and_still_compares",
@@ -1867,10 +1928,12 @@ mod lifecycle_tests {
                     ("within", "0.1", 0, "pass"),
                     ("outside", "0.001", 1, "fail"),
                 ] {
-                    let base_fe = root.join(format!("{name}-base-fe.toml"));
-                    let base_be = root.join(format!("{name}-base-be.toml"));
-                    fs::write(&base_fe, "").unwrap();
-                    fs::write(&base_be, "").unwrap();
+                    let base_fe = root.join(format!("{name}-base-fe"));
+                    let base_be = root.join(format!("{name}-base-be"));
+                    fs::create_dir(&base_fe).unwrap();
+                    fs::create_dir(&base_be).unwrap();
+                    fs::write(base_fe.join("config.properties"), "coordinator=true\n").unwrap();
+                    fs::write(base_be.join("config.properties"), "coordinator=false\n").unwrap();
                     let launch_dir = root.join(format!("{name}-launch"));
                     fs::create_dir(&launch_dir).unwrap();
                     let failure_dir = root.join("failures");
@@ -1899,9 +1962,9 @@ mod lifecycle_tests {
                     let cli = crate::Cli::try_parse_from(common.into_iter().chain([
                         "--prepare-fixture-catalogs",
                         launch_dir.to_str().unwrap(),
-                        "--external-fe-config",
+                        "--external-fe-etc-dir",
                         base_fe.to_str().unwrap(),
-                        "--external-be-config",
+                        "--external-be-etc-dir",
                         base_be.to_str().unwrap(),
                         "--results-file",
                         prepare_output.to_str().unwrap(),
@@ -1930,7 +1993,8 @@ mod lifecycle_tests {
                         &proof,
                         json!({
                             "prepared":prepared, "host":"127.0.0.1", "port":peer.port,
-                            "pid":std::process::id(), "node_id":"unit-coordinator"
+                            "pid":std::process::id(), "node_id":"unit-coordinator",
+                            "main_http_port":8080, "installation_id":"test-fe"
                         })
                         .to_string(),
                     )

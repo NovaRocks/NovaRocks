@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -110,6 +110,20 @@ pub struct ProcessLaunchIdentity {
     pub role: String,
     pub pid: u32,
     pub process_start_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready: Option<RoleDirectoryLaunch>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RoleDirectoryLaunch {
+    pub etc_dir: PathBuf,
+    pub configuration_sha256: String,
+    pub environment: String,
+    pub installation_node_id: String,
+    pub http_port: u16,
+    pub local_sql_port: Option<u16>,
+    pub native_data_port: Option<u16>,
+    pub native_control_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -474,6 +488,7 @@ pub fn capture_process_launch_identity(
         role,
         pid,
         process_start_token,
+        ready: None,
     })
 }
 

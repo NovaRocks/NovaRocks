@@ -115,6 +115,11 @@ where
         }
     };
     if let Err(error) = owner.management.as_mut().unwrap().install(&owner.host) {
+        owner
+            .management
+            .as_ref()
+            .unwrap()
+            .begin_stop(cleanup_timeout);
         let shutdown =
             shutdown_frontend_application_to_convergence(&mut owner.host, cleanup_timeout).await;
         let cleanup = owner
@@ -133,6 +138,11 @@ where
         owner.management.as_mut().unwrap(),
     )
     .await;
+    owner
+        .management
+        .as_ref()
+        .unwrap()
+        .begin_stop(cleanup_timeout);
     let shutdown =
         shutdown_frontend_application_to_convergence(&mut owner.host, cleanup_timeout).await;
     let cleanup = owner

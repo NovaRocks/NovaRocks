@@ -17,12 +17,15 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io;
+#[cfg(test)]
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use novarocks_catalog_application::{
     CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSourceMode,
 };
+use novarocks_config_value::parse_list;
 use novarocks_connector_contract::{
     CatalogHandle, CatalogManagementMode, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
 };
@@ -38,11 +41,17 @@ use novarocks_type_contract::CanonicalFactWriter;
 use novarocks_types::ClusterRole;
 use sha2::{Digest, Sha256};
 
-use super::catalog_declaration::{prepare_iceberg_catalog_file, read_catalog_properties};
-use super::catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles, CatalogFiles};
-use super::declarations::DeclarationRegistry;
+use super::catalog_declaration::{
+    PreparedIcebergDeclaration, prepare_iceberg_catalog_file, read_catalog_properties,
+};
+#[cfg(test)]
+use super::catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
+use super::catalog_files::{CatalogFiles, discover_static};
+use super::declarations::{DeclarationRegistry, Roles};
 use super::properties::RawProperty;
-use super::references::{ReferenceSegment, References};
+use super::references::{EnvNamespaces, ReferenceSegment, References};
+use super::report::{DefaultSource, DiagnosticKind, FilePurpose, RuntimeState};
+use super::role_directory::{RoleDirectory, RolePath};
 
 /// The complete catalog configuration admitted before starting a role.
 #[derive(Clone)]
@@ -132,6 +141,149 @@ pub enum RoleIcebergCatalog {
     Hadoop(IcebergCatalogConfiguration),
 }
 
+/// Read the selected role's catalog deployment without starting a Provider.
+pub(crate) fn prepare_role_catalogs(
+    directory: &mut RoleDirectory,
+) -> Result<PreparedCatalogDeployment> {
+    let registry = DeclarationRegistry::trino_484(&[])?;
+    super::plugins::inspect_role(directory, &registry)?;
+    const CONFIG_DIR: &str = "catalog.config-dir";
+    const DISABLED: &str = "catalog.disabled-catalogs";
+    const SKIP: &str = "novarocks.catalog.skip-catalogs";
+
+    let dynamic = directory.catalog_mode() == CatalogManagementMode::DevMemory;
+    let skipped = if let Some(value) = directory.take_sidecar_literal(SKIP, Roles::Both)? {
+        let names = serde_json::from_str::<Vec<String>>(value.as_str()).map_err(|_| {
+            directory.error(
+                &value.source,
+                DiagnosticKind::InvalidValue,
+                Some("Expected a JSON string array"),
+            )
+        })?;
+        directory.record_value(
+            SKIP,
+            &value,
+            if dynamic {
+                RuntimeState::AcceptedNoEffect
+            } else {
+                RuntimeState::Effective(value.as_str().to_owned())
+            },
+            "Literal catalog names skipped by NovaRocks",
+        );
+        names
+    } else {
+        directory.record_default(
+            FilePurpose::Sidecar,
+            SKIP,
+            if dynamic {
+                RuntimeState::AcceptedNoEffect
+            } else {
+                RuntimeState::Effective("[]".into())
+            },
+            DefaultSource::FixedByOwner,
+            "Literal catalog names skipped by NovaRocks",
+        );
+        Vec::new()
+    };
+    if dynamic {
+        return Ok(PreparedCatalogDeployment::DevMemory);
+    }
+
+    let path = directory
+        .take_public(CONFIG_DIR)?
+        .map(|value| {
+            if value.as_str().is_empty() {
+                return Err(directory.error(
+                    &value.source,
+                    DiagnosticKind::MissingValue,
+                    Some("Expected a nonempty static catalog directory"),
+                ));
+            }
+            let path = directory.resolve_loader_path(&value);
+            directory.record_value(
+                CONFIG_DIR,
+                &value,
+                path.report_value(),
+                "Public catalog directory",
+            );
+            Ok((path, value.is_sensitive()))
+        })
+        .transpose()?;
+    let default_path = directory.etc_dir().join("catalog");
+    if path.is_none() {
+        directory.record_default(
+            FilePurpose::Server,
+            CONFIG_DIR,
+            RuntimeState::Effective(default_path.to_string_lossy().into_owned()),
+            DefaultSource::Trino,
+            "Default role catalog directory",
+        );
+    }
+    let disabled = if let Some(value) = directory.take_public(DISABLED)? {
+        let names = parse_list(value.as_str())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        directory.record_value(
+            DISABLED,
+            &value,
+            RuntimeState::Effective(value.as_str().to_owned()),
+            "Catalog names disabled in both engines",
+        );
+        names
+    } else {
+        directory.record_default(
+            FilePurpose::Server,
+            DISABLED,
+            RuntimeState::Effective("[]".into()),
+            DefaultSource::Trino,
+            "Catalog names disabled in both engines",
+        );
+        Vec::new()
+    };
+    let public_path = path
+        .as_ref()
+        .map_or(default_path.as_path(), |(path, _)| path.path());
+    let files = discover_static(
+        directory.etc_dir(),
+        public_path,
+        path.is_some(),
+        &disabled,
+        &skipped,
+    )
+    .map_err(|error| visible_catalog_error(directory, path.as_ref(), error))?;
+    let role = directory.role();
+    let prepared = {
+        let (namespaces, mut lookup) = directory.reference_context();
+        prepare_static_catalogs(&registry, role, &files, namespaces, &mut lookup)
+    };
+    prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))
+}
+
+fn visible_catalog_error(
+    directory: &RoleDirectory,
+    explicit_path: Option<&(RolePath, bool)>,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let Some((path, sensitive)) = explicit_path else {
+        return error;
+    };
+    let kind = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<io::Error>())
+        .map_or(DiagnosticKind::ProviderConfiguration, |error| {
+            DiagnosticKind::UnreadableFile(error.kind())
+        });
+    let source = path.error(directory, kind);
+    if *sensitive {
+        // The original chain can name the expanded directory and its members.
+        source.into()
+    } else {
+        error.context(source)
+    }
+}
+
+#[cfg(test)]
 impl CatalogDeploymentConfig {
     /// Read, validate and freeze the entire role batch. The result contains
     /// neither live providers nor partially published catalog generations.
@@ -147,6 +299,13 @@ impl CatalogDeploymentConfig {
             CatalogDeploymentFiles::Static(files) => files,
         };
         let registry = DeclarationRegistry::trino_484(&[])?;
+        let namespaces = EnvNamespaces::parse(namespaces).map_err(|error| {
+            anyhow!(
+                "invalid environment namespace declaration at line {} ({:?})",
+                error.line,
+                error.kind
+            )
+        })?;
         let mut environment = BTreeMap::new();
         let mut lookup_once = |key: &str| {
             environment
@@ -154,81 +313,109 @@ impl CatalogDeploymentConfig {
                 .or_insert_with(|| lookup(key))
                 .clone()
         };
-        let mut prepared = BTreeMap::new();
-        for (name, files) in files {
-            let entry = prepare_catalog_entry(
-                &registry,
-                role,
-                name.clone(),
-                &files,
-                namespaces,
-                &mut lookup_once,
-            )
-            .with_context(|| {
-                format!(
-                    "{role:?} catalog {} in {}",
-                    name.as_str(),
-                    files.properties().display()
-                )
-            })?;
-            prepared.insert(name, entry);
-        }
-        Ok(PreparedCatalogDeployment::Static(prepared))
+        prepare_static_catalogs(&registry, role, &files, &namespaces, &mut lookup_once)
     }
 }
 
-fn prepare_catalog_entry(
+enum FrozenCatalog {
+    Iceberg(PreparedIcebergDeclaration),
+    PausedPaimon(PreparedRoleCatalog),
+}
+
+fn prepare_static_catalogs(
     registry: &DeclarationRegistry,
     role: ClusterRole,
+    files: &BTreeMap<ConnectorInstanceId, CatalogFiles>,
+    namespaces: &EnvNamespaces,
+    lookup: &mut impl FnMut(&str) -> Option<OsString>,
+) -> Result<PreparedCatalogDeployment> {
+    // Freeze and verify all declaration facts before looking up any role credentials.
+    let origin = |name: &ConnectorInstanceId, files: &CatalogFiles| {
+        format!(
+            "{role:?} catalog {} in {}",
+            name.as_str(),
+            files.properties().display()
+        )
+    };
+    let declarations = files
+        .iter()
+        .map(|(name, files)| {
+            let catalog = freeze_catalog(registry, name.clone(), files)
+                .with_context(|| origin(name, files))?;
+            Ok((name, files, catalog))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut prepared = BTreeMap::new();
+    for (name, files, catalog) in declarations {
+        let entry = match catalog {
+            FrozenCatalog::Iceberg(definition) => {
+                prepare_role_iceberg(&definition, registry, role, namespaces, lookup)
+                    .with_context(|| origin(name, files))?
+            }
+            FrozenCatalog::PausedPaimon(entry) => entry,
+        };
+        prepared.insert(name.clone(), entry);
+    }
+    Ok(PreparedCatalogDeployment::Static(prepared))
+}
+
+fn freeze_catalog(
+    registry: &DeclarationRegistry,
     name: ConnectorInstanceId,
     files: &CatalogFiles,
-    namespaces: Option<&[u8]>,
-    lookup: &mut impl FnMut(&str) -> Option<OsString>,
-) -> Result<PreparedRoleCatalog> {
+) -> Result<FrozenCatalog> {
     let properties = read_catalog_properties(files.properties())?;
     let connector = properties
         .get("connector.name")
         .and_then(|value| std::str::from_utf8(&value.value).ok())
         .ok_or_else(|| anyhow!("requires literal connector.name"))?;
     match connector {
-        "iceberg" => {
-            let definition = prepare_iceberg_catalog_file(registry, name, files, properties)?;
-            let inputs = definition.resolve_role_inputs(registry, role, namespaces, lookup)?;
-            let (catalog, storage) = match inputs.kind() {
-                IcebergCatalogKind::Rest => {
-                    let catalog = inputs
-                        .prepare_rest()?
-                        .expect("REST profile produces REST settings");
-                    (
-                        RoleIcebergCatalog::Rest(Box::new(catalog)),
-                        inputs.prepare_storage()?,
-                    )
-                }
-                IcebergCatalogKind::Hive => (
-                    RoleIcebergCatalog::Hive(inputs.prepare_hms_control()?),
-                    inputs.prepare_storage()?,
-                ),
-                IcebergCatalogKind::Hadoop => {
-                    let (catalog, storage) = inputs
-                        .prepare_hadoop()?
-                        .expect("Hadoop profile produces Hadoop settings");
-                    (RoleIcebergCatalog::Hadoop(catalog), storage)
-                }
-            };
-            Ok(PreparedRoleCatalog::Iceberg(Box::new(
-                PreparedRoleIcebergCatalog {
-                    handle: inputs.handle().clone(),
-                    catalog,
-                    storage,
-                },
-            )))
-        }
+        "iceberg" => prepare_iceberg_catalog_file(registry, name, files, properties)
+            .map(FrozenCatalog::Iceberg),
         "paimon" if matches!(files, CatalogFiles::NovaRocks { .. }) => {
-            prepare_paused_paimon(name, properties)
+            prepare_paused_paimon(name, properties).map(FrozenCatalog::PausedPaimon)
         }
         "paimon" => bail!("Paimon requires a NovaRocks catalog file"),
         _ => bail!("connector.name is not a supported catalog provider"),
     }
+}
+
+fn prepare_role_iceberg(
+    definition: &PreparedIcebergDeclaration,
+    registry: &DeclarationRegistry,
+    role: ClusterRole,
+    namespaces: &EnvNamespaces,
+    lookup: &mut impl FnMut(&str) -> Option<OsString>,
+) -> Result<PreparedRoleCatalog> {
+    let inputs = definition.resolve_with_namespaces(registry, role, namespaces, lookup)?;
+    let (catalog, storage) = match inputs.kind() {
+        IcebergCatalogKind::Rest => {
+            let catalog = inputs
+                .prepare_rest()?
+                .expect("REST profile produces REST settings");
+            (
+                RoleIcebergCatalog::Rest(Box::new(catalog)),
+                inputs.prepare_storage()?,
+            )
+        }
+        IcebergCatalogKind::Hive => (
+            RoleIcebergCatalog::Hive(inputs.prepare_hms_control()?),
+            inputs.prepare_storage()?,
+        ),
+        IcebergCatalogKind::Hadoop => {
+            let (catalog, storage) = inputs
+                .prepare_hadoop()?
+                .expect("Hadoop profile produces Hadoop settings");
+            (RoleIcebergCatalog::Hadoop(catalog), storage)
+        }
+    };
+    Ok(PreparedRoleCatalog::Iceberg(Box::new(
+        PreparedRoleIcebergCatalog {
+            handle: inputs.handle().clone(),
+            catalog,
+            storage,
+        },
+    )))
 }
 
 fn prepare_paused_paimon(
@@ -282,122 +469,4 @@ fn prepare_paused_paimon(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    fn write(root: &Path, relative: &str, properties: &str) {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, properties).unwrap();
-    }
-
-    #[test]
-    fn prepares_both_roles_from_one_set_of_catalog_definitions() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path();
-        let rest = concat!(
-            "connector.name=iceberg\n",
-            "iceberg.catalog.type=REST\n",
-            "iceberg.rest-catalog.uri=${ENV:ENDPOINT}\n",
-        );
-        write(dir, "catalog/a.properties", rest);
-        write(dir, "catalog/b.properties", rest);
-        write(
-            dir,
-            "novarocks/catalog/lake.properties",
-            "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=${ENV:PAUSED}\n",
-        );
-        let config = CatalogDeploymentConfig::default();
-        let mut lookups = Vec::new();
-        let fe = config
-            .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |key| {
-                lookups.push(key.to_owned());
-                Some("https://rest.example".into())
-            })
-            .unwrap();
-        assert_eq!(lookups, ["ENDPOINT"]);
-        let be = config
-            .prepare_with_env(ClusterRole::Be, &dir.join("be.toml"), None, |_| {
-                panic!("data-only BE opened a REST or paused Paimon input")
-            })
-            .unwrap();
-        assert_eq!(fe.mode(), CatalogManagementMode::Static);
-        let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
-        let public = snapshot.catalog_properties().unwrap();
-        assert_eq!(public.len(), 3);
-        assert!(public.iter().all(|entry| {
-            entry.execution_properties().is_empty() && entry.credential_bindings().is_empty()
-        }));
-        let public_manifest = CatalogManifest::try_from_handles(
-            public.into_iter().map(|entry| entry.handle().clone()),
-        )
-        .unwrap();
-        assert_eq!(public_manifest.root(), be.manifest().unwrap().root());
-        let (PreparedCatalogDeployment::Static(fe), PreparedCatalogDeployment::Static(be)) =
-            (fe, be)
-        else {
-            panic!("expected static catalogs")
-        };
-        assert_eq!(
-            fe.values()
-                .map(PreparedRoleCatalog::handle)
-                .collect::<Vec<_>>(),
-            be.values()
-                .map(PreparedRoleCatalog::handle)
-                .collect::<Vec<_>>()
-        );
-        let name = ConnectorInstanceId::try_from_canonical("lake").unwrap();
-        let PreparedRoleCatalog::PausedPaimon { configuration, .. } = &fe[&name] else {
-            panic!("expected the paused catalog")
-        };
-        assert_eq!(configuration.warehouse(), "${ENV:PAUSED}");
-    }
-
-    #[test]
-    fn rejects_the_batch_before_a_valid_hadoop_definition_can_create_its_warehouse() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path();
-        let warehouse = dir.join("warehouse");
-        write(
-            dir,
-            "novarocks/catalog/a.properties",
-            &format!(
-                "connector.name=iceberg\niceberg.catalog.type=hadoop\niceberg.catalog.warehouse={}\n",
-                warehouse.display()
-            ),
-        );
-        write(
-            dir,
-            "catalog/z.properties",
-            "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=invalid\n",
-        );
-        let error = CatalogDeploymentConfig::default()
-            .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |_| {
-                panic!("literal configuration must not look up environment")
-            })
-            .err()
-            .unwrap();
-        let error = format!("{error:#}");
-        assert!(error.contains("z.properties"));
-        assert!(error.contains("iceberg.rest-catalog.uri"));
-        assert!(!warehouse.exists());
-    }
-
-    #[test]
-    fn public_paimon_files_are_rejected() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path();
-        write(
-            dir,
-            "catalog/lake.properties",
-            "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=file:///warehouse\n",
-        );
-        let failure = CatalogDeploymentConfig::default()
-            .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |_| None)
-            .err()
-            .unwrap();
-        assert!(format!("{failure:#}").contains("Paimon requires a NovaRocks catalog file"));
-    }
-}
+mod tests;

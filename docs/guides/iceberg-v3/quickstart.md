@@ -34,19 +34,19 @@ Catalog 的当前能力与 fixture 准备方式见 [Catalog 接入](catalog.md)�
 
 ## 1. 启动 standalone
 
-先按 [本地部署](../deployment/standalone.md) 准备普通 FE/BE 配置，并将两份配置路径分别导出为 `NOVAROCKS_FE_CONFIG` 和 `NOVAROCKS_BE_CONFIG`。
+先按 [本地部署](../deployment/standalone.md) 准备普通 FE/BE 配置，并将两份角色目录分别导出为 `NOVAROCKS_FE_ETC_DIR` 和 `NOVAROCKS_BE_ETC_DIR`。
 
 ```bash
 # Debug build（编译快，查询慢，适合学习与功能验证）
 NO_PROXY=127.0.0.1,localhost cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG"
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 
 # Release build（编译慢，查询快，适合性能测试）
 NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG"
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 ```
 
-FE 监听 `127.0.0.1` 的 Trino HTTP 端口（`trino_port` 默认 `8080`）。等待 `NOVAROCKS_READY role=fe trino_port=<actual-port> pid=<pid>`，连接本次实际端口。
+FE 的 Trino SQL 本机入口监听 `127.0.0.1`。在 READY 行读取实际的 `trino_port` 后连接。示例配置使用 `novarocks.local-client.port=8080`。
 
 ## 2. 连接
 

@@ -136,22 +136,28 @@ impl Scenario for PublicationScenario {
             // Retain this FE's original file diagnostics with its scenario.
             let diagnostics = root.join("provider-diagnostics");
             fs::create_dir_all(&diagnostics)?;
-            launch.child_environment.fe.insert(
-                "NOVAROCKS_LOG_DIR".into(),
-                diagnostics.to_string_lossy().into_owned(),
-            );
-            launch.child_environment.fe.insert(
-                "NOVAROCKS_LOG_BASENAME".into(),
-                "publication-maintenance".into(),
-            );
+            launch
+                .config_overlay
+                .fe
+                .get_or_insert_with(String::new)
+                .push_str(&format!(
+                    "\n[log]\npath = {:?}\n",
+                    diagnostics
+                        .canonicalize()?
+                        .join("publication-maintenance.log")
+                        .to_string_lossy(),
+                ));
         }
         // Let both SQL actors enter while the publication is held.
         if matches!(
             self.property,
             Property::ExpiryConcurrency | Property::ManifestReprepare
         ) {
-            launch.config_overlay.fe =
-                Some("[runtime]\nquery_blocking_worker_threads = 2\n".to_owned());
+            launch
+                .config_overlay
+                .fe
+                .get_or_insert_with(String::new)
+                .push_str("\n[runtime]\nquery_blocking_worker_threads = 2\n");
         }
         let catalogs = self
             .property
@@ -273,6 +279,7 @@ fn require_catalog_activity(context: &ScenarioContext) -> Result<()> {
             "http://127.0.0.1:{}/v1/catalogs/activity",
             context.fe_http_port()
         ))
+        .header("X-Trino-User", "observer")
         .send()?
         .error_for_status()?
         .json::<Value>()?;
@@ -1650,7 +1657,7 @@ fn expiry_properties(
                 let diagnostic = loop {
                     let diagnostic_path = context
                         .scenario_root()
-                        .join("provider-diagnostics/publication-maintenance.WARNING");
+                        .join("provider-diagnostics/publication-maintenance.log");
                     let log = fs::read_to_string(&diagnostic_path).with_context(|| {
                         format!("read original FE diagnostic {}", diagnostic_path.display())
                     })?;

@@ -138,7 +138,7 @@ pub(super) fn verify(
             fixture.static_launch_at(&artifacts.join("peer-catalogs.toml"), CATALOG, rest)?;
         launch.native_trust_fixture = launch
             .native_trust_fixture
-            .with_deployment_id("mv-hash-peer")?;
+            .with_deployment_id("mv_hash_peer")?;
         let mut peer = context.launch_peer_cluster("mv-hash-peer", launch)?;
         let peer_result = (|| {
             let peer_processes = inventory(&peer)?;

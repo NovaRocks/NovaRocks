@@ -202,7 +202,7 @@ pub(super) enum TrinoRole {
     Worker,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum PluginSelector {
     PasswordRequired,
@@ -335,3 +335,115 @@ impl DeclarationRegistry {
             .copied()
     }
 }
+
+/// Directory launch binds node and server Properties as one layered input.
+/// The legacy single-file preparation API still describes its own capabilities.
+pub(super) fn role_public_declaration(key: &str) -> Option<PropertyDeclaration> {
+    ROLE_PUBLIC_INPUTS
+        .iter()
+        .find(|entry| entry.key == key)
+        .copied()
+}
+
+use DefaultPolicy::{Fixed, Required, Trino, Unavailable};
+use FilePurpose::{Node, Server};
+use Policy::{AcceptedNoEffect, Resource, Supported};
+use Roles::{Both, Fe};
+use ValueSyntax::{Boolean, DataSize, Duration, Enum, List, NonEmptyText, Text};
+
+macro_rules! role_inputs {
+    (@sensitive) => { false };
+    (@sensitive $sensitive:expr) => { $sensitive };
+    ($( $purpose:ident, $key:literal, $roles:ident, $policy:expr, $default:expr,
+        $description:literal $(, $sensitive:expr)? ;)*) => {
+        &[$(PropertyDeclaration {
+            purpose: $purpose,
+            key: $key,
+            roles: $roles,
+            policy: $policy,
+            default: $default,
+            sensitive: role_inputs!(@sensitive $($sensitive)?),
+            session_property: None,
+            description: $description,
+        }),*]
+    };
+}
+
+const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
+    Node, "node.data-dir", Both, Supported(NonEmptyText), Unavailable,
+        "Launcher data directory";
+    Node, "node.environment", Both, Supported(NonEmptyText), Required,
+        "Deployment environment";
+    Node, "node.id", Both, Supported(NonEmptyText), Unavailable,
+        "Deployment node identity";
+    Node, "node.bind-ip", Both, Supported(NonEmptyText), Unavailable,
+        "Address for role listeners";
+    Node, "node.internal-address", Both, Supported(NonEmptyText), Unavailable,
+        "Address advertised by the role";
+    Node, "node.internal-address-source", Both, Supported(Enum(&["IP", "HOSTNAME", "FQDN", "IP_ENCODED_AS_HOSTNAME"])), Trino("IP"),
+        "Automatic node address source";
+    Node, "node.prefer-ipv6-address", Both, Supported(Boolean), Unavailable,
+        "Preferred address family";
+    Server, "coordinator", Both, Supported(Boolean), Trino("true"),
+        "Trino role checked against the selected NovaRocks role";
+    Server, "node-scheduler.include-coordinator", Fe, AcceptedNoEffect(Impact::Performance), Trino("true"),
+        "Trino coordinator scheduling preference";
+    Server, "http-server.http.enabled", Both, Supported(Boolean), Trino("true"),
+        "Required HTTP listener";
+    Server, "http-server.http.port", Both, Supported(Text), Trino("8080"),
+        "Role HTTP port, with zero selecting an ephemeral port";
+    Server, "http-server.https.enabled", Both, Supported(Boolean), Trino("false"),
+        "Whether public HTTPS was requested";
+    Server, "http-server.process-forwarded", Both, Supported(Enum(&["REJECT", "IGNORE", "ACCEPT"])), Trino("REJECT"),
+        "Policy for forwarded request headers";
+    Server, "http-server.authentication.type", Both, Supported(List), Unavailable,
+        "Explicit HTTP authentication policy";
+    Server, "http-server.authentication.allow-insecure-over-http", Both, Supported(Boolean), Unavailable,
+        "Whether HTTP self-identification is permitted";
+    Server, "management.user", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "Management impersonation requires a supported authentication policy";
+    Server, "management.user.https-enabled", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "Management impersonation requires a supported authentication policy";
+    Server, "discovery.uri", Both, Supported(NonEmptyText), Unavailable,
+        "Trino discovery endpoint declared by the deployment";
+    Server, "internal-communication.shared-secret", Both, Supported(NonEmptyText), Required,
+        "Role-local Native Trust input", true;
+    Server, "internal-communication.https.required", Both, Supported(Boolean), Trino("false"),
+        "Whether public HTTPS is required for internal communication";
+    Server, "internal-communication.https.keystore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "A public HTTPS keystore requires HTTPS support";
+    Server, "internal-communication.https.keystore.key", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "A public HTTPS keystore password requires HTTPS support", true;
+    Server, "internal-communication.https.truststore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "A public HTTPS truststore requires HTTPS support";
+    Server, "internal-communication.https.truststore.key", Both, Policy::Unsupported(Impact::Security), Unavailable,
+        "A public HTTPS truststore password requires HTTPS support", true;
+    Server, "catalog.management", Both, Supported(Enum(&["static", "dynamic"])), Trino("static"),
+        "Role catalog management source";
+    Server, "catalog.store", Fe, Supported(Enum(&["memory"])), Unavailable,
+        "Dynamic catalog store used by the development frontend";
+    Server, "catalog.config-dir", Both, Supported(NonEmptyText), Trino("etc/catalog"),
+        "Directory of public static catalog definitions";
+    Server, "catalog.disabled-catalogs", Both, Supported(List), Unavailable,
+        "Public catalog names omitted from the static batch";
+    Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
+        "Idle Trino statement client timeout";
+    Server, "query.max-length", Fe, Supported(Text), Trino("1000000"),
+        "Maximum SQL text length in UTF-16 code units";
+    Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory), Unavailable,
+        "Logical-query memory protection per backend";
+    Server, "query.max-memory", Fe, Resource(ProtectionKey::QueryUserMemory), Unavailable,
+        "Whole-query user memory";
+    Server, "query.max-total-memory", Fe, Resource(ProtectionKey::QueryTotalMemory), Unavailable,
+        "Whole-query user and revocable memory";
+    Server, "memory.heap-headroom-per-node", Both, Resource(ProtectionKey::HeapHeadroom), Unavailable,
+        "Reserve for untracked allocations";
+    Server, "log.path", Both, Supported(Text), Fixed("console"),
+        "Console or rolling log destination";
+    Server, "log.levels-file", Both, Supported(NonEmptyText), Unavailable,
+        "File specifying levels of individual loggers";
+    Server, "log.max-size", Both, Supported(DataSize), Trino("100MB"),
+        "Maximum active log file size";
+    Server, "log.max-total-size", Both, Supported(DataSize), Trino("1GB"),
+        "Total log size including retained files";
+};

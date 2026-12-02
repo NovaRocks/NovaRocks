@@ -20,6 +20,9 @@
 use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_failpoint::scope::{ProcessBinding, SessionScope};
 use novarocks_failpoint::target_binding::{StatementInputNomination, StatementWorkNomination};
+use novarocks_native_adapter::management_http::{
+    MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation,
+};
 use novarocks_types::FrontendProcessId;
 use std::sync::Arc;
 
@@ -73,10 +76,12 @@ impl FrontendTestSessionConfig {
             "iceberg-observation",
             "root-observation",
             "table-maintenance",
+            MANAGEMENT_RESPONSE_DOMAIN,
         ];
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported FE test-session domain".into());
         }
+        let management_response = ManagementResponseObservation::from_scope(scope)?;
         let mv_grants = scope.grants_for("mv");
         let mv = if mv_grants.is_empty() {
             None
@@ -127,6 +132,7 @@ impl FrontendTestSessionConfig {
             observation,
             statement,
             result_handoff,
+            management_response,
 
             provider,
 
@@ -200,6 +206,7 @@ pub(crate) struct FrontendTestSession {
         Option<Arc<novarocks_native_adapter::test_observation_controls::NativeObservationControls>>,
     pub(crate) statement: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     pub(crate) result_handoff: Option<Arc<result_handoff::ResultHandoffControl>>,
+    pub(crate) management_response: Option<ManagementResponseObservation>,
 
     provider: FrontendProviderTestBindings,
 

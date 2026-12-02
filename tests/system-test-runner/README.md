@@ -103,10 +103,10 @@ and MinIO fixture and require the prepared fixture inputs and Docker service.
 Target replacement uses REST because it deliberately overlaps a held
 OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
-The base config supplies SQLite StateStore and no shared
-`[connector.object_store]` credentials. The generated
-`$NOVAROCKS_FE_CONFIG` / `$NOVAROCKS_BE_CONFIG` pair also works
-when started through the exact `--role all-in-one --fe-config ... --be-config
+The base runner config supplies inputs for its own FE/BE role directories and
+the FE SQLite StateStore. The fixture's generated
+`$NOVAROCKS_FE_ETC_DIR` / `$NOVAROCKS_BE_ETC_DIR` pair also works
+when started through the exact `--role all-in-one --fe-etc-dir ... --be-etc-dir
 ...` command; it adds object-store settings that local-filesystem scenarios
 do not read.
 

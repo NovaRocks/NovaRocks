@@ -225,32 +225,31 @@ printf '%s\n' "$receipt" > "$tmp_dir/artifact-receipt.path"
 cp "$receipt" "$tmp_dir/artifacts-used.json"
 python3 "$fixture_dir/fixture_run.py" command --env-file "$publication/env.sh" -- \
     "$NOVAROCKS_BIN" --build-info > "$tmp_dir/server-build-info.json"
-python3 - "$tmp_dir" "$catalog" "$warehouse" "$AWS_S3_ENDPOINT" "$NOVAROCKS_FE_CONFIG" "$NOVAROCKS_BE_CONFIG" <<'PY'
+python3 - "$tmp_dir" "$catalog" "$warehouse" "$NOVAROCKS_FE_ETC_DIR" "$NOVAROCKS_BE_ETC_DIR" <<'PY'
 import re
+import shutil
 import sys
-import tomllib
 from pathlib import Path
 
-root, catalog, warehouse, endpoint, fe, be = sys.argv[1:]
+root, catalog, warehouse, fe, be = sys.argv[1:]
 if re.fullmatch(r"[a-z0-9_]+", catalog) is None:
     raise SystemExit("invalid private catalog fixture name")
 for role, source in (("fe", fe), ("be", be)):
-    original = Path(source).read_text()
-    expected = tomllib.loads(original)
-    if (expected.get("cluster", {}).get("role") != role
-            or expected.get("catalog", {}).get("management") != "static"
-            or "config_dir" in expected["catalog"]):
+    original = Path(source).resolve(strict=True)
+    settings = dict(line.split("=", 1) for line in (original / "config.properties").read_text().splitlines())
+    if (settings.get("coordinator") != str(role == "fe").lower()
+            or settings.get("catalog.management") != "static"
+            or "catalog.config-dir" in settings):
         raise SystemExit("unexpected base fixture role config")
     role_root = Path(root) / role
+    shutil.copytree(original, role_root)
     catalogs = role_root / "novarocks" / "catalog"
-    catalogs.mkdir(parents=True)
-    (role_root / f"{role}.toml").write_text(original)
     (catalogs / f"{catalog}.properties").write_text(
         "connector.name=iceberg\n"
         "iceberg.catalog.type=hadoop\n"
         f"iceberg.catalog.warehouse={warehouse}\n"
         "fs.s3.enabled=true\n"
-        f"s3.endpoint={endpoint}\n"
+        "s3.endpoint=${ENV:AWS_S3_ENDPOINT}\n"
         "s3.region=us-east-1\n"
         "s3.path-style-access=true\n"
         "s3.aws-access-key=${ENV:AWS_S3_ACCESS_KEY_ID}\n"
@@ -260,10 +259,10 @@ PY
 NO_PROXY=127.0.0.1,localhost python3 "$process_owner" run --kind server \
     --env-file "$publication/env.sh" --receipt "$server_receipt" --stop-file "$server_stop_file" -- \
     "$NOVAROCKS_BIN" standalone --role all-in-one \
-    --fe-config "$tmp_dir/fe/fe.toml" --be-config "$tmp_dir/be/be.toml" > "$server_log" 2>&1 &
+    --fe-etc-dir "$tmp_dir/fe" --be-etc-dir "$tmp_dir/be" > "$server_log" 2>&1 &
 server_owner_pid=$!
 # A BE ready line does not prove that the FE HTTP listener is serving.
-fe_ready_marker="^NOVAROCKS_READY role=fe trino_port=${NOVA_ENV_TRINO_PORT} pid=[0-9]+$"
+fe_ready_marker="^NOVAROCKS_READY role=fe trino_port=${NOVA_ENV_TRINO_PORT} pid=[0-9]+ http_port=${NOVA_ENV_FE_HTTP_PORT} node_id=[^[:space:]]+ environment=[^[:space:]]+$"
 for _ in $(seq 1 60); do
     if grep -Eq "$fe_ready_marker" "$server_log"; then
         break

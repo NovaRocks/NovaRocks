@@ -1506,7 +1506,12 @@ fn read_backend_metrics(context: &mut ScenarioContext, index: usize) -> Result<V
                 .min(Duration::from_secs(5)),
         )
         .build()?;
-    let rows: Value = client.get(&url).send()?.error_for_status()?.json()?;
+    let rows: Value = client
+        .get(&url)
+        .header("X-Trino-User", "observer")
+        .send()?
+        .error_for_status()?
+        .json()?;
     rows.as_array()
         .cloned()
         .context("BE metrics JSON was not an array")

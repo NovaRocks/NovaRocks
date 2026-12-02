@@ -1845,10 +1845,6 @@ impl FrontendApplicationHost {
         }
     }
 
-    pub(crate) fn native_deployment_id(&self) -> &str {
-        self.data_runtime.native_trust().deployment_id().as_str()
-    }
-
     /// FE-local serving lifecycle shared by SQL and background admission
     /// owners. Server orchestration alone owns its Ready/Draining transitions.
     pub fn serving_lifecycle(&self) -> Arc<FrontendServingLifecycle> {

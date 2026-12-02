@@ -11,7 +11,12 @@ partially-supersedes:
 date: 2026-11-28
 provenance:
   - "discussion: 2026-11-28 Trino 484 deployment configuration"
+  - "discussion: 2026-12-02 CFG-3d accepted role directories and HTTP listeners"
 code-anchors:
+  - "novarocks-server/library/src/launch.rs (resolve_server_launch)"
+  - "novarocks-server/library/src/deployment_config/role_directory.rs (RoleDirectory)"
+  - "novarocks-server/library/src/app_config/role_settings.rs (apply_runtime_and_state)"
+  - "novarocks/http-access/src/lib.rs (HttpAccess)"
   - "novarocks-server/library/src/deployment_config/prepare.rs (DeclarationRegistry::prepare_with_env)"
   - "novarocks-server/library/src/deployment_config/plugins.rs (inspect)"
   - "novarocks-server/library/src/deployment_config/resource.rs (ResourceProtectionOwner)"
@@ -46,7 +51,7 @@ loader 直接消费。配置平台使用版本固定的键和文件清单，按�
   sidecar 自有声明域。记录生效键和物理行。只有当前 profile 的封闭域覆盖已核实，陌生键才能报未知；
   覆盖无法确认时拒绝依赖该判定的快照。
 - **按加载条件解释文件。** Server 按原 loader 的角色、模块选择、路径优先级区分生效、被替换和未启用。
-  调用者提供路径及观察结果。选中的路径保持缺失、读取失败和未观察三种原始结果。生效的安全、结果或
+  Server 先固定实际发布目录，再观察选中的文件。文件观察区分缺失、读取失败和未观察。生效的安全、结果或
   资源要求由有能力的 owner 兑现，否则配置准备失败。
 - **由能力 owner 定义生效值。** 别名冲突在解析其值前发现。独立旧 setter 需要准确的转换声明。
   性能与观测类可按已审定影响报告接受但未生效。资源 owner 比较保护的计量、范围、模式及方向。
@@ -55,8 +60,19 @@ loader 直接消费。配置平台使用版本固定的键和文件清单，按�
 - **仅在实际消费时展开一次。** Properties 可在值内引用环境。配置层保留私有引用和文本，
   查询当前角色的环境一次并把替换结果作为字面文本。派生的领域对象保留敏感性。
   诊断与报告只消费公开投影；经支持的 owner 校验全部成功后才产出角色快照。
-- **TOML 与 Properties 各有入口。** 生产 TOML 启动及其整值 secret 解析沿用 ADR-0107。
-  目录发现、跨文件覆盖及角色启动接线是后续工作。
+- **角色目录是启动输入。** 单角色显式使用 `--etc-dir`；组合启动分别使用 `--fe-etc-dir` 和 `--be-etc-dir`。
+  两份配置各自预检，进程共用的实际日志、内存及运行池参数须一致。Launcher 先用节点文件中字面
+  `node.data-dir` 定位数据根，生效的节点层属性覆盖公共文件中的同名键。配置路径中的 `etc/` 以固定角色目录为根。
+  原版 Trino 的 JVM 文件由其 launcher 消费。扩展、专有 catalog 与凭据各沿原作者处理。
+- **公开投影逐字段授权。** 仅闭合集合中的公开值可通过 sidecar 的 `novarocks.public-source.<字段>` 获得整值引用权限。
+  授权比较 namespace 与区分大小写的变量名，同一个环境值用作私有配置时仍按私有来源处理。配置优先级在查值前决定。
+- **资源声明保留作用域。** FE SQLite 的数据路径、物理事务限制及应用重试预算分别交给原 owner。
+  进程余量缺省为上界的四分之一，治理容量缺省扣除余量，BE 每 Work 多占用上限由治理容量的四分之一得出。
+  显式查询级内存要求须等待等价的 QueryId 保护。日志写入实际选中的控制台或 rolling file，按字节轮转。
+- **先分类再挂路由。** 角色主 HTTP 的访问声明随 socket 固定。FE 回环入口拥有 SQL 提交和分页，
+  主入口只允许公共探针和许可的管理读取。HEAD 沿资源的访问级别。主入口的通告引用与实际端口
+  共同组成 FE 的节点 HTTP 地址，SQL READY 记录回环实际端口。主入口停收连接时一次冻结排空期限，
+  原角色监督等待实际退出。此规则更新 ADR-0112 的管理监听与 ADR-0203 的本机路由适用范围。
 
 ## 接受的妥协（诚实记录）
 
@@ -68,4 +84,4 @@ loader 直接消费。配置平台使用版本固定的键和文件清单，按�
 
 - 升级 Trino 时重新核对实际注册组、直读键、文件 loader 和双读取器字节语义。
 - 有新认证、存储或资源 owner 能兑现对应要求时，在所属声明中补全适用 profile 与保护证据。
-- 当生产角色接入部署目录时，重新核对文件发现、跨文件来源和 TOML 退役边界。
+- 主 HTTPS、代理授权或跨 Work 的查询级保护落地时，复核对应配置的组合、来源和作用域。

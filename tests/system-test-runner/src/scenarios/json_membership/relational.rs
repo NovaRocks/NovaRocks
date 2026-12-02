@@ -165,22 +165,16 @@ impl Scenario for JsonRelationalKeys {
 
     fn launch_config(&self, scenario_root: &Path) -> Result<crate::scenario::ScenarioLaunchConfig> {
         let mut config = connector_launch_config();
-        config.child_environment.be.insert(
-            "NOVAROCKS_LOG_FILTER".into(),
-            "info,novarocks::query_work=debug".into(),
-        );
         for index in 0..WITNESS_BACKENDS {
-            let environment = config
-                .child_environment
-                .be_by_index
-                .entry(index)
-                .or_default();
-            environment.insert("NOVAROCKS_LOG_BASENAME".into(), "novarocks".into());
-            environment.insert(
-                "NOVAROCKS_LOG_DIR".into(),
-                work_log_dir(scenario_root, index)
-                    .to_string_lossy()
-                    .into_owned(),
+            let log_dir = work_log_dir(scenario_root, index);
+            std::fs::create_dir_all(&log_dir)?;
+            let path = log_dir.canonicalize()?.join("novarocks.log");
+            let overlay = config.config_overlay.be_by_index.entry(index).or_default();
+            // Log levels remain test-runner inputs to the generated role directory.
+            let previous = std::mem::take(overlay);
+            *overlay = format!(
+                "log_filter = \"info,novarocks::query_work=debug\"\n{previous}\n[log]\npath = {:?}\n",
+                path.to_string_lossy(),
             );
         }
         Ok(config)
@@ -579,7 +573,7 @@ fn backend_logs(context: &mut ScenarioContext) -> Result<Vec<BackendLog>> {
             // Exact test grants write Task and exchange observations to the
             // role's managed output. Work retirement uses the role's original
             // tracing writer in its private log directory.
-            let work_path = work_log_dir(&root, index).join("novarocks.INFO");
+            let work_path = work_log_dir(&root, index).join("novarocks.log");
             let work = fs::read_to_string(&work_path)
                 .with_context(|| format!("read original BE Work at {}", work_path.display()))?;
             Ok(BackendLog {

@@ -1626,6 +1626,7 @@ mod participation_owner_panic {
                 let sample_tag = format!("retained-owner-expiry-sample-{:03}", samples.len());
                 let response = client
                     .get(&url)
+                    .header("X-Trino-User", "observer")
                     .timeout(remaining.min(Duration::from_secs(1)))
                     .send()
                     .context("read original backend retention metrics")?;

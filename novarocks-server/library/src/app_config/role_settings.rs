@@ -1,0 +1,707 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use std::fmt::Display;
+use std::str::FromStr;
+
+use anyhow::Result;
+use novarocks_config_value::{HeapSize, parse_boolean, parse_duration, parse_heap_size};
+use novarocks_trino_adapter::QueryTextLimit;
+
+use super::{
+    NovaRocksConfig, StandaloneServerConfig, validate_application_configuration,
+    validate_frontend_shutdown_timeouts,
+};
+use crate::deployment_config::{
+    CapacityBasis, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, ProtectionConstraint,
+    ProtectionKey, ProtectionReport, ProtectionStatus, RoleDirectory, RoleValue, Roles,
+    RuntimeState,
+};
+use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
+use crate::state_store_limits::StateStoreLimitOverrides;
+use novarocks_types::ClusterRole;
+
+pub(crate) fn invalid(
+    input: &RoleDirectory,
+    value: &RoleValue,
+    reason: &'static str,
+) -> Diagnostic {
+    input.error(&value.source, DiagnosticKind::InvalidValue, Some(reason))
+}
+
+pub(crate) fn public_record(
+    input: &mut RoleDirectory,
+    key: &str,
+    value: &RoleValue,
+    effective: impl Display,
+    description: &'static str,
+) {
+    let state = if value.is_sensitive() {
+        RuntimeState::Redacted
+    } else {
+        RuntimeState::Effective(effective.to_string())
+    };
+    input.record_value(key, value, state, description);
+}
+
+pub(crate) fn public_default(
+    input: &mut RoleDirectory,
+    key: &str,
+    default: impl Display,
+    description: &'static str,
+) {
+    input.record_default(
+        FilePurpose::Server,
+        key,
+        RuntimeState::Effective(default.to_string()),
+        DefaultSource::Trino,
+        description,
+    );
+}
+
+pub(crate) fn scalar<T: FromStr>(
+    input: &RoleDirectory,
+    value: &RoleValue,
+    reason: &'static str,
+) -> Result<T, Diagnostic> {
+    value
+        .as_str()
+        .parse()
+        .map_err(|_| invalid(input, value, reason))
+}
+
+fn number<T>(
+    input: &mut RoleDirectory,
+    key: &str,
+    roles: Roles,
+    default: Option<T>,
+    unit: &'static str,
+) -> Result<Option<T>, Diagnostic>
+where
+    T: FromStr + Display,
+{
+    applies(input, roles, key, default, unit, |input, value| {
+        scalar(input, value, "Invalid number for this setting")
+    })
+}
+
+fn applies<T: Display>(
+    input: &mut RoleDirectory,
+    roles: Roles,
+    key: &str,
+    default: Option<T>,
+    description: &'static str,
+    parse: impl FnOnce(&RoleDirectory, &RoleValue) -> Result<T, Diagnostic>,
+) -> Result<Option<T>, Diagnostic> {
+    if let Some(value) = input.take_sidecar(key, roles)? {
+        let parsed = parse(input, &value)?;
+        public_record(input, key, &value, &parsed, description);
+        return Ok(Some(parsed));
+    }
+    let applicable = matches!(
+        (roles, input.role()),
+        (Roles::Both, _) | (Roles::Fe, ClusterRole::Fe) | (Roles::Be, ClusterRole::Be)
+    );
+    if applicable {
+        input.record_default(
+            FilePurpose::Sidecar,
+            key,
+            default
+                .as_ref()
+                .map_or(RuntimeState::Unavailable, |default| {
+                    RuntimeState::Effective(default.to_string())
+                }),
+            if default.is_some() {
+                DefaultSource::FixedByOwner
+            } else {
+                DefaultSource::DerivedByOwner
+            },
+            description,
+        );
+    }
+    Ok(None)
+}
+
+pub(crate) fn public_bool(
+    input: &mut RoleDirectory,
+    key: &str,
+    default: bool,
+    description: &'static str,
+) -> Result<bool, Diagnostic> {
+    match input.take_public(key)? {
+        Some(value) => {
+            let parsed = parse_boolean(value.as_str())
+                .map_err(|_| invalid(input, &value, "Expected true or false"))?;
+            public_record(input, key, &value, parsed, description);
+            Ok(parsed)
+        }
+        None => {
+            public_default(input, key, default, description);
+            Ok(default)
+        }
+    }
+}
+
+fn duration_ms(input: &RoleDirectory, value: &RoleValue) -> Result<u64, Diagnostic> {
+    let error = || {
+        invalid(
+            input,
+            value,
+            "Expected a duration between 1s and the supported limit",
+        )
+    };
+    let duration = parse_duration(value.as_str()).map_err(|_| error())?;
+    let millis = duration.value()
+        * match duration.unit() {
+            "ns" => 0.000_001,
+            "us" => 0.001,
+            "ms" => 1.0,
+            "s" => 1_000.0,
+            "m" => 60_000.0,
+            "h" => 3_600_000.0,
+            "d" => 86_400_000.0,
+            _ => unreachable!("frozen duration parser units"),
+        };
+    if !millis.is_finite() || !(1_000.0..(u64::MAX as f64)).contains(&millis) {
+        return Err(error());
+    }
+    Ok(millis.round() as u64)
+}
+
+pub(crate) fn apply_runtime_and_state(
+    input: &mut RoleDirectory,
+    config: &mut NovaRocksConfig,
+) -> Result<()> {
+    let runtime = &mut config.runtime;
+    macro_rules! settings {
+        ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
+            $(
+                if let Some(value) = number(input, concat!($prefix, $key), Roles::$role, Some($group.$field), $unit)? {
+                    $group.$field = value;
+                }
+            )*
+        };
+    }
+    macro_rules! optional_settings {
+        ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
+            $(
+                if let Some(value) = number(input, concat!($prefix, $key), Roles::$role, $group.$field, $unit)? {
+                    $group.$field = Some(value);
+                }
+            )*
+        };
+    }
+    settings!("novarocks.runtime.", runtime, Both, {
+        "pipeline-exec-thread-pool-thread-num" => pipeline_exec_thread_pool_thread_num: "Count",
+        "data-runtime-worker-threads" => data_runtime_worker_threads: "Count",
+        "data-runtime-max-blocking-threads" => data_runtime_max_blocking_threads: "Count",
+    });
+    settings!("novarocks.runtime.", runtime, Fe, {
+        "catalog-prune-interval-ms" => catalog_prune_interval_ms: "Milliseconds",
+        "catalog-prune-rpc-timeout-ms" => catalog_prune_rpc_timeout_ms: "Milliseconds",
+        "catalog-prune-max-inflight" => catalog_prune_max_inflight: "Count",
+        "catalog-materialization-attempt-timeout-ms" => catalog_materialization_attempt_timeout_ms: "Milliseconds",
+        "catalog-materialization-retry-initial-backoff-ms" => catalog_materialization_retry_initial_backoff_ms: "Milliseconds",
+        "catalog-materialization-retry-max-backoff-ms" => catalog_materialization_retry_max_backoff_ms: "Milliseconds",
+        "catalog-materialization-max-inflight" => catalog_materialization_max_inflight: "Count",
+        "query-control-pre-start-timeout-ms" => query_control_pre_start_timeout_ms: "Milliseconds",
+        "query-control-task-update-rpc-timeout-ms" => query_control_task_update_rpc_timeout_ms: "Milliseconds",
+        "query-control-task-update-retry-error-duration-ms" => query_control_task_update_retry_error_duration_ms: "Milliseconds",
+        "query-control-task-update-retry-initial-backoff-ms" => query_control_task_update_retry_initial_backoff_ms: "Milliseconds",
+        "query-control-task-update-retry-max-backoff-ms" => query_control_task_update_retry_max_backoff_ms: "Milliseconds",
+        "task-dispatch-create-permits" => task_dispatch_create_permits: "Count",
+        "task-dispatch-update-permits" => task_dispatch_update_permits: "Count",
+        "task-dispatch-lifecycle-permits" => task_dispatch_lifecycle_permits: "Count",
+        "task-dispatch-control-permits" => task_dispatch_control_permits: "Count",
+        "task-operation-max-batch-items" => task_operation_max_batch_items: "Count",
+        "task-operation-batch-target-encoded-bytes" => task_operation_batch_target_encoded_bytes: "Bytes",
+        "task-query-backend-max-queued-operations" => task_query_backend_max_queued_operations: "Count",
+        "task-query-backend-max-queued-bytes" => task_query_backend_max_queued_bytes: "Bytes",
+        "task-backend-max-queued-operations" => task_backend_max_queued_operations: "Count",
+        "task-backend-max-queued-bytes" => task_backend_max_queued_bytes: "Bytes",
+        "task-max-tasks-per-participation" => task_max_tasks_per_participation: "Count",
+        "task-max-active-tasks-per-backend" => task_max_active_tasks_per_backend: "Count",
+        "task-operation-queue-residence-ms" => task_operation_queue_residence_ms: "Milliseconds",
+        "task-operation-create-wait-cap-ms" => task_operation_create_wait_cap_ms: "Milliseconds",
+        "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",
+        "participation-lease-min-ms" => participation_lease_min_ms: "Milliseconds",
+        "participation-lease-max-ms" => participation_lease_max_ms: "Milliseconds",
+        "task-status-subscription-error-budget" => task_status_subscription_error_budget: "Count",
+        "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
+        "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
+        "query-blocking-worker-threads" => query_blocking_worker_threads: "Count",
+        "query-blocking-queue-capacity" => query_blocking_queue_capacity: "Count",
+    });
+    settings!("novarocks.runtime.", runtime, Be, {
+        "exchange-instance-floor-slots" => exchange_instance_floor_slots: "Count",
+        "exchange-instance-max-slots" => exchange_instance_max_slots: "Count",
+        "exchange-floating-slots" => exchange_floating_slots: "Count",
+        "exchange-stream-window" => exchange_stream_window: "Count",
+        "exchange-transport-timeout-ms" => exchange_transport_timeout_ms: "Milliseconds",
+        "exchange-max-transmit-batched-bytes" => exchange_max_transmit_batched_bytes: "Bytes",
+        "exchange-io-max-inflight-bytes" => exchange_io_max_inflight_bytes: "Bytes",
+        "catalog-bind-max-failed" => catalog_bind_max_failed: "Count",
+        "catalog-bind-failed-retention-ms" => catalog_bind_failed_retention_ms: "Milliseconds",
+        "catalog-bind-transient-retry-cooldown-ms" => catalog_bind_transient_retry_cooldown_ms: "Milliseconds",
+        "catalog-bind-provider-max-concurrent" => catalog_bind_provider_max_concurrent: "Count",
+        "catalog-bind-provider-min-interval-ms" => catalog_bind_provider_min_interval_ms: "Milliseconds",
+        "task-preparation-max-tasks-per-participation" => task_preparation_max_tasks_per_participation: "Count",
+        "task-preparation-max-tasks" => task_preparation_max_tasks: "Count",
+        "task-preparation-max-bytes" => task_preparation_max_bytes: "Bytes",
+        "task-preparation-max-workers" => task_preparation_max_workers: "Count",
+        "result-retained-bytes-per-root" => result_retained_bytes_per_root: "Bytes",
+        "result-retained-bytes-per-process" => result_retained_bytes_per_process: "Bytes",
+        "local-exchange-buffer-mem-limit-per-driver" => local_exchange_buffer_mem_limit_per_driver: "Count",
+        "local-exchange-max-buffered-rows" => local_exchange_max_buffered_rows: "Count",
+        "operator-buffer-chunks" => operator_buffer_chunks: "Count",
+        "root-result-producer-threads" => root_result_producer_threads: "Count",
+        "root-result-producer-positions" => root_result_producer_positions: "Count",
+        "root-result-producer-stack-bytes" => root_result_producer_stack_bytes: "Bytes",
+        "scan-io-worker-threads" => scan_io_worker_threads: "Count",
+        "scan-io-max-blocking-threads" => scan_io_max_blocking_threads: "Count",
+        "scan-range-process-window" => scan_range_process_window: "Count",
+        "scan-range-source-window" => scan_range_source_window: "Count",
+        "scan-range-queue-capacity" => scan_range_queue_capacity: "Count",
+        "prefetch-input-bytes-per-stream" => prefetch_input_bytes_per_stream: "Bytes",
+        "prefetch-max-candidates" => prefetch_max_candidates: "Count",
+        "prefetch-pause-release-ms" => prefetch_pause_release_ms: "Milliseconds",
+        "prefetch-rearm-ms" => prefetch_rearm_ms: "Milliseconds",
+        "prefetch-progress-bucket-ms" => prefetch_progress_bucket_ms: "Milliseconds",
+    });
+    settings!("novarocks.runtime.", runtime, Both, {
+        "io-coalesce-read-enable" => io_coalesce_read_enable: "Boolean",
+        "io-coalesce-read-max-buffer-size" => io_coalesce_read_max_buffer_size: "Bytes",
+        "io-coalesce-read-max-distance-size" => io_coalesce_read_max_distance_size: "Bytes",
+    });
+    settings!("novarocks.runtime.native-ingress.", runtime.native_ingress, Both, {
+        "worker-threads" => worker_threads: "Count",
+        "max-blocking-threads" => max_blocking_threads: "Count",
+        "ordinary-running" => ordinary_running: "Count",
+        "ordinary-waiting" => ordinary_waiting: "Count",
+        "ordinary-request-max-bytes" => ordinary_request_max_bytes: "Bytes",
+        "ordinary-response-max-bytes" => ordinary_response_max_bytes: "Bytes",
+        "control-request-max-bytes" => control_request_max_bytes: "Bytes",
+        "control-response-max-bytes" => control_response_max_bytes: "Bytes",
+    });
+    settings!("novarocks.runtime.native-ingress.", runtime.native_ingress, Be, {
+        "control-worker-threads" => control_worker_threads: "Count",
+        "control-running" => control_running: "Count",
+        "control-waiting" => control_waiting: "Count",
+    });
+    settings!("novarocks.runtime.frontend-workload.", runtime.frontend_workload, Fe, {
+        "concurrency-limit" => concurrency_limit: "Count",
+        "client-result-all-objects-bytes" => client_result_all_objects_bytes: "Bytes",
+        "internal-result-positions" => internal_result_positions: "Count",
+        "internal-result-all-objects-bytes" => internal_result_all_objects_bytes: "Bytes",
+        "waiting-limit" => waiting_limit: "Count",
+        "capacity-wait-timeout-ms" => capacity_wait_timeout_ms: "Milliseconds",
+        "restarts-per-work" => restarts_per_work: "Count",
+        "old-attempts-per-work" => old_attempts_per_work: "Count",
+        "old-attempts-limit" => old_attempts_limit: "Count",
+        "unknown-creates-limit" => unknown_creates_limit: "Count",
+        "scope-records-limit" => scope_records_limit: "Count",
+        "joint-progress-turn-budget" => joint_progress_turn_budget: "Count",
+        "retired-backing-recheck-ms" => retired_backing_recheck_ms: "Milliseconds",
+        "obligation-records-limit" => obligation_records_limit: "Count",
+        "control-inflight-limit" => control_inflight_limit: "Count",
+        "control-ready-limit" => control_ready_limit: "Count",
+        "logical-participation-admission-issue-capacity" => logical_participation_admission_issue_capacity: "Count",
+        "logical-participation-establish-capacity" => logical_participation_establish_capacity: "Count",
+        "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
+        "logical-replacement-reservation-ms" => logical_replacement_reservation_ms: "Milliseconds",
+        "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
+        "planning-idle-keepalive-ms" => planning_idle_keepalive_ms: "Milliseconds",
+    });
+    settings!("novarocks.runtime.cache.", runtime.cache, Be, {
+        "page-cache-enable" => page_cache_enable: "Boolean",
+        "page-cache-capacity" => page_cache_capacity: "Count",
+        "page-cache-evict-probability" => page_cache_evict_probability: "Percentage",
+        "parquet-meta-cache-enable" => parquet_meta_cache_enable: "Boolean",
+        "parquet-meta-cache-ttl-seconds" => parquet_meta_cache_ttl_seconds: "Seconds",
+        "parquet-page-cache-enable" => parquet_page_cache_enable: "Boolean",
+    });
+    settings!("novarocks.runtime.execution-services.", runtime.execution_services, Be, {
+        "sink-io-worker-threads" => sink_io_worker_threads: "Count",
+        "sink-io-max-blocking-threads" => sink_io_max_blocking_threads: "Count",
+    });
+    settings!("novarocks.runtime.memory.", runtime.memory, Both, {
+        "control-bytes" => control_bytes: "Bytes",
+    });
+    settings!("novarocks.server.", config.server, Fe, {
+        "frontend-drain-timeout-ms" => frontend_drain_timeout_ms: "Milliseconds",
+        "frontend-cleanup-timeout-ms" => frontend_cleanup_timeout_ms: "Milliseconds",
+    });
+    optional_settings!("novarocks.runtime.", runtime, Be, {
+        "runtime-filter-scan-wait-time-ms-override" => runtime_filter_scan_wait_time_ms_override: "Milliseconds",
+        "runtime-filter-wait-timeout-ms-override" => runtime_filter_wait_timeout_ms_override: "Milliseconds",
+    });
+    optional_settings!("novarocks.runtime.memory.", runtime.memory, Both, {
+        "capacity-bytes" => capacity_bytes: "Bytes",
+    });
+    optional_settings!("novarocks.cluster.", config.cluster, Fe, {
+        "heartbeat-interval-ms" => heartbeat_interval_ms: "Milliseconds",
+        "heartbeat-timeout-retries" => heartbeat_timeout_retries: "Count",
+        "backend-announce-lease-ttl-ms" => backend_announce_lease_ttl_ms: "Milliseconds",
+    });
+    optional_settings!("novarocks.cluster.", config.cluster, Be, {
+        "backend-announce-interval-ms" => backend_announce_interval_ms: "Milliseconds",
+        "backend-announce-initial-backoff-ms" => backend_announce_initial_backoff_ms: "Milliseconds",
+        "backend-announce-max-backoff-ms" => backend_announce_max_backoff_ms: "Milliseconds",
+    });
+    let mem_limit = input.take_sidecar("novarocks.runtime.mem-limit", Roles::Both)?;
+    let capacity_sensitive = input.report_mut().properties.iter().any(|row| {
+        row.property == "novarocks.runtime.memory.capacity-bytes"
+            && row.runtime == RuntimeState::Redacted
+    });
+    if let Some(value) = &mem_limit {
+        runtime.mem_limit = value.as_str().to_owned();
+        public_record(
+            input,
+            "novarocks.runtime.mem-limit",
+            value,
+            value.as_str(),
+            "Process memory bound",
+        );
+    } else {
+        input.record_default(
+            FilePurpose::Sidecar,
+            "novarocks.runtime.mem-limit",
+            RuntimeState::Effective(runtime.mem_limit.clone()),
+            DefaultSource::FixedByOwner,
+            "Process memory bound",
+        );
+    }
+    let process_bound =
+        runtime
+            .effective_process_mem_limit_bytes()
+            .map_err(|error| match mem_limit {
+                Some(ref value) => invalid(
+                    input,
+                    value,
+                    "Cannot determine the configured process memory bound",
+                )
+                .into(),
+                None => error,
+            })?;
+    let private_memory =
+        capacity_sensitive || mem_limit.as_ref().is_some_and(RoleValue::is_sensitive);
+    project_memory(input, runtime, process_bound, private_memory)?;
+
+    let max_bytes = number(
+        input,
+        "novarocks.runtime.frontend-workload.query-history.max-bytes",
+        Roles::Fe,
+        None,
+        "Bytes of client query history",
+    )?;
+    let max_age_ms = number(
+        input,
+        "novarocks.runtime.frontend-workload.query-history.max-age-ms",
+        Roles::Fe,
+        None,
+        "Milliseconds of client query history",
+    )?;
+    runtime.frontend_workload.query_history = match (max_bytes, max_age_ms) {
+        (None, None) => None,
+        (Some(max_bytes), Some(max_age_ms)) => Some(super::FrontendQueryHistoryRuntimeConfig {
+            max_bytes,
+            max_age_ms,
+        }),
+        _ => anyhow::bail!(
+            "Query history requires both novarocks.runtime.frontend-workload.query-history.max-bytes and max-age-ms"
+        ),
+    };
+
+    let mut state_limits = StateStoreLimitOverrides::default();
+    optional_settings!("novarocks.state-store.limits.", state_limits, Fe, {
+        "max-key-bytes" => max_key_bytes: "Bytes",
+        "max-value-bytes" => max_value_bytes: "Bytes",
+        "max-page-size" => max_page_size: "Items",
+        "max-transaction-operations" => max_transaction_operations: "Operations",
+        "max-transaction-bytes" => max_transaction_bytes: "Bytes",
+        "transaction-timeout-ms" => transaction_timeout_ms: "Milliseconds",
+    });
+    optional_settings!("novarocks.application.state-store-policy.", config.application.state_store_policy, Fe, {
+        "operation-timeout-ms" => operation_timeout_ms: "Milliseconds",
+        "max-attempts" => max_attempts: "Attempts",
+    });
+    let state_path = input.take_sidecar("novarocks.state-store.path", Roles::Fe)?;
+    let cluster_id = input.take_sidecar("novarocks.state-store.cluster-id", Roles::Fe)?;
+    if input.role() == ClusterRole::Fe {
+        let path = match state_path {
+            Some(ref value) => {
+                if value.as_str().is_empty() {
+                    return Err(invalid(input, value, "The SQLite path must not be empty").into());
+                }
+                let resolved = input.resolve_data_path(value);
+                public_record(
+                    input,
+                    "novarocks.state-store.path",
+                    value,
+                    resolved.path().display(),
+                    "SQLite database file",
+                );
+                resolved.path().to_owned()
+            }
+            None => {
+                let path = input.data_dir().join("novarocks/frontend-state.sqlite");
+                input.record_default(
+                    FilePurpose::Sidecar,
+                    "novarocks.state-store.path",
+                    RuntimeState::Effective(path.display().to_string()),
+                    DefaultSource::DerivedByOwner,
+                    "SQLite database file",
+                );
+                path
+            }
+        };
+        let cluster_id = match cluster_id {
+            Some(value) => {
+                if value.as_str().trim().is_empty() {
+                    return Err(
+                        invalid(input, &value, "The SQLite cluster ID must not be empty").into(),
+                    );
+                }
+                public_record(
+                    input,
+                    "novarocks.state-store.cluster-id",
+                    &value,
+                    value.as_str(),
+                    "SQLite cluster ID",
+                );
+                value.as_str().to_owned()
+            }
+            None => {
+                input.record_default(
+                    FilePurpose::Sidecar,
+                    "novarocks.state-store.cluster-id",
+                    RuntimeState::Effective("default".into()),
+                    DefaultSource::FixedByOwner,
+                    "SQLite cluster ID",
+                );
+                "default".into()
+            }
+        };
+        config.state_store = Some(StateStoreAppConfig {
+            store: StateStoreConfig {
+                cluster_id,
+                path,
+                limits: state_limits,
+            },
+        });
+    }
+    let validation = super::validate_runtime_configuration(&config.runtime)
+        .and_then(|()| validate_application_configuration(config));
+    let contains_private = input.report_mut().properties.iter().any(|row| {
+        row.property.starts_with("novarocks.runtime.") && row.runtime == RuntimeState::Redacted
+    });
+    validation.map_err(|error| {
+        if contains_private {
+            anyhow::anyhow!("The configured runtime and its private inputs failed owner validation")
+        } else {
+            error
+        }
+    })?;
+    if let Some(store) = &config.state_store {
+        store.validate()?;
+    }
+    validate_frontend_shutdown_timeouts(config)?;
+    Ok(())
+}
+
+fn project_memory(
+    input: &mut RoleDirectory,
+    runtime: &mut super::RuntimeConfig,
+    process_bound: u64,
+    private: bool,
+) -> Result<()> {
+    let key = "memory.heap-headroom-per-node";
+    let raw = input.take_public(key)?;
+    let mut percentage = None;
+    if let Some(value) = &raw {
+        let bytes = match parse_heap_size(value.as_str())
+            .map_err(|_| invalid(input, value, "Expected a data size or heap percentage"))?
+        {
+            HeapSize::Absolute(bytes) => bytes,
+            HeapSize::Percent(percent) => {
+                let bytes = percent.bytes_floor(process_bound);
+                percentage = Some(percent.to_string());
+                bytes
+            }
+        };
+        runtime.memory.headroom_bytes = Some(bytes);
+    }
+    let private = private || raw.as_ref().is_some_and(RoleValue::is_sensitive);
+    let authority = runtime.memory.authority_config(process_bound).map_err(|error| {
+        if private {
+            anyhow::anyhow!("The configured process memory bound, governed capacity and reserve are incompatible")
+        } else {
+            error
+        }
+    })?;
+    anyhow::ensure!(
+        runtime.memory.control_bytes <= authority.capacity_bytes,
+        "The process control floor exceeds governed capacity"
+    );
+    let headroom = authority.headroom_budget_bytes;
+    let effective = |value: u64| {
+        if private {
+            RuntimeState::Redacted
+        } else {
+            RuntimeState::Effective(value.to_string())
+        }
+    };
+    if let Some(value) = &raw {
+        input.record_value(
+            key,
+            value,
+            effective(headroom),
+            "Untracked reserve based on the NovaRocks process bound",
+        );
+    } else {
+        input.record_default(
+            FilePurpose::Server,
+            key,
+            effective(headroom),
+            DefaultSource::DerivedByOwner,
+            "One quarter of the NovaRocks process bound",
+        );
+    }
+    let headroom_key = ProtectionKey::HeapHeadroom;
+    let constraint = ProtectionConstraint {
+        scope: headroom_key.scope(),
+        metric: headroom_key.metric(),
+        mode: headroom_key.mode(),
+        kind: headroom_key.kind(),
+        bytes: headroom,
+    };
+    if let Some(row) = input.report_mut().properties.last_mut() {
+        row.protection = Some(ProtectionReport {
+            key: headroom_key,
+            status: ProtectionStatus::Satisfied,
+            trino_default: "30% of Trino JVM max heap",
+            owner: "MEM-1",
+            basis: "NovaRocks process bound",
+            recovery: headroom_key.recovery(),
+            requested: (!private && raw.is_some()).then_some(constraint),
+            actual: (!private).then_some(constraint),
+            percentage_basis: (!private && percentage.is_some()).then_some(CapacityBasis {
+                bytes: process_bound,
+                source: "NovaRocks process bound",
+            }),
+            percentage: if private { None } else { percentage },
+            redacted: private,
+        });
+    }
+    for (key, protection_key, trino_default) in [
+        (
+            "query.max-memory-per-node",
+            ProtectionKey::NodeQueryMemory,
+            "30% of Trino JVM max heap",
+        ),
+        ("query.max-memory", ProtectionKey::QueryUserMemory, "20GB"),
+        (
+            "query.max-total-memory",
+            ProtectionKey::QueryTotalMemory,
+            "Twice query.max-memory",
+        ),
+    ] {
+        if let Some(source) = input.public_source(key) {
+            return Err(input
+                .error(
+                    source,
+                    DiagnosticKind::UnfulfilledProtection,
+                    Some(protection_key.recovery()),
+                )
+                .into());
+        }
+        input.record_default(
+            FilePurpose::Server,
+            key,
+            RuntimeState::Unavailable,
+            DefaultSource::Unavailable,
+            protection_key.recovery(),
+        );
+        if let Some(row) = input.report_mut().properties.last_mut() {
+            row.protection = Some(ProtectionReport {
+                key: protection_key,
+                status: ProtectionStatus::Unavailable,
+                trino_default,
+                owner: "MEM-1",
+                basis: "The configured owner does not measure logical-query lifetime consumption",
+                recovery: protection_key.recovery(),
+                requested: None,
+                actual: None,
+                percentage_basis: None,
+                percentage: None,
+                redacted: false,
+            });
+        }
+    }
+    if input.role() == ClusterRole::Be {
+        let work = runtime.memory.query_work_limit(authority.capacity_bytes)?;
+        input.record_default(
+            FilePurpose::Sidecar,
+            "novarocks.effective.memory.query-work-bytes",
+            effective(work.get()),
+            DefaultSource::DerivedByOwner,
+            "One quarter of governed capacity per Work",
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_query_settings(
+    input: &mut RoleDirectory,
+    local: &mut StandaloneServerConfig,
+) -> Result<()> {
+    for key in ["query.client.timeout", "query.max-length"] {
+        if input.role() != ClusterRole::Fe {
+            continue;
+        }
+        let value = input.take_public(key)?;
+        let description = match key {
+            "query.client.timeout" => {
+                if let Some(value) = &value {
+                    local.trino_client_timeout_ms = duration_ms(input, value)?;
+                }
+                "Client idle timeout in milliseconds"
+            }
+            _ => {
+                if let Some(value) = &value {
+                    local.trino_query_max_length = QueryTextLimit::new(scalar(
+                        input,
+                        value,
+                        "Expected a UTF-16 code unit count",
+                    )?)
+                    .map_err(|reason| invalid(input, value, reason))?;
+                }
+                "Maximum SQL text in UTF-16 code units"
+            }
+        };
+        let effective = if key == "query.client.timeout" {
+            local.trino_client_timeout_ms
+        } else {
+            u64::from(local.trino_query_max_length.units())
+        };
+        match value {
+            Some(ref value) => public_record(input, key, value, effective, description),
+            None => public_default(input, key, effective, description),
+        }
+    }
+    Ok(())
+}

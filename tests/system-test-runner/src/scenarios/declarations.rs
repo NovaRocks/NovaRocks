@@ -61,6 +61,8 @@ pub(super) fn for_module(
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
         ],
         "trino_protocol" => &[
+            "novarocks/http-access/**",
+            "novarocks/native-adapter/src/management_http.rs",
             "novarocks/trino-adapter/**",
             "novarocks/result-render/**",
             "novarocks/result-contract/**",
@@ -418,6 +420,15 @@ pub(super) fn for_module(
                 "tests/system-test-runner/src/scenarios/query_concurrency_trino.rs",
                 "tests/system-test-runner/src/actors/trino_protocol.rs",
                 "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    if module == "frontend_lifecycle" {
+        paths.extend(
+            [
+                "novarocks/http-access/**",
+                "tests/system-test-runner/src/scenarios/frontend_lifecycle/**",
             ]
             .map(str::to_owned),
         );
