@@ -354,8 +354,11 @@ class LinuxEnvironment:
         if (os_release.get("ID"), os_release.get("VERSION_ID"), observed) != (
                 support.get("os_id"), support.get("version_id"), support.get("platform")):
             raise EnvironmentFailure(f"unsupported host: {os_release.get('ID')} {os_release.get('VERSION_ID')} {observed}")
-        if observed != "linux/amd64" or support.get("version_id") != "26.04" or support.get("os_id") != "ubuntu":
-            raise EnvironmentFailure("this installer supports only native Ubuntu 26.04 amd64")
+        if (observed != "linux/amd64" or support.get("os_id") != "ubuntu"
+                or support.get("version_id") not in ("24.04", "26.04")):
+            raise EnvironmentFailure("this installer requires native Ubuntu 24.04 or 26.04 amd64")
+        if self.object_store is not None and support["version_id"] != "26.04":
+            raise EnvironmentFailure("the Aliyun OSS SDK fixture requires Ubuntu 26.04 amd64")
         if prepare and os.geteuid() != 0:
             raise EnvironmentFailure("prepare requires root and an explicit --user")
         if prepare:
@@ -736,16 +739,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "check", "env"))
     parser.add_argument("--user", required=True)
-    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--profile", type=Path, help="source profile (fixture default: Ubuntu 24.04 amd64 with MinIO)")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixture", choices=("iceberg-rest",))
     mode.add_argument("--tools-only", action="store_true")
     parser.add_argument("--object-store-config", type=Path)
     args = parser.parse_args(argv)
+    if args.tools_only and args.profile is None:
+        parser.error("--tools-only requires an explicit --profile")
     try:
         repo = Path(__file__).resolve().parents[2]
+        profile = args.profile or repo / "tools/dev/profiles/ubuntu24-amd64-minio.json"
         installer = LinuxEnvironment(repo, read_object(repo / "tools/dev/linux-env.inputs.json"),
-                                     read_object(args.profile), Account.lookup(args.user),
+                                     read_object(profile), Account.lookup(args.user),
                                      object_store_config=args.object_store_config, tools_only=args.tools_only)
         if args.action == "env":
             installer.preflight(prepare=False)

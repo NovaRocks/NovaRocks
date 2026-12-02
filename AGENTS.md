@@ -896,8 +896,8 @@ and [role deployment](docs/guides/deployment/standalone.md).
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 
-新 Ubuntu 26.04 amd64 开发节点使用 [版本化准备入口](tools/dev/README.md)：
-`sudo tools/dev/linux-env.sh prepare --user <account> --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest`。
+标准测试节点使用 Ubuntu 24.04 原生 amd64 和本机 MinIO。从源码根运行
+`sudo tools/dev/linux-env.sh prepare --user <account> --fixture iceberg-rest`。Ubuntu 26.04 上的 OSS 配置和工具镜像使用各自的显式 profile。详见[版本化准备入口](tools/dev/README.md)。
 prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
 已有 fixture 直接用，不做自动 digest/BOM/版本/健康/能力检查；只有确实缺失时按推荐构建。损坏、不完整或未知状态报错交人工维护，不自动重建、升级或清卷。
 专用 profile 使用本机可用 CPU，通用构建默认不变。该节点不因此成为正式 CI 来源。

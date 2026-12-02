@@ -490,6 +490,26 @@ class EnvironmentTests(unittest.TestCase):
             if args[0].endswith("fixture-runtime.sh"):
                 self.assertNotIn("--config", args)
 
+    def test_standard_minio_profile_prepares_and_checks_ubuntu_24(self):
+        (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        profile = linux.read_object(MODULE.parent / "profiles/ubuntu24-amd64-minio.json")
+        self.commands.daemon_mirrors = profile["docker_registry_mirrors"]
+        installer = linux.LinuxEnvironment(self.repo, self.inputs, profile, self.account,
+                                          commands=self.commands, system_root=self.system)
+        installer.prepare()
+        result = installer.check()
+        self.assertEqual(result["host"]["os"]["VERSION_ID"], "24.04")
+        self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", installer.environment)
+        self.assertTrue(result["fixture"]["observed_healthy"])
+
+    def test_ubuntu_24_rejects_the_ubuntu_26_oss_sdk_before_installation(self):
+        (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        self.profile["support"]["version_id"] = "24.04"
+        installer, _ = self.cloud_installer()
+        with self.assertRaisesRegex(linux.EnvironmentFailure, "OSS SDK fixture requires Ubuntu 26.04"):
+            installer.prepare()
+        self.assertEqual(self.commands.calls, [])
+
     def test_cli_forwards_explicit_object_store_config_without_writing_on_env(self):
         installer, config_path = self.cloud_installer()
         profile_path = self.root / "cloud-profile.json"

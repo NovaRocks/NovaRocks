@@ -21,6 +21,8 @@ under the License.
 
 本目录提供机器级共享 stock REST、支持 MV `storage-table` 的 rest-mv 和 Spark。对象存储可显式选择阿里云 OSS，或使用本地 MinIO/mc。每个 Docker daemon 只有一个固定项目 `nr-fixture-machine`、一个固定网络 `nr-fixture-machine_iceberg_net`；输入变化通过显式维护切换，普通 worktree 不创建并存共享栈。私有 stock/publication-hook catalog 和 HMS 各自保留原 owner。
 
+标准 Linux 测试节点使用 Ubuntu 24.04 amd64。在源码根执行 `sudo tools/dev/linux-env.sh prepare --user "$(id -un)" --fixture iceberg-rest`，安装器会准备本机 MinIO 并将当前 worktree 接入共享服务。[Linux 环境准备](../../tools/dev/README.md)
+
 ## 阿里云 OSS
 
 新 Linux 节点优先使用 [Linux 环境准备入口](../../tools/dev/README.md)，先为 ECS 绑定可访问测试 Bucket 的 RAM 角色，再提供独立的非秘密配置。配置恰好包含以下五个字段，示例中的 Bucket 和角色须替换为自己的值：

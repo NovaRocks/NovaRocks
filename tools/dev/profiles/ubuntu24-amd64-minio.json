@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "object_store_kind": "minio",
+  "support": {
+    "os_id": "ubuntu",
+    "version_id": "24.04",
+    "platform": "linux/amd64"
+  },
+  "docker_registry_mirrors": [
+    "https://docker.m.daocloud.io"
+  ],
+  "download_timeout_seconds": 600,
+  "locale": "zh_CN.UTF-8",
+  "cargo_build_jobs": "available",
+  "fixture_image_sources": {
+    "gradle-builder": "docker.m.daocloud.io/library/gradle",
+    "iceberg-rest": "docker.m.daocloud.io/apache/iceberg-rest-fixture",
+    "iceberg-spark-base": "docker.m.daocloud.io/apache/spark",
+    "minio-runtime": "docker.m.daocloud.io/library/alpine"
+  },
+  "fixture_artifact_url_prefixes": {
+    "https://repo.maven.apache.org/maven2/": "https://maven.aliyun.com/repository/public/",
+    "https://plugins.gradle.org/m2/": "https://maven.aliyun.com/repository/gradle-plugin/"
+  }
+}

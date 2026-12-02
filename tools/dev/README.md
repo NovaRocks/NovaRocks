@@ -19,7 +19,7 @@ under the License.
 
 # Linux 开发环境
 
-`linux-env.sh` 从版本化输入恢复 Ubuntu 26.04 原生 amd64 开发节点。系统包由发行版包源维护；Rust 版本读取仓库 `rust-toolchain.toml`，rustup/nextest 下载内容由 `linux-env.inputs.json` 的 SHA-256 固定。来源配置在 `profiles/aliyun-ubuntu26-amd64.json`，不依赖某台实例、旧缓存或开发者电脑传输文件。
+标准 SQL 测试节点使用原生 Ubuntu 24.04 amd64 和本机 MinIO。`linux-env.sh` 默认使用 [MinIO profile](profiles/ubuntu24-amd64-minio.json)。Ubuntu 26.04 的阿里云 OSS 与 CI 工具配置通过 `--profile` 选择。系统包来自发行版包源，Rust 版本取自 `rust-toolchain.toml`，rustup 和 nextest 按 `linux-env.inputs.json` 的 SHA-256 校验。
 
 ## 从基础系统开始
 
@@ -28,18 +28,19 @@ under the License.
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates git
-install_user=root  # Or choose an existing development account.
+install_user="$(id -un)"
 # Clone the project from its authorized repository and checkout the chosen full commit.
 # Run the following commands from that checkout.
-object_store_config=/absolute/path/object-store.json
-sudo tools/dev/linux-env.sh prepare --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
-  --object-store-config "$object_store_config"
+sudo tools/dev/linux-env.sh prepare --user "$install_user" --fixture iceberg-rest
 ```
 
 `install_user` 必须是现有系统账户；工具从 passwd 记录取得 home，不猜 `SUDO_USER`。prepare 的薄 shell 在 Python 主体运行前补齐 Python、CA、curl、git，随后准备 native 编译依赖、libclang、protoc、OpenSSL、Rust、nextest、Docker/Compose/Buildx 和 locale。调用者须具备系统安装权限，源码目录须可由目标账户使用。
 
-阿里云 profile 明确选择 OSS。首次部署时先在 ECS 控制台为新实例绑定已有 RAM 角色，再创建上述独立非秘密配置文件，内容如下；不要把临时凭证或长期 AccessKey 加入其中：
+标准配置准备 MinIO、mc、两个 Iceberg REST catalog 和 Spark，再生成当前 worktree 的端口与角色配置。安装账户的 home 和源码目录使用本机文件系统。系统盘与数据盘分离时，可将 Docker 的存储目录放在数据盘，安装器会保留已有的 Docker `data-root`。
+
+### Ubuntu 26.04 与阿里云 OSS
+
+在 ECS 控制台为实例绑定可访问测试 bucket 的 RAM 角色，再创建只包含以下五个字段的配置文件。
 
 ```json
 {
@@ -51,6 +52,13 @@ sudo tools/dev/linux-env.sh prepare --user "$install_user" \
 }
 ```
 
+```bash
+object_store_config=/absolute/path/object-store.json
+sudo tools/dev/linux-env.sh prepare --user "$install_user" \
+  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
+  --object-store-config "$object_store_config"
+```
+
 `--object-store-config` 必须是绝对路径。字段与前缀由 [OSS 操作模块](../../docker/iceberg-rest/oss_ops.py) 的同一校验作者解析；缺失或错误时直接失败，不回退到 MinIO。准备在安装账户的 `~/.cache/novarocks/linux-env/` 原子保存规范化的 `object-store.json` 和含 `object_store` 的 `fixture-machine.json`，环境变量 `NOVA_ENV_OBJECT_STORE_CONFIG` 指向前者。它们是本次期望配置，不能替代各代 runtime publication 的不可变输入快照。
 
 准备 fixture 直接调用 `fixture-runtime start -> up`：已有 ready 记录直接复用，确实缺失时才按 `versions.json` 推荐配方构建。OSS profile 请求 `iceberg-rest-oss` 闭包，不供给 MinIO/mc；首次创建传入上述 `fixture-machine.json`。不运行自动 BOM、版本、健康或能力检查，也不自动升级已有环境。没有 `object_store_kind` 的通用 profile 保持本地 MinIO/`iceberg-rest` 路径；向此类 profile 传入 OSS 配置会明确失败，避免参数被忽略。
@@ -59,15 +67,12 @@ sudo tools/dev/linux-env.sh prepare --user "$install_user" \
 
 ## 日常使用与检查
 
-在安装账户的新登录 shell 中执行：
+标准 MinIO 节点在安装账户的新登录 shell 中执行以下命令。OSS 节点为两个命令传入准备时使用的 `--profile` 和 `--object-store-config`。
 
 ```bash
-eval "$(tools/dev/linux-env.sh env --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
-  --object-store-config "$object_store_config")"
-tools/dev/linux-env.sh check --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
-  --object-store-config "$object_store_config"
+install_user="$(id -un)"
+eval "$(tools/dev/linux-env.sh env --user "$install_user" --fixture iceberg-rest)"
+tools/dev/linux-env.sh check --user "$install_user" --fixture iceberg-rest
 ```
 
 登录环境按账户实际 shell 与 Bash 启动文件优先级接线，保留原内容。SSH 非交互命令不保证读取登录配置，因此先显式求值 `env` 的输出。环境包含账户自己的工具目录和来源设置；专用配置按本机可用 CPU 导出 Cargo 并发，显式 `CARGO_BUILD_JOBS` 优先。通用开发入口的半核默认不变。`env` 只输出环境，不能证明 fixture ready。

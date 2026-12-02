@@ -26,12 +26,13 @@ case "${1:-}" in
         # Check the bootstrap seed before installing Python. The Python owner
         # performs the complete profile and account preflight before other work.
         if [ ! -r /etc/os-release ]; then
-            echo 'Ubuntu 26.04 is required.' >&2; exit 2
+            echo 'Cannot identify the Ubuntu release.' >&2; exit 2
         fi
         . /etc/os-release
-        if [ "$ID" != ubuntu ] || [ "$VERSION_ID" != 26.04 ] || [ "$(uname -m)" != x86_64 ]; then
-            echo 'Native Ubuntu 26.04 amd64 is required.' >&2; exit 2
-        fi
+        case "$ID:$VERSION_ID:$(uname -m)" in
+            ubuntu:24.04:x86_64|ubuntu:26.04:x86_64) ;;
+            *) echo 'Native Ubuntu 24.04 or 26.04 amd64 is required.' >&2; exit 2 ;;
+        esac
         selected_user=
         expect_user=no
         for argument in "$@"; do
@@ -56,7 +57,7 @@ case "${1:-}" in
     check|env|--help|-h)
         ;;
     *)
-        echo 'Usage: linux-env.sh {prepare|check|env} --user ACCOUNT --profile FILE {--fixture iceberg-rest|--tools-only}' >&2
+        echo 'Usage: linux-env.sh {prepare|check|env} --user ACCOUNT {--fixture iceberg-rest [--profile FILE]|--tools-only --profile FILE}' >&2
         exit 2
         ;;
 esac
