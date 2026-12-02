@@ -312,16 +312,11 @@ fn pruning_owner_rejects_wrong_fragment_duplicate_target_and_empty_sources() {
 }
 
 #[test]
-fn pruning_conjunct_depth_uses_actual_root_inclusive_boundary() {
+fn pruning_conjunct_ordinals_round_trip_past_the_former_path_depth() {
     let mut input = expected_wire();
-    input.witnesses[0].sources[0].conjunct_path = vec![1; MAX_CONTROL_DEPTH - 1];
+    input.witnesses[0].sources[0].conjunct_path = (0..512).map(|ordinal| ordinal % 2).collect();
     let frozen = decode(FragmentId::new(0), &input).unwrap();
     assert_eq!(encode(&frozen).unwrap(), input);
-    input.witnesses[0].sources[0].conjunct_path.push(0);
-    assert!(matches!(
-        decode(FragmentId::new(0), &input),
-        Err(Error::Pruning(FrozenPruningError::TooLarge))
-    ));
 }
 
 fn budget_wire(first_values: usize, second_values: usize) -> wire::FrozenPruning {

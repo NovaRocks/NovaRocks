@@ -26,8 +26,8 @@ use crate::{
     PruningStructureError,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, MAX_CONTROL_DEPTH,
-    MAX_CONTROL_USE_REFERENCES, PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, MAX_CONTROL_USE_REFERENCES,
+    PureCompileControl,
 };
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
@@ -283,9 +283,6 @@ fn count_items_core(
         }
         add_items(&mut items, witness.sources.len())?;
         for source in witness.sources.iter() {
-            if source.conjunct_path.len() >= MAX_CONTROL_DEPTH {
-                return Err(FrozenPruningError::TooLarge);
-            }
             for size in [
                 source.conjunct_path.len(),
                 source.input_path.len(),

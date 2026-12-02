@@ -186,10 +186,33 @@ fn append_filter(
     count: usize,
     fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
 ) -> NodeId {
+    append_filter_with_conjuncts(builder, child, value, count, 0, fixture_constants)
+}
+
+fn append_filter_with_conjuncts(
+    builder: &mut FragmentBuilder,
+    child: NodeId,
+    value: ValueId,
+    count: usize,
+    conjunctions: usize,
+    fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
+) -> NodeId {
     let node = builder.reserve_node_id().unwrap();
     let predicates = (0..count)
         .map(|_| {
-            let definition = predicate(builder, node, value, fixture_constants);
+            let leaf = predicate(builder, node, value, fixture_constants);
+            let mut definition = leaf;
+            for _ in 0..conjunctions {
+                definition = builder
+                    .define(
+                        node,
+                        ty(DataType::Boolean),
+                        ExprKind::Conjunction {
+                            args: Box::from([definition, leaf]),
+                        },
+                    )
+                    .unwrap();
+            }
             builder.root_definition(
                 node,
                 definition,
@@ -400,12 +423,28 @@ fn fixture(
     count: usize,
     fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
 ) -> (FragmentPackage, PruningDomainWitness) {
+    fixture_with_conjuncts(residual, count, 0, fixture_constants)
+}
+
+fn fixture_with_conjuncts(
+    residual: bool,
+    count: usize,
+    conjunctions: usize,
+    fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
+) -> (FragmentPackage, PruningDomainWitness) {
     let mut builder = FragmentBuilder::new(FragmentId::new(930));
     let (scan, value) = append_scan(&mut builder, residual, fixture_constants);
     let node = if residual {
         scan
     } else {
-        append_filter(&mut builder, scan, value, count, fixture_constants)
+        append_filter_with_conjuncts(
+            &mut builder,
+            scan,
+            value,
+            count,
+            conjunctions,
+            fixture_constants,
+        )
     };
     let package = package(builder, node, scan, fixture_constants);
     let witness = PruningDomainWitness {
@@ -421,11 +460,12 @@ fn fixture(
                     node,
                     root: RootOrdinal::new(ordinal as u32),
                 };
-                let (responsibility, context) = source_claim(&package, site, &[]);
+                let path = vec![0; conjunctions];
+                let (responsibility, context) = source_claim(&package, site, &path);
                 PruningSourceWitness {
                     responsibility,
                     context,
-                    conjunct_path: Box::default(),
+                    conjunct_path: path.into_boxed_slice(),
                     input_path: if residual {
                         Box::default()
                     } else {
@@ -1103,9 +1143,10 @@ fn large_witness_preflight_precedes_projection_and_exact_bound_reaches_shape_val
     let mut oversized_trace = witness.clone();
     oversized_trace.sources[0].columns[0].values =
         vec![ValueId::new(0); MAX_CONTROL_USE_REFERENCES].into_boxed_slice();
-    let mut deep = witness.clone();
-    deep.sources[0].conjunct_path = vec![0; MAX_CONTROL_DEPTH].into_boxed_slice();
-    for forged in [oversized, oversized_trace, deep] {
+    let mut oversized_path = witness.clone();
+    oversized_path.sources[0].conjunct_path =
+        vec![0; MAX_CONTROL_USE_REFERENCES].into_boxed_slice();
+    for forged in [oversized, oversized_trace, oversized_path] {
         let control = Control::default();
         assert_eq!(
             PruningDomainStructure::try_new(&package, &forged, &control).unwrap_err(),
@@ -1134,7 +1175,7 @@ fn pruning_table(
 #[test]
 fn mandatory_package_pruning_preserves_actual_witnesses_and_full_source_claims() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let (package, witness) = fixture(false, 1, &mut fixture_constants);
+    let (package, witness) = fixture_with_conjuncts(false, 1, 512, &mut fixture_constants);
     assert!(package.pruning().witnesses().is_empty());
     let expected = pruning_table(&package, vec![witness.clone()]);
     let mut input = package.into_input();

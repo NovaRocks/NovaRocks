@@ -28,8 +28,7 @@
 use crate::{ExprId, ExprKind, Fragment, FragmentId, NodeId, RootOrdinal};
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlShape, EvaluationDemand,
-    ExpressionEffectContext, ExpressionUseId, MAX_CONTROL_DEPTH, PureCompileControl,
-    ValueLogicalType,
+    ExpressionEffectContext, ExpressionUseId, PureCompileControl, ValueLogicalType,
 };
 use std::{fmt, sync::Arc};
 
@@ -67,7 +66,6 @@ pub enum PredicateSourceError {
     InvalidScope,
     WrongDemand,
     NotBoolean,
-    TooDeep,
     NotPositiveConjunction,
     WrongControl,
     WrongArguments,
@@ -258,9 +256,6 @@ impl PredicateConjunctSource {
         ),
         PredicateSourceError,
     > {
-        if path.len() >= MAX_CONTROL_DEPTH {
-            return Err(PredicateSourceError::TooDeep);
-        }
         let responsibility = if borrowed {
             ExactPredicateResponsibility::try_new_in(fragment, site, work)?
         } else {

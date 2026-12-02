@@ -126,10 +126,6 @@ impl FailureProjection for PredicateSourceError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
-            Self::TooDeep => fact(
-                FailureClass::Resource,
-                PhysicalReason::PredicateSourceTooDeep,
-            ),
             Self::InvalidFragment => fact(
                 FailureClass::Invariant,
                 PhysicalReason::PredicateSourceInvalidFragment,

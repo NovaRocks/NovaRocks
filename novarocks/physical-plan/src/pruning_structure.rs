@@ -28,7 +28,7 @@ use crate::{
 use novarocks_connector_contract::{FrozenConnectorRead, ScanColumnId, TupleDomain};
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, ExpressionEffectContext,
-    MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES, PureCompileControl,
+    MAX_CONTROL_USE_REFERENCES, PureCompileControl,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -219,7 +219,11 @@ impl<'package, 'witness> PruningDomainStructure<'package, 'witness> {
         let mut expected_inputs = BTreeMap::new();
         let mut domain_columns = BTreeSet::new();
         for source in &witness.sources {
-            let mut conjunct_path = Vec::with_capacity(source.conjunct_path.len());
+            work.observed_mut().flush()?;
+            let mut conjunct_path = Vec::new();
+            conjunct_path
+                .try_reserve_exact(source.conjunct_path.len())
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
             for ordinal in &source.conjunct_path {
                 work.step()?;
                 conjunct_path.push(*ordinal);
@@ -460,9 +464,6 @@ fn preflight(
         return Err(PruningStructureError::TooLarge);
     }
     for source in &witness.sources {
-        if source.conjunct_path.len() >= MAX_CONTROL_DEPTH {
-            return Err(PruningStructureError::TooLarge);
-        }
         for size in [
             source.conjunct_path.len(),
             source.input_path.len(),

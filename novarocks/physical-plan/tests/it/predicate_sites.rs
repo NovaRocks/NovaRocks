@@ -390,7 +390,7 @@ fn positive_sources_keep_nullable_truth_uses_and_original_root_responsibility() 
             &Control
         )
         .unwrap_err(),
-        PredicateSourceError::TooDeep
+        PredicateSourceError::NotPositiveConjunction
     );
 }
 
@@ -558,8 +558,8 @@ fn borrowed_predicate_source_success_and_ordinary_errors_keep_every_caller_prefi
     }
 }
 #[test]
-fn positive_source_depth_keeps_the_original_invocation_bound() {
-    let depth = novarocks_type_contract::MAX_CONTROL_DEPTH;
+fn positive_source_tracks_the_complete_original_invocation_chain() {
+    let depth = 513;
     let (fragment, site, leaf) = predicate_fragment(depth, None, 1);
     let near =
         PredicateConjunctSource::try_new(&fragment, site, vec![0; depth - 1], &Control).unwrap();
@@ -575,7 +575,7 @@ fn positive_source_depth_keeps_the_original_invocation_bound() {
     );
     assert_eq!(
         PredicateConjunctSource::try_new(&fragment, site, vec![0; depth], &Control).unwrap_err(),
-        PredicateSourceError::TooDeep
+        PredicateSourceError::NotPositiveConjunction
     );
 }
 #[test]

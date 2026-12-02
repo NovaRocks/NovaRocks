@@ -27,8 +27,7 @@ use novarocks_physical_plan::{
 };
 use novarocks_proto_models::physical_semantics_v2 as wire;
 use novarocks_type_contract::{
-    CompileCheckpoints, ExpressionUseId, MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES,
-    PureCompileControl,
+    CompileCheckpoints, ExpressionUseId, MAX_CONTROL_USE_REFERENCES, PureCompileControl,
 };
 
 use super::calls::{decode_context, encode_context};
@@ -44,14 +43,6 @@ fn add_items(items: &mut usize, count: usize) -> Result<(), Error> {
         .checked_add(count)
         .filter(|total| *total <= MAX_CONTROL_USE_REFERENCES)
         .ok_or(Error::Pruning(FrozenPruningError::TooLarge))?;
-    Ok(())
-}
-
-fn check_path_depth(length: usize) -> Result<(), Error> {
-    // The root also occupies one level, matching FrozenFragmentPruning.
-    if length >= MAX_CONTROL_DEPTH {
-        return Err(Error::Pruning(FrozenPruningError::TooLarge));
-    }
     Ok(())
 }
 
@@ -110,7 +101,6 @@ fn preflight_encode(
             resources.known::<PruningColumnTrace>(source.columns.len())?;
             resources.gate()?;
             work.step()?;
-            check_path_depth(source.conjunct_path.len())?;
             add_items(&mut items, source.conjunct_path.len())?;
             add_items(&mut items, source.input_path.len())?;
             add_items(&mut items, source.columns.len())?;
@@ -165,7 +155,6 @@ fn preflight_decode(
             resources.known::<wire::PruningColumnTrace>(source.columns.capacity())?;
             resources.gate()?;
             work.step()?;
-            check_path_depth(source.conjunct_path.len())?;
             add_items(&mut items, source.conjunct_path.len())?;
             add_items(&mut items, source.input_path.len())?;
             add_items(&mut items, source.columns.len())?;
