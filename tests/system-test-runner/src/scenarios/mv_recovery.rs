@@ -183,7 +183,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
         use novarocks_cluster_harness::publication_catalog::CatalogRequestEvent;
 
         require_three_backends(context)?;
-        let (rest, proxy, forwarding) = {
+        let (rest, proxy, forwarding, row_reader) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -193,6 +193,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 rest.rest_uri().to_owned(),
                 proxy.entry.control()?,
                 proxy.forwarding.control()?,
+                StorageRowOracle::new(rest)?,
             )
         };
         let mut conn = connect(context)?;
@@ -399,8 +400,21 @@ impl Scenario for MvExternallyTriggeredRefresh {
         )?;
         let upstream = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
         let upstream_commits = proxy.mutation_counts("ns", &orders_storage);
+        let upstream_snapshot = window_snapshot(&upstream)?;
+        let root = load_metadata(context, &rest, "ns", "orders")?;
+        ensure!(
+            super::mv_uea7_documents::wire::Graph::from_metadata(&upstream)?
+                .record_snapshot_watermarks(&window_record(&upstream)?)?
+                != [Some(window_snapshot(&root)?)],
+            "the root source must be ahead of the upstream publication"
+        );
+        let targets = ["downstream_mv", "downstream_peer_mv"];
+        let storage = targets
+            .map(|target| CapturedStorage::capture(context, &rest, target))
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
         context.action("refresh two downstream targets independently from the same upstream P");
-        let actors = ["downstream_mv", "downstream_peer_mv"].map(|target| {
+        let actors = targets.map(|target| {
             spawn_refresh(
                 context.sql_user().to_owned(),
                 context.trino_port(),
@@ -420,22 +434,32 @@ impl Scenario for MvExternallyTriggeredRefresh {
             upstream_commits == proxy.mutation_counts("ns", &orders_storage),
             "downstream refresh sent an upstream mutation"
         );
-        for target in ["downstream_mv", "downstream_peer_mv"] {
+        for (target, storage) in targets.into_iter().zip(&storage) {
+            let label = format!("{target}-published-upstream");
+            let current = window_metadata(context, &rest, &storage.name, &label)?;
+            require_window_metadata_watermark(&current, upstream_snapshot)?;
+            storage.assert_rows(
+                context,
+                &row_reader,
+                &current,
+                &[(1, 10), (2, 20), (3, 30), (4, 40)],
+                ["k1", "v2"],
+                &label,
+            )?;
+        }
+        conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        let public_read_offset = proxy.request_observations()?.len();
+        for target in targets {
             assert_rows(
                 context,
                 &mut conn,
                 &format!("SELECT k1, v2 FROM system_mv_external.ns.{target} ORDER BY k1"),
-                &[(1, 10), (2, 20), (3, 30), (4, 40)],
-                "read the exact already-published upstream rows",
-            )?;
-            require_window_watermark(
-                context,
-                &rest,
-                target,
-                window_snapshot(&upstream)?,
-                &format!("{target}-published-upstream"),
+                &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
+                "expand the public view through its stale upstream",
             )?;
         }
+        require_read_only_catalog_requests(&proxy, public_read_offset)?;
+        conn.execute("RESET SESSION enable_materialized_view_rewrite")?;
         let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
         let invalid = conn
             .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.downstream_mv EXECUTE rebuild")
@@ -478,7 +502,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "verify external upstream-to-downstream ordering",
         )?;
         verify_repeated_no_change(context, &mut conn, &rest, &proxy)?;
-        verify_nested_rebuild(context, &mut conn, &rest, &proxy, &forwarding)?;
+        verify_nested_rebuild(context, &mut conn, &rest, &proxy, &forwarding, &row_reader)?;
         let fixture = self
             .fixture
             .lock()
@@ -511,12 +535,27 @@ fn disable_aggregate_observation_caches(launch: &mut ScenarioLaunchConfig) {
     }
 }
 
+fn require_read_only_catalog_requests(proxy: &FixtureControl, offset: usize) -> Result<()> {
+    use novarocks_cluster_harness::publication_catalog::CatalogRequestEvent;
+
+    let requests = proxy.request_observations()?;
+    ensure!(
+        !requests[offset..].iter().any(|request| matches!(
+            &request.event,
+            CatalogRequestEvent::Received { method, .. } if method != "GET" && method != "HEAD"
+        )),
+        "public reads sent a catalog mutation"
+    );
+    Ok(())
+}
+
 fn verify_nested_rebuild(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     rest: &str,
     proxy: &FixtureControl,
     forwarding: &FixtureControl,
+    row_reader: &StorageRowOracle,
 ) -> Result<()> {
     use super::mv_uea7_documents::wire::Graph;
 
@@ -542,10 +581,11 @@ fn verify_nested_rebuild(
     }
     let root = load_metadata(context, rest, "ns", "rebuild_source")?;
     let upstream_storage = current_mv_storage_name(context, rest, "ns", UPSTREAM)?;
-    let target_storage = current_mv_storage_name(context, rest, "ns", TARGET)?;
+    let storage = CapturedStorage::capture(context, rest, TARGET)?;
+    let target_storage = &storage.name;
     let upstream = load_metadata(context, rest, "ns", &upstream_storage)?;
     let upstream_commits = proxy.mutation_counts("ns", &upstream_storage);
-    let old_target = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
+    let old_target = storage.load(context, rest)?;
     ensure!(
         Graph::from_metadata(&upstream)?.record_snapshot_watermarks(&window_record(&upstream)?)?
             != [Some(window_snapshot(&root)?)],
@@ -563,7 +603,7 @@ fn verify_nested_rebuild(
             .any(|(line,)| line == "MV refresh: ContentLocate"),
         "the test must obtain a real downstream ContentLocate obligation: {plan:?}"
     );
-    let hold = proxy.retain_mv_commit("ns", &target_storage, RetainedMvCommit::Publication)?;
+    let hold = proxy.retain_mv_commit("ns", target_storage, RetainedMvCommit::Publication)?;
     let original = spawn_refresh(
         context.sql_user().to_owned(),
         context.trino_port(),
@@ -589,7 +629,7 @@ fn verify_nested_rebuild(
         "restart with the downstream obligation still active",
     )?;
     let mut successor = connect(context)?;
-    let target_commits = proxy.mutation_counts("ns", &target_storage);
+    let target_commits = proxy.mutation_counts("ns", target_storage);
     let denied = forwarding.arm_next_for_table(
         PublicationAction::TableLoad.as_str(),
         PublicationFault::BeforeDispatchForbidden.as_str(),
@@ -607,7 +647,7 @@ fn verify_nested_rebuild(
             .contains("forbidden-not-dispatched")
             && marked == load_mv_storage_metadata(context, rest, "ns", TARGET)?
             && upstream == load_metadata(context, rest, "ns", &upstream_storage)?
-            && target_commits == proxy.mutation_counts("ns", &target_storage)
+            && target_commits == proxy.mutation_counts("ns", target_storage)
             && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
         "unavailable upstream must refuse nested rebuild before either MV is changed"
     );
@@ -617,7 +657,7 @@ fn verify_nested_rebuild(
         "rebuild only the downstream MV from the exact available upstream publication",
         "ALTER MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream EXECUTE rebuild",
     )?;
-    let rebuilt = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
+    let rebuilt = window_metadata(context, rest, target_storage, "downstream-rebuild")?;
     let rebuilt_snapshot = window_snapshot(&rebuilt)?;
     ensure!(
         rebuilt["snapshots"]
@@ -645,20 +685,25 @@ fn verify_nested_rebuild(
             && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
         "the late request changed the rebuilt D or rebuild mutated upstream U"
     );
-    require_window_watermark(
+    require_window_metadata_watermark(&rebuilt, window_snapshot(&upstream)?)?;
+    storage.assert_rows(
         context,
-        rest,
-        TARGET,
-        window_snapshot(&upstream)?,
+        row_reader,
+        &rebuilt,
+        &[(2, 20), (3, 30)],
+        ["k1", "v2"],
         "downstream-rebuild",
     )?;
+    successor.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    let public_read_offset = proxy.request_observations()?.len();
     assert_rows(
         context,
         &mut successor,
         "SELECT k1, v2 FROM system_mv_external.ns.rebuild_downstream ORDER BY k1",
-        &[(2, 20), (3, 30)],
-        "prove rebuild reads U's publication and excludes the newer T endpoint",
-    )
+        &[(2, 20), (3, 30), (4, 40)],
+        "expand the rebuilt public view through its stale upstream",
+    )?;
+    require_read_only_catalog_requests(proxy, public_read_offset)
 }
 
 fn verify_repeated_no_change(
@@ -1279,7 +1324,9 @@ fn verify_hot_named_observations(
         "refresh an MV created after actor A started",
         "REFRESH MATERIALIZED VIEW system_mv_concurrent.hot_refresh.new_mv",
     )?;
+    let select_start = proxy.request_observations()?.len();
     let refreshed = a.execute("SELECT k FROM system_mv_concurrent.hot_refresh.new_mv")?;
+    let select_end = proxy.request_observations()?.len();
     ensure!(
         refreshed.rows == [vec![TrinoValue::Integer(17)]],
         "actor A did not see the new MV's published data"
@@ -1308,25 +1355,33 @@ fn verify_hot_named_observations(
         "the same UUID did not retain common lake facts and independent local effects: {point:?}, {producer_point:?}"
     );
     let after = proxy.request_observations()?;
+    let refresh_view = "/namespaces/hot_refresh/views/new_mv";
+    let point_view = "/namespaces/hot_point/views/new_mv";
+    let refresh_storage = format!("/namespaces/hot_refresh/tables/{refresh_storage}");
+    let point_storage = format!("/namespaces/hot_point/tables/{point_storage}");
+    let allowed = [
+        refresh_view,
+        point_view,
+        "/namespaces/hot_refresh/tables/source",
+        refresh_storage.as_str(),
+        point_storage.as_str(),
+    ];
     let mut loaded_refresh = false;
     let mut loaded_point = false;
-    for event in &after[offset..] {
+    for (index, event) in after.iter().enumerate().skip(offset) {
         if let CatalogRequestEvent::Received { method, path, .. } = &event.event
             && path.contains("/namespaces")
         {
-            let allowed = [
-                "/namespaces/hot_refresh/views/new_mv".to_owned(),
-                "/namespaces/hot_refresh/tables/source".to_owned(),
-                "/namespaces/hot_point/views/new_mv".to_owned(),
-                format!("/namespaces/hot_refresh/tables/{refresh_storage}"),
-                format!("/namespaces/hot_point/tables/{point_storage}"),
-            ];
+            // An untyped SELECT first looks for a table at the exact relation name.
+            let select_table_probe = (select_start..select_end).contains(&index)
+                && method == "GET"
+                && path.ends_with("/namespaces/hot_refresh/tables/new_mv");
             ensure!(
-                allowed.iter().any(|suffix| path.ends_with(suffix.as_str())),
+                select_table_probe || allowed.iter().any(|suffix| path.ends_with(*suffix)),
                 "point operations accessed unrelated catalog path {path}"
             );
-            loaded_refresh |= method == "GET" && path.ends_with(&allowed[0]);
-            loaded_point |= method == "GET" && path.ends_with(&allowed[2]);
+            loaded_refresh |= method == "GET" && path.ends_with(refresh_view);
+            loaded_point |= method == "GET" && path.ends_with(point_view);
         }
     }
     ensure!(loaded_refresh && loaded_point, "missing exact point loads");
@@ -2377,12 +2432,18 @@ impl Scenario for MvContentEffect {
                 ["k1", "v2"],
                 "injected-insert-missing",
             )?;
+            execute(
+                context,
+                &mut conn,
+                "disable rewrite for the independent source bag",
+                "SET SESSION enable_materialized_view_rewrite = false",
+            )?;
             assert_rows(
                 context,
                 &mut conn,
-                READ,
+                "SELECT k1, v2 FROM orders WHERE v2 > 0 ORDER BY k1",
                 &[(2, 20), (3, 30)],
-                "public V expands to the original source bag after the injected missing row",
+                "read the source row missing from the published result",
             )?;
             execute(
                 context,
@@ -2771,13 +2832,20 @@ fn observe_unknown_content_effect(
         let after = storage.load(context, rest_uri)?;
         assert_rest_snapshot_state_unchanged(&committed, &after)?;
         require_local_content_effect_count(context, conn, "0")?;
-        return assert_rows(
+        execute(
+            context,
+            conn,
+            "make the source bag distinct from the durably retired result",
+            "INSERT INTO orders VALUES (4, 40, 'new')",
+        )?;
+        assert_rows(
             context,
             conn,
             READ,
-            &[(2, 20)],
+            &[(2, 20), (4, 40)],
             "read the current source through V after the durable retirement",
-        );
+        )?;
+        return assert_rest_snapshot_state_unchanged(&after, &storage.load(context, rest_uri)?);
     }
     ensure!(
         kind == RetainedMvCommit::Publication

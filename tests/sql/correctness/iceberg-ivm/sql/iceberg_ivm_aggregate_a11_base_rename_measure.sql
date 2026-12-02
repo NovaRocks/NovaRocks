@@ -63,7 +63,7 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 30), ROW('north', 7);
 REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 
 -- query 7
--- @expect_trino_error=INVALID_VIEW,USER_ERROR
+-- @expect_sql_code=sql.analyze.invalid_view
 -- @expect_error=Column 'amount' cannot be resolved.
 SELECT region, c_amount, s FROM agg_mv_${uuid0} ORDER BY region;
 

@@ -19,7 +19,7 @@
 
 -- query 1
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error='CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together
+-- @expect_error=[sql.admit.unsupported_statement] 'CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together
 CREATE OR REPLACE MATERIALIZED VIEW IF NOT EXISTS reject_mv AS SELECT 1 AS id;
 
 -- query 2

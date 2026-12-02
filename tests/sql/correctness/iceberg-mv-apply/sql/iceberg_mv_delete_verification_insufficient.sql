@@ -53,8 +53,8 @@ EXPLAIN REFRESH MATERIALIZED VIEW retired_mv;
 REFRESH MATERIALIZED VIEW retired_mv;
 
 -- query 5
--- The incomplete publication is ineligible. Reading V evaluates the current source.
-SELECT k FROM retired_mv ORDER BY k;
+-- The source still contains the injected missing row. The next step reads S independently.
+SELECT k FROM source_rows WHERE include_row ORDER BY k;
 
 -- query 6
 -- @result_contains=MV_APPLY_ORIGINAL_STORAGE_ROWS_OK
@@ -105,7 +105,8 @@ SET SESSION enable_materialized_view_rewrite = true;
 
 -- query 10
 -- @skip_result_check=true
--- @result_not_contains=retired_mv
+-- @result_not_contains=__novarocks_mv_storage_
+-- @result_contains=source_rows
 EXPLAIN SELECT k FROM source_rows WHERE include_row;
 
 -- query 11

@@ -3786,6 +3786,27 @@ mod session_tests {
             );
         }
     }
+    fn publication_service_view() -> Peer {
+        Peer::start(vec![Reply::json(
+            "GET",
+            "/v1/namespaces/owned_ns/views/t",
+            &serde_json::json!({
+                "metadata": {
+                    "view-uuid": "00000000-0000-4000-8000-000000000001",
+                    "current-version-id": 1,
+                    "versions": [{
+                        "version-id": 1,
+                        "schema-id": 0,
+                        "default-namespace": ["owned_ns"],
+                        "representations": [{ "type": "sql", "dialect": "trino", "sql": "SELECT 7" }],
+                        "storage-table": { "namespace": ["owned_ns"], "name": "__novarocks_mv_storage_fixture" }
+                    }],
+                    "schemas": [{ "schema-id": 0, "fields": [] }]
+                }
+            }).to_string(),
+        )])
+    }
+
     #[test]
     fn outer_conversion_service_hold_failure_is_infrastructure_before_expected_error_or_authoring()
     {
@@ -3793,7 +3814,7 @@ mod session_tests {
             let mut service_replies = vec![
                 Reply::json(
                     "POST",
-                    "/arm?table=owned_ns.t&stage=before-persistent-commit",
+                    "/arm?table=owned_ns.__novarocks_mv_storage_fixture&stage=before-persistent-commit",
                     r#"{"arm_id":"original-arm"}"#,
                 ),
                 Reply::json(
@@ -3811,11 +3832,15 @@ mod session_tests {
                 service_replies.push(Reply::json("GET", "/trace", "invalid original trace"));
             }
             let service = Peer::start(service_replies);
-            let service_control = crate::publication_service::Control::new(format!(
-                "http://127.0.0.1:{}",
-                service.port
-            ))
-            .unwrap();
+            let catalog = publication_service_view();
+            let fixture = crate::PublicationServiceFixture {
+                control: crate::publication_service::Control::new(format!(
+                    "http://127.0.0.1:{}",
+                    service.port
+                ))
+                .unwrap(),
+                rest_uri: format!("http://127.0.0.1:{}", catalog.port),
+            };
             let peer = Peer::start(boundary_success_replies(2));
             let temp = tempfile::TempDir::new().unwrap();
             let marker = temp.path().join("companion");
@@ -3851,7 +3876,7 @@ mod session_tests {
                 steps,
                 Some(initial),
                 (Box::new(BoundaryServer), move |ctx| {
-                    ctx.publication_service_control = Some(service_control);
+                    ctx.publication_service_control = Some(fixture);
                 }),
             );
             assert!(matches!(outcome.status, crate::CaseStatus::Fail));
@@ -3881,6 +3906,7 @@ mod session_tests {
                 service.finish().len(),
                 if fail_after_primary_result { 4 } else { 3 }
             );
+            assert_eq!(catalog.finish().len(), 1);
         }
     }
 
@@ -4038,7 +4064,7 @@ mod session_tests {
         let service = Peer::start(vec![
             Reply::json(
                 "POST",
-                "/arm?table=owned_ns.t&stage=before-persistent-commit",
+                "/arm?table=owned_ns.__novarocks_mv_storage_fixture&stage=before-persistent-commit",
                 r#"{"arm_id":"external-arm"}"#,
             ),
             Reply::json(
@@ -4048,9 +4074,15 @@ mod session_tests {
             ),
             Reply::json("POST", "/release?arm_id=external-arm&cancel=true", "{}"),
         ]);
-        let control =
-            crate::publication_service::Control::new(format!("http://127.0.0.1:{}", service.port))
-                .unwrap();
+        let catalog = publication_service_view();
+        let fixture = crate::PublicationServiceFixture {
+            control: crate::publication_service::Control::new(format!(
+                "http://127.0.0.1:{}",
+                service.port
+            ))
+            .unwrap(),
+            rest_uri: format!("http://127.0.0.1:{}", catalog.port),
+        };
         let peer = Peer::start(boundary_success_replies(1));
         let temp = tempfile::TempDir::new().unwrap();
         let marker = temp.path().join("external-actor-ran");
@@ -4086,7 +4118,7 @@ mod session_tests {
             steps,
             Some(initial),
             (Box::new(BoundaryServer), move |ctx| {
-                ctx.publication_service_control = Some(control);
+                ctx.publication_service_control = Some(fixture);
                 ctx.fixture_writers_settled = original_writers;
             }),
         );
@@ -4097,6 +4129,7 @@ mod session_tests {
         assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
         assert_eq!(posted_requests(&peer.finish()), ["SELECT 99"]);
         assert_eq!(service.finish().len(), 3);
+        assert_eq!(catalog.finish().len(), 1);
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

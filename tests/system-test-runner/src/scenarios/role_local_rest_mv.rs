@@ -298,6 +298,8 @@ impl Scenario for RoleLocalRestMv {
             oracle.rows
         );
 
+        verify_private_storage_guard(context, &mut session, &rest, &storage, &published)?;
+
         session.execute(format!("DROP MATERIALIZED VIEW {VIEW}"))?;
         session.execute(format!("DROP TABLE {SOURCE}"))?;
         session.execute(format!("DROP SCHEMA {CATALOG}.{NAMESPACE}"))?;
@@ -333,4 +335,60 @@ impl Scenario for RoleLocalRestMv {
         }
         Ok(())
     }
+}
+
+fn verify_private_storage_guard(
+    context: &mut ScenarioContext,
+    session: &mut SqlSession,
+    rest: &str,
+    storage: &str,
+    published: &serde_json::Value,
+) -> Result<()> {
+    let target = format!("{CATALOG}.{NAMESPACE}.{storage}");
+    for sql in [
+        format!("INSERT INTO {target} VALUES ('north', 1, 10)"),
+        format!("UPDATE {target} SET total = 100 WHERE region = 'east'"),
+        format!("DELETE FROM {target} WHERE region = 'east'"),
+        format!(
+            "MERGE INTO {target} AS t USING (SELECT 'east' AS region) AS s ON t.region = s.region WHEN MATCHED THEN UPDATE SET total = 100"
+        ),
+        format!("TRUNCATE TABLE {target}"),
+        format!("ALTER TABLE {target} ADD COLUMN extra INT"),
+        format!(
+            "ALTER TABLE {target} SET PROPERTIES extra_properties = MAP(ARRAY['comment'], ARRAY['blocked'])"
+        ),
+        format!("ALTER TABLE {target} EXECUTE add_files(location => 's3://blocked/path')"),
+        format!(
+            "ALTER TABLE {target} EXECUTE add_equality_delete(columns => ARRAY['region'], rows => ARRAY[ROW('east')])"
+        ),
+        format!("ALTER TABLE {target} EXECUTE optimize_manifests"),
+        format!("ALTER TABLE {target} EXECUTE remove_orphan_files(retention_threshold => '7d')"),
+        format!("ALTER TABLE {target} EXECUTE expire_snapshots(retention_threshold => '7d')"),
+        format!("CREATE BRANCH blocked_branch IN TABLE {target}"),
+    ] {
+        let failure = session
+            .execute(&sql)
+            .err()
+            .with_context(|| format!("user mutation reached the private MV storage: {sql}"))?;
+        let failure = mv_public_error(&failure)?;
+        ensure!(
+            failure.message.contains("is a materialized view"),
+            "the original MV root guard did not reject {sql}: {failure:?}"
+        );
+    }
+    let drop = session
+        .execute(format!("DROP TABLE {target}"))
+        .err()
+        .context("ordinary DROP removed storage still referenced by its public V")?;
+    let drop = mv_public_error(&drop)?;
+    ensure!(
+        drop.message
+            .contains("Private MV storage is referenced by view"),
+        "ordinary DROP did not use the live public view reference guard: {drop:?}"
+    );
+    ensure!(
+        &load_metadata(context, rest, NAMESPACE, storage)? == published,
+        "rejected user mutations changed the exact published storage metadata"
+    );
+    Ok(())
 }

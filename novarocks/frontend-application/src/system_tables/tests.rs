@@ -1084,10 +1084,19 @@ async fn state_mv(
     publication: bool,
 ) -> MaterializedViewFacts {
     use crate::mv::domain::test_admission::{KeyedProjectionFixture, keyed_repository};
+    let mut facts = mv(false);
     let mut fixture = KeyedProjectionFixture::new(
-        novarocks_mv_application::product::MvTarget::from_parts(Some("ice"), "db", "mv"),
+        novarocks_mv_application::product::MvTarget::from_parts(
+            Some("ice"),
+            "db",
+            facts.storage_table.as_deref().unwrap(),
+        ),
         publication.then_some(1),
     );
+    fixture.object_id = novarocks_spi::connector::ConnectorTableObjectId::try_new(
+        bytes::Bytes::copy_from_slice(facts.target_uuid.as_deref().unwrap().as_bytes()),
+    )
+    .unwrap();
     if publication {
         fixture
             .publication
@@ -1100,12 +1109,18 @@ async fn state_mv(
     }
     let loaded = keyed_repository()
         .await
-        .install_keyed_projection(uuid::Uuid::now_v7(), fixture.build().unwrap(), None)
+        .install_keyed_projection(
+            uuid::Uuid::now_v7(),
+            fixture.build_view_backed().unwrap(),
+            None,
+        )
         .await
         .unwrap();
-    let mut facts = mv(false);
+    let projection = loaded.projection.facts;
+    facts.name = projection.public_view().unwrap().identity.view.to_string();
+    facts.storage_schema = Some(projection.source_revision().target.namespace.to_string());
     facts.state = Some(super::source::MaterializedViewStateFacts {
-        projection: loaded.projection.facts,
+        projection,
         manageability,
         phase,
         unsettled_effects: Some(0),

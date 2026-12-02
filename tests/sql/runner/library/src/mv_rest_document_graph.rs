@@ -148,14 +148,13 @@ fn read_relation(
 /// Resolve the exact S of the fixture's public V before arming the transport
 /// or JDBC publication hold.
 pub(crate) fn publication_storage_target(
+    rest_uri: &str,
     namespace: &str,
     view_name: &str,
     deadline: Instant,
 ) -> Result<String> {
     let namespace = rest_identifier(namespace)?;
     let view_name = rest_identifier(view_name)?;
-    let rest =
-        std::env::var("NOVAROCKS_ICEBERG_REST_URI").context("isolated REST URI is unavailable")?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     ensure!(!remaining.is_zero(), "MV publication hold deadline expired");
     let client = reqwest::blocking::Client::builder()
@@ -163,7 +162,7 @@ pub(crate) fn publication_storage_target(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(remaining.min(Duration::from_secs(10)))
         .build()?;
-    let response = read_relation(&client, &rest, &[namespace], "views", view_name)?;
+    let response = read_relation(&client, rest_uri, &[namespace], "views", view_name)?;
     let current = view::read(&response)
         .with_context(|| format!("resolve the publication storage for {namespace}.{view_name}"))?;
     let storage = rest_identifier(current.storage_table)?;

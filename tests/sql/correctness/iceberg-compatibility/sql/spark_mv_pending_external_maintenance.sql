@@ -21,6 +21,7 @@
 
 -- query 1
 -- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
 USE ice_rest_mv.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE TABLE recovery_source (rid BIGINT, k BIGINT, visible BOOLEAN, payload VARCHAR)
@@ -194,3 +195,4 @@ DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.retired_mv;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.pending_changed_mv;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.pending_equivalent_mv;
 DROP TABLE IF EXISTS ice_rest_mv.${case_db}.recovery_source;
+DROP SCHEMA IF EXISTS ice_rest_mv.${case_db};

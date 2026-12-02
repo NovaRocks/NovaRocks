@@ -102,7 +102,9 @@ impl KeyedProjectionFixture {
         };
         let public = if view_backed {
             let public = fixture_public_view(&view.table, &self.definition);
-            prepare_fixture_view_binding(&mut self.binding, &public)?;
+            if self.binding.view.is_none() {
+                prepare_fixture_view_binding(&mut self.binding, &public)?;
+            }
             Some(public)
         } else {
             None

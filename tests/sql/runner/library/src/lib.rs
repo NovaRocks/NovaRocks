@@ -678,6 +678,12 @@ fn execute_target_session_sql_with<S>(
 // Parallel execution types
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
+struct PublicationServiceFixture {
+    control: publication_service::Control,
+    rest_uri: String,
+}
+
 /// Shared, read-only context for running cases within a suite.
 struct SuiteRunContext {
     fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget,
@@ -710,7 +716,7 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
-    publication_service_control: Option<publication_service::Control>,
+    publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
 }
 
@@ -4007,17 +4013,18 @@ fn run_case_observed(
         }
         let mut publication_service_hold = match step.meta.publication_service_hold.as_ref() {
             Some(directive) => match ctx.publication_service_control.as_ref() {
-                Some(control) => match directive
+                Some(fixture) => match directive
                     .table
                     .split_once('.')
                     .context("MV publication hold requires namespace.view")
                     .and_then(|(namespace, view_name)| {
                         let storage = mv_rest_document_graph::publication_storage_target(
+                            &fixture.rest_uri,
                             namespace,
                             view_name,
                             step_deadline,
                         )?;
-                        control.arm(&format!("{namespace}.{storage}"))
+                        fixture.control.arm(&format!("{namespace}.{storage}"))
                     }) {
                     Ok(hold) => Some(hold),
                     Err(error) => {
@@ -7152,7 +7159,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         "  V11 post-requirements REST hook image={} id={}",
                         image.image_reference, image.image_id
                     );
-                    Some(publication_service::Control::new(control_uri)?)
+                    Some(PublicationServiceFixture {
+                        control: publication_service::Control::new(control_uri)?,
+                        rest_uri: fixture.endpoints().rest_mv_uri.clone(),
+                    })
                 } else {
                     None
                 };

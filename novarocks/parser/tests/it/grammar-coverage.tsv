@@ -51,7 +51,7 @@ alternative	statement	13	delete	0	DELETE FROM cat.sch.t	supported	accept	reviewe
 alternative	statement	14	truncateTable	0	TRUNCATE TABLE lake.ns.t	supported	accept	reviewed-grammar-path	none
 alternative	statement	15	commentTable	0	COMMENT ON TABLE lake.ns.t IS 'note'	supported	accept	reviewed-grammar-path	none
 alternative	statement	16	commentView	0	COMMENT ON VIEW lake.ns.v IS 'note'	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	17	commentMaterializedView	0	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note'	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	17	commentMaterializedView	0	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note'	supported	accept	reviewed-grammar-path	none
 alternative	statement	18	commentColumn	0	COMMENT ON COLUMN lake.ns.t.id IS 'note'	supported	accept	reviewed-grammar-path	none
 optional	statement	19		1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	19	renameTable	0	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -82,11 +82,11 @@ alternative	statement	28	tableExecute	0	ALTER TABLE lake.ns.t EXECUTE optimize_m
 alternative	statement	29	setAuthorization	0	ALTER MATERIALIZED VIEW cat.sch.v SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	30		1	ANALYZE lake.ns.t WITH (columns = ARRAY['id'])	supported	accept	reviewed-grammar-path	none
 alternative	statement	30	analyze	0	ANALYZE lake.ns.t	supported	accept	reviewed-grammar-path	none
-optional	statement	31		1	CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	31		1	CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 optional	statement	31		2	CREATE MATERIALIZED VIEW IF NOT EXISTS m AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 optional	statement	31		3	CREATE MATERIALIZED VIEW m GRACE PERIOD INTERVAL '1' DAY AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	31		4	CREATE MATERIALIZED VIEW m WHEN STALE INLINE AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	31		5	CREATE MATERIALIZED VIEW m COMMENT 'note' AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	31		5	CREATE MATERIALIZED VIEW m COMMENT 'note' AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 optional	statement	31		6	CREATE MATERIALIZED VIEW m WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	31	createMaterializedView	0	CREATE MATERIALIZED VIEW m WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 optional	statement	32		1	CREATE OR REPLACE VIEW v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
@@ -98,8 +98,8 @@ alternative	statement	32	createView	0	CREATE VIEW v AS SELECT 1 AS x	supported	a
 alternative	statement	33	refreshMaterializedView	0	REFRESH MATERIALIZED VIEW m	supported	accept	reviewed-grammar-path	none
 optional	statement	34		1	DROP MATERIALIZED VIEW IF EXISTS m	supported	accept	reviewed-grammar-path	none
 alternative	statement	34	dropMaterializedView	0	DROP MATERIALIZED VIEW IF EXISTS m	supported	accept	reviewed-grammar-path	none
-optional	statement	35		1	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	35	renameMaterializedView	0	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	35		1	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	supported	accept	reviewed-grammar-path	none
+alternative	statement	35	renameMaterializedView	0	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	supported	accept	reviewed-grammar-path	none
 alternative	statement	36	setMaterializedViewProperties	0	ALTER MATERIALIZED VIEW m SET PROPERTIES refresh_paused = true	supported	accept	reviewed-grammar-path	none
 optional	statement	37		1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	37		2	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -1865,8 +1865,8 @@ alternative	statement	15		g1.b1	COMMENT ON TABLE lake.ns.t IS 'note'	supported	a
 alternative	statement	15		g1.b2	COMMENT ON TABLE lake.ns.t IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	16		g1.b1	COMMENT ON VIEW lake.ns.v IS 'note'	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	16		g1.b2	COMMENT ON VIEW lake.ns.v IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	17		g1.b1	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note'	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	17		g1.b2	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	17		g1.b1	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note'	supported	accept	reviewed-grammar-path	none
+alternative	statement	17		g1.b2	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS NULL	supported	accept	reviewed-grammar-path	none
 alternative	statement	18		g1.b1	COMMENT ON COLUMN lake.ns.t.id IS 'note'	supported	accept	reviewed-grammar-path	none
 alternative	statement	18		g1.b2	COMMENT ON COLUMN lake.ns.t.id IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	19		g1.b1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -1888,13 +1888,13 @@ alternative	statement	28		g1.b1.g1.b1	ALTER TABLE lake.ns.t EXECUTE expire_snaps
 alternative	statement	28		g1.b1	ALTER TABLE lake.ns.t EXECUTE optimize_manifests()	supported	accept	reviewed-grammar-path	none
 alternative	statement	28		g2.b1	ALTER TABLE lake.ns.t EXECUTE optimize_manifests WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	30		g1.b1	ANALYZE lake.ns.t WITH (columns = ARRAY['id'])	supported	accept	reviewed-grammar-path	none
-alternative	statement	31		g1.b1	CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	31		g1.b1	CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	31		g2.b1	CREATE MATERIALIZED VIEW IF NOT EXISTS m AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	31		g3.b1	CREATE MATERIALIZED VIEW m GRACE PERIOD INTERVAL '1' DAY AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	31		g4.b1.g1.b1	CREATE MATERIALIZED VIEW m WHEN STALE INLINE AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	31		g4.b1.g1.b2	CREATE MATERIALIZED VIEW m WHEN STALE FAIL AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	31		g4.b1	CREATE MATERIALIZED VIEW m WHEN STALE INLINE AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	31		g5.b1	CREATE MATERIALIZED VIEW m COMMENT 'note' AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	31		g5.b1	CREATE MATERIALIZED VIEW m COMMENT 'note' AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	31		g6.b1	CREATE MATERIALIZED VIEW m WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	32		g1.b1	CREATE OR REPLACE VIEW v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	32		g2.b1	CREATE VIEW IF NOT EXISTS v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
@@ -1904,7 +1904,7 @@ alternative	statement	32		g4.b1.g1.b2	CREATE VIEW v SECURITY DEFINER AS SELECT 1
 alternative	statement	32		g4.b1	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	32		g5.b1	CREATE VIEW v WITH (a = DEFAULT) AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	34		g1.b1	DROP MATERIALIZED VIEW IF EXISTS m	supported	accept	reviewed-grammar-path	none
-alternative	statement	35		g1.b1	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	35		g1.b1	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	supported	accept	reviewed-grammar-path	none
 alternative	statement	37		g1.b1.g1.b1.g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	37		g1.b1.g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	37		g1.b1	ALTER MATERIALIZED VIEW m EXECUTE p(named => 1, 2) WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none

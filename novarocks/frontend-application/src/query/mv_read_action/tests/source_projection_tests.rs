@@ -168,7 +168,9 @@ impl SourceFixture {
         use crate::mv::domain::{
             analysis::refresh_property::derive_fragment_property,
             analysis_adapter::analyze_mv_select_with_captured_catalog,
-            persistence::source_bindings::observe_mv_binding,
+            persistence::source_bindings::{
+                MvViewBindingInput, MvViewBindingTarget, observe_mv_view_binding,
+            },
             refresh::definition::{read_stored_mv_query, stored_mv_identity},
         };
         use novarocks_mv_application::persistence::{
@@ -246,8 +248,23 @@ impl SourceFixture {
         )
         .unwrap();
         let sql = analysis.refresh_input.create_persistence_facts().unwrap();
-        let observed =
-            observe_mv_binding(self.as_ref(), &sql, &bindings, false, context.clone()).unwrap();
+        let public = self.projection.facts.public_view().unwrap();
+        let observed = observe_mv_view_binding(
+            self.as_ref(),
+            &sql,
+            &bindings,
+            true,
+            context.clone(),
+            MvViewBindingInput {
+                target: MvViewBindingTarget {
+                    definition_digest: public.definition_digest,
+                    view_uuid: Some(public.version.uuid),
+                    reset_operation_id: None,
+                },
+                nested: &bindings.mv_nested_view_reads(),
+            },
+        )
+        .unwrap();
         let property = derive_fragment_property(&analysis, &control).unwrap();
         let storage = metadata(false);
         let schema = crate::mv::domain::storage_observation::observe_schema_validation(
