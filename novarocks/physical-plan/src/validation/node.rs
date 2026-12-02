@@ -380,7 +380,7 @@ pub(super) fn validate_node<S: FragmentStructureScratch>(
         validate_node_output_properties(fragment, node, &path, errors);
     }
     validate_node_arity(node, &path, errors);
-    validate_node_semantics(fragment, node, indexes, &path, errors);
+    validate_node_semantics(fragment, node, indexes, &path, errors, scratch)?;
     validate_node_output_closure(fragment, node, indexes, &path, errors, scratch)
 }
 
@@ -838,13 +838,14 @@ pub(crate) fn validate_node_arity(node: &PhysicalNode, path: &str, errors: &mut 
     }
 }
 
-pub(crate) fn validate_node_semantics(
+fn validate_node_semantics<S: FragmentStructureScratch>(
     fragment: &Fragment,
     node: &PhysicalNode,
     indexes: &FragmentValidationIndexes,
     path: &str,
     errors: &mut ValidationContext,
-) {
+    scratch: &mut S,
+) -> Result<(), S::Error> {
     match &node.kind {
         NodeKind::Scan {
             relation,
@@ -1449,17 +1450,23 @@ pub(crate) fn validate_node_semantics(
             }
         }
         NodeKind::Values { rows } => {
-            if rows
-                .iter()
-                .any(|row| row.len() != node.output.columns.len())
-            {
-                errors.push(ValidationError::new(
-                    path,
-                    "VALUES row width differs from output width",
-                ));
+            for row in rows {
+                scratch.step()?;
+                if row.len() != node.output.columns.len() {
+                    errors.push(ValidationError::new(
+                        path,
+                        "VALUES row width differs from output width",
+                    ));
+                    break;
+                }
+            }
+            if node.output.columns.is_empty() {
+                return Ok(());
             }
             for row in rows {
+                scratch.step()?;
                 for (ordinal, expression) in row.iter().enumerate() {
+                    scratch.step()?;
                     if let Some(output) = node.output.columns.get(ordinal)
                         && let (Some(expression), Some(output)) = (
                             fragment.root_expression(node.id, *expression),
@@ -2376,6 +2383,7 @@ pub(crate) fn validate_node_semantics(
         }
         NodeKind::Unpivot { spec } => validate_unpivot(fragment, node, indexes, spec, path, errors),
     }
+    Ok(())
 }
 
 pub(crate) fn validate_aggregate_value_inputs(

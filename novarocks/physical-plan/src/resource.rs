@@ -1277,6 +1277,7 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
                 if usage.exhausted() {
                     return Ok(());
                 }
+                policy.visit()?;
                 usage.add_items(row.len());
             }
         }
