@@ -25,6 +25,8 @@ pub use novarocks_resource_contract::{
     HdfsServiceOrigin, NetworkServiceOrigin, SelectedThriftServiceOrigin, SharedDependency,
     ThriftServiceOrigin,
 };
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
@@ -53,6 +55,12 @@ pub trait ConnectorIoAdmissionPort: Send + Sync {
         &self,
         additional: std::num::NonZeroU64,
     ) -> Result<ConnectorIoRequest, ConnectorError>;
+    /// The same original Source supplies this accounting to all its contexts.
+    fn owned_metadata_inventory(
+        &self,
+    ) -> Result<Option<Arc<ConnectorOwnedMetadataInventory>>, ConnectorError> {
+        Ok(None)
+    }
     fn request(&self, dependency: SharedDependency) -> Result<ConnectorIoRequest, ConnectorError>;
     /// Called only after the original publication journal has recorded a real
     /// dispatch obligation. It changes later cleanup requests, not new business.
@@ -232,6 +240,23 @@ impl std::fmt::Debug for ConnectorIoPermit {
     }
 }
 impl ConnectorRequestContext {
+    pub fn track_owned_metadata(&self) -> Result<Option<ConnectorOwnedMetadata>, ConnectorError> {
+        let Some(source) = self.io_admission() else {
+            return Ok(None);
+        };
+        let port = source.upgrade().ok_or_else(source_gone)?;
+        Ok(port
+            .owned_metadata_inventory()?
+            .map(|inventory| ConnectorOwnedMetadata {
+                source: source.clone(),
+                charge: MetadataCharge {
+                    inventory,
+                    bytes: 0,
+                },
+                retention: None,
+            }))
+    }
+
     pub fn retain_owned_metadata(
         &self,
     ) -> Result<Option<super::ConnectorPayloadRetentionGuard>, ConnectorError> {
@@ -280,6 +305,110 @@ impl ConnectorRequestContext {
                 .map(Some),
             None => Ok(None),
         }
+    }
+}
+
+/// Accounts concurrent backing allocations against the existing Source's
+/// high-water admission. Aliases share their backing's original receipt.
+pub struct ConnectorOwnedMetadataInventory {
+    initial_bytes: u64,
+    live_bytes: AtomicU64,
+}
+
+impl ConnectorOwnedMetadataInventory {
+    pub fn new(initial_bytes: NonZeroU64) -> Self {
+        Self {
+            initial_bytes: initial_bytes.get(),
+            live_bytes: AtomicU64::new(0),
+        }
+    }
+
+    fn register(&self, additional: u64) -> Result<NonZeroU64, ConnectorError> {
+        let previous = self
+            .live_bytes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+                live.checked_add(additional)
+                    .filter(|sum| sum.checked_add(self.initial_bytes).is_some())
+            })
+            .map_err(|_| {
+                ConnectorError::new(
+                    super::ConnectorErrorKind::ResourceExhausted,
+                    "Original metadata source backing size is unrepresentable",
+                )
+            })?;
+        Ok(NonZeroU64::new(self.initial_bytes + previous + additional)
+            .expect("original metadata source starts with a positive budget"))
+    }
+}
+
+struct MetadataCharge {
+    inventory: Arc<ConnectorOwnedMetadataInventory>,
+    bytes: u64,
+}
+
+impl Drop for MetadataCharge {
+    fn drop(&mut self) {
+        self.inventory
+            .live_bytes
+            .fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+#[must_use = "Keep the receipt through destruction of the original metadata backing"]
+pub struct ConnectorOwnedMetadata {
+    source: Weak<dyn ConnectorIoAdmissionPort>,
+    charge: MetadataCharge,
+    retention: Option<super::ConnectorPayloadRetentionGuard>,
+}
+
+impl ConnectorOwnedMetadata {
+    /// An independent backing on the same original Source.
+    pub fn another_backing(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            charge: MetadataCharge {
+                inventory: Arc::clone(&self.charge.inventory),
+                bytes: 0,
+            },
+            retention: None,
+        }
+    }
+
+    /// Reserve the total live peak for this backing before allocating.
+    /// A caller growing storage includes the old and new buffers in that peak.
+    pub async fn reserve(&mut self, peak: NonZeroU64) -> Result<(), ConnectorError> {
+        let Some(additional) = peak
+            .get()
+            .checked_sub(self.charge.bytes)
+            .filter(|extra| *extra != 0)
+        else {
+            return Ok(());
+        };
+        let source = self.source.upgrade().ok_or_else(source_gone)?;
+        let required = self.charge.inventory.register(additional)?;
+        // Dropping a pending or refused acquisition rolls back its own claim.
+        let mut pending = MetadataCharge {
+            inventory: Arc::clone(&self.charge.inventory),
+            bytes: additional,
+        };
+        source.request_owned(required)?.admitted().await?;
+        if self.retention.is_none() {
+            self.retention = Some(source.retain_payload()?);
+        }
+        self.charge.bytes = peak.get();
+        pending.bytes = 0;
+        Ok(())
+    }
+
+    /// Retire the part of the backing that has actually been destroyed.
+    /// The Source may reuse its paid high-water capacity.
+    pub fn release_to(&mut self, live_bytes: u64) {
+        assert!(live_bytes <= self.charge.bytes);
+        self.charge
+            .inventory
+            .live_bytes
+            .fetch_sub(self.charge.bytes - live_bytes, Ordering::AcqRel);
+        self.charge.bytes = live_bytes;
     }
 }
 

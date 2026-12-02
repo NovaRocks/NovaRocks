@@ -69,6 +69,7 @@ pub(in crate::query_execution::maintenance) fn two_failures(
         body_returned: BodyReturn::default(),
         requests: Mutex::new(RequestIngress::default()),
         payload_retention: OnceLock::new(),
+        owned_metadata_inventory: Arc::new(ConnectorOwnedMetadataInventory::new(NonZeroU64::MIN)),
         settlement: AtomicBool::new(false),
         cleanup: Mutex::new(CleanupReceipt::default()),
     });

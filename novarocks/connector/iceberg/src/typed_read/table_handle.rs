@@ -281,6 +281,8 @@ pub struct IcebergTableHandle {
     mv_partition_selection: bool,
     exact_source_slice: Option<Arc<super::exact_source_slice::IcebergExactSourcePartitionSlice>>,
     rewritten_target: Option<crate::commit::conflict_scope::RewrittenTargetBinding>,
+    // FE preparation fact. A reconstructed table handle starts without it.
+    static_manifest_pruning: bool,
     prepared_manifest_list: Option<Arc<PreparedReadManifestList>>,
     delete_filter_proof: DeleteFilterProof,
 }
@@ -428,9 +430,19 @@ impl IcebergTableHandle {
             mv_partition_selection: false,
             exact_source_slice: None,
             rewritten_target: None,
+            static_manifest_pruning: false,
             prepared_manifest_list: None,
             delete_filter_proof: DeleteFilterProof::NotRequested,
         })
+    }
+
+    pub(crate) fn with_static_manifest_pruning(mut self) -> Self {
+        self.static_manifest_pruning = true;
+        self
+    }
+
+    pub(crate) const fn allows_static_manifest_pruning(&self) -> bool {
+        self.static_manifest_pruning
     }
 
     pub(crate) const fn aggregate_state_owner(&self) -> Option<uuid::Uuid> {
@@ -1695,6 +1707,45 @@ pub(super) mod tests {
         let encoded = handle.to_proto();
         let decoded = IcebergTableHandle::from_proto(&encoded).expect("decoded handle");
         assert_eq!(decoded, handle);
+    }
+
+    #[test]
+    fn ordinary_scan_purpose_survives_negotiation_but_never_enters_wire() {
+        fn negotiate(handle: IcebergTableHandle) -> IcebergTableHandle {
+            let schema = partitioned_schema();
+            let region = IcebergColumnHandle::base_column_of(&schema, 2).unwrap();
+            let constraint = Constraint::of_summary(
+                TupleDomain::with_column_domains(BTreeMap::from([(
+                    region.clone(),
+                    string_domain("emea"),
+                )]))
+                .unwrap(),
+            );
+            let assignments = OrderedAssignments::try_new(vec![
+                Assignment::try_new("region", region, ConnectorValueType::Varchar).unwrap(),
+            ])
+            .unwrap();
+            handle
+                .apply_filter(&constraint)
+                .unwrap()
+                .into_handle()
+                .apply_projection(&assignments)
+                .unwrap()
+                .into_handle()
+                .apply_limit(4)
+                .unwrap()
+                .into_handle()
+        }
+
+        let complete = negotiate(partitioned_handle());
+        let ordinary = negotiate(partitioned_handle().with_static_manifest_pruning());
+        assert!(!complete.allows_static_manifest_pruning());
+        assert!(ordinary.allows_static_manifest_pruning());
+        assert!(ordinary.clone().allows_static_manifest_pruning());
+        assert_eq!(complete.to_proto(), ordinary.to_proto());
+        let reconstructed = IcebergTableHandle::from_proto(&ordinary.to_proto()).unwrap();
+        assert!(!reconstructed.allows_static_manifest_pruning());
+        assert_eq!(complete, reconstructed);
     }
 
     #[test]

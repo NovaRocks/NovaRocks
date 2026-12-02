@@ -37,6 +37,8 @@ use uuid::Uuid;
 
 use super::conflict::{CandidateFile, MayMatch};
 use super::write_stack::domain::IcebergArtifactPartition;
+use crate::manifest::domain_projection::connector_native_datum;
+
 use crate::iceberg::expr::{
     BinaryExpression, Bind, BoundPredicate, BoundReference, Predicate, PredicateOperator,
     Reference, SetExpression, UnaryExpression,
@@ -561,44 +563,6 @@ fn field_nullable(schema: &SchemaRef, id: i32) -> Option<bool> {
             .field_by_name(&name[..end])
             .is_some_and(|field| !field.required)
     }))
-}
-
-pub(super) fn connector_native_datum(
-    value: &ConnectorValue,
-    primitive: &PrimitiveType,
-) -> Option<Datum> {
-    Some(match value {
-        ConnectorValue::Boolean(v) => Datum::bool(*v),
-        ConnectorValue::TinyInt(v) => Datum::int(*v),
-        ConnectorValue::SmallInt(v) => Datum::int(*v),
-        ConnectorValue::Integer(v) => Datum::int(*v),
-        ConnectorValue::BigInt(v) => Datum::long(*v),
-        ConnectorValue::Real(v) => Datum::float(*v),
-        ConnectorValue::Double(v) => Datum::double(*v),
-        ConnectorValue::Decimal {
-            unscaled, scale, ..
-        } => {
-            let PrimitiveType::Decimal { scale: target, .. } = primitive else {
-                return None;
-            };
-            if i8::try_from(*target).ok()? != *scale {
-                return None;
-            }
-            return Datum::try_from_bytes(&unscaled.to_be_bytes(), primitive.clone()).ok();
-        }
-        ConnectorValue::Date(v) => Datum::date(*v),
-        ConnectorValue::TimeMicros(v) => Datum::time_micros(*v).ok()?,
-        ConnectorValue::TimestampMicros(v) => Datum::timestamp_micros(*v),
-        ConnectorValue::TimestampMillis(v) => Datum::timestamp_micros(v.checked_mul(1000)?),
-        ConnectorValue::TimestampTzMicros(v) => Datum::timestamptz_micros(*v),
-        ConnectorValue::TimestampNanos(v) => Datum::timestamp_nanos(*v),
-        ConnectorValue::TimestampTzNanos(v) => Datum::timestamptz_nanos(*v),
-        ConnectorValue::Temporal { .. } => return None,
-        ConnectorValue::Varchar(v) => Datum::string(v),
-        ConnectorValue::Varbinary(v) => Datum::binary(v.iter().copied()),
-        ConnectorValue::Uuid(v) => Datum::uuid(Uuid::from_bytes(*v)),
-        ConnectorValue::Fixed(v) => Datum::fixed(v.iter().copied()),
-    })
 }
 
 fn connector_datum(value: &ConnectorValue, primitive: &PrimitiveType) -> Option<Datum> {

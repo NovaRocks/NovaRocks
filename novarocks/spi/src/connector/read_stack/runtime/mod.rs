@@ -540,10 +540,20 @@ pub struct ConnectorReadOriginalTableObservation {
     pub source: crate::connector::ConnectorProcessLocalPayload,
 }
 
+/// How the original statement will use this relation's file enumeration.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ConnectorReadRelationPurpose {
+    #[default]
+    FullObservation,
+    /// An ordinary query needs all matching rows and permits a partial file inventory.
+    OrdinaryBaseTableScan,
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectorReadRelationPreparationRequest {
     name: SchemaTableName,
     kind: ConnectorReadRelationPreparationKind,
+    purpose: ConnectorReadRelationPurpose,
     filter_offer: bool,
     original_table: Option<ConnectorReadOriginalTableObservation>,
 }
@@ -552,9 +562,17 @@ impl ConnectorReadRelationPreparationRequest {
         Self {
             name,
             kind,
+            purpose: ConnectorReadRelationPurpose::FullObservation,
             filter_offer: false,
             original_table: None,
         }
+    }
+    pub const fn with_purpose(mut self, purpose: ConnectorReadRelationPurpose) -> Self {
+        self.purpose = purpose;
+        self
+    }
+    pub const fn purpose(&self) -> ConnectorReadRelationPurpose {
+        self.purpose
     }
     pub const fn with_filter_offer(mut self, filter_offer: bool) -> Self {
         self.filter_offer = filter_offer;

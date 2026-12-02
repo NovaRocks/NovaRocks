@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use novarocks_spi::connector::read_stack::{Bound, Domain, TupleDomain};
+use novarocks_spi::connector::read_stack::{Domain, TupleDomain};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -27,6 +27,7 @@ use crate::iceberg::expr::{
 };
 use crate::iceberg::spec::{Datum, PrimitiveType, SchemaRef, Type};
 use crate::iceberg::{Error, ErrorKind, Result};
+use crate::manifest::domain_projection::{connector_native_datum, range_comparisons};
 use crate::typed_read::IcebergColumnHandle;
 
 #[derive(Debug)]
@@ -338,23 +339,7 @@ fn field_alternatives(
     } else {
         for range in values.ranges() {
             let mut conjunction = Vec::new();
-            for (bound, inclusive, exclusive) in [
-                (
-                    range.low(),
-                    PredicateOperator::GreaterThanOrEq,
-                    PredicateOperator::GreaterThan,
-                ),
-                (
-                    range.high(),
-                    PredicateOperator::LessThanOrEq,
-                    PredicateOperator::LessThan,
-                ),
-            ] {
-                let (operator, value) = match bound {
-                    Bound::Unbounded => continue,
-                    Bound::Inclusive(value) => (inclusive, value),
-                    Bound::Exclusive(value) => (exclusive, value),
-                };
+            for (operator, value) in range_comparisons(range) {
                 conjunction.push(BoundPredicate::Binary(BinaryExpression::new(
                     operator,
                     term.clone(),
@@ -371,7 +356,7 @@ fn exact_datum(
     value: &novarocks_spi::connector::read_stack::ConnectorValue,
     primitive: &PrimitiveType,
 ) -> Result<Datum> {
-    super::conflict_scope::connector_native_datum(value, primitive)
+    connector_native_datum(value, primitive)
         .filter(|datum| datum.data_type() == primitive)
         .ok_or_else(|| {
             invalid("Filtered delete literal does not represent its original field type")

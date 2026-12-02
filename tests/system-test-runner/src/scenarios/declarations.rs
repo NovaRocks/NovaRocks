@@ -127,6 +127,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         ],
         "connector"
         | "paimon"
+        | "iceberg_manifest_pruning"
         | "iceberg_delete_applicability"
         | "iceberg_delete_warm"
         | "uea4_catalog_planning"
@@ -563,6 +564,15 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
+        "iceberg_manifest_pruning" => &[
+            "novarocks/failpoint/**",
+            "tests/system-test-runner/src/scenarios/connector.rs",
+            "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs",
+            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
+            "tests/datasketches-tck/interop/trino/rest-catalog/**",
+            "tests/sql/fixtures/iceberg-manifest-pruning/**",
+        ],
         "iceberg_delete_warm" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
@@ -951,6 +961,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 | "table_maintenance"
                 | "listing_real_rest"
                 | "uea4_range_reads"
+                | "iceberg_manifest_pruning"
                 | "iceberg_delete_applicability"
                 | "iceberg_delete_warm"
                 | "managed_output_storage"
@@ -989,7 +1000,10 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     if name.starts_with("mv/private-aggregate-conformance/")
         || matches!(
             module,
-            "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
+            "uea4_range_reads"
+                | "iceberg_manifest_pruning"
+                | "iceberg_delete_applicability"
+                | "iceberg_delete_warm"
         )
     {
         declaration.initial_state = Some("isolated");
@@ -1002,7 +1016,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             .push("docker/iceberg-rest/**".into());
         if matches!(
             module,
-            "iceberg_delete_applicability" | "iceberg_delete_warm"
+            "iceberg_manifest_pruning" | "iceberg_delete_applicability" | "iceberg_delete_warm"
         ) {
             declaration
                 .impact
@@ -1023,6 +1037,11 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             (
                 "dataset",
                 "Requires an explicitly prepared provider dataset or independently generated oracle receipt.",
+            )
+        } else if module == "iceberg_manifest_pruning" {
+            (
+                "external-programs",
+                "Requires private Docker REST, object store and Spark, the released Trino 484 image, and a JDK/Maven for the Java Iceberg 1.12.0 writer.",
             )
         } else if name == "mv/external-refresh-and-cold-recovery"
             || matches!(

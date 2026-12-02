@@ -22,6 +22,7 @@ use crate::iceberg::spec::{
     Datum, FieldSummary, Literal, PartitionField, PrimitiveLiteral, PrimitiveType, Transform, Type,
 };
 use crate::iceberg::{Error, ErrorKind, Result};
+use crate::manifest::domain_projection::shift_legacy_time_bound;
 use crate::manifest::partition_types::resolved_partition_primitive;
 
 use super::super::conflict_scope::{
@@ -299,7 +300,7 @@ fn apply_legacy_time_fix(
             let literal = expression.literal();
             let op = expression.op();
             if !strict && op == PredicateOperator::Eq {
-                if let Some(shifted) = shift_legacy_bound(literal, false) {
+                if let Some(shifted) = shift_legacy_time_bound(literal, false) {
                     return Predicate::Set(SetExpression::new(
                         PredicateOperator::In,
                         Reference::new(name),
@@ -312,14 +313,14 @@ fn apply_legacy_time_fix(
                         op,
                         PredicateOperator::GreaterThan | PredicateOperator::GreaterThanOrEq
                     ) {
-                    shift_legacy_bound(literal, true)
+                    shift_legacy_time_bound(literal, true)
                 } else if !strict
                     && matches!(
                         op,
                         PredicateOperator::LessThan | PredicateOperator::LessThanOrEq
                     )
                 {
-                    shift_legacy_bound(literal, false)
+                    shift_legacy_time_bound(literal, false)
                 } else {
                     None
                 };
@@ -338,7 +339,7 @@ fn apply_legacy_time_fix(
                 expression
                     .literals()
                     .iter()
-                    .filter_map(|literal| shift_legacy_bound(literal, false)),
+                    .filter_map(|literal| shift_legacy_time_bound(literal, false)),
             );
             return Predicate::Set(SetExpression::new(
                 PredicateOperator::In,
@@ -349,18 +350,4 @@ fn apply_legacy_time_fix(
         _ => {}
     }
     predicate
-}
-
-fn shift_legacy_bound(literal: &Datum, include_zero: bool) -> Option<Datum> {
-    let PrimitiveLiteral::Int(value) = *literal.literal() else {
-        return None;
-    };
-    if value > 0 || (value == 0 && !include_zero) {
-        return None;
-    }
-    Some(match literal.data_type() {
-        PrimitiveType::Date => Datum::date(value + 1),
-        PrimitiveType::Int => Datum::int(value + 1),
-        _ => return None,
-    })
 }

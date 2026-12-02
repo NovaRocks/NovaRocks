@@ -123,6 +123,11 @@ impl ConnectorIoAdmissionPort for ReadMetadataIoSource {
             })?
             .request_owned(additional)
     }
+    fn owned_metadata_inventory(
+        &self,
+    ) -> Result<Option<Arc<ConnectorOwnedMetadataInventory>>, ConnectorError> {
+        self.install()?.owned_metadata_inventory()
+    }
     fn publication_obligation_started(&self) {
         if let Some(io) = self.original() {
             io.publication_obligation_started();

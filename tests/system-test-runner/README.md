@@ -253,6 +253,7 @@ pass and transport supervisor composition tests, not by these scenarios.
 | planning责任与取消 | `uea4/catalog-planning-responsibility`、`uea4/catalog-planning-no-fe-quota`、`uea4/iceberg-held-read-cancellation`、`uea4/catalog-planning-smoke` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
 | warm异质delete | `connector/iceberg-delete-warm-concurrent` | 私有 Spark 现场生成 typed Java corpus；核对固定旧/latest snapshot、私有 DELETE、有限并发及真实退出 |
 | cold delete | `connector/iceberg-delete-applicability` | 私有 Spark 现场生成 corpus/anomaly，核对独立 Java 行袋、适用性、原始 manifest 与实际退出。旧手工规模矩阵退役 |
+| manifest 裁剪 | `connector/iceberg-manifest-pruning` | 私有 REST/MinIO/Spark 与 `fault-scenario` 的 FE 阶段授权。按路径核对 current、历史、PROFILE、删摘要必读和取消退出。配置 JDK 21+ 与 Maven，使用声明的 Trino 484 镜像和 Iceberg 1.12.0 作者复查五组边界行袋 |
 
 range/planning输入准备与校验见保留的 [range fixture](../benchmarks/uea4a2/README.md) 和 [planning fixture](../benchmarks/uea4a4/README.md)。原目录名不赋予测量责任。正常held转发仍要求真正forward完成；取消路径按同request精确connection的上游终态观察，不能把其他连接关闭或ERR当退出。
 

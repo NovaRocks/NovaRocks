@@ -35,6 +35,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+#[path = "tests/read_purpose.rs"]
+mod read_purpose;
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct LateColumn;
 impl ColumnHandle for LateColumn {}
@@ -92,6 +95,7 @@ struct LateProvider {
     freezes: AtomicUsize,
     public_schemas: AtomicUsize,
     read_opens: Mutex<Vec<ReadOpenCall>>,
+    relation_purpose: Mutex<Option<ConnectorReadRelationPurpose>>,
     tiny_source: Mutex<Option<TinySourceObservation>>,
     source_prepares: AtomicUsize,
 }
@@ -249,6 +253,7 @@ impl ProviderReadMetadata for LateProvider {
     > {
         Box::pin(async move {
             use novarocks_spi::connector::read_stack::ConnectorReadRelationPreparationKind as K;
+            *self.relation_purpose.lock().unwrap() = Some(request.purpose());
             let name = request.name();
             match request.kind() {
                 K::Table {
@@ -739,6 +744,7 @@ fn original_provider_completion_fixture(
         freezes: AtomicUsize::new(0),
         public_schemas: AtomicUsize::new(0),
         read_opens: Mutex::new(Vec::new()),
+        relation_purpose: Mutex::new(None),
         tiny_source: Mutex::new(None),
         source_prepares: AtomicUsize::new(0),
     });
@@ -1234,6 +1240,7 @@ fn frozen_mv_target_routing_preserves_exact_provider_facts_and_generic_history()
         freezes: AtomicUsize::new(0),
         public_schemas: AtomicUsize::new(0),
         read_opens: Mutex::new(Vec::new()),
+        relation_purpose: Mutex::new(None),
         tiny_source: Mutex::new(None),
         source_prepares: AtomicUsize::new(0),
     });
@@ -1533,6 +1540,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
             freezes: AtomicUsize::new(0),
             public_schemas: AtomicUsize::new(0),
             read_opens: Mutex::new(Vec::new()),
+            relation_purpose: Mutex::new(None),
             tiny_source: Mutex::new(Some(TinySourceObservation {
                 metadata,
                 object,
@@ -1700,8 +1708,13 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         relation: relation.clone(),
         version: ProviderReadVersionNeed::Current,
     });
-    let mut prepared = begin_one_read(data, &host, &bindings, &context).unwrap();
+    let mut prepared = begin_one_read(data, &host, &bindings, &context, true).unwrap();
+    assert_eq!(
+        prepared.opening.purpose,
+        ConnectorReadRelationPurpose::FullObservation
+    );
     futures::executor::block_on(prepare_observation(&mut prepared, &session)).unwrap();
+    assert_eq!(*provider.relation_purpose.lock().unwrap(), None);
     assert!(matches!(
         prepared.observation.as_ref(),
         Some(ReadObservation::OriginalPreparedSource)
@@ -1745,7 +1758,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         to_snapshot_id: 41,
     };
     let exact = need(delta_relation.clone());
-    let exact = prepare_read_opening(&exact, &host, &bindings, &context).unwrap();
+    let exact = prepare_read_opening(&exact, &host, &bindings, &context, true).unwrap();
     assert!(
         matches!(exact.admitted,AdmittedRead::PreparedSource(ref value) if value.projection==P::Delta)
     );
@@ -1811,7 +1824,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         ProviderReadVersionNeed::Snapshot(42),
     ] {
         let wrong = rewrite_need(version);
-        assert!(prepare_read_opening(&wrong, &host, &bindings, &context).is_err());
+        assert!(prepare_read_opening(&wrong, &host, &bindings, &context, true).is_err());
     }
     *provider.table.lock().unwrap() = Some(table.clone());
     let mut rewrite_read = begin_one_read(
@@ -1819,9 +1832,14 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         &host,
         &bindings,
         &context,
+        true,
     )
     .unwrap();
     futures::executor::block_on(prepare_observation(&mut rewrite_read, &session)).unwrap();
+    assert_eq!(
+        *provider.relation_purpose.lock().unwrap(),
+        Some(ConnectorReadRelationPurpose::FullObservation),
+    );
     assert_eq!(
         provider.read_opens.lock().unwrap().last(),
         Some(&ReadOpenCall::OriginalSnapshot(
@@ -1835,7 +1853,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         from_snapshot_id: 39,
         to_snapshot_id: 41,
     });
-    assert!(prepare_read_opening(&missing, &host, &bindings, &context).is_err());
+    assert!(prepare_read_opening(&missing, &host, &bindings, &context, true).is_err());
     assert_eq!(provider.source_prepares.load(Ordering::Acquire), 1);
     let admitted = bindings.binding(id).unwrap();
     assert!(
@@ -1885,16 +1903,16 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         novarocks_physical_plan::ProviderReadOccurrenceId::new(1),
         ordinary_id,
         ProviderReadRelationNeed::Delta {
-            relation,
+            relation: relation.clone(),
             from_snapshot_id: 40,
             to_snapshot_id: 41,
         },
-        vec![column],
+        vec![column.clone()],
         Vec::new(),
         None,
     )
     .unwrap();
-    let mut ordinary = begin_one_read(delta, &host, &ordinary, &context).unwrap();
+    let mut ordinary = begin_one_read(delta, &host, &ordinary, &context, true).unwrap();
     assert!(matches!(
         ordinary.opening.admitted,
         AdmittedRead::Relation(_)
@@ -1923,7 +1941,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         .clone()
         .try_with_properties(properties.clone())
         .unwrap();
-    *provider.table.lock().unwrap() = Some(table);
+    *provider.table.lock().unwrap() = Some(table.clone());
     let ordinary_handle = ConnectorReadMetadata::get_table_handle(
         adapter.as_ref(),
         &read_session,
@@ -1944,4 +1962,14 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
             Some(&properties)
         );
     }
+    read_purpose::ReadPurposeFixture {
+        host: &host,
+        provider: &provider,
+        session: &session,
+        context: &context,
+        table: &table,
+        relation,
+        column,
+    }
+    .assert_preparation_requests(make_binding);
 }

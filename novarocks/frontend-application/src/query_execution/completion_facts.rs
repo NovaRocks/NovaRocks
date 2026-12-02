@@ -197,6 +197,7 @@ pub(crate) struct StatementFactScope {
     state_store: StatementStateStore,
     system_table_sources: SystemTableSourcePolicy,
     creator_mode: ProviderCreatorMode,
+    ordinary_query_reads: bool,
     bindings: Arc<QueryTableBindingStore>,
     connector_context: ConnectorRequestContext,
     current_catalog: Option<Arc<str>>,
@@ -222,6 +223,11 @@ enum StatementStateStore {
     Governed(Option<Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>>),
 }
 impl StatementFactScope {
+    pub(crate) fn with_ordinary_query_reads(mut self, ordinary_query_reads: bool) -> Self {
+        self.ordinary_query_reads = ordinary_query_reads;
+        self
+    }
+
     pub(crate) fn with_query_observer_principal(mut self, principal: Option<Arc<str>>) -> Self {
         self.query_observer_principal = principal;
         self
@@ -239,6 +245,7 @@ impl StatementFactScope {
         }
         Ok(Self {
             creator_mode: ProviderCreatorMode::BindingOnly,
+            ordinary_query_reads: false,
             state_store: StatementStateStore::Legacy,
             system_table_sources: SystemTableSourcePolicy::Query,
             bindings,
@@ -648,7 +655,8 @@ pub(crate) fn install_frontend_fact_source(
             owners.blocking.clone(),
             scope.capacity.clone(),
         )
-        .with_creator_mode(scope.creator_mode),
+        .with_creator_mode(scope.creator_mode)
+        .with_ordinary_query_reads(scope.ordinary_query_reads),
     );
     let system = system_source::FrontendSystemTableFacts::new(owners.clone(), scope.clone())
         .map_err(|error| error.to_string())?;

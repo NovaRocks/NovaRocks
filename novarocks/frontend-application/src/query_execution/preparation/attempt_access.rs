@@ -37,6 +37,8 @@ pub(crate) type ConnectorAttemptAccessPlan = LogicalExecutionAccessScope;
 
 pub(crate) struct ConnectorAttemptAccessEntry {
     pub(crate) content_target: bool,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) scan_table: Option<novarocks_spi::connector::read_stack::SchemaTableName>,
     catalog_properties: CatalogProperties,
     planning_pin: ConnectorControlPlanningPin,
     access: ConnectorReadAttemptAccess,
@@ -56,6 +58,8 @@ pub(crate) struct FrozenReadCapability {
     pub(crate) generation: ConnectorControlPlanningPin,
     pub(crate) catalog: CatalogProperties,
     pub(crate) content_target: bool,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) scan_table: novarocks_spi::connector::read_stack::SchemaTableName,
 }
 
 /// Proof of the immutable static plan's complete placement validation. The
@@ -119,6 +123,8 @@ impl PreparedAttemptAccess {
                     generation,
                     catalog,
                     content_target,
+                    #[cfg(novarocks_dev_controls)]
+                    scan_table,
                 } = reads
                     .remove(occurrence)
                     .expect("same original read prepared for this placement");
@@ -129,6 +135,8 @@ impl PreparedAttemptAccess {
                     destination,
                     Arc::new(ConnectorAttemptAccessEntry {
                         content_target,
+                        #[cfg(novarocks_dev_controls)]
+                        scan_table: Some(scan_table),
                         catalog_properties: catalog,
                         planning_pin: generation,
                         rewritten_target_binding: access.rewritten_target_fact().map(|_| binding),
@@ -161,6 +169,8 @@ pub(crate) fn attempt_access_for_completed_plan(
                 generation,
                 catalog,
                 content_target,
+                #[cfg(novarocks_dev_controls)]
+                scan_table,
             } = reads.remove(occurrence).ok_or_else(|| {
                 format!(
                     "completed plan scans provider read occurrence {} with no frozen read",
@@ -176,6 +186,8 @@ pub(crate) fn attempt_access_for_completed_plan(
                     (fragment_id, node_id),
                     Arc::new(ConnectorAttemptAccessEntry {
                         content_target,
+                        #[cfg(novarocks_dev_controls)]
+                        scan_table: Some(scan_table),
                         catalog_properties: catalog,
                         planning_pin: generation,
                         rewritten_target_binding: access.rewritten_target_fact().map(|_| binding),
@@ -250,6 +262,8 @@ impl ConnectorAttemptAccessEntry {
         );
         Arc::new(Self {
             content_target: false,
+            #[cfg(novarocks_dev_controls)]
+            scan_table: None,
             catalog_properties,
             planning_pin,
             access,

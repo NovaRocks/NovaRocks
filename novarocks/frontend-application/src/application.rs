@@ -2164,6 +2164,7 @@ impl FrontendApplicationHost {
                 session.native.clone(),
                 session.observation.clone(),
                 session.statement.as_ref().map(Arc::downgrade),
+                session.split_open.clone(),
             ),
             None => native_runtime,
         };

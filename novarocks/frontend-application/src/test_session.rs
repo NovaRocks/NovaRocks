@@ -28,6 +28,7 @@ use novarocks_types::FrontendProcessId;
 use std::sync::Arc;
 
 pub(crate) mod result_handoff;
+pub(crate) mod split_open;
 
 pub type StatementInputHook =
     Arc<dyn Fn(&StatementInputNomination) -> Result<(), String> + Send + Sync>;
@@ -71,6 +72,7 @@ impl FrontendTestSessionConfig {
         let allowed = [
             "statement-observation",
             "result-handoff",
+            split_open::SplitOpenControl::DOMAIN,
             "mv",
             "native",
             "native-observation",
@@ -112,6 +114,12 @@ impl FrontendTestSessionConfig {
         )?;
         let result_handoff =
             result_handoff::ResultHandoffControl::from_grants(scope.grants_for("result-handoff"))?;
+        let split_open = split_open::SplitOpenControl::from_grants(
+            scope.grants_for(split_open::SplitOpenControl::DOMAIN),
+        )?;
+        if split_open.is_some() && statement.is_none() {
+            return Err("Iceberg split-open control requires exact statement nomination".into());
+        }
         if result_handoff.is_some() && statement.is_none() {
             return Err("result handoff control requires exact statement nomination".into());
         }
@@ -135,6 +143,7 @@ impl FrontendTestSessionConfig {
             statement,
             result_handoff,
             management_response,
+            split_open,
 
             provider,
 
@@ -209,6 +218,7 @@ pub(crate) struct FrontendTestSession {
     pub(crate) statement: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     pub(crate) result_handoff: Option<Arc<result_handoff::ResultHandoffControl>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,
+    pub(crate) split_open: Option<Arc<split_open::SplitOpenControl>>,
 
     provider: FrontendProviderTestBindings,
 

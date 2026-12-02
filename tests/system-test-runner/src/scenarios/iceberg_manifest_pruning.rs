@@ -1,0 +1,616 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Compare fixed Iceberg snapshots and the FE's actual split-open object reads.
+
+mod reference;
+
+use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::iceberg_delete_applicability::{
+    delete_launch_config, produce_delete_receipt, table_name, with_cleanup,
+};
+use super::native_sql_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
+use super::paimon::scan_statement_actor::ScanActor;
+use crate::actors::sql::{StatementFailure, StatementResult, TrinoValue};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::delayed_s3::{
+    DelayedS3Config, DelayedS3Event, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy,
+    DelayedS3ReadMatch,
+};
+use novarocks_cluster_harness::fixture_run::RunBudget;
+use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
+use novarocks_cluster_harness::reference_inputs::ReferenceInput;
+use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
+use novarocks_failpoint::observation_marker::ICEBERG_MANIFEST_SPLIT_OPEN;
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const MODE: &str = "manifest-pruning";
+const TRIGGER: &str = "iceberg-manifest-split-open.trigger";
+
+#[derive(Deserialize)]
+struct Phase {
+    case: String,
+    table: String,
+    snapshot: i64,
+    manifest_list: String,
+    manifests: Vec<Manifest>,
+    independent_rows: Vec<(i64, i32, String)>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum ManifestKind {
+    Kept,
+    Prunable,
+    Missing,
+    Delete,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    kind: ManifestKind,
+    path: String,
+}
+
+struct Prepared {
+    proxy: DelayedS3Proxy,
+    labels: BTreeMap<String, String>,
+    controls: Vec<Control>,
+}
+
+struct Fixture {
+    rest: IsolatedIcebergRestFixture,
+    budget: RunBudget,
+    prepared: Option<Prepared>,
+    reference: Option<reference::ReferenceRun>,
+}
+
+#[derive(Default)]
+pub(super) struct IcebergManifestPruning {
+    fixture: Mutex<Option<Fixture>>,
+    intent: SqlIntentOwner,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Rows { all: bool },
+    Profile,
+    Cancel,
+}
+
+struct Control {
+    label: &'static str,
+    sql: String,
+    target: ManifestSplitOpenTarget,
+    required: Vec<String>,
+    skipped: Vec<String>,
+    expected: Vec<String>,
+    hold: Option<DelayedS3ReadMatch>,
+    check: Check,
+}
+
+fn proxy_path(path: &str) -> Result<String> {
+    let key = path
+        .strip_prefix("s3://")
+        .context("expected S3 fixture object")?;
+    ensure!(
+        key.contains('/') && !key.contains('?'),
+        "invalid fixture object"
+    );
+    Ok(format!("/{key}"))
+}
+
+fn label_objects(proxy: &DelayedS3Proxy, phases: &[Phase]) -> Result<BTreeMap<String, String>> {
+    let mut labels = BTreeMap::new();
+    for phase in phases {
+        for path in
+            std::iter::once(&phase.manifest_list).chain(phase.manifests.iter().map(|m| &m.path))
+        {
+            let index = labels.len();
+            if let std::collections::btree_map::Entry::Vacant(entry) = labels.entry(path.clone()) {
+                let label = format!("manifest-{index}");
+                proxy.label_object(&proxy_path(path)?, &label)?;
+                entry.insert(label);
+            }
+        }
+    }
+    Ok(labels)
+}
+
+impl Control {
+    fn new(
+        root: &Path,
+        label: &'static str,
+        phase: &Phase,
+        historical: bool,
+        check: Check,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let table = table_name(&phase.table)?;
+        let (catalog, rest) = table.split_once('.').context("fixture catalog absent")?;
+        let (namespace, name) = rest.split_once('.').context("fixture namespace absent")?;
+        let id = phase.snapshot;
+        let selection = historical
+            .then(|| format!(" FOR VERSION AS OF {id}"))
+            .unwrap_or_default();
+        let all = check == (Check::Rows { all: true });
+        let condition = if all { "" } else { " WHERE p = 1" };
+        let prefix = if check == Check::Profile {
+            "EXPLAIN ANALYZE "
+        } else {
+            ""
+        };
+        let sql = format!("{prefix}SELECT value FROM {table}{selection}{condition}");
+        let (skipped, required): (Vec<_>, Vec<_>) = phase
+            .manifests
+            .iter()
+            .partition(|m| m.kind == ManifestKind::Prunable && !all);
+        let mut expected: Vec<_> = phase
+            .independent_rows
+            .iter()
+            .filter(|(_, p, _)| all || *p == 1)
+            .map(|(_, _, value)| value.clone())
+            .collect();
+        expected.sort();
+        let hold = if check == Check::Cancel {
+            let path = &required
+                .iter()
+                .find(|m| m.kind == ManifestKind::Kept)
+                .context("cancel control must have a kept source")?
+                .path;
+            Some(DelayedS3ReadMatch {
+                method: Method::GET,
+                object_path: proxy_path(path)?,
+                object_id: labels[path].clone(),
+                range: None,
+            })
+        } else {
+            None
+        };
+        let barrier_directory = root.join(label);
+        fs::create_dir(&barrier_directory)?;
+        let barrier_directory = barrier_directory.canonicalize()?;
+        Ok(Self {
+            label,
+            sql,
+            target: ManifestSplitOpenTarget {
+                catalog: catalog.into(),
+                namespace: namespace.into(),
+                table: name.into(),
+                barrier_directory,
+            },
+            required: required
+                .into_iter()
+                .map(|m| labels[&m.path].clone())
+                .collect(),
+            skipped: skipped
+                .into_iter()
+                .map(|m| labels[&m.path].clone())
+                .collect(),
+            expected,
+            hold,
+            check,
+        })
+    }
+}
+
+impl Scenario for IcebergManifestPruning {
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration =
+            super::declarations::for_module("iceberg_manifest_pruning", self.name(), true);
+        declaration.reference_inputs = self.reference_inputs().to_vec();
+        declaration
+            .env_inputs
+            .extend(["JAVA_HOME", "MAVEN_OPTS"].into_iter().map(|name| {
+                crate::scenario::ScenarioEnvironmentInput {
+                    name,
+                    kind: "value",
+                }
+            }));
+        declaration.basis = Some(
+            "Independent Iceberg writers publish fixed snapshots in a fresh private REST catalog. The actual FE split-open phase is isolated from statistics reads.",
+        );
+        declaration
+    }
+
+    fn name(&self) -> &'static str {
+        "connector/iceberg-manifest-pruning"
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn reference_inputs(&self) -> &'static [ReferenceInput] {
+        &[ReferenceInput::TrinoImage]
+    }
+
+    fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
+        ensure!(
+            profile == LaunchProfile::FaultScenario,
+            "manifest pruning requires the fault-scenario launch profile"
+        );
+        Ok(())
+    }
+
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let mut slot = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("manifest fixture lock poisoned"))?;
+        ensure!(slot.is_none(), "manifest fixture launched twice");
+        let (rest, _) = IsolatedIcebergRestFixture::start_private_with_budget(root, budget, false)?;
+        let fixture = slot.insert(Fixture {
+            rest,
+            budget: budget.clone(),
+            prepared: None,
+            reference: None,
+        });
+        let receipt = produce_delete_receipt(&fixture.rest, root, budget, MODE)?;
+        let phases: Vec<Phase> = serde_json::from_value(receipt.value["phase_controls"].clone())?;
+        fs::write(
+            root.join("manifest-pruning-input.json"),
+            serde_json::to_vec_pretty(&json!({
+                "receipt": receipt.path,
+                "sha256": receipt.sha256,
+                "runtime": fixture.rest.runtime_identity()?,
+            }))?,
+        )?;
+        let proxy = DelayedS3Proxy::start(DelayedS3Config {
+            downstream: fixture.rest.endpoints().minio_endpoint.clone(),
+            delay: Duration::ZERO,
+        })?;
+        let labels = label_objects(&proxy, &phases)?;
+        let phase = |name| {
+            phases
+                .iter()
+                .find(|phase| phase.case == name)
+                .context("phase control omitted from producer receipt")
+        };
+        let current = phase("current")?;
+        let old = phase("historical")?;
+        let missing = phase("missing-summary")?;
+        let specs = [
+            ("read-all", current, false, Check::Rows { all: true }),
+            ("current", current, false, Check::Rows { all: false }),
+            ("historical", old, true, Check::Rows { all: false }),
+            ("profile", current, false, Check::Profile),
+            (
+                "missing-summary",
+                missing,
+                false,
+                Check::Rows { all: false },
+            ),
+            ("cancel", current, false, Check::Cancel),
+        ];
+        let controls = specs
+            .into_iter()
+            .map(|(label, phase, historical, check)| {
+                Control::new(root, label, phase, historical, check, &labels)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        fixture.prepared = Some(Prepared {
+            proxy,
+            labels,
+            controls,
+        });
+        let input = fixture.prepared.as_ref().unwrap();
+        delete_launch_config(root, &fixture.rest, false, input.proxy.endpoint())
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        let slot = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("manifest fixture lock poisoned"))?;
+        let input = slot
+            .as_ref()
+            .and_then(|fixture| fixture.prepared.as_ref())
+            .context("phase controls missing")?;
+        let statements = input
+            .controls
+            .iter()
+            .map(|control| StatementSpec {
+                sql: control.sql.clone(),
+                faults: vec![],
+                observations: vec![],
+            })
+            .collect();
+        let targets = input
+            .controls
+            .iter()
+            .map(|control| &control.target)
+            .cloned()
+            .collect::<Vec<_>>();
+        Ok(Some(self.intent.freeze_manifest_split_open(
+            statements,
+            &targets,
+            cluster_size,
+            deadline,
+        )?))
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        let baseline = resource_baseline(context)?;
+        let mut slot = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("manifest fixture lock poisoned"))?;
+        let fixture = slot.as_mut().context("manifest fixture missing")?;
+        let input = fixture.prepared.as_ref().context("phase inputs missing")?;
+        let root = context.scenario_root().to_path_buf();
+        fs::write(
+            root.join("object-labels.json"),
+            serde_json::to_vec_pretty(&input.labels)?,
+        )?;
+        for (index, control) in input.controls.iter().enumerate() {
+            execute_control(context, &input.proxy, control, self.intent.take(index)?)?;
+        }
+        await_resource_convergence(context, &baseline, "manifest pruning split operations")?;
+        context.action("verified split-open object reads, historical and current row bags, profile, and cancelled manifest read exit");
+        let image = context
+            .reference()
+            .trino_image
+            .as_ref()
+            .context("Trino reference image missing")?;
+        fixture.reference = Some(reference::ReferenceRun::register(
+            &root,
+            &fixture.rest,
+            &fixture.budget,
+            image,
+        )?);
+        fixture.reference.as_ref().unwrap().run(context)?;
+        context.action("compared pinned Java Iceberg input rows with Trino 484 and NovaRocks");
+        Ok(())
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let mut slot = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("manifest fixture lock poisoned"))?;
+        let Some(Fixture {
+            mut rest,
+            prepared,
+            reference,
+            ..
+        }) = slot.take()
+        else {
+            return Ok(());
+        };
+        drop(prepared);
+        let cleanup = reference.map_or(Ok(()), reference::ReferenceRun::cleanup);
+        with_cleanup(cleanup, rest.shutdown())
+    }
+}
+
+fn event_rows(events: &[DelayedS3Event]) -> Vec<Value> {
+    events
+        .iter()
+        .map(|e| {
+            json!({
+                "kind": format!("{:?}", e.kind),
+                "request_id": e.request_id,
+                "connection_id": e.connection_id,
+                "method": e.method.as_str(),
+                "object_id": e.object_id,
+                "range": e.range,
+                "bytes": e.bytes,
+            })
+        })
+        .collect()
+}
+
+fn released_rows(result: &StatementResult) -> Result<Vec<String>> {
+    ensure!(
+        result.is_result_set() && result.columns.len() == 1,
+        "expected one varchar result column"
+    );
+    result
+        .rows
+        .iter()
+        .map(|row| match row.as_slice() {
+            [TrinoValue::Text(value)] => Ok(value.clone()),
+            _ => anyhow::bail!("expected one text value per row: {row:?}"),
+        })
+        .collect()
+}
+
+fn verify_profile(rows: &[String], expected: usize) -> Result<()> {
+    let output = format!("/ Rows: {expected}");
+    let scan = format!("act={{rows={expected},");
+    ensure!(
+        rows.iter().any(|line| line.ends_with(&output)),
+        "PROFILE did not execute the expected output rows"
+    );
+    let Some(header) = rows
+        .iter()
+        .position(|line| line.trim_start().starts_with("SCAN "))
+    else {
+        anyhow::bail!("PROFILE omitted the physical scan");
+    };
+    let scan_details = rows[header + 1..]
+        .iter()
+        .take_while(|line| !line.contains(" [fragment="));
+    ensure!(
+        scan_details
+            .into_iter()
+            .any(|line| line.trim_start().starts_with(&scan)),
+        "PROFILE omitted or disagreed with the physical scan's output rows"
+    );
+    Ok(())
+}
+
+fn execute_control(
+    context: &mut ScenarioContext,
+    proxy: &DelayedS3Proxy,
+    control: &Control,
+    statement: super::native_sql_controls::SelectedStatement,
+) -> Result<()> {
+    let root = &control.target.barrier_directory;
+    let trigger = root.join(TRIGGER);
+    let token = statement.token.clone();
+    fs::write(
+        root.join("before-query.json"),
+        serde_json::to_vec_pretty(&event_rows(&proxy.take_event_log()?))?,
+    )?;
+    fs::write(&trigger, format!("token={token}\n"))?;
+    let actor = match ScanActor::start(context, control.sql.clone(), Some(statement), Ok) {
+        Ok(actor) => actor,
+        Err(error) => {
+            return with_cleanup(Err(error), fs::remove_file(&trigger).map_err(Into::into));
+        }
+    };
+    let result = (|| -> Result<()> {
+        let marker = loop {
+            let log = context.handle().fe_log_contents()?;
+            if let Some(line) = log.lines().find(|line| {
+                line.contains(ICEBERG_MANIFEST_SPLIT_OPEN)
+                    && line
+                        .split_ascii_whitespace()
+                        .any(|field| field.strip_prefix("token=") == Some(token.as_str()))
+            }) {
+                break line.replace(&token, "<redacted>");
+            }
+            ensure!(
+                !actor.is_finished(),
+                "{} finished before the FE split-open barrier",
+                control.label
+            );
+            thread::sleep(
+                context
+                    .remaining("await exact split-open marker")?
+                    .min(Duration::from_millis(20)),
+            );
+        };
+        fs::write(root.join("phase.txt"), &marker)?;
+        let planning = proxy.take_event_log()?;
+        fs::write(
+            root.join("planning-objects.json"),
+            serde_json::to_vec_pretty(&event_rows(&planning))?,
+        )?;
+        let hold = control
+            .hold
+            .clone()
+            .map(|key| proxy.hold_next_read_matching(key, DelayedS3HoldMode::BeforeForward))
+            .transpose()?;
+        fs::remove_file(&trigger)?;
+        if let Some(hold) = hold {
+            let operation = (|| -> Result<()> {
+                hold.wait_until_entered(context.remaining("await candidate manifest GET")?)?;
+                actor.cancel()?;
+                hold.release();
+                hold.wait_until_cancelled_read_exited(
+                    context.remaining("await actual manifest GET exit")?,
+                )?;
+                let terminal = actor
+                    .done
+                    .recv_timeout(context.remaining("await cancelled statement")?)?;
+                ensure!(
+                    matches!(&terminal, Err(StatementFailure::Trino(error))
+                        if error.error_code == 3 && error.error_name == "USER_CANCELED"
+                            && error.error_type == "USER_ERROR"),
+                    "protected manifest read returned {terminal:?}"
+                );
+                fs::write(
+                    root.join("cancelled-read.json"),
+                    serde_json::to_vec_pretty(&json!({
+                        "query_id": actor.client_query_id,
+                        "terminal": format!("{terminal:?}"),
+                        "read_exit": format!("{:?}", hold.read_exit_observation()?),
+                    }))?,
+                )?;
+                Ok(())
+            })();
+            hold.release();
+            fs::write(
+                root.join("split-objects.json"),
+                serde_json::to_vec_pretty(&event_rows(&proxy.take_event_log()?))?,
+            )?;
+            return operation;
+        }
+        let result = actor
+            .done
+            .recv_timeout(context.remaining("await manifest query result")?)??;
+        let events = proxy.take_event_log()?;
+        let mut rows = released_rows(&result)?;
+        fs::write(
+            root.join("split-objects.json"),
+            serde_json::to_vec_pretty(&event_rows(&events))?,
+        )?;
+        fs::write(root.join("rows.json"), serde_json::to_vec_pretty(&rows)?)?;
+        for label in &control.skipped {
+            ensure!(
+                !events.iter().any(|e| e.kind == DelayedS3EventKind::Arrived
+                    && e.method == Method::GET
+                    && e.object_id.as_ref() == Some(label)),
+                "{} opened excluded source {label}",
+                control.label
+            );
+        }
+        for label in &control.required {
+            ensure!(
+                events
+                    .iter()
+                    .any(|e| e.kind == DelayedS3EventKind::BodyComplete
+                        && e.method == Method::GET
+                        && e.object_id.as_ref() == Some(label)
+                        && e.bytes > 0),
+                "{} failed to observe a candidate/delete manifest body for {label}",
+                control.label
+            );
+        }
+        if control.check == Check::Profile {
+            verify_profile(&rows, control.expected.len())?;
+        } else {
+            rows.sort();
+            ensure!(
+                rows == control.expected,
+                "{} row bag differed: expected {:?}, observed {rows:?}",
+                control.label,
+                control.expected
+            );
+        }
+        Ok(())
+    })();
+    let barrier = match fs::remove_file(&trigger) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    };
+    actor.settle(context, with_cleanup(result, barrier))
+}

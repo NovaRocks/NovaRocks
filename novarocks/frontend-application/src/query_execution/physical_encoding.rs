@@ -370,6 +370,8 @@ pub(crate) fn split_frozen_reads(
     for (occurrence, read) in reads.into_occurrences() {
         let FrozenProviderRead {
             content_target,
+            #[cfg(novarocks_dev_controls)]
+            scan_table,
             access,
             generation,
             catalog,
@@ -384,6 +386,8 @@ pub(crate) fn split_frozen_reads(
                 generation,
                 catalog,
                 content_target,
+                #[cfg(novarocks_dev_controls)]
+                scan_table,
             },
         );
     }

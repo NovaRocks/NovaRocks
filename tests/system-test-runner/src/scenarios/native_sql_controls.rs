@@ -181,14 +181,23 @@ struct Frozen {
 }
 #[derive(Default)]
 pub(in crate::scenarios) struct SqlIntentOwner(Mutex<Option<Frozen>>);
+#[derive(Clone)]
+pub(in crate::scenarios) struct ManifestSplitOpenTarget {
+    pub catalog: String,
+    pub namespace: String,
+    pub table: String,
+    pub barrier_directory: PathBuf,
+}
+
 #[derive(Clone, Copy)]
-enum StatementRefinement {
+enum StatementRefinement<'a> {
     BeforeSchemaFailure,
     RootObservation,
     RemoteWriterSender(usize),
     MarkJoinBuild(usize),
     TerminalSplitReplay(usize),
     WorkerDrain(usize),
+    ManifestSplitOpen(&'a [ManifestSplitOpenTarget]),
 }
 impl SqlIntentOwner {
     pub fn freeze(
@@ -347,13 +356,33 @@ impl SqlIntentOwner {
         )
     }
 
+    pub fn freeze_manifest_split_open(
+        &self,
+        specs: Vec<StatementSpec>,
+        targets: &[ManifestSplitOpenTarget],
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        ensure!(
+            specs.len() == targets.len(),
+            "split-open targets must bind each selected statement"
+        );
+        self.freeze_internal(
+            specs,
+            &[],
+            cluster_size,
+            deadline,
+            Some(StatementRefinement::ManifestSplitOpen(targets)),
+        )
+    }
+
     fn freeze_internal(
         &self,
         specs: Vec<StatementSpec>,
         replacements: &[usize],
         cluster_size: usize,
         deadline: Instant,
-        refinement: Option<StatementRefinement>,
+        refinement: Option<StatementRefinement<'_>>,
     ) -> Result<ClusterTestSessionPlan> {
         let mut owner = self
             .0
@@ -406,6 +435,21 @@ impl SqlIntentOwner {
                     launch,
                     novarocks_failpoint::ROLE_LIFECYCLE_DOMAIN,
                     json!({"point": novarocks_failpoint::ROLE_AFTER_WORKER_DRAIN, "token": token}),
+                );
+            }
+            if let Some(StatementRefinement::ManifestSplitOpen(targets)) = refinement {
+                let target = &targets[statement_index];
+                add(
+                    launches.get_mut(&RoleSlot::Frontend).unwrap(),
+                    "iceberg-manifest-pruning",
+                    json!({
+                        "action": "hold-split-open",
+                        "token": token,
+                        "catalog": target.catalog,
+                        "namespace": target.namespace,
+                        "table": target.table,
+                        "barrier_directory": target.barrier_directory,
+                    }),
                 );
             }
             if matches!(refinement, Some(StatementRefinement::BeforeSchemaFailure))
