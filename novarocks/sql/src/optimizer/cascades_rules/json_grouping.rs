@@ -418,19 +418,17 @@ fn intern_call(
     result: FunctionValueType,
     control: &dyn PureCompileControl,
 ) -> Result<ScalarId, SqlCompileError> {
-    memo.scalars
-        .intern_observed(
-            ScalarNode::FunctionCall {
-                name: name.into(),
-                args,
-                distinct: false,
-                volatility: binding.semantics.volatility,
-                binding,
-            },
-            result,
-            control,
-        )
-        .map_err(Into::into)
+    memo.scalars.intern_observed(
+        ScalarNode::FunctionCall {
+            name: name.into(),
+            args,
+            distinct: false,
+            volatility: binding.semantics.volatility,
+            binding,
+        },
+        result,
+        control,
+    )
 }
 
 fn typing_failure(error: novarocks_expression::typing::TypingError) -> SqlCompileError {
