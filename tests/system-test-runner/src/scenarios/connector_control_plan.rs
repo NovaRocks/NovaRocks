@@ -533,9 +533,7 @@ pub(super) fn observed_fixture(
     catalog: &str,
     database: &str,
     table: &str,
-    warehouse: &Path,
 ) -> Result<()> {
-    super::create_catalog(control, catalog, warehouse)?;
     control.execute(format!("CREATE SCHEMA {catalog}.{database}"))?;
     control.execute(format!(
         "CREATE TABLE {catalog}.{database}.{table} (v BIGINT)"

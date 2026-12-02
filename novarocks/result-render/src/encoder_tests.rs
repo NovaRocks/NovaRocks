@@ -120,7 +120,7 @@ fn wide_variant_streams_with_the_original_row_and_work_limits() {
         if emitted == 0 && turn.emitted_bytes != 0 {
             assert!(turn.emitted_bytes > 4);
             assert_eq!(&out[..4], &(text_bytes + 4).to_le_bytes());
-            assert_eq!(&out[4..6], &[b'[', b'"']);
+            assert_eq!(&out[4..6], b"[\"");
         }
         emitted += turn.emitted_bytes;
         rows += turn.completed_rows;

@@ -3309,11 +3309,15 @@ fn debug_close_counter(record: &BTreeMap<String, String>, field: &str) -> Result
         .with_context(|| format!("parse debug close {field}"))
 }
 
-/// Proves a Frontend restart reconstructs its durable catalog projection
+/// Proves a Frontend restart reloads the same role-local catalog
 /// without invalidating catalog runtimes retained by the live Backends.
 #[derive(Default)]
 struct CatalogFeRestartCache {
     controls: connector_control_plan::Owner,
+}
+
+impl CatalogFeRestartCache {
+    const CATALOG: &str = "catalog_fe_restart_cache";
 }
 
 impl Scenario for CatalogFeRestartCache {
@@ -3334,8 +3338,15 @@ impl Scenario for CatalogFeRestartCache {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        Ok(connector_control_plan::launch_config())
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = connector_control_plan::launch_config();
+        let catalog = super::static_catalog_placement::new_catalog(
+            scenario_root,
+            Self::CATALOG,
+            "catalog-fe-restart-warehouse",
+        )?;
+        install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -3365,18 +3376,17 @@ impl Scenario for CatalogFeRestartCache {
         let (user, port) = sql_endpoint(context);
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
-            const CATALOG: &str = "catalog_fe_restart_cache";
+            let catalog = Self::CATALOG;
             const DATABASE: &str = "catalog_fe_restart_db";
             const TABLE: &str = "catalog_fe_restart_data";
-            let warehouse = create_warehouse(context, "catalog-fe-restart-cache")?;
+            require_preconfigured_catalog(&mut control, catalog, context.deadline())?;
             connector_control_plan::observed_fixture(
                 context,
                 &self.controls,
                 &mut control,
-                CATALOG,
+                catalog,
                 DATABASE,
                 TABLE,
-                &warehouse,
             )?;
 
             context.action("warm the exact catalog runtime on every Backend");
@@ -3384,7 +3394,7 @@ impl Scenario for CatalogFeRestartCache {
                 context,
                 &self.controls.take(3)?,
                 &mut control,
-                &format!("SELECT count(*) FROM {CATALOG}.{DATABASE}.{TABLE}"),
+                &format!("SELECT count(*) FROM {catalog}.{DATABASE}.{TABLE}"),
             )
             .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))
             .context("warm catalog runtime before FE restart")?;
@@ -3393,10 +3403,10 @@ impl Scenario for CatalogFeRestartCache {
             }
             let warm_logs = wait_for_open_reader_on_every_backend(
                 context,
-                CATALOG,
+                catalog,
                 "observe warm catalog readers on every Backend",
             )?;
-            let warm_versions = reader_catalog_versions(&warm_logs, CATALOG)?;
+            let warm_versions = reader_catalog_versions(&warm_logs, catalog)?;
             let materializations_before = catalog_materialization_counts(&warm_logs);
 
             context.action("start an in-flight query before the Frontend restart");
@@ -3412,7 +3422,7 @@ impl Scenario for CatalogFeRestartCache {
                     .context("in-flight reader terminated before FE restart")?;
                 wait_for_new_reader_on_every_backend(
                     context,
-                    CATALOG,
+                    catalog,
                     "observe in-flight readers before FE restart",
                     &warm_logs,
                     AwaitedRead::new(target, "the in-flight FE restart reader"),
@@ -3445,13 +3455,14 @@ impl Scenario for CatalogFeRestartCache {
             }
 
             context.action("read through the restored Frontend catalog projection");
+            let before_restored_read = backend_log_snapshots(context)?;
             let mut restored = SqlSession::new(&user, port, context.deadline())?;
             (|| -> Result<()> {
                 let restored_rows: Vec<i64> = connector_control_plan::query(
                     context,
                     &self.controls.take(5)?,
                     &mut restored,
-                    &format!("SELECT count(*) FROM {CATALOG}.{DATABASE}.{TABLE}"),
+                    &format!("SELECT count(*) FROM {catalog}.{DATABASE}.{TABLE}"),
                 )
                 .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))
                 .context("read catalog after FE restart")?;
@@ -3462,14 +3473,16 @@ impl Scenario for CatalogFeRestartCache {
                     context,
                     "observe post-restart readers on every Backend",
                     |logs| {
-                        logs.iter().zip(&warm_logs).all(|(current, previous)| {
-                            reader_open_lines(current, CATALOG).count()
-                                > reader_open_lines(previous, CATALOG).count()
-                        })
+                        logs.iter()
+                            .zip(&before_restored_read)
+                            .all(|(current, previous)| {
+                                reader_open_lines(current, catalog).count()
+                                    > reader_open_lines(previous, catalog).count()
+                            })
                     },
                 )?;
                 let restored_versions =
-                    reader_catalog_versions_after(&restored_logs, &warm_logs, CATALOG)?;
+                    reader_catalog_versions_after(&restored_logs, &before_restored_read, catalog)?;
                 if restored_versions != warm_versions {
                     bail!(
                         "FE restart changed retained catalog versions: before={warm_versions:?}, after={restored_versions:?}"
