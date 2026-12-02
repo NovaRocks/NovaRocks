@@ -449,17 +449,12 @@ fn unpivot_program_with_mappings(mapping_count: usize, max_output_rows: u64) -> 
         &rows,
     );
     let utf8 = FunctionValueType::new(DataType::Utf8, false);
-    let labels = ["first", "second"].map(|label| {
-        let definition = builder.constant(
+    let label_definitions = ["first", "second"].map(|label| {
+        builder.constant(
             unpivot,
             utf8.clone(),
             crate::exec::operators::family_fixture::constant_sources::utf8(label.into()),
-        );
-        builder
-            .unit(unpivot)
-            .unwrap()
-            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-            .unwrap()
+        )
     });
     let outputs = [
         int64(false),
@@ -474,31 +469,34 @@ fn unpivot_program_with_mappings(mapping_count: usize, max_output_rows: u64) -> 
     .collect::<Vec<_>>();
     let (lists, maps) = (ConstantPoolId::new(1), ConstantPoolId::new(2));
     let reference = |pool, ordinal| ConstantReference { pool, ordinal };
-    let mappings = [
-        UnpivotValueMapping {
-            input: columns[1],
-            constants: Box::from([
-                UnpivotConstant::Scalar(labels[0]),
-                UnpivotConstant::Int32List(reference(lists, 1)),
-                UnpivotConstant::Utf8Map(reference(maps, 1)),
-            ]),
-        },
-        UnpivotValueMapping {
-            input: columns[2],
-            constants: Box::from([
-                UnpivotConstant::Scalar(labels[1]),
-                UnpivotConstant::Int32List(reference(lists, 2)),
-                UnpivotConstant::Utf8Map(reference(maps, 2)),
-            ]),
-        },
-    ];
+    let mappings = (0..mapping_count)
+        .map(|index| {
+            let variant = index % label_definitions.len();
+            let label = builder
+                .unit(unpivot)
+                .unwrap()
+                .root(
+                    label_definitions[variant],
+                    EvaluationDemand::Value,
+                    RootScope::Port(0),
+                )
+                .unwrap();
+            let pool_row = [1, 2][variant];
+            UnpivotValueMapping {
+                input: columns[variant + 1],
+                constants: Box::from([
+                    UnpivotConstant::Scalar(label),
+                    UnpivotConstant::Int32List(reference(lists, pool_row)),
+                    UnpivotConstant::Utf8Map(reference(maps, pool_row)),
+                ]),
+            }
+        })
+        .collect();
     let spec = UnpivotSpec {
         passthrough: Box::from([(columns[0], outputs[0])]),
         value_output: outputs[1],
         literal_outputs: Box::from([outputs[2], outputs[3], outputs[4]]),
-        mappings: (0..mapping_count)
-            .map(|index| mappings[index % mappings.len()].clone())
-            .collect(),
+        mappings,
         max_output_rows,
         max_output_bytes: 1 << 20,
     };
