@@ -40,10 +40,6 @@
 /// them is a deployment decision, not a per-query one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlanLimits {
-    /// Fragments in one plan.
-    pub plan_fragments: usize,
-    /// Edges in one plan.
-    pub plan_edges: usize,
     /// Runtime filters in one plan.
     pub plan_runtime_filters: usize,
     /// Total steps a plan-wide semantic trace may take before it gives up.
@@ -58,8 +54,6 @@ impl PlanLimits {
     /// `PlanLimits::FROZEN` sees that the numbers are a decision, not a
     /// property of the code.
     pub const FROZEN: Self = Self {
-        plan_fragments: 16_384,
-        plan_edges: 65_536,
         plan_runtime_filters: 65_536,
         plan_semantic_trace_work: 1 << 20,
 

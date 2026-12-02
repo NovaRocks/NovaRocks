@@ -335,13 +335,6 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
     }
     bounded_count(
         &mut errors,
-        "fragments",
-        plan.fragments().len(),
-        limits.plan_fragments,
-    );
-    bounded_count(&mut errors, "edges", plan.edges().len(), limits.plan_edges);
-    bounded_count(
-        &mut errors,
         "runtime_filters",
         plan.runtime_filters().len(),
         limits.plan_runtime_filters,
