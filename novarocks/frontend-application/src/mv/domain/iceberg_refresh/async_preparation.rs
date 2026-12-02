@@ -22,6 +22,7 @@ use novarocks_mv_application::persistence::identity::DocumentRevision;
 use novarocks_mv_application::persistence::rebuild_classification::{
     DefinitionAnalysisFailure, RebuildEvidence, ReplacementEvidence,
 };
+use novarocks_mv_application::persistence::resolution::ApplicablePublication;
 use novarocks_query_application::sql::session::registry::SessionPropertyInputs;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorProviderBindingKey,
@@ -479,6 +480,20 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let (mut target_binding, mut observed_current) = io
         .named_mv_current(source, &iceberg_target, connector_context)
         .await?;
+    let eligibility = observed_current.eligibility();
+    let has_active_obligation =
+        eligibility.strict_recovery_required || eligibility.explicit_rebuild_required;
+    if !stmt.is_explicit_rebuild()
+        && has_active_obligation
+        && matches!(
+            observed_current.applicable_publication(),
+            ApplicablePublication::Unattributed
+        )
+    {
+        return Err(RefreshError::user(
+            "Materialized view storage has no attributable publication and an active obligation; explicitly rebuild the materialized view",
+        ));
+    }
     let current_layout = crate::mv::domain::storage_observation::observe_schema_validation(
         source.storage_observation(),
         target_binding.planning_pin(),
@@ -486,11 +501,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         connector_context.clone(),
     )?;
     if refresh_reset::requires_result_reset(&observed_current, &current_layout)? {
-        let eligibility = observed_current.eligibility();
-        if expected_replay.is_some()
-            || (!stmt.is_explicit_rebuild()
-                && (eligibility.strict_recovery_required || eligibility.explicit_rebuild_required))
-        {
+        if expected_replay.is_some() || (!stmt.is_explicit_rebuild() && has_active_obligation) {
             return Err(RefreshError::user(
                 "Materialized view definition or storage layout changed with an active publication obligation; explicitly rebuild the materialized view",
             ));
