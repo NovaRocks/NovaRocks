@@ -19,7 +19,10 @@
 //! The envelope's registered schema and fingerprint are checked by the caller.
 //! No Avro Value, ByteBuf or document model exists until this check succeeds.
 
-use super::{AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA};
+use super::super::catalog::{
+    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA,
+    PUBLIC_VIEW_PROJECTION_SCHEMA,
+};
 
 pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     let mut input = Datum { remaining: payload };
@@ -70,6 +73,24 @@ pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     } else {
         None
     };
+    if schema >= PUBLIC_VIEW_PROJECTION_SCHEMA {
+        input.optional(|value| {
+            value.string()?;
+            value.string()?;
+            let uuid = value.bytes()?;
+            let version = value.long()?;
+            let digest = value.bytes()?;
+            let root = value.bytes()?;
+            if uuid.len() != 16
+                || i32::try_from(version).is_err()
+                || digest.len() != 32
+                || root.len() != 32
+            {
+                return Err("Invalid durable public MV view pointer".into());
+            }
+            Ok(())
+        })?;
+    }
     if !input.remaining.is_empty() {
         return Err("MV Accelerator Avro payload has trailing bytes".into());
     }

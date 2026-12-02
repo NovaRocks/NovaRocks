@@ -155,9 +155,23 @@ impl CreatePublicationInput {
                 .map_err(|error| invalid(error.to_string()))?;
                 use novarocks_mv_application::persistence::keyed_documents::{
                     keyed_create_document_set, keyed_private_aggregate_create_document_set,
+                    keyed_view_create_document_set,
                 };
                 let mut binding_document = plan.binding_document.clone();
-                let keyed = if let Some(state) = aggregate_state {
+                let keyed = if binding_document.view.is_some() {
+                    let layout = aggregate_state.as_ref().map(|state| {
+                        binding_document.aggregate_state = Some(state.binding.clone());
+                        state.layout.clone()
+                    });
+                    keyed_view_create_document_set(
+                        &documents.interpretation,
+                        &documents.configuration,
+                        binding_document,
+                        mapping,
+                        target,
+                        layout,
+                    )
+                } else if let Some(state) = aggregate_state {
                     binding_document.aggregate_state = Some(state.binding.clone());
                     keyed_private_aggregate_create_document_set(
                         &documents.definition,
@@ -192,7 +206,8 @@ impl CreatePublicationInput {
                         catalog_session: Default::default(),
                         table: Arc::from(format!(
                             "{}.{}",
-                            plan.target.namespace, plan.target.table
+                            target.target().namespace,
+                            target.target().table
                         )),
                         target_ref: ConnectorWriteTargetRef::main(),
                         intent: ConnectorWriteIntent::Append,

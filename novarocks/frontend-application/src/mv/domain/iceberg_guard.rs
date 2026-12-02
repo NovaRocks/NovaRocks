@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+pub(crate) mod inventory;
+
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError, ConnectorErrorKind,
     ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity,

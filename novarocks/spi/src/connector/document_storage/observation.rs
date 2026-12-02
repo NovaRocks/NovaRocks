@@ -404,6 +404,16 @@ impl ConnectorDocumentDiscoveryPage {
 }
 
 pub trait ConnectorDocumentStorageObservation: Send + Sync {
+    fn mv_purge_ownership_property(
+        &self,
+        _condition: super::ConnectorMvTablePurgeCondition,
+    ) -> Result<(Arc<str>, Option<Arc<str>>), ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "Connector has no MV storage purge property author",
+        ))
+    }
+
     fn descriptor(&self) -> &ConnectorInstanceDescriptor;
     fn incarnation(&self) -> ProviderBindingEpoch;
     fn prepare_mv_storage_reset(

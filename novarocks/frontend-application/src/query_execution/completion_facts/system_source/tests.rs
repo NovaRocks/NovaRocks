@@ -31,8 +31,8 @@ impl Drop for Cursor {
     }
 }
 #[async_trait]
-impl MaterializedViewInventory for Cursor {
-    async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
+impl OwnedMvInventory for Cursor {
+    async fn next(&mut self) -> Result<Option<InventoryRow>, SystemTableError> {
         self.gate.notified().await;
         Err(self.error.clone().into())
     }

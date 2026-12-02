@@ -478,7 +478,7 @@ pub(crate) fn stateless_mv_runtime_layout()
 /// Project the CREATE-time refresh configuration into its canonical document.
 ///
 /// C carries the optional maximum staleness independently of computation and publication.
-fn create_configuration_document(
+pub(crate) fn create_configuration_document(
     refresh: &novarocks_mv_application::repository::InitialMvRefreshConfiguration,
 ) -> Result<novarocks_mv_application::persistence::codec::ConfigurationDocument, String> {
     use novarocks_mv_application::persistence::codec::ConfigurationDocument;

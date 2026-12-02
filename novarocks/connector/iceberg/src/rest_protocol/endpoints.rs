@@ -401,6 +401,36 @@ impl RestEndpoints {
         }
     }
 
+    /// One exact child listing for an exhaustive MV storage reference search.
+    pub(crate) async fn list_inventory_namespaces_page_in(
+        &self,
+        parent: Option<&NamespaceIdent>,
+        page_token: Option<&str>,
+        page_size: usize,
+        context: &RequestContext,
+    ) -> Result<ListNamespaceResponse, ConnectorError> {
+        const OPERATION: &str = "list MV inventory namespaces";
+        let binding = self.binding_in(context).await?;
+        let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
+        let url = if let Some(parent) = parent {
+            let mut url = url::Url::parse(&url)
+                .map_err(|_| unavailable("invalid MV inventory namespace URL".to_owned()))?;
+            url.query_pairs_mut()
+                .append_pair("parent", &parent.to_url_string());
+            url.into()
+        } else {
+            url
+        };
+        match self
+            .get_in(OPERATION, &binding, url, None, &[200], context)
+            .await?
+        {
+            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Status(404) => Err(not_found(OPERATION)),
+            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
+        }
+    }
+
     /// One page of tables in `namespace`.
     pub(crate) async fn list_tables_page(
         &self,
@@ -470,6 +500,74 @@ impl RestEndpoints {
             Answer::Success { body, .. } => read_document_bytes(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
+        }
+    }
+
+    /// One exact view page for the MV storage reference search.
+    pub(crate) async fn list_inventory_views_page_in(
+        &self,
+        namespace: &NamespaceIdent,
+        page_token: Option<&str>,
+        page_size: usize,
+        context: &RequestContext,
+    ) -> Result<ListTablesResponse, ConnectorError> {
+        self.list_inventory_relations_page_in(
+            InventoryRelation::View,
+            namespace,
+            page_token,
+            page_size,
+            context,
+        )
+        .await
+    }
+
+    /// One raw table page for qualified MV storage operations.
+    pub(crate) async fn list_inventory_tables_page_in(
+        &self,
+        namespace: &NamespaceIdent,
+        page_token: Option<&str>,
+        page_size: usize,
+        context: &RequestContext,
+    ) -> Result<ListTablesResponse, ConnectorError> {
+        self.list_inventory_relations_page_in(
+            InventoryRelation::Table,
+            namespace,
+            page_token,
+            page_size,
+            context,
+        )
+        .await
+    }
+
+    async fn list_inventory_relations_page_in(
+        &self,
+        relation: InventoryRelation,
+        namespace: &NamespaceIdent,
+        page_token: Option<&str>,
+        page_size: usize,
+        context: &RequestContext,
+    ) -> Result<ListTablesResponse, ConnectorError> {
+        let binding = self.binding_in(context).await?;
+        let (operation, collection) = match relation {
+            InventoryRelation::Table => ("list MV inventory tables", "tables"),
+            InventoryRelation::View => {
+                self.require_view_endpoint(&binding, LIST_VIEWS)?;
+                ("list MV inventory views", "views")
+            }
+        };
+        let url = page_url(
+            inventory_relation_url(&binding, namespace, collection, None)?,
+            page_token,
+            page_size,
+            operation,
+        )?;
+        match self
+            .get_in(operation, &binding, url, None, &[200], context)
+            .await?
+        {
+            Answer::Success { body, .. } => decode_document(operation, body, false).await,
+            Answer::Status(404) => Err(not_found(operation)),
+            Answer::Status(code) => Err(view_status_error(operation, code)),
         }
     }
 
@@ -775,6 +873,28 @@ impl RestEndpoints {
         self.require_view_endpoint(&binding, LOAD_VIEW)?;
         match self
             .get(OPERATION, &binding, binding.view_url(view), None, &[200])
+            .await?
+        {
+            Answer::Success { body, .. } => Ok(LoadedViewDocument {
+                view: view.clone(),
+                bytes: read_document_bytes(OPERATION, body).await?,
+            }),
+            Answer::Status(404) => Err(not_found(OPERATION)),
+            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
+        }
+    }
+
+    pub(crate) async fn load_view_document_in(
+        &self,
+        view: &TableIdent,
+        context: &RequestContext,
+    ) -> Result<LoadedViewDocument, ConnectorError> {
+        const OPERATION: &str = "load view";
+        let binding = self.binding_in(context).await?;
+        self.require_view_endpoint(&binding, LOAD_VIEW)?;
+        let url = inventory_relation_url(&binding, view.namespace(), "views", Some(view.name()))?;
+        match self
+            .get_in(OPERATION, &binding, url, None, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => Ok(LoadedViewDocument {
@@ -1234,6 +1354,38 @@ async fn scan_body<S: ViewSink>(
             "Iceberg REST {operation} returned an invalid response ({error:?})"
         ))
     })
+}
+
+enum InventoryRelation {
+    Table,
+    View,
+}
+
+fn inventory_relation_url(
+    binding: &SessionBinding,
+    namespace: &NamespaceIdent,
+    collection: &str,
+    name: Option<&str>,
+) -> Result<String, ConnectorError> {
+    let namespace = namespace.to_url_string();
+    if matches!(namespace.as_str(), "." | "..") || matches!(name, Some("." | "..")) {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Iceberg MV inventory identity cannot be represented as an exact REST path",
+        ));
+    }
+    let mut url = url::Url::parse(&binding.namespaces_url())
+        .map_err(|_| unavailable("invalid MV inventory relation URL".to_owned()))?;
+    {
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|_| unavailable("invalid MV inventory relation URL path".to_owned()))?;
+        path.push(&namespace).push(collection);
+        if let Some(name) = name {
+            path.push(name);
+        }
+    }
+    Ok(url.into())
 }
 
 fn status_error(operation: &'static str, code: u16) -> ConnectorError {

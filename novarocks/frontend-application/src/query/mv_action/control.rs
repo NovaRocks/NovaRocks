@@ -18,6 +18,9 @@
 //! Original DROP/ALTER control steps. The enclosing command owns Root and Store.
 mod requests;
 mod source;
+pub(crate) use source::{
+    observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
+};
 #[cfg(test)]
 mod tests;
 
@@ -49,7 +52,26 @@ use std::{
 };
 
 #[derive(Clone)]
+pub(crate) enum PublicMvDdl {
+    Rename {
+        destination: SqlMvTarget,
+        if_exists: bool,
+    },
+    Comment {
+        value: Option<Arc<str>>,
+    },
+    CommentColumn {
+        column: Arc<str>,
+        value: Option<Arc<str>>,
+    },
+}
+
+#[derive(Clone)]
 pub(crate) enum MvControlRequest {
+    PublicView {
+        target: SqlMvTarget,
+        action: PublicMvDdl,
+    },
     Drop {
         target: SqlMvTarget,
         statement: MvDropStatement,
@@ -62,13 +84,15 @@ pub(crate) enum MvControlRequest {
 impl MvControlRequest {
     pub(super) fn target(&self) -> &SqlMvTarget {
         match self {
-            Self::Drop { target, .. } | Self::Alter { target, .. } => target,
+            Self::Drop { target, .. }
+            | Self::Alter { target, .. }
+            | Self::PublicView { target, .. } => target,
         }
     }
     pub(super) fn owner(&self) -> MvActivityOwner {
         match self {
             Self::Drop { .. } => MvActivityOwner::Drop,
-            Self::Alter { .. } => MvActivityOwner::Alter,
+            Self::Alter { .. } | Self::PublicView { .. } => MvActivityOwner::Alter,
         }
     }
 }
@@ -278,6 +302,9 @@ impl MvControlStepOriginal {
             }
             self.prepared = true;
         }
+        if source.public_noop() {
+            return self.select(Ok(()));
+        }
         let result = std::task::ready!(source.poll_publication(cx));
         if let Err(error) = result {
             return self.select(Err(super::step::product_failure(
@@ -285,7 +312,7 @@ impl MvControlStepOriginal {
             )));
         }
         // NoOp has no necessary Current authority and no false committed marker.
-        if !source.applied() {
+        if matches!(self.request, MvControlRequest::PublicView { .. }) || !source.applied() {
             return self.select(Ok(()));
         }
         if !self.projected {
@@ -365,7 +392,16 @@ impl MvDropProgressPort<MvKeyedProjectionDeleteGuard> for DropPort<'_> {
         _: MvOperationContext,
         _: &MvTarget,
     ) -> Poll<Result<(), MvProviderFailure>> {
+        if self.obligation.is_some() {
+            return poll_phase(self.source, self.obligation, Phase::RetirePublicStorage, cx);
+        }
         std::task::ready!(self.source.poll_publication(cx))?;
+        if self.source.is_public_drop() {
+            if !self.source.applied() {
+                return Poll::Ready(Ok(()));
+            }
+            return poll_phase(self.source, self.obligation, Phase::RetirePublicStorage, cx);
+        }
         if !self.source.applied() {
             return Poll::Ready(Err(MvProviderFailure::new(
                 MvProviderFailureKind::KnownUncommitted,

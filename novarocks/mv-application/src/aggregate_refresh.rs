@@ -25,8 +25,8 @@ use novarocks_spi::connector::{
 
 use crate::persistence::{
     aggregate_state::{
-        AggregateStateRecord, AggregateStateUpdate, decode_aggregate_state_record,
-        resolve_aggregate_state_layout,
+        AggregateStateGeneration, AggregateStateRecord, AggregateStateUpdate,
+        decode_aggregate_state_record, resolve_aggregate_state_layout,
     },
     codec::{PublicationInput, keyed::KeyedPublicationDocument},
     documents::MvDocumentError,
@@ -133,6 +133,28 @@ impl AggregateRefreshBaseline {
             from,
             published,
         })
+    }
+
+    /// Keep the physical T head for its next conditional write even when
+    /// the observed state cannot be used as a source or result baseline.
+    pub fn require_view_generation(
+        &mut self,
+        versions: &crate::persistence::keyed_documents::MvKeyedVersions,
+        first_publication: bool,
+    ) {
+        let binding = &versions.binding_document;
+        let matches = self.latest.as_ref().is_some_and(|latest| {
+            latest.generation == AggregateStateGeneration::from_binding(binding)
+                && (!first_publication
+                    || (latest.update == AggregateStateUpdate::Complete
+                        && latest
+                            .validate_against_binding(versions.binding.identity(), binding)
+                            .is_ok()))
+        });
+        if !matches {
+            self.from = None;
+            self.published = PublishedState::Replace;
+        }
     }
 
     pub fn effects(

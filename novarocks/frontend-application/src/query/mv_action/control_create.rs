@@ -21,7 +21,6 @@ use super::{CommandInput, MvPhaseFailure, MvWake, original_error, service};
 use crate::{
     mv::domain::{
         application::{MvApplicationError, MvApplicationErrorKind, MvCreateStatement},
-        iceberg_refresh::IcebergMvCreatePlan,
         staged_create::{
             CurrentProjectionMetadataCpu,
             create_original::{
@@ -33,7 +32,7 @@ use crate::{
         internal_result_cpu::InternalResultCpu,
         maintenance::io_admission::MetadataIoAdmission,
         mv_assembly::{
-            create_preparation::MvCreatePreparationInput,
+            create_preparation::{MvCreatePreparationInput, PreparedNamedCreate},
             refresh_preparation::{
                 async_original::{MvRefreshPreparationOriginal, MvRefreshPreparationOutput},
                 io_gate::{
@@ -97,7 +96,6 @@ pub(super) struct MvCreateStepOriginal {
     operation: uuid::Uuid,
     planning: Option<ConnectorControlPlanningPin>,
     preparation: Option<Preparation>,
-    plan: Option<Arc<IcebergMvCreatePlan>>,
     source: Option<Arc<CreateOriginal>>,
     phase: Option<CreatePhaseFuture>,
     phase_result: Option<Result<(), CreatePhaseFailure>>,
@@ -161,7 +159,6 @@ impl MvCreateStepOriginal {
             operation: uuid::Uuid::now_v7(),
             planning: None,
             preparation: None,
-            plan: None,
             source: None,
             phase: None,
             phase_result: None,
@@ -237,12 +234,6 @@ impl MvCreateStepOriginal {
         Poll::Ready(result)
     }
     fn install_reader(&mut self, owner: &GovernedActionContext<'_>) -> Result<(), MvPhaseFailure> {
-        self.input
-            .ports
-            .management_entrance()
-            .map_err(service)?
-            .check_name_startup_grace()
-            .map_err(|error| phase_failure(CreatePhaseFailure::name_admission(error)))?;
         let cancellation =
             QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
         let runtime = self.input.services.blocking.runtime().clone();
@@ -273,6 +264,10 @@ impl MvCreateStepOriginal {
         self.planning = Some(planning.clone());
         let reader = MvRefreshPreparationOriginal::for_create(
             MvCreatePreparationInput {
+                operation: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+                    *self.operation.as_bytes(),
+                ),
+                cancellation: cancellation.clone(),
                 ports: self.input.ports.clone(),
                 planning,
                 current_catalog: self.input.current_catalog.clone(),
@@ -385,13 +380,29 @@ impl MvCreateStepOriginal {
                 }
                 return self.select(Err(error));
             }
-            if self.plan.is_none() {
-                let Some(Ok(MvRefreshPreparationOutput::Create(plan))) = p.result.as_ref() else {
-                    unreachable!()
-                };
-                self.plan = Some(plan.clone());
-            }
-            let plan = self.plan.as_ref().unwrap().clone();
+            let Some(Ok(MvRefreshPreparationOutput::Create(prepared))) = p.result.as_ref() else {
+                unreachable!()
+            };
+            let PreparedNamedCreate::Apply {
+                storage,
+                public,
+                names,
+                replacement,
+            } = prepared
+            else {
+                self.in_foreign = true;
+                let closed = p.turn.as_mut().unwrap().poll_closed(cx);
+                self.in_foreign = false;
+                if let Err(health) = std::task::ready!(closed) {
+                    self.health = Some(health);
+                    return Poll::Pending;
+                }
+                return self.select(Ok(()));
+            };
+            let plan = storage.clone();
+            let public = public.clone();
+            let public_name = names.clone();
+            let replacement = replacement.clone();
             if self.target.catalog.as_deref() != Some(plan.target.catalog.as_str())
                 || self.target.database != plan.target.namespace
                 || self.target.name != plan.target.table
@@ -432,6 +443,9 @@ impl MvCreateStepOriginal {
             ));
             self.in_foreign = true;
             let constructed = CreateOriginal::new(CreateOriginalInput {
+                public: Some(public),
+                public_name: Some(public_name),
+                replacement,
                 plan,
                 seed: seed.clone(),
                 ports: self.input.ports.clone(),
@@ -452,6 +466,7 @@ impl MvCreateStepOriginal {
             // Stable Source, immutable command and product transition precede
             // every management/Provider/CPU publication poll.
             self.source = Some(source);
+            p.result.take();
             self.transition = Some(MvCreateTransition::new(
                 MvOperationContext {
                     operation_id: self.operation,
@@ -555,6 +570,7 @@ impl MvCreateStepOriginal {
             let closed = p.gate.poll_closed(cx);
             self.in_foreign = false;
             std::task::ready!(closed)?;
+            p.result.take();
         }
         self.closed = true;
         Poll::Ready(Ok(()))

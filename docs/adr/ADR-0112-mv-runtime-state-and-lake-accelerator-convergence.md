@@ -18,6 +18,8 @@ code-anchors:
 
 ## 问题
 
+公开定义、S/T 和当前 StateStore 加速索引的后续规则见 [ADR-0293](ADR-0293-iceberg-materialized-views-bind-public-definitions-to-private-storage.md)。
+
 在 lake descriptor 与 publication facts 已能完整表达 MV desired semantics 和已发布水位后，如何避免
 StateStore 中的旧 attempt、lease、scheduler 或 recovery 重新成为跨进程 mutation authority，同时让可重建
 projection 在并发 finalization、同名对象重建和部分 catalog 失败时仍不倒退或误指向新对象？

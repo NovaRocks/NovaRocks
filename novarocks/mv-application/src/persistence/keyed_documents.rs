@@ -351,6 +351,37 @@ pub fn keyed_private_aggregate_create_document_set(
     keyed_create(versions, configuration)
 }
 
+pub fn keyed_view_create_document_set(
+    interpretation: &InterpretationDocument,
+    configuration: &ConfigurationDocument,
+    binding: BindingDocument,
+    mapping: StorageMappingDocument,
+    target: &ConnectorPreparedCreateDocumentTarget,
+    layout: Option<ConnectorDocumentVersion>,
+) -> Result<KeyedCreate, MvDocumentError> {
+    super::documents::validate_create_target(interpretation, target)?;
+    let versions = build_view_keyed_versions(interpretation, binding, mapping, layout)?;
+    keyed_create(versions, configuration)
+}
+
+pub fn keyed_view_reset_document_set(
+    interpretation: &InterpretationDocument,
+    configuration: Option<&ConfigurationDocument>,
+    binding: BindingDocument,
+    mapping: StorageMappingDocument,
+    layout: Option<ConnectorDocumentVersion>,
+) -> Result<KeyedCreate, MvDocumentError> {
+    let versions = build_view_keyed_versions(interpretation, binding, mapping, layout)?;
+    let Some(configuration) = configuration else {
+        return Ok(KeyedCreate {
+            versions: versions.versions(),
+            roots: BTreeMap::from([(MV_DOCUMENT_OWNER.into(), versions.binding.identity())]),
+            slots: BTreeMap::new(),
+        });
+    };
+    keyed_create(versions, configuration)
+}
+
 fn keyed_create(
     versions: MvKeyedVersions,
     configuration: &ConfigurationDocument,
@@ -543,8 +574,9 @@ pub fn decode_management_slot(
     ))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvPublicViewObservation {
+    pub identity: ConnectorViewIdentity,
     pub version: ConnectorIcebergViewVersion,
     pub definition_digest: [u8; 32],
     pub root_binding: DocumentIdentity,
@@ -576,6 +608,7 @@ impl MvKeyedObservedCurrentDocuments {
     pub fn root_binding_revision(&self) -> DocumentRevision {
         revision(
             self.public_view
+                .as_ref()
                 .map_or(self.versions.binding.identity(), |view| view.root_binding),
         )
     }
@@ -618,6 +651,35 @@ impl MvKeyedObservedCurrentDocuments {
         )
     }
 
+    /// The root and the current snapshot together prove that this is an
+    /// empty reset epoch awaiting its first result publication.
+    pub fn is_before_first_view_publication(&self) -> bool {
+        let Some(public) = self.public_view.as_ref() else {
+            return false;
+        };
+        let versions = &self.versions;
+        let Some(binding) = versions.binding_document.view.as_ref() else {
+            return false;
+        };
+        if self.publication.is_some()
+            || public.root_binding != versions.binding.identity()
+            || binding.definition_digest != public.definition_digest
+        {
+            return false;
+        }
+        if binding.reset_operation_id.is_none() {
+            return self.is_never_published();
+        }
+        self.view.current_snapshot.is_some()
+            && self.view.current_snapshot_file_totals.is_empty()
+            && self.view.current_records.iter().any(|record| {
+                record.owner == MV_DOCUMENT_OWNER
+                    && record.name == novarocks_spi::connector::MV_STORAGE_RESET_RECORD_NAME
+                    && record.binding == Some(public.root_binding)
+                    && record.payload.is_empty()
+            })
+    }
+
     pub fn applicable_publication(&self) -> &ApplicablePublication {
         &self.applicable_publication
     }
@@ -647,7 +709,7 @@ impl MvKeyedObservedCurrentDocuments {
         if !self.eligibility().rewrite_serving {
             return None;
         }
-        if let Some(public) = self.public_view {
+        if let Some(public) = &self.public_view {
             let binding = self.versions.binding_document.view.as_ref()?;
             if binding.view_uuid != Some(public.version.uuid)
                 || binding.definition_digest != public.definition_digest
@@ -1433,6 +1495,7 @@ fn resolve_current_documents(
             }
             (
                 Some(MvPublicViewObservation {
+                    identity: public.identity.clone(),
                     version: public.version,
                     definition_digest: digest,
                     root_binding,
@@ -1467,7 +1530,11 @@ fn resolve_current_documents(
         &view,
         publication.as_ref(),
         records.retirement,
-        revision(public_view.map_or(versions.binding.identity(), |view| view.root_binding)),
+        revision(
+            public_view
+                .as_ref()
+                .map_or(versions.binding.identity(), |view| view.root_binding),
+        ),
         &markers,
     )?;
     Ok(MvKeyedObservedCurrentDocuments {
@@ -1600,6 +1667,7 @@ impl MvCurrentDataEligibility {
 /// model remains separately callable during migration and is never synthesized.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvKeyedDocumentProjection {
+    pub(crate) public_view: Option<MvPublicViewObservation>,
     pub(crate) source: super::definition::MvAcceleratorSourceRevision,
     pub(crate) metadata_version: ConnectorCommittedVersion,
     pub(crate) definition: DefinitionDocument,
@@ -1621,7 +1689,7 @@ impl MvKeyedDocumentProjection {
             MvCurrentDataEligibility::ExplicitRebuild
         } else if eligibility.strict_recovery_required {
             MvCurrentDataEligibility::StrictRecovery
-        } else if eligibility.rewrite_serving {
+        } else if observed.servable_publication().is_some() {
             MvCurrentDataEligibility::Servable
         } else if never_published && !eligibility.automatic_reuse_blocked {
             MvCurrentDataEligibility::NeverPublished
@@ -1634,6 +1702,7 @@ impl MvKeyedDocumentProjection {
             MvCurrentDataEligibility::RewriteBlocked
         };
         Ok(Self {
+            public_view: observed.public_view,
             source,
             metadata_version: observed.view.metadata_version,
             definition: observed.definition,
@@ -1645,6 +1714,9 @@ impl MvKeyedDocumentProjection {
             never_published: Some(never_published),
             data_eligibility: Some(data_eligibility),
         })
+    }
+    pub fn public_view(&self) -> Option<&MvPublicViewObservation> {
+        self.public_view.as_ref()
     }
     pub fn source_revision(&self) -> &super::definition::MvAcceleratorSourceRevision {
         &self.source

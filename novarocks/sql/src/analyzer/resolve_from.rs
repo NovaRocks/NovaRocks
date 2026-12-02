@@ -695,24 +695,53 @@ impl<'a> super::AnalyzerContext<'a> {
                 .resolve_table_for_analysis(catalog_override.as_deref(), &db_lower, &tbl_lower)
                 .map_err(|error| AnalyzeError::unknown_table(error, name_span))?
         };
-        let table_def = resolved_table.planner;
+        let mut table_def = resolved_table.planner;
         let alias_name = alias.map(|a| a.name.value.clone());
 
         // Build scope
         let mut scope = self.new_scope();
-        let qualifier = alias_name.as_deref().unwrap_or(&table_def.name);
+        let crate::planner::table::ScanSource::Sql(source) = &mut table_def.source;
+        let mv_view_columns = source.mv_view_columns.take();
+        let qualifier = alias_name.as_deref().unwrap_or_else(|| {
+            if mv_view_columns.is_some() {
+                &tbl
+            } else {
+                &table_def.name
+            }
+        });
         let mut column_ids = scope.add_table(
             Some(qualifier),
             &resolved_table.catalog.columns,
             self.control,
         )?;
-
-        let crate::planner::table::ScanSource::Sql(source) = &table_def.source;
+        if let Some(ordinals) = &mv_view_columns {
+            let mut physical = vec![None; table_def.columns.len()];
+            for (ordinal, column) in ordinals.iter().zip(column_ids) {
+                physical[*ordinal] = Some(column);
+            }
+            column_ids = table_def
+                .columns
+                .iter()
+                .zip(physical)
+                .map(|(field, column)| {
+                    if let Some(column) = column {
+                        Ok(column)
+                    } else {
+                        let ty = field
+                            .declared_value_type()
+                            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+                        Ok(self
+                            .factory
+                            .borrow_mut()
+                            .create(None, field.name.clone(), ty))
+                    }
+                })
+                .collect::<Result<Vec<_>, AnalyzeError>>()?;
+        }
         self.describe_table_origin(&column_ids, &resolved_table.catalog.identity);
         for field in &source.retired_read_fields {
             self.check_control()?;
-            if let Some((ordinal, _)) = resolved_table
-                .catalog
+            if let Some((ordinal, _)) = table_def
                 .columns
                 .iter()
                 .enumerate()
@@ -747,7 +776,11 @@ impl<'a> super::AnalyzerContext<'a> {
         let relation = Relation::Scan(ScanRelation {
             column_aliases,
             alias_span,
-            database: db_lower,
+            database: if mv_view_columns.is_some() {
+                source.table.namespace.clone()
+            } else {
+                db_lower
+            },
             table: table_def,
             alias: alias_name,
             column_ids,

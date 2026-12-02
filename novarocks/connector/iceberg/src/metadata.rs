@@ -110,6 +110,36 @@ pub struct IcebergMetadata {
 }
 
 impl IcebergMetadata {
+    fn original_definition_metadata<'a>(
+        &self,
+        table: &'a ConnectorTableMetadata,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<&'a crate::iceberg::spec::TableMetadata, ConnectorError> {
+        use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+
+        self.ensure_owner(&table.identity.instance_id)?;
+        self.validate_context(context)?;
+        let marker = table.source_read_facts().ok_or_else(|| {
+            corrupt("Iceberg table definition is missing its original observation")
+        })?;
+        marker.validate_owner(&ConnectorProviderBindingKey {
+            instance_id: self.descriptor.instance_id.clone(),
+            incarnation: self.incarnation,
+        })?;
+        let observed =
+            marker.value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
+        let identifier = observed.access.identifier();
+        if !matches!(observed.projection, TableMetadataProjection::Current)
+            || identifier.name() != table.identity.table.as_ref()
+            || identifier.namespace().to_string() != table.identity.namespace.as_ref()
+        {
+            return Err(corrupt(
+                "Iceberg table definition does not match its original current table observation",
+            ));
+        }
+        Ok(observed.access.metadata())
+    }
+
     pub(crate) fn new(
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
@@ -417,29 +447,37 @@ impl ConnectorMetadata for IcebergMetadata {
         table: &ConnectorTableMetadata,
         context: &novarocks_spi::connector::ConnectorRequestContext,
     ) -> Result<Vec<(String, novarocks_spi::connector::DdlPropertyValue)>, ConnectorError> {
-        use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+        crate::table_properties::table_definition_properties(
+            self.original_definition_metadata(table, context)?,
+            context,
+        )
+    }
 
-        self.ensure_owner(&table.identity.instance_id)?;
-        self.validate_context(context)?;
-        let marker = table.source_read_facts().ok_or_else(|| {
-            corrupt("Iceberg table definition is missing its original observation")
-        })?;
-        marker.validate_owner(&ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
-            incarnation: self.incarnation,
-        })?;
-        let observed =
-            marker.value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
-        let identifier = observed.access.identifier();
-        if !matches!(observed.projection, TableMetadataProjection::Current)
-            || identifier.name() != table.identity.table.as_ref()
-            || identifier.namespace().to_string() != table.identity.namespace.as_ref()
-        {
-            return Err(corrupt(
-                "Iceberg table definition does not match its original current table observation",
-            ));
-        }
-        crate::table_properties::table_definition_properties(observed.access.metadata(), context)
+    fn mv_storage_definition_properties(
+        &self,
+        table: &ConnectorTableMetadata,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<Vec<(String, novarocks_spi::connector::DdlPropertyValue)>, ConnectorError> {
+        crate::table_properties::mv_storage_definition_properties(
+            self.original_definition_metadata(table, context)?,
+            context,
+        )
+    }
+
+    fn validate_mv_storage_properties(
+        &self,
+        table: &ConnectorTableMetadata,
+        columns: &[novarocks_spi::connector::ConnectorColumnDefinition],
+        output_types: &[novarocks_type_contract::ValueTypeRef],
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<(), ConnectorError> {
+        crate::catalog_control::staged_create::validate_mv_storage_properties(
+            self.original_definition_metadata(table, context)?,
+            &table.identity,
+            columns,
+            output_types,
+            context,
+        )
     }
 
     fn read_planning_initial_dependencies(
@@ -532,6 +570,42 @@ impl ConnectorMetadata for IcebergMetadata {
             &object_id,
             snapshot_id,
         )
+    }
+
+    fn proves_replace_only_source_window(
+        &self,
+        original: &ConnectorTableMetadata,
+        from: &ConnectorExactSemanticRevision,
+        to: &ConnectorExactSemanticRevision,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<bool, ConnectorError> {
+        use crate::change_planning::{ChangeWindowPlan, prepare_change_window};
+        use novarocks_spi::connector::{
+            ConnectorCanonicalReadPoint, ConnectorChangeWindowFacts,
+            ConnectorChangeWindowNetZeroBasis,
+        };
+        self.validate_context(context)?;
+        if from.object_identity() != to.object_identity()
+            || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
+            || from.data_version().provider() != &self.descriptor.provider_id
+        {
+            return Ok(false);
+        }
+        let (
+            Some(ConnectorCanonicalReadPoint::Snapshot(Some(from))),
+            Some(ConnectorCanonicalReadPoint::Snapshot(Some(to))),
+        ) = (from.canonical_read_point(), to.canonical_read_point())
+        else {
+            return Ok(false);
+        };
+        let observation = self.statement_observation(original, context)?;
+        let metadata = observation.access.metadata();
+        Ok(matches!(
+            prepare_change_window(metadata, from, to, context)?,
+            ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NetZero(
+                ConnectorChangeWindowNetZeroBasis::ReplaceOnly,
+            ))
+        ))
     }
 
     fn read_selector_from_exact_revision(

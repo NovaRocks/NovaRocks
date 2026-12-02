@@ -185,6 +185,52 @@ pub fn build_mv_refresh_private_aggregate_interpretation(
     )
 }
 
+pub fn build_mv_reset_interpretation(
+    input: MvInterpretationFacts<'_>,
+    preview: &novarocks_spi::connector::ConnectorPreparedMvStorageReset,
+    aggregate: bool,
+) -> Result<InterpretationDocument, String> {
+    let fields = preview
+        .fields()
+        .iter()
+        .map(|field| MvCreateTargetFieldObservation {
+            request_ordinal: field.request_ordinal(),
+            physical_name: field.name().to_owned(),
+            provider_field_id: field.provider_field_id().clone(),
+            source_type: field.source_type().clone(),
+            nullable: field.nullable(),
+        })
+        .collect::<Vec<_>>();
+    let targets = target_by_name(&fields)?;
+    let schema = preview.schema();
+    let object = preview
+        .base()
+        .admission
+        .expected_object_id()
+        .ok_or_else(|| "MV reset has no original table identity".to_owned())?;
+    let target = RuntimeTargetFacts {
+        object_id: ObjectIdentity::try_new(object.as_bytes().to_vec())
+            .map_err(|error| error.to_string())?,
+        schema_version: SchemaVersion::try_new(schema.schema_version.to_vec())
+            .map_err(|error| error.to_string())?,
+        partition_spec_version: PartitionSpecVersion::try_new(
+            schema.partition_spec_version.to_vec(),
+        )
+        .map_err(|error| error.to_string())?,
+        fields: Vec::new(),
+        partition_fields: schema
+            .partition_fields
+            .iter()
+            .map(crate::persistence::codec::TargetPartitionFieldBinding::try_from)
+            .collect::<Result<_, _>>()?,
+    };
+    if aggregate {
+        build_visible_aggregate_interpretation(input.definition, input.sql_facts, &targets, target)
+    } else {
+        build_interpretation(input, &targets, target)
+    }
+}
+
 fn observed_target_fields(
     target: &super::runtime_bindings::MvExactTargetSchemaFacts,
 ) -> Vec<MvCreateTargetFieldObservation> {

@@ -974,6 +974,15 @@ pub trait MvStorageObservationPort: Send + Sync {
         Err(unavailable())
     }
 
+    fn map_reset_storage(
+        &self,
+        _target: &super::ConnectorPreparedMvStorageReset,
+        _columns: &[super::MvStorageColumnRequest],
+        _context: ConnectorRequestContext,
+    ) -> Result<Vec<super::MvObservedStorageMapping>, ConnectorError> {
+        Err(unavailable())
+    }
+
     fn observe_current_storage_mapping(
         &self,
         _exact_lease: &ConnectorControlPlanningPin,

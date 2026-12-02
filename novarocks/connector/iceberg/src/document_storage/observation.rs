@@ -102,6 +102,41 @@ fn aggregate_state_load_error(error: ConnectorError) -> ConnectorError {
 }
 
 impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStorage {
+    fn mv_purge_ownership_property(
+        &self,
+        condition: novarocks_spi::connector::ConnectorMvTablePurgeCondition,
+    ) -> Result<(std::sync::Arc<str>, Option<std::sync::Arc<str>>), ConnectorError> {
+        use super::keyed::{envelope, keys};
+        use novarocks_spi::connector::{
+            AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT,
+            ConnectorMvTablePurgeCondition, ConnectorSlotName, MV_RESULT_DOCUMENT_OWNER,
+            aggregate_state_storage_owner,
+        };
+        match condition {
+            ConnectorMvTablePurgeCondition::ManagedResult(root) => Ok((
+                keys::root_key(MV_RESULT_DOCUMENT_OWNER).into(),
+                Some(root.to_hex().into()),
+            )),
+            ConnectorMvTablePurgeCondition::ForeignResult => {
+                Ok((keys::root_key(MV_RESULT_DOCUMENT_OWNER).into(), None))
+            }
+            ConnectorMvTablePurgeCondition::ManagedAggregateOwner(owner) => {
+                let slot = ConnectorSlotName::try_new(
+                    AGGREGATE_STATE_DOCUMENT_OWNER,
+                    AGGREGATE_STATE_OWNER_SLOT,
+                )?;
+                aggregate_state_storage_owner(&std::collections::BTreeMap::from([(
+                    slot.clone(),
+                    owner.clone(),
+                )]))?;
+                Ok((
+                    keys::slot_key(&slot).into(),
+                    Some(envelope::encode_slot(&slot, &owner.value, owner.writer)?.into()),
+                ))
+            }
+        }
+    }
+
     fn prepare_mv_storage_reset(
         &self,
         base: &novarocks_spi::connector::ConnectorMvStorageResetBase,

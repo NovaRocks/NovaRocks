@@ -562,6 +562,16 @@ pub trait CatalogCommandConsumer: Send + Sync + 'static {
         ))
     }
 
+    fn prepare_catalog_drop_action(
+        &self,
+        _command: &CatalogSqlCommand,
+        _request_context: &RequestContext,
+        _command_context: &CommandContext,
+    ) -> Result<Option<Box<dyn crate::session_control::GovernedStatementAction>>, CommandError>
+    {
+        Ok(None)
+    }
+
     fn prepare_statement_action(
         &self,
         _command: CatalogSqlCommand,

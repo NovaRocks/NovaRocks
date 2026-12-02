@@ -180,6 +180,36 @@ impl MvReadinessPort {
         )
     }
 
+    pub(crate) async fn cascade_scope_projections(
+        &self,
+        source: Option<&MvReadinessExecution<'_>>,
+    ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {
+        match source {
+            Some(source) => source.service.list_ready_projections().await,
+            None => self.service.list_ready_projections().await,
+        }
+    }
+
+    pub(crate) async fn cascade_scope_dependencies(
+        &self,
+        source: Option<&MvReadinessExecution<'_>>,
+        projection: &LoadedKeyedMvProjection,
+    ) -> Result<Vec<StoredMvDependency>, MvRepositoryError> {
+        match source {
+            Some(source) => {
+                source
+                    .service
+                    .list_ready_dependencies_by_downstream(projection)
+                    .await
+            }
+            None => {
+                self.service
+                    .list_ready_dependencies_by_downstream(projection)
+                    .await
+            }
+        }
+    }
+
     pub(crate) fn list_ready_projections(
         &self,
     ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {

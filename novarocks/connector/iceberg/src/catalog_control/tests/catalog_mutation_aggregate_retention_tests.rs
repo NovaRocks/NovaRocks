@@ -158,6 +158,7 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
         root: original.identity(),
     };
     let definition = ConnectorMvStorageResetDefinition {
+        replace_properties: true,
         columns: vec![ConnectorColumnDefinition {
             name: "region".into(),
             data_type: ConnectorDataType::BigInt,

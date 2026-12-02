@@ -80,6 +80,23 @@ impl ControlSource {
             ));
         }
         body.planning = Some(planning.clone());
+        if let MvControlRequest::PublicView { action, .. } = &self.request {
+            return self
+                .prepare_public_view_ddl(body, &entrance, planning, action)
+                .await;
+        }
+        if let MvControlRequest::Drop { statement, .. } = &self.request
+            && self
+                .prepare_public_drop(body, &entrance, &planning, statement.if_exists)
+                .await?
+        {
+            return Ok(());
+        }
+        if let MvControlRequest::Alter { statement, .. } = &self.request {
+            return self
+                .prepare_public_storage_alter(body, &entrance, &planning, statement)
+                .await;
+        }
         let table = ConnectorTableIdentity {
             instance_id: instance,
             namespace: Arc::from(self.target.namespace()),
@@ -150,6 +167,9 @@ impl ControlSource {
         );
         body.keyed_request = Some(request.clone());
         match &self.request {
+            MvControlRequest::PublicView { .. } | MvControlRequest::Alter { .. } => {
+                unreachable!("public MV DDL returned at planning")
+            }
             MvControlRequest::Drop { .. } => {
                 entrance.observe_named_replacement(name_catalog, &table, &binding.object_id);
                 entrance
@@ -227,51 +247,6 @@ impl ControlSource {
                     }),
                 });
             }
-            MvControlRequest::Alter { statement, .. } => match &statement.action {
-                MvAlterAction::Storage { properties, .. } => {
-                    let observed = documents
-                        .observe_keyed_documents_async(request)
-                        .await
-                        .map_err(|error| document(error.into()))?;
-                    let current = novarocks_mv_application::persistence::keyed_documents::resolve_current_keyed_documents(
-                        observed, name_catalog.clone(),
-                    ).map_err(document)?;
-                    if properties
-                        .iter()
-                        .any(|(name, _)| name.as_ref() == "partitioning")
-                    {
-                        return Err(invalid(
-                            "MV partitioning requires its original data-producing step",
-                        ));
-                    }
-                    let dependencies =
-                        current.management_dependencies(planning.control_runtime_id());
-                    entrance.bind_named_current(&current, planning.control_runtime_id());
-                    let admission = ManagementRequest::try_new(
-                        name_catalog.clone(),
-                        table.clone(),
-                        Some(current.view.object_id.clone()),
-                        ConnectorDocumentManagementOperation::SingleTargetUpdate,
-                        Some(dependencies),
-                        EffectScope::CATALOG_COMMIT,
-                    )
-                    .map_err(management_failure)?;
-                    let cancellation = body.cancel.clone();
-                    body.management = Some(
-                        entrance
-                            .acquire_async(admission, self.cancelled_or_refused(cancellation))
-                            .await
-                            .map_err(management_failure)?,
-                    );
-                    self.check_business_refusal()?;
-                    body.exact_management_target = Some(current.management_target.clone());
-                    body.operation = Some(ConnectorCatalogMutationOperation::SetTableProperties {
-                        table,
-                        properties: Arc::clone(properties),
-                        expected_mv: Some((current.view.object_id, current.view.metadata_version)),
-                    });
-                }
-            },
         }
         self.check_business_refusal()
     }
@@ -353,4 +328,118 @@ fn management_failure(error: ManagementAdmissionError) -> MvProviderFailure {
 }
 fn document(error: MvDocumentError) -> MvProviderFailure {
     projection_failure(error.into())
+}
+
+impl ControlSource {
+    async fn prepare_public_storage_alter(
+        &self,
+        body: &mut Body,
+        entrance: &ManagementEntrance,
+        planning: &ConnectorControlPlanningPin,
+        statement: &crate::mv::domain::application::MvAlterStatement,
+    ) -> Result<(), MvProviderFailure> {
+        use crate::catalog_application::query_catalog::relation::{
+            NamedViewStorage, observe_public_view, observe_public_view_storage,
+        };
+        use novarocks_mv_application::management::PublicMvMutationKey;
+        use novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents;
+        use novarocks_spi::connector::{
+            ConnectorErrorKind, ConnectorObjectKind, ConnectorViewIdentity,
+        };
+        let MvAlterAction::Storage { properties, .. } = &statement.action;
+        if properties
+            .iter()
+            .any(|(name, _)| name.as_ref() == "partitioning")
+        {
+            return Err(invalid(
+                "MV partitioning requires its original data-producing step",
+            ));
+        }
+        let identity = ConnectorViewIdentity {
+            instance_id: planning.binding().descriptor().instance_id.clone(),
+            namespace: self.target.namespace().into(),
+            view: self.target.name().into(),
+        };
+        body.public_mutation.push(
+            entrance
+                .acquire_public_mv_mutation(
+                    [PublicMvMutationKey::Name(identity.clone())],
+                    self.cancelled_or_refused(body.cancel.clone()),
+                )
+                .await
+                .map_err(management_failure)?,
+        );
+        self.check_business_refusal()?;
+        let public = observe_public_view(planning, identity, body.context.clone(), None)
+            .await
+            .map_err(connector)?
+            .filter(|public| matches!(public.kind, ConnectorObjectKind::MaterializedView { .. }))
+            .ok_or_else(|| {
+                connector(ConnectorError::new(
+                    ConnectorErrorKind::NotFound,
+                    format!(
+                        "Materialized view '{}.{}.{}' does not exist",
+                        planning.binding().descriptor().instance_id.as_str(),
+                        self.target.namespace(),
+                        self.target.name()
+                    ),
+                ))
+            })?;
+        let catalog = planning
+            .binding()
+            .catalog_handle()
+            .map_err(connector)?
+            .clone();
+        body.public_mutation.push(
+            entrance
+                .acquire_public_mv_mutation(
+                    [PublicMvMutationKey::View {
+                        catalog: catalog.clone(),
+                        uuid: public.version.uuid,
+                    }],
+                    self.cancelled_or_refused(body.cancel.clone()),
+                )
+                .await
+                .map_err(management_failure)?,
+        );
+        let NamedViewStorage::Managed { documents, .. } =
+            observe_public_view_storage(planning, &public, body.context.clone(), None)
+                .await
+                .map_err(document)?
+        else {
+            return Err(connector(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Materialized view storage properties require exact NovaRocks-managed storage",
+            )));
+        };
+        let current = resolve_current_view_documents(*documents, catalog.clone(), &public)
+            .map_err(document)?;
+        let runtime = planning.control_runtime_id();
+        let dependencies = current.management_dependencies(runtime);
+        entrance.bind_named_current(&current, runtime);
+        let admission = ManagementRequest::try_new(
+            catalog,
+            current.view.table.clone(),
+            Some(current.view.object_id.clone()),
+            ConnectorDocumentManagementOperation::SingleTargetUpdate,
+            Some(dependencies),
+            EffectScope::CATALOG_COMMIT,
+        )
+        .map_err(management_failure)?;
+        body.management = Some(
+            entrance
+                .acquire_async(admission, self.cancelled_or_refused(body.cancel.clone()))
+                .await
+                .map_err(management_failure)?,
+        );
+        self.check_business_refusal()?;
+        body.exact_management_target = Some(current.management_target.clone());
+        body.public_view = Some(public);
+        body.operation = Some(ConnectorCatalogMutationOperation::SetTableProperties {
+            table: current.view.table,
+            properties: Arc::clone(properties),
+            expected_mv: Some((current.view.object_id, current.view.metadata_version)),
+        });
+        Ok(())
+    }
 }

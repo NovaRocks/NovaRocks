@@ -51,7 +51,10 @@ pub use effects::{
     EffectResponsibility, EffectScope, EffectTerminalFact, PublicationRecoveryEvidence,
     UnsettledEffect,
 };
-pub use name_lifecycle::{NameStartupGrace, NameStartupGraceEnd, NameStartupGraceObservation};
+pub use name_lifecycle::{
+    NameStartupGrace, NameStartupGraceEnd, NameStartupGraceObservation, PublicMvMutationKey,
+    PublicMvMutationObligation,
+};
 pub use observation::{
     FreshCreateIntentObservation, FreshManagementObservation, ManagementContinuation,
     ManagementObservationError, ManagementObservationFailure, ManagementObservationPhase,

@@ -86,6 +86,9 @@ impl MvProductOperations {
                         transition.guard = Some(guard);
                         transition.phase = Phase::Drop;
                     }
+                    Poll::Ready(Ok(MvDropReadiness::ReadyToDropPublicView)) => {
+                        transition.phase = Phase::Drop;
+                    }
                 },
                 Phase::Drop => {
                     match execution.poll_drop_target(cx, transition.operation, &transition.target) {
@@ -96,7 +99,10 @@ impl MvProductOperations {
                         Poll::Ready(Err(error)) => {
                             transition.finish(Err(error.into_product_error()))
                         }
-                        Poll::Ready(Ok(())) => transition.phase = Phase::DeleteProjection,
+                        Poll::Ready(Ok(())) if transition.guard.is_some() => {
+                            transition.phase = Phase::DeleteProjection;
+                        }
+                        Poll::Ready(Ok(())) => transition.finish(Ok(MvProductResult::Dropped)),
                     }
                 }
                 Phase::DeleteProjection => match execution.poll_delete_after_provider_drop(

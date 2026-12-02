@@ -18,7 +18,11 @@
 //! Concrete control custody. Futures borrow the Body; receipts outlive every F.
 pub(super) mod call;
 mod prepare;
-use super::{CommandInput, MvControlRequest, MvWake, requests::DropProjectionRequests};
+mod public_ddl;
+mod public_drop;
+use super::{
+    CommandInput, MvControlRequest, MvWake, PublicMvDdl, requests::DropProjectionRequests,
+};
 use crate::mv::domain::{
     application::MvAlterAction,
     staged_create::{
@@ -33,7 +37,10 @@ use call::CatalogCall;
 use novarocks_failure_contract::SharedFailureCause;
 use novarocks_mv_application::{
     activity::{MvActivityAdmissionError, MvActivityPermit},
-    management::{EffectDisposition, ManagementEntranceObligation},
+    management::{
+        EffectDisposition, ManagementEntrance, ManagementEntranceObligation,
+        PublicMvMutationObligation,
+    },
     ports::{MvProviderFailure, MvProviderFailureKind},
     product::MvTarget,
     readiness::{MvKeyedDropReadiness, MvKeyedProjectionDeleteGuard},
@@ -51,6 +58,9 @@ use novarocks_spi::connector::{
     ExternalMutationFinalization, ExternalMutationOutcome, KeyedDocumentObservationRequest,
 };
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
+pub(crate) use public_drop::{
+    observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
+};
 use std::{
     future::Future,
     pin::Pin,
@@ -65,6 +75,7 @@ use std::{
 pub(super) enum Phase {
     Prepare,
     DeleteProjection,
+    RetirePublicStorage,
     Unregister,
     Project,
 }
@@ -89,6 +100,7 @@ pub(super) struct ControlSource {
     capture: Arc<CurrentMetadataCapture>,
     current: CurrentProjectionCapture,
     call: CatalogCall,
+    result_purge: CatalogCall,
     state_drop: CatalogCall,
     finite: OnceLock<ConnectorRequestContext>,
     business_refusal: OnceLock<novarocks_workload_control::WorkError>,
@@ -103,6 +115,10 @@ struct Body {
     binding: Option<ConnectorTableObjectBinding>,
     documents: Option<ConnectorDocumentStorage>,
     management: Option<ManagementEntranceObligation>,
+    public_mutation: Vec<PublicMvMutationObligation>,
+    public_noop: bool,
+    public_drop: Option<public_drop::PublicDrop>,
+    public_view: Option<novarocks_spi::connector::ConnectorCurrentView>,
     // Keep a raw acquired lease/result before dropping its original wait F.
     management_failure: Option<MvProviderFailure>,
     exact_management_target: Option<novarocks_mv_application::management::ManagedMvTarget>,
@@ -241,6 +257,10 @@ impl ControlSource {
                 binding: None,
                 documents: None,
                 management: None,
+                public_mutation: Vec::new(),
+                public_noop: false,
+                public_drop: None,
+                public_view: None,
                 management_failure: None,
                 exact_management_target: None,
                 management_marked: false,
@@ -274,6 +294,7 @@ impl ControlSource {
             capture: crate::mv::domain::staged_create::new_current_metadata_capture(),
             current: CurrentProjectionCapture::new(),
             call: CatalogCall::new(),
+            result_purge: CatalogCall::new(),
             state_drop: CatalogCall::new(),
             finite: OnceLock::new(),
             business_refusal: OnceLock::new(),
@@ -357,6 +378,10 @@ impl ControlSource {
         let mut body = self.loan();
         match phase {
             Phase::Prepare => self.prepare(&mut body).await,
+            Phase::RetirePublicStorage => {
+                self.retire_public_drop_storage(&body).await;
+                Ok(())
+            }
             Phase::DeleteProjection => {
                 let guard = body.delete_guard.take().expect("same non-Clone DROP guard");
                 let input = body.input.clone();
@@ -422,11 +447,22 @@ impl ControlSource {
                         &view,
                         body.input.ports.connector_control(),
                         catalog,
-                        self.target.clone(),
+                        body.exact_management_target.as_ref().map_or_else(
+                            || self.target.clone(),
+                            |target| {
+                                let table = target.table();
+                                MvTarget::from_parts(
+                                    Some(table.instance_id.as_str()),
+                                    &table.namespace,
+                                    &table.table,
+                                )
+                            },
+                        ),
                         self.operation,
                         context,
                         &factory,
                         &self.current,
+                        body.public_view.as_ref(),
                     )
                     .await
                     .map_err(projection_failure);
@@ -615,6 +651,7 @@ impl ControlSource {
         let _ = self.capture.poll_progress(cx);
         let _ = self.current.poll_progress(cx);
         self.call.poll_progress(cx);
+        self.result_purge.poll_progress(cx);
         self.state_drop.poll_progress(cx);
     }
     pub(super) fn applied(&self) -> bool {
@@ -623,7 +660,10 @@ impl ControlSource {
     pub(super) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         StatementExternalEffectDisposition::combine(
             effect(&self.call.receiving),
-            effect(&self.state_drop.receiving),
+            StatementExternalEffectDisposition::combine(
+                effect(&self.result_purge.receiving),
+                effect(&self.state_drop.receiving),
+            ),
         )
     }
     pub(super) fn poll_publication(
@@ -752,10 +792,12 @@ impl ControlSource {
     }
     pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
-            || [&self.call, &self.state_drop].into_iter().any(|call| {
-                call.state.lock().unwrap_or_else(|p| p.into_inner()).busy
-                    || call.receiving.foreign_exit_unproven()
-            })
+            || [&self.call, &self.result_purge, &self.state_drop]
+                .into_iter()
+                .any(|call| {
+                    call.state.lock().unwrap_or_else(|p| p.into_inner()).busy
+                        || call.receiving.foreign_exit_unproven()
+                })
         {
             return Some(self.health.clone());
         }
@@ -782,7 +824,7 @@ impl ControlSource {
         {
             return Poll::Pending;
         }
-        let calls = [&self.call, &self.state_drop];
+        let calls = [&self.call, &self.result_purge, &self.state_drop];
         for call in calls.into_iter().filter(|call| call.started()) {
             if !call.state.lock().unwrap_or_else(|p| p.into_inner()).exited {
                 return Poll::Pending;
@@ -795,6 +837,7 @@ impl ControlSource {
         // All physical children have exited. Logical inventory still needs
         // this Source/lease and is observed separately below.
         self.physical_closed.store(true, Ordering::Release);
+        self.loan().public_mutation.clear();
         for call in calls.into_iter().filter(|call| call.started()) {
             let o = call.receiving.observation();
             if o.dispatched()

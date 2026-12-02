@@ -33,6 +33,15 @@ pub const MV_RESULT_DOCUMENT_OWNER: &str = "novarocks.mv";
 pub const MV_STORAGE_RESET_RECORD_NAME: &str = "storage-reset";
 const TABLE_PREFIX: &str = "__novarocks_mv_storage_";
 
+/// Relevant ownership from the caller's exact document observation. The
+/// connector owns encoding this predicate for its catalog mutation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorMvTablePurgeCondition {
+    ManagedResult(super::DocumentIdentity),
+    ManagedAggregateOwner(super::ConnectorObservedSlot),
+    ForeignResult,
+}
+
 pub fn mv_storage_table_name(operation: ConnectorMutationOperationId) -> String {
     format!(
         "{TABLE_PREFIX}{}",
@@ -80,14 +89,26 @@ pub struct ConnectorMvStorageResetDefinition {
     pub storage: Arc<ConnectorStagedMvStorageProperties>,
     /// An ordered replacement identity sort. None rebinds the current sort.
     pub sort_columns: Option<Vec<Option<String>>>,
+    /// Explicit replacement supplies properties for the new definition.
+    /// An automatic definition reset retains the observed table properties.
+    pub replace_properties: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct ConnectorPreparedMvStorageReset(Arc<MvStorageResetPreview>);
 
+/// Provider identities of the prospective schema and partition spec.
+#[derive(Clone, Debug)]
+pub struct ConnectorMvStorageResetSchema {
+    pub schema_version: Bytes,
+    pub partition_spec_version: Bytes,
+    pub partition_fields: Vec<crate::connector::MvExactPartitionField>,
+}
+
 #[derive(Debug)]
 struct MvStorageResetPreview {
     base: ConnectorMvStorageResetBase,
+    schema: ConnectorMvStorageResetSchema,
     fields: Vec<ConnectorPreparedCreateFieldBinding>,
     partitioning: ConnectorCommittedPartitioning,
     payload: ConnectorProcessLocalPayload,
@@ -104,15 +125,22 @@ impl Eq for ConnectorPreparedMvStorageReset {}
 impl ConnectorPreparedMvStorageReset {
     pub fn try_new(
         base: ConnectorMvStorageResetBase,
+        schema: ConnectorMvStorageResetSchema,
         fields: Vec<ConnectorPreparedCreateFieldBinding>,
         partitioning: ConnectorCommittedPartitioning,
         payload: ConnectorProcessLocalPayload,
     ) -> Result<Self, ConnectorError> {
         base.validate()?;
+        if schema.schema_version.is_empty() || schema.partition_spec_version.is_empty() {
+            return Err(invalid(
+                "MV storage reset requires prospective schema and spec identities",
+            ));
+        }
         partitioning.validate()?;
         payload.validate_owner(base.admission.owner())?;
         Ok(Self(Arc::new(MvStorageResetPreview {
             base,
+            schema,
             fields,
             partitioning,
             payload,
@@ -122,6 +150,10 @@ impl ConnectorPreparedMvStorageReset {
     pub fn base(&self) -> &ConnectorMvStorageResetBase {
         &self.0.base
     }
+    pub fn schema(&self) -> &ConnectorMvStorageResetSchema {
+        &self.0.schema
+    }
+
     pub fn fields(&self) -> &[ConnectorPreparedCreateFieldBinding] {
         &self.0.fields
     }

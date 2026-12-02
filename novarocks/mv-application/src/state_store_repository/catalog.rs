@@ -27,6 +27,7 @@ static CATALOG: LazyLock<Result<MvSchemaCatalog, String>> =
 
 pub(super) const FIRST_SLOTLESS_PROJECTION_SCHEMA: i32 = 8;
 pub(super) const AGGREGATE_LAYOUT_PROJECTION_SCHEMA: i32 = 9;
+pub(super) const PUBLIC_VIEW_PROJECTION_SCHEMA: i32 = 10;
 
 #[derive(Debug)]
 pub struct MvSchemaEntry {
@@ -208,6 +209,11 @@ fn schema_sources() -> &'static [SchemaSource] {
             subject: "mv.accelerator_projection",
             id: AGGREGATE_LAYOUT_PROJECTION_SCHEMA,
             raw_schema: include_str!("schemas/mv.accelerator_projection/0009.avsc"),
+        },
+        SchemaSource {
+            subject: "mv.accelerator_projection",
+            id: PUBLIC_VIEW_PROJECTION_SCHEMA,
+            raw_schema: include_str!("schemas/mv.accelerator_projection/0010.avsc"),
         },
         SchemaSource {
             subject: "mv.accelerator_target_lookup",

@@ -73,6 +73,7 @@ struct Source {
     schemas: Vec<String>,
     tables: Vec<String>,
     views: Result<Vec<String>, ConnectorError>,
+    iceberg_public_views: bool,
     table_error: Option<ConnectorError>,
     stop_after_view: Option<ConnectorStopOwner>,
     mvs: Vec<MaterializedViewFacts>,
@@ -89,6 +90,7 @@ impl Source {
             schemas: vec!["db".into(), "other".into()],
             tables: vec!["t".into()],
             views: Ok(vec!["v".into()]),
+            iceberg_public_views: false,
             table_error: None,
             stop_after_view: None,
             mvs: vec![],
@@ -116,6 +118,52 @@ impl StatementSystemTableSource for Source {
     fn can_probe_discovery_name(&self, _: &str, name: &str) -> Result<bool, SystemTableError> {
         Ok(novarocks_types::naming::normalize_identifier(name).is_ok_and(|key| key == name))
     }
+    fn has_public_iceberg_views(&self, _: &str) -> Result<bool, SystemTableError> {
+        Ok(self.iceberg_public_views)
+    }
+
+    async fn observed_public_iceberg_view(
+        &self,
+        catalog: &str,
+        schema: &str,
+        name: &str,
+    ) -> Result<Option<novarocks_spi::connector::ConnectorCurrentView>, SystemTableError> {
+        use novarocks_spi::connector::{
+            ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorInstanceId,
+            ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewIdentity,
+        };
+        self.call(format!("load-view:{name}"));
+        let unavailable =
+            || ConnectorError::new(ConnectorErrorKind::CorruptData, "malformed fixture view");
+        let kind = match name {
+            "bad" => return Err(unavailable().into()),
+            "m" => ConnectorObjectKind::MaterializedView {
+                storage_table: ConnectorStorageTableIdentifier {
+                    namespace: Arc::from([Arc::from(schema)]),
+                    name: "__novarocks_mv_storage_backing".into(),
+                    catalog: None,
+                },
+            },
+            _ => ConnectorObjectKind::View,
+        };
+        Ok(Some(ConnectorCurrentView {
+            identity: ConnectorViewIdentity {
+                instance_id: ConnectorInstanceId::try_from_canonical(catalog).unwrap(),
+                namespace: schema.into(),
+                view: name.into(),
+            },
+            version: ConnectorIcebergViewVersion {
+                uuid: [1; 16],
+                version_id: 1,
+            },
+            version_timestamp_ms: Some(4),
+            kind,
+            storage_catalog_present: false,
+            definition_digest: Err(unavailable()),
+            metadata: Err(unavailable()),
+        }))
+    }
+
     async fn discover_relation(
         &self,
         _: &str,
@@ -355,6 +403,95 @@ fn rows(snapshot: &SystemTableSnapshot) -> Vec<Vec<Option<String>>> {
         })
         .collect()
 }
+#[tokio::test]
+async fn iceberg_names_only_merge_domains_and_type_projection_loads_only_public_views() {
+    let mut source = Source::new();
+    source.iceberg_public_views = true;
+    source.tables = [
+        "t",
+        "v",
+        "__novarocks_mv_storage_backing",
+        "__novarocks_mv_state_backing",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    source.views = Ok(["m", "v", "bad"].into_iter().map(str::to_owned).collect());
+    let source = Arc::new(source);
+    let binding = SystemTableBinding::Catalog("ice".into());
+    let keys = keys(&[(1, &["db"])]);
+    let names = snapshot(
+        source.clone(),
+        binding.clone(),
+        "information_schema",
+        "tables",
+        vec![2],
+        keys.clone(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&names),
+        ["bad", "m", "t", "v"].map(|name| vec![Some(name.into())])
+    );
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        ["exists:db", "views:db", "tables:db"]
+    );
+    source.calls.lock().unwrap().clear();
+    let typed = snapshot(
+        source.clone(),
+        binding.clone(),
+        "information_schema",
+        "tables",
+        vec![2, 3],
+        keys.clone(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&typed),
+        [("m", "BASE TABLE"), ("t", "BASE TABLE"), ("v", "VIEW")]
+            .map(|(name, kind)| vec![Some(name.into()), Some(kind.into())])
+    );
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        [
+            "exists:db",
+            "views:db",
+            "tables:db",
+            "load-view:bad",
+            "load-view:m",
+            "load-view:v",
+        ]
+    );
+    source.calls.lock().unwrap().clear();
+    let views = snapshot(
+        source.clone(),
+        binding,
+        "information_schema",
+        "views",
+        vec![2],
+        keys,
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows(&views), [vec![Some("v".into())]]);
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        [
+            "exists:db",
+            "views:db",
+            "load-view:bad",
+            "load-view:m",
+            "load-view:v",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn schema_and_type_constraints_prune_provider_calls_and_preserve_literals() {
     let source = Arc::new(Source::new());
@@ -603,13 +740,18 @@ fn mv(unavailable: bool) -> MaterializedViewFacts {
         catalog: "ice".into(),
         schema: "db".into(),
         name: "mv".into(),
-        target_uuid: "00000000-0000-0000-0000-000000000101".into(),
-        definition: "SELECT /* original */ x FROM base".into(),
+        target_uuid: Some("00000000-0000-0000-0000-000000000101".into()),
+        definition: Some("SELECT /* original */ x FROM base".into()),
+        storage_catalog: Some("ice".into()),
+        storage_schema: Some("storage".into()),
+        storage_table: Some("__novarocks_mv_storage_internal".into()),
+        comment: Some("MV comment".into()),
         unavailable,
+        manageability: None,
+        qualified_freshness: None,
         occurrences: vec![occurrence()],
         publication: Some(vec![input()]),
         state: None,
-        retired: false,
     }
 }
 #[tokio::test]
@@ -635,9 +777,9 @@ async fn mv_rows_keep_definition_storage_fields_and_only_observe_projected_fresh
             Some("db".into()),
             Some("mv".into()),
             Some("ice".into()),
-            Some("db".into()),
-            Some("mv".into()),
-            Some("".into()),
+            Some("storage".into()),
+            Some("__novarocks_mv_storage_internal".into()),
+            Some("MV comment".into()),
             Some("SELECT /* original */ x FROM base".into())
         ]
     );
@@ -1154,7 +1296,7 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
     }
 }
 #[tokio::test]
-async fn state_dependency_failure_remains_typed_and_retired_dependencies_are_null() {
+async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are_null() {
     use novarocks_mv_application::{
         management::MvManagementPhase as P, readiness::MvListedManageability as R,
     };
@@ -1162,11 +1304,12 @@ async fn state_dependency_failure_remains_typed_and_retired_dependencies_are_nul
         ConnectorErrorKind::Unavailable,
         "original dependency read failed",
     );
-    for retired in [false, true] {
+    for unavailable in [false, true] {
         let mut source = Source::new();
-        let facts = if retired {
+        let facts = if unavailable {
             let mut facts = mv(false);
-            facts.retired = true;
+            facts.unavailable = true;
+            facts.manageability = Some(R::Unavailable("incompatible public definition".into()));
             facts
         } else {
             state_mv(R::Manageable, P::Manageable, false).await
@@ -1184,7 +1327,7 @@ async fn state_dependency_failure_remains_typed_and_retired_dependencies_are_nul
             2,
         )
         .await;
-        if !retired {
+        if !unavailable {
             assert_eq!(
                 result.unwrap_err(),
                 SystemTableError::Provider(original.clone())

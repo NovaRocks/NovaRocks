@@ -28,7 +28,7 @@ use super::{
 use crate::connector::{
     ConnectorColumnDefinition, ConnectorCommittedPartitioning, ConnectorError, ConnectorErrorKind,
     ConnectorMutationOperationId, ConnectorPreparedCreateFieldBinding,
-    ConnectorProcessLocalPayload, ConnectorTableObjectId,
+    ConnectorProcessLocalPayload, ConnectorTableObjectId, ConnectorWriteFieldRequest,
 };
 
 pub const AGGREGATE_STATE_DOCUMENT_OWNER: &str = "novarocks.mv.aggregate-state";
@@ -65,6 +65,7 @@ pub struct ConnectorPreparedAggregateStateLayout(Arc<AggregateStateLayoutPreview
 struct AggregateStateLayoutPreview {
     original: super::ConnectorDocumentPublicationDeclaration,
     fields: Vec<ConnectorPreparedCreateFieldBinding>,
+    write_fields: Arc<[ConnectorWriteFieldRequest]>,
     partitioning: ConnectorCommittedPartitioning,
     payload: ConnectorProcessLocalPayload,
 }
@@ -81,6 +82,7 @@ impl ConnectorPreparedAggregateStateLayout {
     pub fn try_new(
         original: &super::ConnectorDocumentPublicationDeclaration,
         fields: Vec<ConnectorPreparedCreateFieldBinding>,
+        write_fields: Arc<[ConnectorWriteFieldRequest]>,
         partitioning: ConnectorCommittedPartitioning,
         payload: ConnectorProcessLocalPayload,
     ) -> Result<Self, ConnectorError> {
@@ -90,6 +92,7 @@ impl ConnectorPreparedAggregateStateLayout {
         Ok(Self(Arc::new(AggregateStateLayoutPreview {
             original: original.clone(),
             fields,
+            write_fields,
             partitioning,
             payload,
         })))
@@ -97,6 +100,10 @@ impl ConnectorPreparedAggregateStateLayout {
 
     pub fn fields(&self) -> &[ConnectorPreparedCreateFieldBinding] {
         &self.0.fields
+    }
+
+    pub fn write_fields(&self) -> &Arc<[ConnectorWriteFieldRequest]> {
+        &self.0.write_fields
     }
 
     pub fn partitioning(&self) -> &ConnectorCommittedPartitioning {

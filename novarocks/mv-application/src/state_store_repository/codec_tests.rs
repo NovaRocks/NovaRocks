@@ -18,15 +18,16 @@
 use std::collections::BTreeSet;
 
 use super::super::catalog::{
-    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog,
+    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA,
+    PUBLIC_VIEW_PROJECTION_SCHEMA, schema_catalog,
 };
 use super::super::key::{
     MvKeyKind, decode_key, dependency_by_downstream_key, dependency_by_upstream_key,
     projection_by_id_key, sequence_key, target_lookup_key,
 };
 use super::{
-    DecodedMvRecord, MvRecordKind, MvSequence, ProjectionRow, decode_keyed_projection,
-    decode_record, encode_keyed_projection, encode_record,
+    DecodedMvRecord, MvRecordKind, MvSequence, ProjectionRow, StoredMvProjectionAvro,
+    decode_keyed_projection, decode_record, encode_keyed_projection, encode_record,
 };
 use crate::dependency::{MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine};
 use crate::persistence::keyed_documents::StoredKeyedMvProjection;
@@ -195,7 +196,7 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
         assert_eq!(
             catalog.latest(subject).unwrap().id(),
             if subject == "mv.accelerator_projection" {
-                AGGREGATE_LAYOUT_PROJECTION_SCHEMA
+                PUBLIC_VIEW_PROJECTION_SCHEMA
             } else {
                 3
             }
@@ -213,6 +214,7 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
         7,
         FIRST_SLOTLESS_PROJECTION_SCHEMA,
         AGGREGATE_LAYOUT_PROJECTION_SCHEMA,
+        PUBLIC_VIEW_PROJECTION_SCHEMA,
     ] {
         let entry = catalog.entry("mv.accelerator_projection", version).unwrap();
         let json: serde_json::Value = serde_json::from_str(entry.raw_schema()).unwrap();
@@ -225,6 +227,39 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
     assert!(catalog.entry("mv.definition", 4).is_err());
     assert!(catalog.entry("mv.refresh", 5).is_err());
     assert!(catalog.entry("mv.partition_state", 1).is_err());
+}
+
+#[test]
+fn accelerator_preserves_the_exact_public_view_pointer() {
+    use crate::persistence::keyed_documents::MvPublicViewObservation;
+    use novarocks_spi::connector::{
+        ConnectorIcebergViewVersion, ConnectorViewIdentity, DocumentIdentity,
+    };
+
+    let stored = projection();
+    let mut dto = projection_dto(&stored);
+    let catalog = stored.facts.source_revision().target.instance_id.clone();
+    let pointer = MvPublicViewObservation {
+        identity: ConnectorViewIdentity {
+            instance_id: catalog.clone(),
+            namespace: "public_schema".into(),
+            view: "v".into(),
+        },
+        version: ConnectorIcebergViewVersion {
+            uuid: [19; 16],
+            version_id: 41,
+        },
+        definition_digest: [23; 32],
+        root_binding: DocumentIdentity::from_bytes([29; 32]),
+    };
+    dto.public_view = Some((&pointer).into());
+    let value = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &dto).unwrap();
+    let key = projection_by_id_key(stored.mv_id).unwrap();
+    let decoded: DecodedMvRecord<StoredMvProjectionAvro> = decode_record(&key, &value).unwrap();
+    assert_eq!(
+        decoded.value.public_view.unwrap().decode(catalog).unwrap(),
+        pointer
+    );
 }
 
 #[test]

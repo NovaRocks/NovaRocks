@@ -643,6 +643,12 @@ pub enum ConnectorMaterializedViewMutation {
         expected_uuid: [u8; 16],
         policy: DropPolicy,
     },
+    /// Retire the exact view from an original CREATE response when the server
+    /// did not retain its declared storage-table or definition.
+    CompensateCreate {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+    },
     Rename {
         view: ConnectorViewIdentity,
         expected_uuid: [u8; 16],
@@ -658,6 +664,7 @@ impl ConnectorMaterializedViewMutation {
             | Self::PatchProperties { view, .. }
             | Self::SetColumnComment { view, .. }
             | Self::Drop { view, .. }
+            | Self::CompensateCreate { view, .. }
             | Self::Rename { view, .. } => view,
         }
     }
@@ -669,6 +676,7 @@ impl ConnectorMaterializedViewMutation {
             | Self::PatchProperties { expected_uuid, .. }
             | Self::SetColumnComment { expected_uuid, .. }
             | Self::Drop { expected_uuid, .. }
+            | Self::CompensateCreate { expected_uuid, .. }
             | Self::Rename { expected_uuid, .. } => Some(*expected_uuid),
         }
     }
@@ -680,6 +688,7 @@ impl ConnectorMaterializedViewMutation {
             Self::PatchProperties { .. } => "patch-materialized-view-properties",
             Self::SetColumnComment { .. } => "comment-materialized-view-column",
             Self::Drop { .. } => "drop-materialized-view",
+            Self::CompensateCreate { .. } => "compensate-materialized-view-create",
             Self::Rename { .. } => "rename-materialized-view",
         }
     }

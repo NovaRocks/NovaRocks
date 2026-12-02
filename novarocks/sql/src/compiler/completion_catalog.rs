@@ -233,6 +233,12 @@ impl CatalogCompletionState {
         })
     }
 
+    pub(super) fn allow_fresh_mv_storage(&mut self) {
+        for need in self.needs.iter_mut().chain(&mut self.all_needs) {
+            *need = need.clone().with_fresh_mv_storage();
+        }
+    }
+
     pub(super) fn query(&self) -> &ast::Query {
         &self.query
     }

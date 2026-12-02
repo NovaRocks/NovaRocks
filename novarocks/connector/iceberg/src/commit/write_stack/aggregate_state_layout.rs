@@ -137,6 +137,9 @@ fn prepare_layout<'a>(
         prospective,
         context,
     )?;
+    let write_fields = crate::metadata::with_pure_schema_creation(context, |creation| {
+        crate::commit::write_shared::canonical_data_write_fields(prospective, creation)
+    })?;
     let committed = prepared.committed().clone();
     let payload = ConnectorProcessLocalPayload::new(
         declaration.admission().owner().clone(),
@@ -146,7 +149,13 @@ fn prepare_layout<'a>(
             schema: Arc::clone(prepared.prospective_metadata().current_schema()),
         }),
     );
-    ConnectorPreparedAggregateStateLayout::try_new(declaration, fields, committed, payload)
+    ConnectorPreparedAggregateStateLayout::try_new(
+        declaration,
+        fields,
+        write_fields.into(),
+        committed,
+        payload,
+    )
 }
 
 fn prepare_component_layout(

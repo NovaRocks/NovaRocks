@@ -187,6 +187,7 @@ pub enum MvListedManageability {
 
 pub enum MvDropReadiness<G = MvKeyedProjectionDeleteGuard> {
     ReadyToDrop(G),
+    ReadyToDropPublicView,
     AlreadyAbsent,
 }
 fn check_context(context: &ConnectorRequestContext) -> Result<(), MvProjectionError> {

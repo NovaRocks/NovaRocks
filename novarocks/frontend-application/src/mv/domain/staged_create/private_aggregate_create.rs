@@ -501,6 +501,134 @@ pub(crate) fn bind_observed_state_layout(
     bind_layout_fields(plan, fields)
 }
 
+pub(crate) fn preview_replacement_layout(
+    documents: &ConnectorDocumentStorage,
+    current: &KeyedDocumentView,
+    target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
+    result_object: &ConnectorTableObjectId,
+    plan: &SqlMvAggregateStateTableLayout,
+    operation_id: ConnectorMutationOperationId,
+    context: &ConnectorRequestContext,
+) -> Result<
+    (
+        ConnectorPreparedAggregateStateLayout,
+        ConnectorDocumentVersion,
+    ),
+    MvApplicationError,
+> {
+    let object = current.object_id.clone();
+    let fields = target.write_input_fields().map_err(invalid)?;
+    let exact = target
+        .planning_pin()
+        .derive_write_lease()
+        .map_err(provider)?;
+    let base = crate::query_execution::mv_assembly::iceberg_activation::publication_write_base(
+        &exact,
+        target.handle(),
+        "main",
+        ConnectorWriteIntent::Append,
+        ConnectorWriteInputRequest::Data {
+            fields: fields.to_vec(),
+        },
+        context.clone(),
+    )
+    .map_err(provider)?;
+    let admission = ConnectorDocumentManagementAdmissionRequest::try_new(
+        documents.owner().clone(),
+        documents.catalog_handle().clone(),
+        operation_id,
+        current.table.clone(),
+        Some(object.clone()),
+        ConnectorDocumentManagementOperation::Publication,
+        context.clone(),
+    )
+    .map_err(provider)?;
+    let admission = documents.admit_management(admission).map_err(provider)?;
+    let publication =
+        LakePublicationId::try_from_bytes(operation_id.to_bytes()).map_err(provider)?;
+    let mut declaration = ConnectorDocumentPublicationDeclaration::try_new(
+        publication,
+        admission,
+        object,
+        base,
+        ConnectorManagedPublicationTechnique::Full,
+        ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
+        None,
+        None,
+    )
+    .map_err(provider)?
+    .for_aggregate_state(result_object.clone(), current.current_snapshot)
+    .map_err(provider)?;
+    if let Some(root) = current.roots.get(AGGREGATE_STATE_DOCUMENT_OWNER) {
+        if root.dangling {
+            return Err(invalid("Aggregate state layout root is dangling"));
+        }
+        declaration = declaration
+            .with_expected_root(AGGREGATE_STATE_DOCUMENT_OWNER.into(), root.identity)
+            .map_err(provider)?;
+    }
+    prepare_replacement_layout_for_publication(documents, &declaration, target, plan, context)
+}
+
+pub(crate) fn prepare_replacement_layout_for_publication(
+    documents: &ConnectorDocumentStorage,
+    declaration: &ConnectorDocumentPublicationDeclaration,
+    target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
+    plan: &SqlMvAggregateStateTableLayout,
+    context: &ConnectorRequestContext,
+) -> Result<
+    (
+        ConnectorPreparedAggregateStateLayout,
+        ConnectorDocumentVersion,
+    ),
+    MvApplicationError,
+> {
+    let properties = state_table_properties(plan);
+    let array = |name| {
+        properties
+            .iter()
+            .find_map(|(key, value)| match value {
+                DdlPropertyValue::ArrayVarchar(value) if key.as_ref() == name => {
+                    Some(value.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    let definition = ConnectorAggregateStateLayoutDefinition {
+        columns: plan
+            .state_columns
+            .iter()
+            .map(|column| crate::catalog_application::statement::connector_column(&column.ddl))
+            .collect::<Result<_, _>>()
+            .map_err(invalid)?,
+        declarations: plan
+            .state_columns
+            .iter()
+            .map(|column| column.value_type.value_type().clone())
+            .collect(),
+        partitioning: array("partitioning"),
+        sort_columns: array("sorted_by"),
+    };
+    let preview = documents
+        .prepare_aggregate_state_replacement_layout(
+            declaration,
+            target.metadata(),
+            &definition,
+            context,
+        )
+        .map_err(provider)?;
+    let fields = preview.fields().iter().map(|field| AggregateStorageField {
+        ordinal: field.request_ordinal(),
+        name: field.name(),
+        nullable: field.nullable(),
+        id: field.provider_field_id().as_ref(),
+        source_type: field.source_type(),
+    });
+    let version = bind_layout_fields(plan, fields)?;
+    Ok((preview, version))
+}
+
 struct AggregateStorageField<'a> {
     ordinal: u32,
     name: &'a str,

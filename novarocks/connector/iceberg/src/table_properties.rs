@@ -28,7 +28,10 @@ pub(crate) use create::{
 
 mod display;
 mod projection;
-pub(crate) use display::table_definition_properties;
+pub(crate) use display::{
+    mv_storage_definition_properties, partitioning as current_partitioning_property,
+    table_definition_properties,
+};
 pub use projection::project_partial_raw_table_property;
 pub(crate) use projection::project_raw_table_property_set;
 
@@ -99,7 +102,14 @@ pub(crate) fn check_table_property_name(canonical_name: &str) -> Result<(), Conn
 /// Document-managed materialized-view storage starts with v3 row lineage.
 pub(crate) fn mv_storage_property_declarations()
 -> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {
-    table_property_declarations_for_version(FormatVersion::V3)
+    let mut declarations = table_property_declarations_for_version(FormatVersion::V3)?;
+    declarations.push(DdlPropertyDeclaration::new(
+        "sorted_by",
+        DdlPropertyType::ArrayVarchar,
+        DdlPropertyValue::Null,
+        false,
+    )?);
+    Ok(declarations)
 }
 
 fn table_property_declarations_for_version(

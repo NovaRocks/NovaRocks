@@ -58,6 +58,7 @@ mod existing_layout;
 mod publication;
 pub(crate) use existing_layout::{
     layout_requirements, prepare_mv_storage_reset, prepare_state_replacement_layout,
+    validate_mv_storage_properties,
 };
 #[path = "staged_create/scoped_publication.rs"]
 mod scoped_publication;
@@ -239,6 +240,9 @@ fn prepare_mv_staged_table(
         for (name, value) in storage.properties() {
             control.check_active()?;
             if name.as_ref() == "sorted_by" {
+                if matches!(value, DdlPropertyValue::Null) {
+                    continue;
+                }
                 let DdlPropertyValue::ArrayVarchar(fields) = value else {
                     return Err(invalid("Iceberg MV sort requires an array of field names"));
                 };

@@ -447,6 +447,21 @@ impl ManagementEntrance {
         lock(&self.inner.names).finish_discovery(catalogs_available);
     }
 
+    pub async fn acquire_public_mv_mutation(
+        &self,
+        keys: impl IntoIterator<Item = super::PublicMvMutationKey>,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<super::PublicMvMutationObligation, ManagementAdmissionError> {
+        let author = self
+            .inner
+            .names
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .public_mv_mutations
+            .clone();
+        author.acquire(keys, cancelled).await
+    }
+
     pub fn accept_name_startup_declaration(&self, evidence: &StartupIsolationEvidence) {
         lock(&self.inner.names).accept_declaration(evidence, self.owner(), self.incarnation());
     }

@@ -66,6 +66,8 @@ pub enum StatementKind {
     RemoveOrphanFiles,
     CreateMaterializedView,
     DropMaterializedView,
+    RenameMaterializedView,
+    CommentMaterializedView,
     AlterMaterializedViewRefresh,
     AlterMaterializedViewProperties,
     PauseMaterializedViewRefresh,
@@ -152,6 +154,8 @@ impl StatementKind {
             | Self::RemoveOrphanFiles
             | Self::CreateMaterializedView
             | Self::DropMaterializedView
+            | Self::RenameMaterializedView
+            | Self::CommentMaterializedView
             | Self::AlterMaterializedViewRefresh
             | Self::AlterMaterializedViewProperties
             | Self::PauseMaterializedViewRefresh

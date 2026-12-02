@@ -497,6 +497,58 @@ pub fn project_frozen_snapshot_sql_name(
     Ok(materialization)
 }
 
+/// Expose the selected public view columns while retaining the original
+/// physical field order, names, token, and exact storage snapshot.
+pub fn project_public_mv_storage(
+    mut materialization: ResolvedAnalyzerTable,
+    identity: &TableIdentity,
+    columns: &[SqlViewColumn],
+    storage_names: &[String],
+    snapshot: i64,
+) -> Result<ResolvedAnalyzerTable, String> {
+    use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
+    let ScanSource::Sql(source) = &mut materialization.planner.source;
+    if !matches!(source.kind, SqlScanKind::FrozenInputSet { version: SqlTableVersionSelector::Snapshot(id) } if id == snapshot)
+        || source.table.catalog != identity.catalog
+        || source.mv_view_columns.is_some()
+        || columns.len() != storage_names.len()
+    {
+        return Err("Public MV output does not identify its exact frozen storage scan".into());
+    }
+    let mut projected = Vec::with_capacity(columns.len());
+    let mut ordinals = Vec::with_capacity(columns.len());
+    for (declared, physical) in columns.iter().zip(storage_names) {
+        let (ordinal, field) = materialization
+            .planner
+            .columns
+            .iter()
+            .enumerate()
+            .find(|(_, field)| &field.name == physical)
+            .ok_or("Public MV output field is absent from its storage scan")?;
+        let storage_type = field
+            .declared_value_type()
+            .map_err(|error| error.to_string())?;
+        if !storage_type.same_semantics_ignoring_nullability_observed::<novarocks_functions::FunctionBindingError>(
+            &declared.value_type, || Ok(()),
+        ).map_err(|error| error.to_string())? || ordinals.contains(&ordinal) {
+            return Err("Public MV output has a different or repeated storage field".into());
+        }
+        let mut field = field.clone();
+        field.name = declared.name.to_string();
+        projected.push(field);
+        ordinals.push(ordinal);
+    }
+    materialization.catalog.identity = identity.clone();
+    materialization.catalog.columns = projected;
+    materialization.catalog.hidden_columns.clear();
+    materialization
+        .planner
+        .iceberg_row_lineage_metadata_columns
+        .clear();
+    source.mv_view_columns = Some(ordinals.into_boxed_slice());
+    Ok(materialization)
+}
+
 /// Attach one application-reserved token to a local SQL relation.
 ///
 /// Local catalog relations have no connector authority, but their scan source
@@ -1008,6 +1060,43 @@ mod tests {
         let crate::planner::table::ScanSource::Sql(source) = &mut original.planner.source;
         source.table.catalog = "other".to_string();
         assert!(project_query_local_overlay_name(original, "analytics", "orders").is_err());
+    }
+
+    #[test]
+    fn public_mv_storage_projects_mapping_without_changing_scan_names_or_binding() {
+        use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
+        use novarocks_type_contract::FunctionValueType;
+
+        let mut allocator = test_binding_allocator();
+        let binding = allocator.allocate().unwrap();
+        let mut original = connector_read_materialization(binding);
+        let mut second = original.planner.columns[0].clone();
+        second.name = "physical_second".into();
+        original.planner.columns.push(second);
+        let ScanSource::Sql(source) = &mut original.planner.source;
+        source.kind = SqlScanKind::FrozenInputSet {
+            version: SqlTableVersionSelector::Snapshot(420),
+        };
+        let public = TableIdentity::new("ice", "public_schema", "a_view");
+        let columns = ["logical_second", "logical_first"].map(|name| SqlViewColumn {
+            name: name.into(),
+            value_type: FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
+        });
+        let fields = ["physical_second".to_string(), "order_id".to_string()];
+        let projection =
+            project_public_mv_storage(original.clone(), &public, &columns, &fields, 420).unwrap();
+        assert_eq!(table_binding_id(&projection), binding);
+        assert_eq!(projection.catalog.identity, public);
+        assert_eq!(projection.catalog.columns[0].name, "logical_second");
+        assert_eq!(projection.catalog.columns[1].name, "logical_first");
+        assert_eq!(projection.planner.columns, original.planner.columns);
+        let ScanSource::Sql(projected) = &projection.planner.source;
+        assert_eq!(projected.table.table, "orders");
+        assert_eq!(
+            projected.mv_view_columns.as_deref(),
+            Some([1, 0].as_slice())
+        );
+        assert!(project_public_mv_storage(original, &public, &columns, &fields, 421).is_err());
     }
 
     #[test]

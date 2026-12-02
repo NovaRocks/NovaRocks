@@ -61,9 +61,9 @@ use novarocks_spi::connector::{
     ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration, ConnectorError,
     ConnectorErrorKind, ConnectorManagedPublicationEmptyInputDisposition,
     ConnectorManagedPublicationTechnique, ConnectorMutationOperationId, ConnectorRequestContext,
-    ConnectorTableObjectId, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest,
-    ConnectorWriteIntent, ConnectorWriteTargetRef, DocumentIdentity, KeyedPublication,
-    KeyedPublicationIntent, LakePublicationId,
+    ConnectorTableObjectId, ConnectorWriteAdmissionPurpose, ConnectorWriteFieldRequest,
+    ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, DocumentIdentity,
+    KeyedPublication, KeyedPublicationIntent, LakePublicationId,
 };
 use novarocks_sql::planning::mv::first_refresh::{SqlMvFirstRefreshArtifact, SqlMvSnapshotPin};
 use std::{collections::BTreeMap, sync::Arc};
@@ -518,12 +518,16 @@ impl PreparedAggregateStateWrite {
             sources,
             &resolution.default_catalog,
             &resolution.default_namespace,
+            declaration
+                .aggregate_state_layout()
+                .map(|(layout, _)| layout.write_fields().clone()),
         )
         .map_err(invalid)
     }
 
     pub(crate) async fn begin(
         &self,
+        plan: &PlannedPrivateAggregateRefresh,
         host: &novarocks_catalog_application::ConnectorControlHost,
         context: ConnectorRequestContext,
         receiving: &WriteBeginReceiving,
@@ -531,7 +535,7 @@ impl PreparedAggregateStateWrite {
         let planning = self.target.planning_pin();
         let exact = planning.derive_write_lease()?;
         let fields = self.target.write_input_fields().map_err(invalid)?;
-        let (intent, input, shape, empty) = match self.technique {
+        let (intent, mut input, shape, empty) = match self.technique {
             ConnectorManagedPublicationTechnique::Full => (
                 ConnectorWriteIntent::Append,
                 ConnectorWriteInputRequest::Data {
@@ -589,6 +593,31 @@ impl PreparedAggregateStateWrite {
         if let Some(root) = self.old_root {
             declaration =
                 declaration.with_expected_root(AGGREGATE_STATE_DOCUMENT_OWNER.into(), root)?;
+        }
+        if plan.replace_state_layout {
+            let sql_layout = plan
+                .candidate
+                .aggregate_sql_layout
+                .as_ref()
+                .ok_or_else(|| invalid("Aggregate state SQL layout is absent"))?;
+            let (preview, version) = crate::mv::domain::staged_create::create_original::private_aggregate_create::prepare_replacement_layout_for_publication(
+                &documents, &declaration, &self.target, sql_layout, &context,
+            ).map_err(|error| invalid(error.to_string()))?;
+            let expected = plan
+                .candidate
+                .versions
+                .aggregate_layout
+                .as_ref()
+                .ok_or_else(|| invalid("Aggregate state layout has no result-root binding"))?;
+            if version.identity() != expected.identity() {
+                return Err(invalid(
+                    "Aggregate state layout changed from the result-root binding",
+                ));
+            }
+            input = ConnectorWriteInputRequest::Data {
+                fields: preview.write_fields().to_vec(),
+            };
+            declaration = declaration.with_aggregate_state_layout(preview, version.identity())?;
         }
         let request = ConnectorWriteBeginRequest {
             catalog_session: Default::default(),
@@ -681,6 +710,7 @@ pub(crate) fn prepare_aggregate_full_write(
     sources: Arc<CapturedRefreshSources>,
     current_catalog: &str,
     current_database: &str,
+    prospective_fields: Option<Arc<[ConnectorWriteFieldRequest]>>,
 ) -> Result<PreparedMvRefreshWrite, String> {
     let table = target.identity();
     let binding = target.planning_pin().binding();
@@ -693,7 +723,10 @@ pub(crate) fn prepare_aggregate_full_write(
         current_database.to_owned(),
         target.current_snapshot_id(),
         target.handle().clone(),
-        target.write_input_fields()?,
+        match prospective_fields {
+            Some(fields) => fields,
+            None => target.write_input_fields()?,
+        },
         novarocks_spi::connector::ConnectorProviderBindingKey {
             instance_id: binding.descriptor().instance_id.clone(),
             incarnation: binding.incarnation(),

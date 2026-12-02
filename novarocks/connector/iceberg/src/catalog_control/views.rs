@@ -43,6 +43,8 @@ pub(crate) mod async_listing;
 pub(super) mod current;
 #[path = "views/declaration_projection.rs"]
 mod declaration_projection;
+#[path = "views/inventory.rs"]
+mod inventory;
 #[path = "views/version_identity.rs"]
 mod version_identity;
 
@@ -643,6 +645,41 @@ impl ConnectorViewMetadata for IcebergMetadata {
         Box::pin(current::classify(self, request))
     }
 
+    /// Unfiltered original table names for explicit MV storage inventory.
+    /// This page never substitutes for ordinary listing or grants deletion.
+    fn list_mv_inventory_table_page(
+        &self,
+        request: novarocks_spi::connector::ConnectorMvInventoryTablePageRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_spi::connector::ConnectorMvInventoryTablePage, ConnectorError>,
+    > {
+        Box::pin(inventory::list_tables(self, request))
+    }
+
+    fn observe_mv_inventory_table_id(
+        &self,
+        request: novarocks_spi::connector::ConnectorTableRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_spi::connector::ConnectorTableObjectId, ConnectorError>,
+    > {
+        Box::pin(inventory::observe_table_id(self, request))
+    }
+
+    /// The provider visits the actual complete namespace and view domains of
+    /// the original catalog binding. Provider, pagination, authorization, or
+    /// identification failure cannot yield CompleteNoReference.
+    fn find_mv_storage_reference(
+        &self,
+        request: novarocks_spi::connector::ConnectorMvStorageReferenceRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_spi::connector::ConnectorMvStorageReferenceSearch, ConnectorError>,
+    > {
+        Box::pin(inventory::find_current_ref(self, request))
+    }
+
     fn view_exists(&self, request: ConnectorViewRequest) -> Result<bool, ConnectorError> {
         ensure_request(self, &request.view.instance_id, &request.context)?;
         // The typed result reaches the caller intact. Flattening it to
@@ -1063,38 +1100,39 @@ mod tests {
         use novarocks_spi::connector::ConnectorMutationFailureKind as Kind;
 
         /// `db.v`, whose current version also carries a Spark definition.
+        fn load_view_value() -> serde_json::Value {
+            serde_json::json!({
+                "metadata-location": "s3://warehouse/db/v/metadata/00001.json",
+                "config": {},
+                "metadata": {
+                    "view-uuid": "fa6506c3-7681-40c8-86dc-e36561f83385",
+                    "format-version": 1,
+                    "location": "s3://warehouse/db/v",
+                    "current-version-id": 1,
+                    "versions": [{
+                        "version-id": 1,
+                        "schema-id": 0,
+                        "timestamp-ms": 1_600_000_000_000i64,
+                        "summary": {"engine-name": "novarocks"},
+                        "representations": [
+                            {"type": "sql", "sql": "select 1 as a", "dialect": "trino"},
+                            {"type": "sql", "sql": "select 1 as a", "dialect": "spark"}
+                        ],
+                        "default-namespace": ["db"]
+                    }],
+                    "version-log": [{"version-id": 1, "timestamp-ms": 1_600_000_000_000i64}],
+                    "schemas": [{
+                        "type": "struct",
+                        "schema-id": 0,
+                        "fields": [{"id": 1, "name": "a", "required": false, "type": "int"}]
+                    }],
+                    "properties": {}
+                }
+            })
+        }
+
         fn load_view_reply() -> Reply {
-            Reply::json(
-                200,
-                &serde_json::json!({
-                    "metadata-location": "s3://warehouse/db/v/metadata/00001.json",
-                    "config": {},
-                    "metadata": {
-                        "view-uuid": "fa6506c3-7681-40c8-86dc-e36561f83385",
-                        "format-version": 1,
-                        "location": "s3://warehouse/db/v",
-                        "current-version-id": 1,
-                        "versions": [{
-                            "version-id": 1,
-                            "schema-id": 0,
-                            "timestamp-ms": 1_600_000_000_000i64,
-                            "summary": {"engine-name": "novarocks"},
-                            "representations": [
-                                {"type": "sql", "sql": "select 1 as a", "dialect": "trino"},
-                                {"type": "sql", "sql": "select 1 as a", "dialect": "spark"}
-                            ],
-                            "default-namespace": ["db"]
-                        }],
-                        "version-log": [{"version-id": 1, "timestamp-ms": 1_600_000_000_000i64}],
-                        "schemas": [{
-                            "type": "struct",
-                            "schema-id": 0,
-                            "fields": [{"id": 1, "name": "a", "required": false, "type": "int"}]
-                        }],
-                        "properties": {}
-                    }
-                }),
-            )
+            Reply::json(200, &load_view_value())
         }
 
         fn rest_runtime(server: &TestServer) -> (tokio::runtime::Runtime, IcebergMetadataContext) {
@@ -1234,6 +1272,286 @@ mod tests {
                 assert_eq!(error.kind(), expected);
                 assert_eq!(server.count("GET", "/v1/namespaces/db/views"), 1);
             }
+        }
+
+        #[test]
+        fn mv_reference_inventory_preserves_exact_nested_namespace_and_page_tokens() {
+            use novarocks_spi::connector::{
+                ConnectorMvStorageReferenceRequest, ConnectorMvStorageReferenceSearch,
+                ConnectorTableIdentity,
+            };
+            use serde_json::json;
+
+            let mut view = load_view_value();
+            view["metadata"]["versions"][0]["storage-table"] =
+                json!({"namespace": ["a"], "name": "__novarocks_mv_storage_kept", "catalog": null});
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on_sequence(
+                        "GET",
+                        "/v1/namespaces",
+                        vec![
+                            Reply::json(
+                                200,
+                                &json!({"namespaces": [["a"]], "next-page-token": "root +"}),
+                            ),
+                            Reply::json(200, &json!({"namespaces": [["b"]]})),
+                            Reply::json(200, &json!({"namespaces": [["b", "nested"]]})),
+                        ],
+                    )
+                    .on(
+                        "GET",
+                        "/v1/namespaces/a/views",
+                        Reply::json(200, &json!({"identifiers": []})),
+                    )
+                    .on(
+                        "GET",
+                        "/v1/namespaces/b/views",
+                        Reply::json(200, &json!({"identifiers": []})),
+                    )
+                    .on(
+                        "GET",
+                        "/v1/namespaces/b%1Fnested/views",
+                        Reply::json(
+                            200,
+                            &json!({
+                                "identifiers": [{"namespace": ["b", "nested"], "name": "v"}]
+                            }),
+                        ),
+                    )
+                    .on(
+                        "GET",
+                        "/v1/namespaces/b%1Fnested/views/v",
+                        Reply::json(200, &view),
+                    ),
+            );
+            let (executor, runtime) = rest_runtime(&server);
+            let provider = view_provider(runtime);
+            let request = listing_request(&provider, test_context());
+            let outcome = executor
+                .block_on(
+                    provider.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
+                        storage: ConnectorTableIdentity {
+                            instance_id: request.namespace.instance_id,
+                            namespace: Arc::from("a"),
+                            table: Arc::from("__novarocks_mv_storage_kept"),
+                        },
+                        context: request.context,
+                    }),
+                )
+                .unwrap();
+            let ConnectorMvStorageReferenceSearch::Referenced {
+                namespace, view, ..
+            } = outcome
+            else {
+                panic!("the nested view retains the exact original private table");
+            };
+            assert_eq!(namespace.as_ref(), [Arc::from("b"), Arc::from("nested")]);
+            assert_eq!(view.as_ref(), "v");
+            let requests = server.requests_to("GET", "/v1/namespaces");
+            assert_eq!(requests.len(), 3);
+            assert!(requests[1].target.contains("pageToken=root+%2B"));
+            assert!(requests[2].target.contains("parent=b"));
+        }
+
+        #[test]
+        fn mv_reference_inventory_requires_closed_and_authorized_pages() {
+            use novarocks_spi::connector::{
+                ConnectorMvStorageReferenceRequest, ConnectorMvStorageReferenceSearch,
+                ConnectorTableIdentity,
+            };
+            use serde_json::json;
+            for (terminal, expected) in [
+                (Reply::json(200, &json!({"identifiers": []})), None),
+                (
+                    Reply::status(403),
+                    Some(ConnectorErrorKind::PermissionDenied),
+                ),
+                (
+                    Reply::json(200, &json!({"identifiers": [], "next-page-token": "next"})),
+                    Some(ConnectorErrorKind::CorruptData),
+                ),
+            ] {
+                let server = TestServer::start(
+                    Script::new()
+                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                        .on_sequence(
+                            "GET",
+                            "/v1/namespaces",
+                            vec![
+                                Reply::json(200, &json!({"namespaces": [["db"]]})),
+                                Reply::json(200, &json!({"namespaces": []})),
+                            ],
+                        )
+                        .on_sequence(
+                            "GET",
+                            "/v1/namespaces/db/views",
+                            vec![
+                                Reply::json(
+                                    200,
+                                    &json!({"identifiers": [], "next-page-token": "next"}),
+                                ),
+                                terminal,
+                            ],
+                        ),
+                );
+                let (executor, runtime) = rest_runtime(&server);
+                let provider = view_provider(runtime);
+                let request = listing_request(&provider, test_context());
+                let outcome = executor.block_on(provider.find_mv_storage_reference(
+                    ConnectorMvStorageReferenceRequest {
+                        storage: ConnectorTableIdentity {
+                            instance_id: request.namespace.instance_id,
+                            namespace: request.namespace.namespace,
+                            table: Arc::from("__novarocks_mv_storage_unreferenced"),
+                        },
+                        context: request.context,
+                    },
+                ));
+                if let Some(kind) = expected {
+                    assert_eq!(outcome.unwrap_err().kind(), kind);
+                } else {
+                    assert_eq!(
+                        outcome.unwrap(),
+                        ConnectorMvStorageReferenceSearch::CompleteNoReference
+                    );
+                }
+                assert_eq!(server.count("GET", "/v1/namespaces/db/views"), 2);
+            }
+        }
+
+        #[test]
+        fn mv_reference_inventory_refuses_unclassified_views_and_unresolved_local_aliases() {
+            use novarocks_spi::connector::{
+                ConnectorMvStorageReferenceRequest, ConnectorTableIdentity,
+            };
+            use serde_json::json;
+            let malformed =
+                json!({"metadata": {"view-uuid": "fa6506c3-7681-40c8-86dc-e36561f83385"}});
+            for (view, expected) in [
+                (malformed, ConnectorErrorKind::CorruptData),
+                (
+                    {
+                        let mut view = load_view_value();
+                        view["metadata"]["versions"][0]["storage-table"] = json!({
+                            "namespace": ["db"], "name": "__novarocks_mv_storage_target", "catalog": "outside"
+                        });
+                        view
+                    },
+                    ConnectorErrorKind::Unsupported,
+                ),
+                (
+                    {
+                        let mut view = load_view_value();
+                        view["metadata"]["versions"][0]["storage-table"] = json!({
+                            "namespace": ["DB"], "name": "__novarocks_mv_storage_TARGET"
+                        });
+                        view
+                    },
+                    ConnectorErrorKind::Unsupported,
+                ),
+            ] {
+                let server = TestServer::start(
+                    Script::new()
+                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                        .on(
+                            "GET",
+                            "/v1/namespaces",
+                            Reply::json(200, &json!({"namespaces": [["db"]]})),
+                        )
+                        .on(
+                            "GET",
+                            "/v1/namespaces/db/views",
+                            Reply::json(
+                                200,
+                                &json!({
+                                    "identifiers": [{"namespace": ["db"], "name": "v"}]
+                                }),
+                            ),
+                        )
+                        .on("GET", "/v1/namespaces/db/views/v", Reply::json(200, &view)),
+                );
+                let (executor, runtime) = rest_runtime(&server);
+                let provider = view_provider(runtime);
+                let request = listing_request(&provider, test_context());
+                let refusal = executor
+                    .block_on(provider.find_mv_storage_reference(
+                        ConnectorMvStorageReferenceRequest {
+                            storage: ConnectorTableIdentity {
+                                instance_id: request.namespace.instance_id,
+                                namespace: request.namespace.namespace,
+                                table: Arc::from("__novarocks_mv_storage_target"),
+                            },
+                            context: request.context,
+                        },
+                    ))
+                    .unwrap_err();
+                assert_eq!(refusal.kind(), expected);
+            }
+        }
+
+        #[test]
+        fn mv_raw_table_inventory_preserves_private_names_and_denied_continuations() {
+            use novarocks_spi::connector::{
+                ConnectorListTablesRequest, ConnectorListingPageSize,
+                ConnectorMvInventoryTablePageRequest,
+            };
+            use serde_json::json;
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on_sequence(
+                        "GET",
+                        "/v1/namespaces/db/tables",
+                        vec![
+                            Reply::json(200, &json!({
+                                "identifiers": [
+                                    {"namespace": ["db"], "name": "__novarocks_mv_storage_private"},
+                                    {"namespace": ["db"], "name": "__novarocks_mv_state_private"},
+                                ],
+                                "next-page-token": "next"
+                            })),
+                            Reply::status(403),
+                        ],
+                    ),
+            );
+            let (executor, runtime) = rest_runtime(&server);
+            let provider = view_provider(runtime);
+            let request = listing_request(&provider, test_context());
+            let listing = ConnectorListTablesRequest {
+                namespace: request.namespace,
+                page_size: ConnectorListingPageSize::new(2).unwrap(),
+                context: request.context,
+            };
+            let page = executor
+                .block_on(provider.list_mv_inventory_table_page(
+                    ConnectorMvInventoryTablePageRequest {
+                        listing: listing.clone(),
+                        page_token: None,
+                    },
+                ))
+                .unwrap();
+            assert_eq!(
+                page.tables
+                    .iter()
+                    .map(|table| table.table.as_ref())
+                    .collect::<Vec<_>>(),
+                [
+                    "__novarocks_mv_storage_private",
+                    "__novarocks_mv_state_private",
+                ]
+            );
+            let denied = executor
+                .block_on(provider.list_mv_inventory_table_page(
+                    ConnectorMvInventoryTablePageRequest {
+                        listing,
+                        page_token: page.next_page_token,
+                    },
+                ))
+                .unwrap_err();
+            assert_eq!(denied.kind(), ConnectorErrorKind::PermissionDenied);
+            assert_eq!(server.count("GET", "/v1/namespaces/db/tables"), 2);
         }
 
         fn refused_as_invalid(

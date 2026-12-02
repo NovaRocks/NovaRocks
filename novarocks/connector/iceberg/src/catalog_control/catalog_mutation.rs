@@ -359,7 +359,10 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
         Mutation::MaterializedView(operation) => (
             match operation {
                 ConnectorMaterializedViewMutation::Create { .. } => CatalogOperation::CreateView,
-                ConnectorMaterializedViewMutation::Drop { .. } => CatalogOperation::DropView,
+                ConnectorMaterializedViewMutation::Drop { .. }
+                | ConnectorMaterializedViewMutation::CompensateCreate { .. } => {
+                    CatalogOperation::DropView
+                }
                 ConnectorMaterializedViewMutation::Rename { .. } => CatalogOperation::RenameView,
                 ConnectorMaterializedViewMutation::Replace { .. }
                 | ConnectorMaterializedViewMutation::PatchProperties { .. }

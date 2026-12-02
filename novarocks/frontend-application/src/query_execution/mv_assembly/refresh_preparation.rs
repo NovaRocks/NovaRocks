@@ -77,7 +77,7 @@ use novarocks_mv_application::publication::{
 };
 use novarocks_spi::connector::{
     ConnectorInstanceId, ConnectorManagedPartitionSpecPreviewRequest, ConnectorProviderBindingKey,
-    ConnectorTableIdentity, ConnectorTableObjectId,
+    ConnectorTableObjectId,
 };
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 use novarocks_sql::planning::mv::MvRefreshFinalizeFacts;
@@ -97,13 +97,17 @@ pub(super) struct PreparedManagedRepartitionTransition {
 
 pub(crate) fn validate_retained_target_identity(
     target: &IcebergMvTarget,
-    identity: &ConnectorTableIdentity,
+    binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
 ) -> Result<(), String> {
+    let identity = &binding
+        .require_public_view()
+        .map_err(|error| error.to_string())?
+        .identity;
     let expected_instance =
         ConnectorInstanceId::parse(&target.catalog).map_err(|error| error.to_string())?;
     if identity.instance_id != expected_instance
         || identity.namespace.as_ref() != target.namespace
-        || identity.table.as_ref() != target.table
+        || identity.view.as_ref() != target.table
     {
         return Err(format!(
             "retained MV repartition target identity does not match {}.{}.{}",
@@ -269,3 +273,4 @@ pub(crate) mod captured_sources;
 
 pub(crate) mod binding_marker;
 pub(crate) mod pure_reader;
+pub(crate) mod reset_io;

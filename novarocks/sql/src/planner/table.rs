@@ -308,6 +308,7 @@ pub struct SqlScanSource {
     pub(crate) table: SqlTableIdentity,
     pub(crate) kind: SqlScanKind,
     pub(crate) mv_occurrence: Option<crate::compiler::SqlMvRelationOccurrenceId>,
+    pub(crate) mv_view_columns: Option<Box<[usize]>>,
     mv_read_selection: SqlMvReadSelection,
     ukfk_facts: SqlUkFkTableFacts,
     pub(crate) retired_read_fields: Vec<novarocks_spi::connector::ConnectorRetiredReadField>,
@@ -324,6 +325,7 @@ impl SqlScanSource {
             table,
             kind,
             mv_occurrence: None,
+            mv_view_columns: None,
             mv_read_selection: SqlMvReadSelection::Current,
             ukfk_facts: SqlUkFkTableFacts::default(),
             retired_read_fields: Vec::new(),
@@ -579,6 +581,9 @@ impl TableCompletionRetainedBytes {
         self.add_string(&source.table.namespace);
         self.add_string(&source.table.table);
         self.add_scan_kind(&source.kind);
+        if let Some(ordinals) = &source.mv_view_columns {
+            self.add_allocation::<usize>(ordinals.len());
+        }
         self.add_allocation::<novarocks_spi::connector::ConnectorRetiredReadField>(
             source.retired_read_fields.capacity(),
         );

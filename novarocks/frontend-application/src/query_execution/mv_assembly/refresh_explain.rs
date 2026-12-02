@@ -99,21 +99,13 @@ async fn explain_original_inner(
         &input.current_database,
         &input.statement.name_parts,
     )?;
-    let binding = io.target_binding(ports, &target, context).await?;
+    let (binding, current) = io.named_mv_current(ports, &target, context).await?;
     let schema = crate::mv::domain::storage_observation::observe_schema_validation(
         ports.storage_observation(),
         binding.planning_pin(),
         binding.metadata(),
         context.clone(),
     )?;
-    let documents = binding.planning_pin().derive_document_storage_lease()?;
-    let request = crate::mv::domain::staged_create::keyed_request(
-        &documents,
-        binding.identity().clone(),
-        schema.table_object_id().clone(),
-        context.clone(),
-    );
-    let current = io.observe_current(ports, &documents, request).await?;
     if current.view.metadata_version != schema.exact_schema().metadata_version
         || current.view.current_snapshot != binding.current_snapshot_id()
     {
@@ -454,17 +446,18 @@ async fn explain_original_inner(
     } else {
         None
     };
-    let table = novarocks_types::naming::TableIdentity {
-        catalog: target.catalog.clone(),
-        namespace: target.namespace.clone(),
-        table: target.table.clone(),
-    };
+    let physical = binding.identity();
+    let table = novarocks_types::naming::TableIdentity::new(
+        physical.instance_id.as_str(),
+        &physical.namespace,
+        &physical.table,
+    );
     let current_binding = io
         .target_binding_with_lease(ports.storage_observation(), &table, lease.clone(), context)
-        .await?;
+        .await?
+        .with_public_view(binding.require_public_view()?.clone());
     crate::mv::domain::iceberg_refresh::async_preparation::validate_target_snapshot_original(
         io,
-        ports,
         &target,
         &rewrite.mv_definition,
         &current_binding,

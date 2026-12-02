@@ -369,6 +369,7 @@ impl FrontendQueryCompiler {
             )),
         )
         .with_runtime_metadata(self.runtime_metadata.clone())
+        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy)
     }
 
     /// Freeze the same per-instance driver width that request construction

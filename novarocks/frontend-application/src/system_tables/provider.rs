@@ -30,8 +30,6 @@ use novarocks_spi::connector::{ConnectorErrorKind, ConnectorOperationControl};
 use novarocks_sql::system_table::SystemTableBinding;
 use std::sync::Arc;
 
-const RETIRED_MV_REASON: &str = "Retired MV persistence format supports DROP only";
-
 pub(crate) fn materialized_view_states_registration()
 -> novarocks_query_application::system_tables::SystemTableRegistration {
     use arrow::datatypes::{DataType, Field, TimeUnit};
@@ -206,7 +204,9 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                         continue;
                     }
                     let freshness = if request.requires(6) {
-                        if facts.unavailable {
+                        if let Some(freshness) = facts.qualified_freshness {
+                            Some(freshness)
+                        } else if facts.unavailable {
                             Some("UNKNOWN")
                         } else {
                             let observed = self
@@ -231,22 +231,52 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                             Some(&facts.catalog),
                             Some(&facts.schema),
                             Some(&facts.name),
-                            Some(&facts.catalog),
-                            Some(&facts.schema),
-                            Some(&facts.name),
+                            facts.storage_catalog.as_deref(),
+                            facts.storage_schema.as_deref(),
+                            facts.storage_table.as_deref(),
                             freshness,
                             None,
-                            Some(if facts.retired { RETIRED_MV_REASON } else { "" }),
-                            (!facts.retired).then_some(facts.definition.as_str()),
+                            facts.comment.as_deref(),
+                            facts.definition.as_deref(),
                         ])
                         .await?;
                 }
             }
-            (SystemTableBinding::System, "runtime", "materialized_view_states") => {
+            (SystemTableBinding::System, "runtime", "materialized_view_storage_orphans") => {
                 let mut inventory = self
                     .source
-                    .materialized_view_states(&request.key_constraint, request.context)
+                    .mv_storage_orphans(&request.key_constraint, request.context)
                     .await?;
+                while let Some(facts) = inventory.next().await? {
+                    if request.key_constraint.allows(0, &facts.catalog)
+                        && request.key_constraint.allows(1, &facts.schema)
+                        && request.key_constraint.allows(2, &facts.table)
+                    {
+                        batches
+                            .push(&[
+                                Some(&facts.catalog),
+                                Some(&facts.schema),
+                                Some(&facts.table),
+                                Some(facts.storage_kind),
+                                Some(&facts.object_uuid),
+                                facts.owner_storage_uuid.as_deref(),
+                                facts.owner_storage_table.as_deref(),
+                                Some(facts.reason),
+                            ])
+                            .await?;
+                    }
+                }
+            }
+            (SystemTableBinding::System, "runtime", "materialized_view_states") => {
+                let mut inventory = if (3..12).any(|column| request.requires(column)) {
+                    self.source
+                        .materialized_view_states(&request.key_constraint, request.context)
+                        .await?
+                } else {
+                    self.source
+                        .materialized_views(false, false, &request.key_constraint, request.context)
+                        .await?
+                };
                 while let Some(facts) = inventory.next().await? {
                     if !request.key_constraint.allows(0, &facts.catalog)
                         || !request.key_constraint.allows(1, &facts.schema)
@@ -254,7 +284,13 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                     {
                         continue;
                     }
-                    if facts.retired {
+                    let Some(state) = facts.state.as_ref() else {
+                        let (manageability, reason) = facts.manageability.as_ref()
+                            .map(|state| manageability_parts(
+                                state,
+                                novarocks_mv_application::management::MvManagementPhase::NotObserved,
+                            ))
+                            .unwrap_or(("UNAVAILABLE", None));
                         batches
                             .push_values(&[
                                 SystemValueRef::Utf8(&facts.catalog),
@@ -262,22 +298,17 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                                 SystemValueRef::Utf8(&facts.name),
                                 SystemValueRef::Null,
                                 SystemValueRef::Null,
-                                SystemValueRef::Utf8("RETIRED"),
-                                SystemValueRef::Utf8(RETIRED_MV_REASON),
+                                SystemValueRef::Utf8(manageability),
+                                reason.into(),
                                 SystemValueRef::Utf8List(&[]),
                                 SystemValueRef::Null,
-                                SystemValueRef::Utf8(&facts.target_uuid),
+                                facts.target_uuid.as_deref().into(),
                                 SystemValueRef::Null,
                                 SystemValueRef::Null,
                             ])
                             .await?;
                         continue;
-                    }
-                    let state = facts.state.as_ref().ok_or_else(|| {
-                        SystemTableError::Internal(
-                            "materialized-view inventory omitted requested state facts".into(),
-                        )
-                    })?;
+                    };
                     let projection = &state.projection;
                     let published = projection.publication();
                     let last_time = published
@@ -344,7 +375,7 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                             upstream
                                 .as_deref()
                                 .map_or(SystemValueRef::Null, SystemValueRef::Utf8List),
-                            SystemValueRef::Utf8(&facts.target_uuid),
+                            facts.target_uuid.as_deref().into(),
                             projection
                                 .data_eligibility()
                                 .map(|value| value.as_str())

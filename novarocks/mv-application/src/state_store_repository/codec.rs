@@ -40,7 +40,7 @@ use crate::persistence::definition::{
 use crate::persistence::dependency::MV_ACCELERATOR_DEPENDENCY_SUBJECT;
 
 use super::catalog::{
-    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog,
+    FIRST_SLOTLESS_PROJECTION_SCHEMA, PUBLIC_VIEW_PROJECTION_SCHEMA, schema_catalog,
 };
 use super::key::{MvKeyKind, expected_record_kind};
 
@@ -135,6 +135,73 @@ struct StoredMvProjectionAvro {
     data_eligibility: Option<String>,
     #[serde(default)]
     aggregate_layout: Option<serde_bytes::ByteBuf>,
+    #[serde(default)]
+    public_view: Option<PublicMvViewAvro>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct PublicMvViewAvro {
+    namespace: String,
+    view: String,
+    uuid: serde_bytes::ByteBuf,
+    version_id: i32,
+    definition_digest: serde_bytes::ByteBuf,
+    root_binding: serde_bytes::ByteBuf,
+}
+
+impl From<&crate::persistence::keyed_documents::MvPublicViewObservation> for PublicMvViewAvro {
+    fn from(public: &crate::persistence::keyed_documents::MvPublicViewObservation) -> Self {
+        Self {
+            namespace: public.identity.namespace.to_string(),
+            view: public.identity.view.to_string(),
+            uuid: serde_bytes::ByteBuf::from(public.version.uuid),
+            version_id: public.version.version_id,
+            definition_digest: serde_bytes::ByteBuf::from(public.definition_digest),
+            root_binding: serde_bytes::ByteBuf::from(public.root_binding.to_bytes()),
+        }
+    }
+}
+
+impl PublicMvViewAvro {
+    fn decode(
+        self,
+        catalog: novarocks_spi::connector::ConnectorInstanceId,
+    ) -> Result<crate::persistence::keyed_documents::MvPublicViewObservation, String> {
+        use novarocks_spi::connector::{
+            ConnectorIcebergViewVersion, ConnectorViewIdentity, DocumentIdentity,
+        };
+        if self.namespace.is_empty() || self.view.is_empty() {
+            return Err("MV Accelerator public view identity must be qualified".into());
+        }
+        Ok(
+            crate::persistence::keyed_documents::MvPublicViewObservation {
+                identity: ConnectorViewIdentity {
+                    instance_id: catalog,
+                    namespace: self.namespace.into(),
+                    view: self.view.into(),
+                },
+                version: ConnectorIcebergViewVersion {
+                    uuid: self
+                        .uuid
+                        .as_ref()
+                        .try_into()
+                        .map_err(|_| "Invalid MV Accelerator public view UUID")?,
+                    version_id: self.version_id,
+                },
+                definition_digest: self
+                    .definition_digest
+                    .as_ref()
+                    .try_into()
+                    .map_err(|_| "Invalid MV Accelerator public view definition digest")?,
+                root_binding: DocumentIdentity::from_bytes(
+                    self.root_binding
+                        .as_ref()
+                        .try_into()
+                        .map_err(|_| "Invalid MV Accelerator public view root binding")?,
+                ),
+            },
+        )
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -342,7 +409,7 @@ where
 {
     decode_record_checked(key, value, |kind, schema_id, payload| {
         if kind == MvRecordKind::Projection {
-            if !matches!(schema_id, 4..=AGGREGATE_LAYOUT_PROJECTION_SCHEMA) {
+            if !matches!(schema_id, 4..=PUBLIC_VIEW_PROJECTION_SCHEMA) {
                 return Err("MV projection preflight requires a registered schema".into());
             }
             preflight::projection(payload, schema_id)?;
@@ -513,6 +580,7 @@ pub fn encode_keyed_projection(
         data_eligibility: facts
             .data_eligibility()
             .map(|state| state.as_str().to_owned()),
+        public_view: facts.public_view().map(PublicMvViewAvro::from),
         aggregate_layout: facts
             .versions
             .aggregate_layout
@@ -559,7 +627,7 @@ pub(super) fn decode_projection_row(
     let decoded: DecodedMvRecord<StoredMvProjectionAvro> =
         decode_record_checked(key, value, |kind, schema, payload| {
             if kind != MvRecordKind::Projection
-                || !matches!(schema, 4..=AGGREGATE_LAYOUT_PROJECTION_SCHEMA)
+                || !matches!(schema, 4..=PUBLIC_VIEW_PROJECTION_SCHEMA)
             {
                 return Err("unsupported MV projection schema".into());
             }
@@ -677,7 +745,27 @@ pub(super) fn decode_projection_row(
     }
     let to_unsigned =
         |n: i64| u64::try_from(n).map_err(|_| "negative cached file total".to_string());
+    let public_view = d
+        .public_view
+        .map(|public| public.decode(source.target.instance_id.clone()))
+        .transpose()?;
+    if let Some(public) = &public_view {
+        let binding = versions
+            .binding_document
+            .view
+            .as_ref()
+            .ok_or("Public MV Accelerator pointer requires a view-backed binding")?;
+        if binding
+            .view_uuid
+            .is_some_and(|uuid| uuid != public.version.uuid)
+        {
+            return Err(
+                "Public MV Accelerator pointer and binding name different view UUIDs".into(),
+            );
+        }
+    }
     let facts = MvKeyedDocumentProjection {
+        public_view,
         source,
         metadata_version,
         definition,

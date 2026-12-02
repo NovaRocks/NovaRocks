@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 pub mod command;
 pub mod create_table_ddl;
+pub(crate) mod drop_action;
 pub mod iceberg_ref_command;
 pub mod query_bindings;
 pub mod query_catalog;

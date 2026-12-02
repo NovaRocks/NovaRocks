@@ -1814,6 +1814,31 @@ pub trait ConnectorMetadata: Send + Sync {
         ))
     }
 
+    /// Display the actual properties of an observed MV storage table.
+    /// Keep MV-only property vocabulary out of ordinary table DDL.
+    fn mv_storage_definition_properties(
+        &self,
+        table: &ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<Vec<(String, super::DdlPropertyValue)>, ConnectorError> {
+        self.table_definition_properties(table, context)
+    }
+
+    /// Read-only feasibility of retaining an MV storage table's exact
+    /// partition and sort declarations with the public result columns.
+    fn validate_mv_storage_properties(
+        &self,
+        _table: &ConnectorTableMetadata,
+        _columns: &[super::ConnectorColumnDefinition],
+        _output_types: &[novarocks_type_contract::ValueTypeRef],
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), ConnectorError> {
+        Err(ConnectorError::new(
+            super::ConnectorErrorKind::Unsupported,
+            "connector does not expose MV storage property feasibility",
+        ))
+    }
+
     /// Pure initial read routes from this exact retained metadata generation.
     /// These facts grant no I/O, mutation, or publication authority.
     fn read_planning_initial_dependencies(
@@ -2029,6 +2054,19 @@ pub trait ConnectorMetadata: Send + Sync {
             super::ConnectorErrorKind::Unsupported,
             "connector metadata does not expose stable exact semantic revisions",
         ))
+    }
+
+    /// Prove a data-preserving replace-only chain from two exact revisions on
+    /// the original observed table. This must use retained metadata and may
+    /// decline if history is incomplete. Row interpretation is a separate proof.
+    fn proves_replace_only_source_window(
+        &self,
+        _observed: &ConnectorTableMetadata,
+        _from: &super::ConnectorExactSemanticRevision,
+        _to: &super::ConnectorExactSemanticRevision,
+        _context: &ConnectorRequestContext,
+    ) -> Result<bool, ConnectorError> {
+        Ok(false)
     }
 
     /// Interpret a provider-issued exact revision against the same frozen

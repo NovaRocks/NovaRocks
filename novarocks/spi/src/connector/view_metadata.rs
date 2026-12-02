@@ -71,6 +71,35 @@ pub struct ConnectorCurrentView {
 }
 
 #[derive(Clone)]
+pub struct ConnectorMvInventoryTablePageRequest {
+    pub listing: super::ConnectorListTablesRequest,
+    pub page_token: Option<Arc<str>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMvInventoryTablePage {
+    pub tables: Vec<super::ConnectorTableIdentity>,
+    pub next_page_token: Option<Arc<str>>,
+}
+
+#[derive(Clone)]
+pub struct ConnectorMvStorageReferenceRequest {
+    pub storage: super::ConnectorTableIdentity,
+    pub context: ConnectorRequestContext,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorMvStorageReferenceSearch {
+    Referenced {
+        /// Exact provider components, including namespaces SQL cannot address.
+        namespace: Arc<[Arc<str>]>,
+        view: Arc<str>,
+        version: ConnectorIcebergViewVersion,
+    },
+    CompleteNoReference,
+}
+
+#[derive(Clone)]
 pub struct ConnectorViewPageRequest {
     pub listing: ConnectorListViewsRequest,
     pub page_token: Option<Arc<str>>,
@@ -305,6 +334,34 @@ pub trait ConnectorViewMetadata: Send + Sync {
         &self,
         _request: ConnectorViewPageRequest,
     ) -> futures::future::BoxFuture<'_, Result<ConnectorClassifiedViewPage, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
+    /// Unfiltered original table names for explicit MV storage inventory.
+    /// This page never substitutes for ordinary listing or grants deletion.
+    fn list_mv_inventory_table_page(
+        &self,
+        _request: ConnectorMvInventoryTablePageRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorMvInventoryTablePage, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
+    /// Fresh identity of one table in the raw MV inventory.
+    fn observe_mv_inventory_table_id(
+        &self,
+        _request: super::ConnectorTableRequest,
+    ) -> futures::future::BoxFuture<'_, Result<super::ConnectorTableObjectId, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
+    /// The provider visits the actual complete namespace and view domains of
+    /// the original catalog binding. Provider, pagination, authorization, or
+    /// identification failure cannot yield CompleteNoReference.
+    fn find_mv_storage_reference(
+        &self,
+        _request: ConnectorMvStorageReferenceRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorMvStorageReferenceSearch, ConnectorError>>
+    {
         Box::pin(async { Err(unsupported_view_observation()) })
     }
 

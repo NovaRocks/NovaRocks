@@ -807,6 +807,27 @@ impl ConnectorDocumentStorage {
         }
         Ok(())
     }
+    pub fn prepare_mv_table_purge(
+        &self,
+        table: ConnectorTableIdentity,
+        expected_object_id: ConnectorTableObjectId,
+        condition: super::ConnectorMvTablePurgeCondition,
+    ) -> Result<crate::connector::ConnectorCatalogMutationOperation, ConnectorError> {
+        if table.instance_id != self.owner().instance_id {
+            return Err(invalid(
+                "MV storage purge target belongs to another catalog generation",
+            ));
+        }
+        let property = self.observation()?.mv_purge_ownership_property(condition)?;
+        Ok(
+            crate::connector::ConnectorCatalogMutationOperation::PurgeTable {
+                table,
+                expected_object_id,
+                expected_properties: vec![property],
+            },
+        )
+    }
+
     pub fn project_keyed_documents_from_observed(
         &self,
         table: &crate::connector::ConnectorTableMetadata,

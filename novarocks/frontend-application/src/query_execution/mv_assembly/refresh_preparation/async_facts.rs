@@ -175,22 +175,100 @@ impl MvRefreshPreparationIo {
             storage, lease, metadata, context,
         )
     }
-    pub(crate) async fn target_binding(
+    pub(crate) async fn named_mv_current(
         &self,
         source: &IcebergMvCorePorts,
         target: &IcebergMvTarget,
         context: &ConnectorRequestContext,
-    ) -> Result<MvTargetBinding, ConnectorError> {
-        let table = TableIdentity {
-            catalog: target.catalog.clone(),
-            namespace: target.namespace.clone(),
-            table: target.table.clone(),
+    ) -> Result<
+        (
+            MvTargetBinding,
+            novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+        ),
+        PreparationError,
+    > {
+        use crate::catalog_application::query_catalog::relation::{
+            NamedViewStorage, observe_public_view_storage,
         };
-        let lease =
-            crate::connector::metadata_binding_typed(source.connector_control(), &table.catalog)?;
-        self.target_binding_with_lease(source.storage_observation(), &table, lease, context)
-            .await
+        use novarocks_mv_application::management::PublicMvMutationKey;
+        use novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents;
+        use novarocks_spi::connector::{ConnectorViewIdentity, ConnectorViewRequest};
+        let planning =
+            crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
+        let identity = ConnectorViewIdentity {
+            instance_id: planning.binding().descriptor().instance_id.clone(),
+            namespace: target.namespace.as_str().into(),
+            view: target.table.as_str().into(),
+        };
+        let missing = || {
+            ConnectorError::new(
+                ConnectorErrorKind::NotFound,
+                format!(
+                    "Materialized view '{}.{}.{}' does not exist",
+                    target.catalog, target.namespace, target.table
+                ),
+            )
+        };
+        self.acquire_public_mv_mutation(source, PublicMvMutationKey::Name(identity.clone()))
+            .await?;
+        let public = self
+            .current_view(
+                &planning,
+                ConnectorViewRequest {
+                    view: identity,
+                    context: context.clone(),
+                },
+            )
+            .await?
+            .ok_or_else(missing)?;
+        let catalog = planning.binding().catalog_handle()?.clone();
+        self.acquire_public_mv_mutation(
+            source,
+            PublicMvMutationKey::View {
+                catalog: catalog.clone(),
+                uuid: public.version.uuid,
+            },
+        )
+        .await?;
+        let observation =
+            observe_public_view_storage(&planning, &public, context.clone(), Some(self))
+                .await
+                .map_err(super::io_gate::document_error)?;
+        let (original, documents) = match observation {
+            NamedViewStorage::Managed {
+                original,
+                documents,
+            } => (*original, *documents),
+            NamedViewStorage::OrdinaryView => return Err(missing().into()),
+            NamedViewStorage::CannotResolve => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "Materialized view storage cannot be resolved in this catalog",
+                )
+                .into());
+            }
+            NamedViewStorage::Foreign(_) => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "Materialized view storage is not managed by NovaRocks",
+                )
+                .into());
+            }
+        };
+        let current = resolve_current_view_documents(documents, catalog, &public)
+            .map_err(super::io_gate::document_error)?;
+        let binding = crate::mv::domain::refresh::target_binding::complete_target_binding(
+            source.storage_observation(),
+            planning,
+            original,
+            context,
+        )?;
+        Ok((
+            binding.with_public_view(std::sync::Arc::new(public)),
+            current,
+        ))
     }
+
     pub(crate) async fn schema(
         &self,
         source: &IcebergMvCorePorts,
@@ -322,11 +400,13 @@ impl MvRefreshPreparationIo {
         context: &ConnectorRequestContext,
     ) -> Result<(), PreparationError> {
         let inventory = self.captured_sources();
+        let nested_views = bindings.mv_nested_view_reads();
         for relation in sql.relation_occurrences() {
             let binding = bindings.binding(relation.binding())?;
-            let metadata = binding
-                .source_metadata
-                .as_ref()
+            let metadata = nested_views
+                .get(&relation.binding())
+                .map(|upstream| &upstream.original_metadata)
+                .or(binding.source_metadata.as_ref())
                 .ok_or("MV analyzed source has no retained metadata")?;
             let table = TableIdentity {
                 catalog: metadata.identity.instance_id.as_str().to_owned(),

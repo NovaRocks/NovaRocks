@@ -375,10 +375,12 @@ pub use statistics::{
 };
 pub use view_metadata::{
     ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
-    ConnectorIcebergViewVersion, ConnectorListViewsRequest, ConnectorObjectKind,
-    ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage,
-    ConnectorViewMetadata, ConnectorViewMetadataValue, ConnectorViewPageRequest,
-    ConnectorViewPreparation, ConnectorViewPreparationFuture, ConnectorViewRequest,
+    ConnectorIcebergViewVersion, ConnectorListViewsRequest, ConnectorMvInventoryTablePage,
+    ConnectorMvInventoryTablePageRequest, ConnectorMvStorageReferenceRequest,
+    ConnectorMvStorageReferenceSearch, ConnectorObjectKind, ConnectorStorageTableIdentifier,
+    ConnectorViewCapabilities, ConnectorViewListPage, ConnectorViewMetadata,
+    ConnectorViewMetadataValue, ConnectorViewPageRequest, ConnectorViewPreparation,
+    ConnectorViewPreparationFuture, ConnectorViewRequest,
 };
 pub use write::{
     ConnectorCommittedPartitionField, ConnectorCommittedPartitioning,

@@ -204,10 +204,6 @@ impl MvSchemaValidationObservation {
         &self.exact_schema
     }
 
-    pub fn table_object_id(&self) -> &ConnectorTableObjectId {
-        &self.exact_schema.object_id
-    }
-
     pub const fn is_format_v3(&self) -> bool {
         self.format_v3
     }

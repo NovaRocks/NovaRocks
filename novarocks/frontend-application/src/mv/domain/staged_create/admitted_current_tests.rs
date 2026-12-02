@@ -663,6 +663,7 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     let (release, gate) = tokio::sync::oneshot::channel();
     *fixture.caps.async_capture_gate.lock().unwrap() = Some(gate);
     let source = OriginalManagedTargetCurrentSource {
+        public: None,
         entrance: &fixture.entrance,
         connector_control: &fixture.resolver,
         published: None,
@@ -728,6 +729,7 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
     *fixture.caps.project_refusal.lock().unwrap() = Some(refusal);
     let registration = CurrentProjectionCapture::new();
     let source = OriginalManagedTargetCurrentSource {
+        public: None,
         entrance: &fixture.entrance,
         connector_control: &fixture.resolver,
         published: None,

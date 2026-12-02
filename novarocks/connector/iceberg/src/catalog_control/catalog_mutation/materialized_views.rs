@@ -82,7 +82,7 @@ async fn check_capability(
         Mutation::PatchProperties { .. } | Mutation::SetColumnComment { .. } => {
             require_capability(commit, "Iceberg catalog does not support committing views")
         }
-        Mutation::Drop { .. } => {
+        Mutation::Drop { .. } | Mutation::CompensateCreate { .. } => {
             require_capability(drop, "Iceberg catalog does not support dropping views")
         }
         Mutation::Rename { .. } => {
@@ -309,13 +309,26 @@ async fn prepare(
             Mutation::Drop {
                 policy: DropPolicy::NoOpIfMissing,
                 ..
-            }
+            } | Mutation::CompensateCreate { .. }
         ) {
             Ok(Prepared::NoOp(None))
         } else {
             Err(not_found("Iceberg materialized view does not exist").into())
         };
     };
+    if let Mutation::CompensateCreate { expected_uuid, .. } = operation {
+        let current = observed.identify()?;
+        context.check_active()?;
+        if current.version.uuid != *expected_uuid {
+            return Err(PreparationFailure(ConnectorMutationFailure::new(
+                ConnectorMutationFailureKind::Conflict,
+                "Iceberg view UUID changed before CREATE compensation",
+            )));
+        }
+        return Ok(Prepared::Publish(CatalogPublicationRequest::DropView(
+            catalog_name(view),
+        )));
+    }
     existing_materialized_view(
         &observed,
         operation
@@ -369,7 +382,10 @@ async fn prepare(
         Mutation::SetColumnComment {
             column, comment, ..
         } => write_column_doc(&request, &loaded, column, comment.as_deref(), operation_id)?,
-        Mutation::Create { .. } | Mutation::Drop { .. } | Mutation::Rename { .. } => unreachable!(),
+        Mutation::Create { .. }
+        | Mutation::Drop { .. }
+        | Mutation::CompensateCreate { .. }
+        | Mutation::Rename { .. } => unreachable!(),
     };
     match commit.filter(|commit| !commit.is_empty()) {
         Some(commit) => Ok(Prepared::Publish(
@@ -444,8 +460,11 @@ pub(super) async fn execute(
             expected_uuid: operation.expected_uuid().map(Uuid::from_bytes),
         },
     )?;
-    let returning_view = (!matches!(operation, Mutation::Drop { .. } | Mutation::Rename { .. }))
-        .then(|| view.clone());
+    let returning_view = (!matches!(
+        operation,
+        Mutation::Drop { .. } | Mutation::CompensateCreate { .. } | Mutation::Rename { .. }
+    ))
+    .then(|| view.clone());
     publish_catalog_request(
         original,
         receiving,

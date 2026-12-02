@@ -90,11 +90,26 @@ pub(crate) fn view_binding_dependency(
 }
 
 /// The public version selected for the exact storage binding in this statement.
+#[derive(Clone)]
 pub(crate) struct MvNestedViewObservation {
+    pub(crate) public_identity: novarocks_types::naming::TableIdentity,
     pub(crate) version: ConnectorIcebergViewVersion,
     pub(crate) storage_object: ConnectorTableObjectId,
     pub(crate) snapshot: Option<i64>,
     pub(crate) publication_snapshot: Option<i64>,
+    pub(crate) original_metadata: novarocks_spi::connector::ConnectorTableMetadata,
+}
+
+impl MvNestedViewObservation {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.public_identity == other.public_identity
+            && self.version == other.version
+            && self.storage_object == other.storage_object
+            && self.snapshot == other.snapshot
+            && self.publication_snapshot == other.publication_snapshot
+            && self.original_metadata.identity == other.original_metadata.identity
+            && self.original_metadata.table == other.original_metadata.table
+    }
 }
 
 pub(crate) struct MvViewBindingInput<'a> {
@@ -102,6 +117,7 @@ pub(crate) struct MvViewBindingInput<'a> {
     pub(crate) nested: &'a BTreeMap<SqlTableBindingId, MvNestedViewObservation>,
 }
 
+#[cfg(test)]
 pub(crate) fn observe_mv_binding(
     observer: &dyn MvStorageObservationPort,
     sql_facts: &SqlMvCreatePersistenceFacts,
@@ -449,6 +465,24 @@ pub(crate) fn validate_saved_nested_sources(
     use novarocks_mv_application::persistence::exact_revision::restore_persisted_object;
 
     let captured = bindings.captured_bindings();
+    let nested_views = bindings.mv_nested_view_reads();
+    for dependency in &saved.dependencies {
+        let BindingDependency::NestedMvView {
+            object_id,
+            view_uuid,
+            ..
+        } = dependency
+        else {
+            continue;
+        };
+        let storage = restore_persisted_object(object_id)
+            .map_err(|error| provider(error, "decode saved nested MV identity"))?;
+        if !nested_views.values().any(|upstream| {
+            upstream.version.uuid == *view_uuid && upstream.storage_object == storage
+        }) {
+            return Err(upstream_unavailable(&hex::encode(view_uuid)));
+        }
+    }
     for occurrence in &saved.occurrences {
         if !saved.dependencies.iter().any(|dependency| matches!(
             dependency, BindingDependency::NestedMv { object_id, .. } if object_id == &occurrence.object_id

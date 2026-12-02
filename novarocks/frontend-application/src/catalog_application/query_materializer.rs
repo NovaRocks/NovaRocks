@@ -294,6 +294,7 @@ pub struct CatalogServiceMaterializer<'a> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
+    mv_storage_for_definition: Option<Arc<dyn novarocks_spi::connector::MvStorageObservationPort>>,
 }
 
 /// One application-owned relation overlay for a generated query.
@@ -344,6 +345,14 @@ impl QueryLocalTableOverlay {
 }
 
 impl<'a> CatalogServiceMaterializer<'a> {
+    pub(crate) fn with_mv_storage_for_definition(
+        mut self,
+        storage: Arc<dyn novarocks_spi::connector::MvStorageObservationPort>,
+    ) -> Self {
+        self.mv_storage_for_definition = Some(storage);
+        self
+    }
+
     #[cfg(test)]
     pub fn new(
         current_catalog: Option<&'a str>,
@@ -369,6 +378,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
             local_views: None,
             system_relations: None,
             catalog_application: None,
+            mv_storage_for_definition: None,
             query_local_overlays: overlays
                 .into_iter()
                 .map(|overlay| (overlay.key(), overlay))

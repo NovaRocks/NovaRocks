@@ -23,7 +23,7 @@ use novarocks_type_contract::FunctionValueType;
 use std::collections::HashMap;
 use std::sync::{
     Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 #[derive(Default)]
@@ -34,6 +34,8 @@ struct Counts {
     source_prepare: AtomicUsize,
     table_create: AtomicUsize,
     view_load: AtomicUsize,
+    expose_current_view: AtomicBool,
+    current_view: AtomicUsize,
     view_prepare: AtomicUsize,
     view_create: AtomicUsize,
     reference: AtomicUsize,
@@ -315,6 +317,37 @@ impl ObservedView {
     }
 }
 impl ConnectorViewMetadata for ObservedView {
+    fn current_view(
+        &self,
+        request: ConnectorViewRequest,
+    ) -> futures::future::BoxFuture<'_, Result<Option<ConnectorCurrentView>, ConnectorError>> {
+        Box::pin(async move {
+            if !self.counts.expose_current_view.load(Ordering::Relaxed) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "test provider exposes ordinary view preparation",
+                ));
+            }
+            self.counts.current_view.fetch_add(1, Ordering::Relaxed);
+            let metadata = self.create(request, "observed-v1".into())?;
+            Ok(Some(ConnectorCurrentView {
+                identity: metadata.identity.clone(),
+                version: metadata.iceberg_version.unwrap(),
+                version_timestamp_ms: Some(1),
+                kind: ConnectorObjectKind::MaterializedView {
+                    storage_table: ConnectorStorageTableIdentifier {
+                        namespace: Arc::from([Arc::from("db")]),
+                        name: "_private_storage".into(),
+                        catalog: None,
+                    },
+                },
+                storage_catalog_present: false,
+                definition_digest: Ok([6; 32]),
+                metadata: Ok(metadata),
+            }))
+        })
+    }
+
     fn classify_view(
         &self,
         _: ConnectorViewRequest,
@@ -580,6 +613,40 @@ async fn async_view_capture_prepares_then_creates_without_a_joining_reload() {
     assert_eq!(resolver.counts.table_load.load(Ordering::Relaxed), 0);
     assert_eq!(resolver.counts.view_load.load(Ordering::Relaxed), 0);
 }
+#[tokio::test]
+async fn named_and_indexed_reads_share_one_exact_public_view_observation() {
+    use crate::catalog_application::query_bindings::QueryTableBindingStore;
+    let resolver = fixture(Some(absent()), Some(None));
+    resolver
+        .counts
+        .expose_current_view
+        .store(true, Ordering::Relaxed);
+    let bindings = QueryTableBindingStore::try_new().unwrap();
+    let ConnectorQueryRelationMaterialization::View(named) = load_statement_relation(
+        &bindings,
+        &resolver,
+        context(),
+        &need("SELECT x FROM ice.db.orders"),
+        false,
+        StatementCatalogIo::Async,
+    )
+    .await
+    .unwrap() else {
+        panic!("expected original public view")
+    };
+    let current = named.current.unwrap();
+    bindings.seal_catalog_observations().await;
+    let indexed =
+        load_statement_public_view(&bindings, &named.planning_pin, &current.identity, context())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(Arc::ptr_eq(&current, &indexed.current.unwrap()));
+    assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.current_view.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
+}
+
 #[tokio::test]
 async fn historical_selection_uses_the_same_planning_pin_and_actual_selected_schema() {
     let resolver = fixture(None, Some(None));

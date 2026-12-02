@@ -42,7 +42,7 @@ use novarocks_mv_application::{
         ManagementAdmissionError, ManagementCreateAdmission, ManagementEntrance,
         ManagementEntranceObligation, ManagementRequest,
     },
-    persistence::create_documents::MvCreateDocuments,
+    persistence::{aggregate_state::AggregateStateBinding, create_documents::MvCreateDocuments},
     product::{MvCreatePublicationOutcome, MvCreatedTarget, MvStagedTarget, MvTarget},
 };
 use novarocks_query_application::{
@@ -55,17 +55,20 @@ use novarocks_spi::connector::document_storage::{
     ConnectorDocumentManagementOperation, ConnectorDocumentStorage, KeyedCreateIntent,
 };
 use novarocks_spi::connector::{
-    CatalogHandle, ConnectorControlPlanningPin, ConnectorError, ConnectorMutationFailure,
-    ConnectorMutationOperationId, ConnectorRequestContext, ConnectorStagedCreateAbortOutcome,
+    CatalogHandle, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+    ConnectorControlPlanningPin, ConnectorError, ConnectorMaterializedViewMutation,
+    ConnectorMutationFailure, ConnectorMutationOperationId, ConnectorMvTablePurgeCondition,
+    ConnectorObservedSlot, ConnectorRequestContext, ConnectorStagedCreateAbortOutcome,
     ConnectorStagedCreateAbortRequest, ConnectorStagedCreateNeededCommitted,
     ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest,
     ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome,
     ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload,
     ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome,
     ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle,
-    ConnectorTableIdentity, ConnectorTableObjectCaptureRequest, ConnectorTableObjectSelector,
-    ConnectorTableResolution, CreatePolicy, ExternalMutationEffect, ExternalMutationFinalization,
-    LakePublicationId,
+    ConnectorTableIdentity, ConnectorTableObjectCaptureRequest, ConnectorTableObjectId,
+    ConnectorTableObjectSelector, ConnectorTableResolution, ConnectorViewRequest, CreatePolicy,
+    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
+    LakePublicationId, MV_RESULT_DOCUMENT_OWNER,
 };
 use novarocks_state_store_api::StateStoreExecutionRequests;
 use std::{
@@ -81,8 +84,15 @@ use std::{
 #[path = "private_aggregate_create.rs"]
 pub(crate) mod private_aggregate_create;
 use private_aggregate_create::{PrivateAggregateCreate, PrivateAggregateCreateReceiving};
+#[path = "replace_original.rs"]
+mod replace_original;
 
 pub(crate) struct CreateOriginalInput {
+    pub(crate) public: Option<Arc<super::public_definition::PreparedMvPublicDefinition>>,
+    pub(crate) public_name:
+        Option<Arc<Vec<novarocks_mv_application::management::PublicMvMutationObligation>>>,
+    pub(crate) replacement:
+        Option<Arc<crate::query_execution::mv_assembly::create_preparation::ObservedMvReplacement>>,
     pub(crate) plan: Arc<IcebergMvCreatePlan>,
     pub(crate) seed: Arc<MvCreateProjectionSeed>,
     pub(crate) ports: IcebergMvCorePorts,
@@ -163,6 +173,12 @@ struct State {
     abort_raw: Mutex<Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>>,
     adjudication_raw:
         Mutex<Option<Result<ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorError>>>,
+    public_view: ConnectorCatalogMutationReceiving,
+    view_compensation: ConnectorCatalogMutationReceiving,
+    result_compensation: ConnectorCatalogMutationReceiving,
+    aggregate_compensation: ConnectorCatalogMutationReceiving,
+    reset: ConnectorCatalogMutationReceiving,
+    reset_committed: AtomicBool,
     current: CurrentProjectionCapture,
     observed_create_receipt: Mutex<Option<novarocks_spi::connector::ConnectorStagedCreateReceipt>>,
     name_capture: Arc<CurrentMetadataCapture>,
@@ -185,10 +201,13 @@ struct Body {
     cpu_result: Option<Result<MvWriteActivationOutput, MvApplicationError>>,
     empty: EmptyCreateWrite,
     private_state: Option<PrivateAggregateCreate>,
+    created_aggregate_state: Option<AggregateStateBinding>,
     keyed: Option<KeyedCreateIntent>,
+    reset: Option<ConnectorCatalogMutationOperation>,
     documents: Option<MvCreateDocuments>,
     publication: Option<ConnectorStagedCreatePublication>,
     publication_result: Option<Result<ConnectorStagedCreatePublishOutcome, ConnectorError>>,
+    committed_public_view: Option<novarocks_spi::connector::ConnectorCurrentView>,
     abort_result: Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>,
     terminal: Option<Result<(), CreatePhaseFailure>>,
     project: Option<ProjectInput>,
@@ -314,8 +333,14 @@ impl CreateOriginal {
         let entrance = input.ports.management_entrance().map_err(invalid)?.clone();
         let table = ConnectorTableIdentity {
             instance_id: descriptor.instance_id.clone(),
-            namespace: Arc::from(input.plan.target.namespace.as_str()),
-            table: Arc::from(input.plan.target.table.as_str()),
+            namespace: input.public.as_ref().map_or_else(
+                || Arc::from(input.plan.target.namespace.as_str()),
+                |public| public.storage().namespace[0].clone(),
+            ),
+            table: input.public.as_ref().map_or_else(
+                || Arc::from(input.plan.target.table.as_str()),
+                |public| public.storage().name.clone(),
+            ),
         };
         let target = MvTarget::try_new(
             Some(input.plan.target.catalog.clone()),
@@ -372,10 +397,13 @@ impl CreateOriginal {
                     cpu_result: None,
                     empty,
                     private_state,
+                    created_aggregate_state: None,
                     keyed: None,
+                    reset: None,
                     documents: None,
                     publication: None,
                     publication_result: None,
+                    committed_public_view: None,
                     abort_result: None,
                     terminal: None,
                     project: None,
@@ -387,6 +415,12 @@ impl CreateOriginal {
                 stage_raw: Mutex::new(None),
                 abort_raw: Mutex::new(None),
                 adjudication_raw: Mutex::new(None),
+                public_view: ConnectorCatalogMutationReceiving::new(),
+                view_compensation: ConnectorCatalogMutationReceiving::new(),
+                result_compensation: ConnectorCatalogMutationReceiving::new(),
+                aggregate_compensation: ConnectorCatalogMutationReceiving::new(),
+                reset: ConnectorCatalogMutationReceiving::new(),
+                reset_committed: AtomicBool::new(false),
                 current: CurrentProjectionCapture::new(),
                 observed_create_receipt: Mutex::new(None),
                 name_capture: new_current_metadata_capture(),
@@ -531,7 +565,7 @@ impl CreateOriginal {
             .state
             .try_loan()
             .ok_or_else(|| invalid("CREATE Body is still borrowed"))?;
-        if body.handle.is_none() {
+        if body.handle.is_none() && body.reset.is_none() {
             return Err(invalid("CREATE has no exact staged target"));
         }
         Ok(MvStagedTarget {
@@ -549,16 +583,27 @@ impl CreateOriginal {
     pub(crate) fn observed_projection_cpu(
         &self,
     ) -> Result<Option<Arc<CurrentProjectionMetadataCpu>>, MvApplicationError> {
-        if !self.observed_create_publication() {
-            return Ok(None);
-        }
         let body = self
             .state
             .try_loan()
             .ok_or_else(|| invalid("CREATE Body is still borrowed"))?;
-        Ok(Some(Arc::clone(&body.input.name_metadata_cpu)))
+        Ok(
+            (self.observed_create_publication() || body.input.replacement.is_some())
+                .then(|| Arc::clone(&body.input.name_metadata_cpu)),
+        )
     }
     pub(crate) fn created_target(&self) -> Result<Option<MvCreatedTarget>, MvApplicationError> {
+        if let Some(body) = self.state.try_loan()
+            && let Some(replacement) = &body.input.replacement
+        {
+            return Ok(body
+                .committed_public_view
+                .as_ref()
+                .map(|_| MvCreatedTarget {
+                    target: body.target.clone(),
+                    object_id: replacement.current.view.object_id.clone(),
+                }));
+        }
         if !self.observed_create_publication()
             && self
                 .state
@@ -588,7 +633,7 @@ impl CreateOriginal {
     pub(crate) fn product_publication_outcome(
         &self,
     ) -> Result<Option<MvCreatePublicationOutcome>, MvApplicationError> {
-        if self.observed_create_publication() {
+        if self.observed_create_publication() || self.reset_committed() {
             return self
                 .created_target()
                 .map(|created| created.map(MvCreatePublicationOutcome::Applied));
@@ -621,13 +666,40 @@ impl CreateOriginal {
         self.state.publication.observation().finalization_context()
     }
     pub(crate) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
-        StatementExternalEffectDisposition::combine(
+        use StatementExternalEffectDisposition as Effect;
+        let mut effects = Effect::combine(
             self.state.aggregate_create.effect(),
             self.storage_effect_disposition(),
-        )
+        );
+        for receiving in [
+            &self.state.public_view,
+            &self.state.view_compensation,
+            &self.state.result_compensation,
+            &self.state.aggregate_compensation,
+        ] {
+            let observed = receiving.observation();
+            let effect = match observed.validated_outcome() {
+                Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                    effect: ExternalMutationEffect::Applied,
+                    ..
+                })) => Some(Effect::KnownCommitted),
+                Some(Ok(ExternalMutationOutcome::KnownUncommitted { .. })) => {
+                    Some(Effect::KnownUncommitted)
+                }
+                Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => {
+                    Some(Effect::CommitUnknown)
+                }
+                Some(Ok(_)) => None,
+                _ if observed.dispatched() => Some(Effect::CommitUnknown),
+                _ => None,
+            };
+            effects = Effect::combine(effects, effect);
+        }
+        effects
     }
     fn storage_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
-        if self.observed_create_publication()
+        if self.reset_committed()
+            || self.observed_create_publication()
             || self
                 .state
                 .publication
@@ -636,6 +708,12 @@ impl CreateOriginal {
                 .is_some()
         {
             return Some(StatementExternalEffectDisposition::KnownCommitted);
+        }
+        if matches!(
+            self.state.reset.observation().validated_outcome(),
+            Some(Ok(ExternalMutationOutcome::CommitUnknown { .. }))
+        ) {
+            return Some(StatementExternalEffectDisposition::CommitUnknown);
         }
         if self
             .state
@@ -658,6 +736,15 @@ impl CreateOriginal {
     }
     pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
+            || [
+                &self.state.public_view,
+                &self.state.view_compensation,
+                &self.state.result_compensation,
+                &self.state.aggregate_compensation,
+                &self.state.reset,
+            ]
+            .into_iter()
+            .any(ConnectorCatalogMutationReceiving::foreign_exit_unproven)
             || self.state.publication.observation().foreign_exit_unproven()
             || self.state.aggregate_create.foreign_exit_unproven()
         {
@@ -774,6 +861,7 @@ impl CreateOriginal {
             Poll::Pending => return Poll::Pending,
         }
         self.physical_exit.store(true, Ordering::Release);
+        body.input.public_name.take();
         if let Some(state) = body.private_state.as_ref() {
             match state.cleanup_retained(&body.staged_session) {
                 Ok(false) => {}
@@ -867,6 +955,9 @@ impl Body {
     ) -> Result<(), CreatePhaseFailure> {
         if self.management.is_some() {
             return Err(invalid("CREATE management was already requested").into());
+        }
+        if let Some(replacement) = self.input.replacement.clone() {
+            return self.prepare_replacement(&replacement).await;
         }
         let entrance = self.entrance.clone();
         if let Some(effect) = entrance.unresolved_named_drop(&self.catalog, &self.table)
@@ -962,6 +1053,9 @@ impl Body {
         }
     }
     async fn stage(&mut self, state: &State) -> Result<(), CreatePhaseFailure> {
+        if let Some(replacement) = self.input.replacement.clone() {
+            return self.prepare_replacement_storage(state, &replacement).await;
+        }
         if self.request.is_some() || self.stage_result.is_some() || self.handle.is_some() {
             return Err(invalid("CREATE stage was already requested").into());
         }
@@ -1055,6 +1149,11 @@ impl Body {
         }
     }
     async fn publish(&mut self, state: &State) -> Result<(), CreatePhaseFailure> {
+        if let Some(replacement) = self.input.replacement.clone() {
+            self.publish_replacement_storage(state, &replacement)
+                .await?;
+            return self.publish_public_view(state).await;
+        }
         if self.publication.is_some() {
             return Err(invalid("CREATE publication was already requested").into());
         }
@@ -1098,6 +1197,7 @@ impl Body {
                 );
             }
         };
+        self.created_aggregate_state = aggregate_state.as_ref().map(|state| state.binding.clone());
         self.cpu(CreatePublicationInput::Publication {
             plan: self.input.plan.clone(),
             storage_observation: self.input.ports.storage_observation_port(),
@@ -1180,7 +1280,7 @@ impl Body {
             Ok(ConnectorStagedCreatePublishOutcome::Applied { finalization, .. }) => {
                 self.record_applied_terminal().map_err(committed_failure)?;
                 match finalization {
-                    ExternalMutationFinalization::Complete => Ok(()),
+                    ExternalMutationFinalization::Complete => self.publish_public_view(state).await,
                     ExternalMutationFinalization::Failed(failure) => Err(mutation(
                         MvApplicationErrorKind::KnownCommittedFinalizeFailed,
                         &failure,
@@ -1237,7 +1337,9 @@ impl Body {
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(receipt);
                     self.terminal = Some(Ok(()));
                     return match finalization {
-                        ExternalMutationFinalization::Complete => Ok(()),
+                        ExternalMutationFinalization::Complete => {
+                            self.publish_public_view(state).await
+                        }
                         ExternalMutationFinalization::Failed(failure) => Err(mutation(
                             MvApplicationErrorKind::KnownCommittedFinalizeFailed,
                             &failure,
@@ -1264,6 +1366,294 @@ impl Body {
             }
         }
     }
+    async fn publish_public_view(&mut self, state: &State) -> Result<(), CreatePhaseFailure> {
+        let Some(public) = self.input.public.clone() else {
+            return Ok(());
+        };
+        let lease = self
+            .input
+            .planning
+            .derive_mutation_lease()
+            .map_err(provider)?;
+        let submission = lease
+            .execute_async_in(
+                public.request(
+                    &self.input.planning,
+                    self.operation,
+                    self.input.context.clone(),
+                ),
+                &state.public_view,
+            )
+            .await;
+        let (outcome, dispatched) = {
+            let observation = state.public_view.observation();
+            (
+                observation
+                    .validated_outcome()
+                    .map(|result| result.cloned().map_err(Clone::clone)),
+                observation.dispatched(),
+            )
+        };
+        let current = match outcome {
+            Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                effect,
+                receipt,
+                finalization: ExternalMutationFinalization::Complete,
+                ..
+            })) if effect == ExternalMutationEffect::Applied || public.replaces_existing() => {
+                match public.verify_receipt(&receipt) {
+                    Ok(current) => current,
+                    Err(error) => {
+                        if !public.replaces_existing()
+                            && let Some(Ok(unexpected)) = receipt.committed_view()
+                            && &unexpected.identity == public.identity()
+                            && self.compensate_created_view(state, unexpected).await
+                        {
+                            self.compensate_created_storage(state).await;
+                        }
+                        return Err(MvApplicationError::from_connector(
+                            MvApplicationErrorKind::KnownCommittedFinalizeFailed,
+                            error,
+                        )
+                        .into());
+                    }
+                }
+            }
+            Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                finalization: ExternalMutationFinalization::Failed(failure),
+                ..
+            })) => {
+                return Err(mutation(
+                    MvApplicationErrorKind::KnownCommittedFinalizeFailed,
+                    &failure,
+                )
+                .into());
+            }
+            Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })) => {
+                if !public.replaces_existing() {
+                    self.compensate_created_storage(state).await;
+                }
+                return Err(mutation(
+                    MvApplicationErrorKind::KnownCommittedFinalizeFailed,
+                    &failure,
+                )
+                .into());
+            }
+            Some(Ok(ExternalMutationOutcome::CommitUnknown { failure, .. })) => {
+                if public.replaces_existing() {
+                    return Err(mutation(MvApplicationErrorKind::CommitUnknown, &failure).into());
+                }
+                let context = self.input.context.clone().after_external_effect();
+                let capability = self
+                    .input
+                    .planning
+                    .binding()
+                    .view_metadata()
+                    .ok_or_else(|| invalid("CREATE lost the original View capability"))?;
+                match capability
+                    .current_view(novarocks_spi::connector::ConnectorViewRequest {
+                        view: public.identity().clone(),
+                        context,
+                    })
+                    .await
+                {
+                    Ok(Some(current)) if public.verify_observation(&current).is_ok() => current,
+                    _ => {
+                        return Err(
+                            mutation(MvApplicationErrorKind::CommitUnknown, &failure).into()
+                        );
+                    }
+                }
+            }
+            _ => {
+                let kind = if dispatched {
+                    MvApplicationErrorKind::CommitUnknown
+                } else {
+                    if !public.replaces_existing() {
+                        self.compensate_created_storage(state).await;
+                    }
+                    MvApplicationErrorKind::KnownCommittedFinalizeFailed
+                };
+                let error = submission.err().unwrap_or_else(|| {
+                    ConnectorError::new(
+                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                        "CREATE returned no exact public view outcome",
+                    )
+                });
+                return Err(MvApplicationError::from_connector(kind, error).into());
+            }
+        };
+        self.committed_public_view = Some(current);
+        Ok(())
+    }
+
+    async fn compensate_created_view(
+        &mut self,
+        state: &State,
+        unexpected: &novarocks_spi::connector::ConnectorCurrentView,
+    ) -> bool {
+        let context = self.create_compensation_context(state);
+        let operation = ConnectorCatalogMutationOperation::MaterializedView(
+            ConnectorMaterializedViewMutation::CompensateCreate {
+                view: unexpected.identity.clone(),
+                expected_uuid: unexpected.version.uuid,
+            },
+        );
+        let result = async {
+            Self::apply_create_compensation(
+                &self.input.planning,
+                operation,
+                context.clone(),
+                &state.view_compensation,
+            )
+            .await?;
+            let capability = self
+                .input
+                .planning
+                .binding()
+                .view_metadata()
+                .ok_or_else(|| invalid("CREATE lost the original View capability"))?;
+            let current = capability
+                .current_view(ConnectorViewRequest {
+                    view: unexpected.identity.clone(),
+                    context,
+                })
+                .await
+                .map_err(provider)?;
+            Ok::<_, MvApplicationError>(
+                current.is_none_or(|current| current.version.uuid != unexpected.version.uuid),
+            )
+        }
+        .await;
+        match result {
+            Ok(removed) => removed,
+            Err(error) => {
+                tracing::warn!(view = ?unexpected.identity, %error, "Failed to compensate the original MV view CREATE");
+                false
+            }
+        }
+    }
+
+    async fn compensate_created_storage(&mut self, state: &State) {
+        let Some(keyed) = &self.keyed else {
+            return;
+        };
+        let Some(root) = keyed.documents.roots.get(MV_RESULT_DOCUMENT_OWNER).copied() else {
+            return;
+        };
+        let target = &keyed.target;
+        let context = self.create_compensation_context(state);
+        let result = async {
+            let operation = self
+                .document_storage
+                .prepare_mv_table_purge(
+                    target.target().clone(),
+                    target.object_id().clone(),
+                    ConnectorMvTablePurgeCondition::ManagedResult(root),
+                )
+                .map_err(provider)?;
+            Self::apply_create_compensation(
+                &self.input.planning,
+                operation,
+                context.clone(),
+                &state.result_compensation,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(table = ?target.target(), %error, "Failed to compensate the original MV result table CREATE");
+            return;
+        }
+        let Some(binding) = &self.created_aggregate_state else {
+            return;
+        };
+        let table = binding.state_table(target.target());
+        let result = async {
+            let object =
+                ConnectorTableObjectId::try_new(bytes::Bytes::from(binding.table_uuid.to_string()))
+                    .map_err(provider)?;
+            let documents =
+                novarocks_spi::connector::aggregate_state_create_documents(target.object_id())
+                    .map_err(provider)?;
+            let slot = documents
+                .slots
+                .into_values()
+                .next()
+                .ok_or_else(|| invalid("Original aggregate create has no owner slot"))?;
+            let operation = self
+                .document_storage
+                .prepare_mv_table_purge(
+                    table.clone(),
+                    object,
+                    ConnectorMvTablePurgeCondition::ManagedAggregateOwner(ConnectorObservedSlot {
+                        value: slot,
+                        writer: None,
+                    }),
+                )
+                .map_err(provider)?;
+            Self::apply_create_compensation(
+                &self.input.planning,
+                operation,
+                context,
+                &state.aggregate_compensation,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(?table, %error, "Failed to compensate the original MV aggregate state table CREATE");
+        }
+    }
+
+    fn create_compensation_context(&self, state: &State) -> ConnectorRequestContext {
+        state
+            .publication
+            .observation()
+            .finalization_context()
+            .and_then(Result::ok)
+            .unwrap_or_else(|| self.input.context.clone().after_external_effect())
+    }
+
+    async fn apply_create_compensation(
+        planning: &ConnectorControlPlanningPin,
+        operation: ConnectorCatalogMutationOperation,
+        context: ConnectorRequestContext,
+        receiving: &ConnectorCatalogMutationReceiving,
+    ) -> Result<(), MvApplicationError> {
+        let lease = planning.derive_mutation_lease().map_err(provider)?;
+        lease
+            .execute_operation_async_in(
+                ConnectorMutationOperationId::new(),
+                operation,
+                context,
+                receiving,
+            )
+            .await
+            .map_err(provider)?;
+        match receiving.observation().validated_outcome() {
+            Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                finalization: ExternalMutationFinalization::Complete,
+                ..
+            })) => Ok(()),
+            Some(Ok(
+                ExternalMutationOutcome::KnownCommitted {
+                    finalization: ExternalMutationFinalization::Failed(failure),
+                    ..
+                }
+                | ExternalMutationOutcome::KnownUncommitted { failure, .. }
+                | ExternalMutationOutcome::CommitUnknown { failure, .. },
+            )) => Err(mutation(
+                MvApplicationErrorKind::KnownCommittedFinalizeFailed,
+                failure,
+            )),
+            Some(Err(error)) => Err(provider(error.clone())),
+            None => Err(invalid(
+                "MV CREATE compensation did not return a terminal receipt",
+            )),
+        }
+    }
+
     fn management_mut(&mut self) -> Result<&mut ManagementEntranceObligation, MvApplicationError> {
         self.management
             .as_mut()
@@ -1308,6 +1698,9 @@ impl Body {
         self.record_terminal(EffectDisposition::KnownCommitted)
     }
     async fn abort(&mut self, state: &State) -> Result<(), CreatePhaseFailure> {
+        if self.input.replacement.is_some() {
+            return Ok(());
+        }
         if state.publication.observation().applied_receipt().is_some()
             || state
                 .observed_create_receipt
@@ -1381,7 +1774,8 @@ impl Body {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some();
         let observation = state.publication.observation();
-        if !observed_publication {
+        let replacement = self.input.replacement.is_some();
+        if !observed_publication && !replacement {
             let needed = observation
                 .needed_committed()
                 .ok_or_else(|| invalid("CREATE Current requires actual Needed"))?;
@@ -1391,8 +1785,10 @@ impl Body {
                 return Err(invalid("CREATE NoOp or Unknown cannot install Current").into());
             }
         }
-        self.record_applied_terminal().map_err(committed_failure)?;
-        let context = if observed_publication {
+        if !replacement {
+            self.record_applied_terminal().map_err(committed_failure)?;
+        }
+        let context = if observed_publication || replacement {
             // Adjudication proves publication. Its subsequent Current read
             // uses the original live business scope.
             self.input.context.clone().after_external_effect()
@@ -1416,11 +1812,16 @@ impl Body {
             &view,
             self.input.ports.connector_control(),
             self.catalog.clone(),
-            self.target.clone(),
+            MvTarget::from_parts(
+                Some(self.table.instance_id.as_str()),
+                &self.table.namespace,
+                &self.table.table,
+            ),
             self.input.operation_id,
             context,
             &project.metadata_cpu,
             &state.current,
+            self.committed_public_view.as_ref(),
         )
         .await;
         match result {
@@ -1561,6 +1962,12 @@ mod original_call_tests {
             aggregate_create: PrivateAggregateCreateReceiving::default(),
             stage_raw: Mutex::new(None),
             abort_raw: Mutex::new(None),
+            public_view: ConnectorCatalogMutationReceiving::new(),
+            view_compensation: ConnectorCatalogMutationReceiving::new(),
+            result_compensation: ConnectorCatalogMutationReceiving::new(),
+            aggregate_compensation: ConnectorCatalogMutationReceiving::new(),
+            reset: ConnectorCatalogMutationReceiving::new(),
+            reset_committed: AtomicBool::new(false),
             current: CurrentProjectionCapture::new(),
             adjudication_raw: Mutex::new(None),
             observed_create_receipt: Mutex::new(None),
@@ -1829,6 +2236,8 @@ mod original_stage_tests {
         let query = novarocks_parser::parser::parse_query(sql).unwrap();
         let statement = crate::mv::domain::application::MvCreateStatement {
             if_not_exists: false,
+            replace: false,
+            comment: None,
             refresh: novarocks_mv_application::repository::InitialMvRefreshConfiguration::default(),
             select_sql: sql.into(),
             select_query: query,
@@ -2085,6 +2494,8 @@ mod original_stage_tests {
         .into();
         let statement = MvCreateStatement {
             if_not_exists: false,
+            replace: false,
+            comment: None,
             refresh: Default::default(),
             select_sql: sql.into(),
             select_query: query,
@@ -2208,6 +2619,8 @@ mod original_stage_tests {
         let sql = "SELECT id, count(*) AS n FROM iceberg.db.orders GROUP BY id";
         let statement = MvCreateStatement {
             if_not_exists: false,
+            replace: false,
+            comment: None,
             refresh: Default::default(),
             select_sql: sql.into(),
             select_query: novarocks_parser::parser::parse_query(sql).unwrap(),
@@ -2326,6 +2739,8 @@ mod original_stage_tests {
         assert_eq!(select_sql.as_bytes(), expected_source.as_bytes());
         let statement = crate::mv::domain::application::MvCreateStatement {
             if_not_exists: create.not_exists,
+            replace: create.replace,
+            comment: create.comment,
             refresh: Default::default(),
             select_sql: select_sql.into(),
             select_query: create.query,
@@ -2627,6 +3042,9 @@ mod original_stage_tests {
                 wake.clone(),
             );
             let source = CreateOriginal::new(CreateOriginalInput {
+                public: None,
+                public_name: None,
+                replacement: None,
                 plan,
                 seed,
                 ports,

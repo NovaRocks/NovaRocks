@@ -156,41 +156,45 @@ pub(crate) fn prepare_mv_storage_reset(
         &storage_facts.partitioning,
         &visible_sources,
         &control,
-    )?
+    )
+    .map_err(|error| incompatible_mv_property("partitioning", error))?
     .into_unbound();
     let sort = match &definition.sort_columns {
-        Some(columns) => bind_identity_sort(&schema, columns, &control)?,
-        None => rebind_current_sort(metadata, &schema, &control)?,
-    };
-    let (mut change, prospective) = prepare_layout(metadata, schema, spec, sort)?;
-    preserve_retention(metadata, &mut storage_facts.raw_properties);
-
-    let retain = |key: &str| {
-        key.starts_with("novarocks.doc.")
-            || key.starts_with("history.expire.")
-            || key == TableProperties::PROPERTY_WRITE_METADATA_PATH
-            || key == TableProperties::PROPERTY_METADATA_PREVIOUS_VERSIONS_MAX
-            || key == "novarocks.ctas.operation-id"
-    };
-    let mut removals = metadata
-        .properties()
-        .keys()
-        .filter(|key| !retain(key) && !storage_facts.raw_properties.contains_key(*key))
-        .cloned()
-        .collect::<Vec<_>>();
-    removals.sort_unstable();
-    if !removals.is_empty() {
-        change
-            .updates
-            .push(TableUpdate::RemoveProperties { removals });
+        Some(columns) => bind_identity_sort(&schema, columns, &control),
+        None => rebind_current_sort(metadata, &schema, &control),
     }
-    let updates = storage_facts
-        .raw_properties
-        .into_iter()
-        .filter(|(key, value)| metadata.properties().get(key) != Some(value))
-        .collect::<HashMap<_, _>>();
-    if !updates.is_empty() {
-        change.updates.push(TableUpdate::SetProperties { updates });
+    .map_err(|error| incompatible_mv_property("sorted_by", error))?;
+    let (mut change, prospective) = prepare_layout(metadata, schema, spec, sort)?;
+    if definition.replace_properties {
+        preserve_retention(metadata, &mut storage_facts.raw_properties);
+
+        let retain = |key: &str| {
+            key.starts_with("novarocks.doc.")
+                || key.starts_with("history.expire.")
+                || key == TableProperties::PROPERTY_WRITE_METADATA_PATH
+                || key == TableProperties::PROPERTY_METADATA_PREVIOUS_VERSIONS_MAX
+                || key == "novarocks.ctas.operation-id"
+        };
+        let mut removals = metadata
+            .properties()
+            .keys()
+            .filter(|key| !retain(key) && !storage_facts.raw_properties.contains_key(*key))
+            .cloned()
+            .collect::<Vec<_>>();
+        removals.sort_unstable();
+        if !removals.is_empty() {
+            change
+                .updates
+                .push(TableUpdate::RemoveProperties { removals });
+        }
+        let updates = storage_facts
+            .raw_properties
+            .into_iter()
+            .filter(|(key, value)| metadata.properties().get(key) != Some(value))
+            .collect::<HashMap<_, _>>();
+        if !updates.is_empty() {
+            change.updates.push(TableUpdate::SetProperties { updates });
+        }
     }
     let mut builder = prospective.into_builder(None);
     for update in &change.updates {
@@ -212,6 +216,18 @@ pub(crate) fn prepare_mv_storage_reset(
     let fields = prepared_document_field_bindings(&prospective, context)?;
     ConnectorPreparedMvStorageReset::try_new(
         base.clone(),
+        novarocks_spi::connector::ConnectorMvStorageResetSchema {
+            schema_version: crate::storage_inspector::exact_schema_version(
+                prospective.current_schema_id(),
+            ),
+            partition_spec_version: crate::storage_inspector::exact_partition_spec_version(
+                prospective.default_partition_spec_id(),
+            ),
+            partition_fields: crate::storage_inspector::prepared_create_partition_fields(
+                &prospective,
+                context,
+            )?,
+        },
         fields,
         partitioning,
         ConnectorProcessLocalPayload::new(
@@ -219,6 +235,53 @@ pub(crate) fn prepare_mv_storage_reset(
             std::sync::Arc::new(change),
         ),
     )
+}
+
+pub(crate) fn validate_mv_storage_properties(
+    metadata: &TableMetadata,
+    table: &novarocks_spi::connector::ConnectorTableIdentity,
+    columns: &[ConnectorColumnDefinition],
+    output_types: &[ValueTypeRef],
+    context: &ConnectorRequestContext,
+) -> Result<(), ConnectorError> {
+    use novarocks_spi::connector::DdlPropertyValue;
+    let control = context.original_operation_control();
+    validate_staged_columns(table, columns)?;
+    let schema = replace_schema(metadata, columns, Some(output_types), false, &control)?;
+    if let Some(partitioning) =
+        crate::table_properties::current_partitioning_property(metadata, context)?
+    {
+        let DdlPropertyValue::ArrayVarchar(fields) = partitioning else {
+            unreachable!("native partitioning display uses the declared array")
+        };
+        let visible_sources = columns
+            .iter()
+            .map(|column| {
+                control.check_active()?;
+                novarocks_types::naming::normalize_identifier(&column.name).map_err(invalid)
+            })
+            .collect::<Result<HashSet<_>, ConnectorError>>()?;
+        crate::table_properties::bind_mv_create_table_partitioning(
+            schema.clone().into(),
+            &fields,
+            &visible_sources,
+            &control,
+        )
+        .map_err(|error| incompatible_mv_property("partitioning", error))?;
+    }
+    rebind_current_sort(metadata, &schema, &control)
+        .map_err(|error| incompatible_mv_property("sorted_by", error))?;
+    Ok(())
+}
+
+fn incompatible_mv_property(property: &str, error: ConnectorError) -> ConnectorError {
+    use novarocks_spi::connector::{ConnectorErrorKind, InvalidTableProperty};
+    if error.kind() != ConnectorErrorKind::InvalidRequest {
+        return error;
+    }
+    InvalidTableProperty::from_property_error(error.map_message(|reason| {
+        format!("Materialized view property '{property}' is incompatible with the current definition: {reason}")
+    }))
 }
 
 fn rebind_current_sort(
