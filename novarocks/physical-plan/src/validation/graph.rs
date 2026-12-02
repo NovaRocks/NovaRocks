@@ -1852,33 +1852,45 @@ pub(crate) fn validate_writer_flows(plan: &PhysicalPlan, errors: &mut Validation
     }
 }
 
-pub(crate) fn validate_result(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    let result_sinks = plan
-        .fragments()
-        .values()
-        .filter(|fragment| {
-            matches!(
-                fragment.sink(),
-                FragmentSink::Result | FragmentSink::RootResult(_)
-            )
-        })
-        .collect::<Vec<_>>();
-    match (plan.result_port(), result_sinks.as_slice()) {
-        (None, []) => {}
+pub(crate) fn validate_result_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut result_sinks = [None, None];
+    for fragment in plan.fragments().values() {
+        work.step()?;
+        if matches!(
+            fragment.sink(),
+            FragmentSink::Result | FragmentSink::RootResult(_)
+        ) {
+            if result_sinks[0].is_none() {
+                result_sinks[0] = Some(fragment);
+            } else {
+                result_sinks[1] = Some(fragment);
+                break;
+            }
+        }
+    }
+    match (plan.result_port(), result_sinks) {
+        (None, [None, _]) => {}
         (None, _) => errors.push(ValidationError::new(
             "result_port",
             "result sink has no result port",
         )),
-        (Some(_), []) => errors.push(ValidationError::new(
+        (Some(_), [None, _]) => errors.push(ValidationError::new(
             "result_port",
             "result port has no result sink",
         )),
-        (Some(_), [_, _, ..]) => errors.push(ValidationError::new(
+        (Some(_), [Some(_), Some(_)]) => errors.push(ValidationError::new(
             "result_port",
             "plan has more than one result sink",
         )),
-        (Some(result), [fragment]) => validate_result_port_fields(fragment, result, errors),
+        (Some(result), [Some(fragment), None]) => {
+            validate_result_port_fields(fragment, result, errors);
+        }
     }
+    work.flush()
 }
 
 pub(crate) fn validate_result_port_fields(

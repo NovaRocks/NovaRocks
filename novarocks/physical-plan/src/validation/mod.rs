@@ -404,7 +404,11 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
             "write layout recipe has no fragment owner",
         ));
     }
-    run_validation_stage!(validate_result(plan, &mut errors));
+    run_validation_stage!(observation.observe(|work| validate_result_in(
+        plan,
+        &mut errors,
+        work
+    ))?);
     run_validation_stage!(observation.observe(|work| validate_runtime_filters_in(
         plan,
         &mut errors,
