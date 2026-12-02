@@ -2671,7 +2671,20 @@ mod tests {
         catalogs: Vec<CatalogProperties>,
         credential: &CredentialUpdate,
     ) -> Result<(), HostRejection> {
-        let catalog = catalog_payload(catalogs);
+        materialize_instance_with_catalogs(
+            instance,
+            participation,
+            &catalog_payload(catalogs),
+            credential,
+        )
+    }
+
+    fn materialize_instance_with_catalogs(
+        instance: &Arc<dyn ParticipationHostInstance>,
+        participation: ParticipationRef,
+        catalog: &Arc<dyn CodecOwnedContent>,
+        credential: &CredentialUpdate,
+    ) -> Result<(), HostRejection> {
         let filter = filter_payload(no_contribution());
         let options = query_options_payload();
         struct Active;
@@ -2681,9 +2694,91 @@ mod tests {
             }
         }
         instance.materialize(
-            SharedFactsRequest::new(participation, &catalog, &filter, &options, credential),
+            SharedFactsRequest::new(participation, catalog, &filter, &options, credential),
             &Active,
         )
+    }
+
+    #[test]
+    fn participation_refuses_unavailable_static_catalogs_before_provider_setup() {
+        use novarocks_execution_contract::CatalogManagementMode;
+        use novarocks_execution_contract::descriptor::CATALOG_NOT_AVAILABLE_REASON;
+        use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureProjection};
+        use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
+        use novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
+        use novarocks_worker::{StaticCatalogDefinitionError, StaticCatalogDefinitions};
+
+        let mut fixture = Fixture::new();
+        let local = catalog_owner();
+        let properties = NormalizedCatalogProperties::try_new(catalog_properties()).unwrap();
+        let binding = ConnectorExecutionRoleBinding::try_new(properties, None, None).unwrap();
+        let definitions =
+            StaticCatalogDefinitions::try_new([(local.clone(), Arc::new(binding))]).unwrap();
+        fixture.catalog_manager = Arc::new(
+            CatalogManager::try_new(novarocks_worker::CatalogManagerConfig::default())
+                .unwrap()
+                .with_static_catalogs(definitions),
+        );
+        let host = Arc::get_mut(&mut fixture.host).unwrap();
+        host.catalog_manager = Arc::clone(&fixture.catalog_manager);
+        host.catalog_management_mode = Some(CatalogManagementMode::Static);
+
+        let missing = CatalogHandle::new(
+            ConnectorInstanceId::try_from_canonical("catalog.missing").unwrap(),
+            local.version(),
+        );
+        let wrong_version = CatalogHandle::new(
+            local.catalog_name().clone(),
+            CatalogVersion::from_bytes([8; 32]),
+        );
+        let cases = [
+            (
+                1,
+                missing.clone(),
+                StaticCatalogDefinitionError::Missing(missing),
+            ),
+            (
+                2,
+                wrong_version.clone(),
+                StaticCatalogDefinitionError::VersionMismatch {
+                    required: wrong_version,
+                    local_version: local.version(),
+                },
+            ),
+        ];
+        for (attempt, required, expected) in cases {
+            let identity = participation(attempt);
+            let instance = fixture.create_instance(identity).unwrap();
+            let catalog: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
+                MANAGED_CATALOG_DOMAIN_TAG,
+                ParticipationCatalogAssignment::Static(vec![required]).into_proto(),
+            ));
+            let refusal = materialize_instance_with_catalogs(
+                &instance,
+                identity,
+                &catalog,
+                &empty_credential(),
+            )
+            .unwrap_err();
+            assert_eq!(refusal.category(), TaskFailureCategory::Execution);
+            assert_eq!(
+                refusal.failure_fact(),
+                FailureFact::new(FailureClass::Dependency, CATALOG_NOT_AVAILABLE_REASON),
+            );
+            assert!(matches!(
+                crate::backend_test_support::find_source::<super::CatalogAuthorityFailure>(&refusal),
+                Some(super::CatalogAuthorityFailure::Static(error)) if error == &expected
+            ));
+            assert_eq!(fixture.query_leases(), 0);
+            assert_eq!(fixture.catalog_factory.binds.load(Ordering::SeqCst), 0);
+            assert!(
+                fixture
+                    .host
+                    .query_context(identity.query_execution_id())
+                    .is_err()
+            );
+            drop(instance.release());
+        }
     }
 
     #[test]
