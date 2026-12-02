@@ -53,7 +53,7 @@ FE 与 BE 如何接收更深、更宽的合法计划，保留原求值、资源�
 2. 一个 TopN 序列恰有一个 `Final`，每个声明的 `Partial` 都须完成匹配。先核对同序列、零 offset、受检 `Final.limit + Final.offset` 和全部有序键。普通 `Rows Partial` 结清路径义务后，只继续与下层同序列成员相关的输入边。每条相关边按实际输入 ordinal 映射完整键。同一证明段中的同键重汇可复用已完成证明，键冲突或映射缺失拒绝。各支唯一仍须证明合并后的分组唯一性。映射后的排序键必须覆盖每个原分组键才可结清义务。两个别名映到同一分组键时，另一分组键仍待证明。分组及混合义务保留 1,048,576 步保护。
 3. BE 在同一 driver 和 Work 上同步执行原批次各根。Expression 持有显式帧、原选行、恢复位置与部分复用。Functions 持有正则逐行状态、预准入 pattern 与高阶调用的一次待答义务。SQL/JSON 的路径输入和被选 `DEFAULT` 由同一循环需求。已完成行按原位置回填。失败保留首个原原因，挂起请求关闭一次，深层结果 backing 沿原 Work 的最后一次引用迭代释放。
 4. RF 的 availability 和 terminal 分别使用有序节点表与根，经 Establish 和 AdvanceDomain 共同消费。原单根的覆盖、引用顺序和见证唯一性各自检查。Native 按实际角色和放置生成路由，实际完整消息、绑定、贡献和原身份沿各自作者准入。平坦 coverage 自身的逻辑深度与 Protobuf 的语法递归深度独立。
-5. v57 package 接受集合与新的 RF descriptor 一起切换。旧 package 先收到类型化 revision 拒绝。不同 descriptor 的 Native 角色进入不同同岛范围。每个封套继续按原身份和实际内容核对重放。
+5. v58 package 接受集合与新的 RF descriptor 一起切换。相邻的 v57 package 先收到类型化 revision 拒绝。不同 descriptor 的 Native 角色进入不同同岛范围。每个封套继续按原身份和实际内容核对重放。
 
 ## 接受的妥协（诚实记录）
 
