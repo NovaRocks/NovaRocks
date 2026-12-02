@@ -24,7 +24,7 @@ use crate::runtime::preparation_memory::{PreparationMemoryRefusal, PreparationMe
 use crate::runtime::preparation_metadata::{
     CompiledSchemaPreparationScope, CompiledSchemaSite, PreparationMetadataFailure,
 };
-use crate::runtime::task::{ExecutionFailureCause, ExecutionResult};
+use crate::runtime::task::{ExecutionFailure, ExecutionFailureCause, ExecutionResult};
 use novarocks_failure_types::FailureProjection;
 use novarocks_local_program::StaticLayout;
 
@@ -32,7 +32,7 @@ struct Scope {
     program: Arc<LocalProgram>,
     sites: Vec<CompiledSchemaSite>,
     bodies: usize,
-    refuse: bool,
+    refusal: Option<ExecutionFailure>,
     outputs: Vec<crate::exec::chunk::ChunkSchemaRef>,
 }
 impl CompiledSchemaPreparationScope for Scope {
@@ -66,14 +66,10 @@ impl CompiledSchemaPreparationScope for Scope {
             program.graph().nodes()[id.index()].output_layout()
         ));
         self.sites.push(site);
-        if self.refuse {
+        if let Some(refusal) = &self.refusal {
             return Err(
                 PreparationMetadataFailure::Host(PreparationMemoryRefusal::Interrupted(
-                    crate::runtime::task::ExecutionFailure::from_domain(
-                        PreparationMemoryStop::Abort(
-                            novarocks_execution_contract::AbortCause::LeaseExpired,
-                        ),
-                    ),
+                    refusal.clone(),
                 ))
                 .into(),
             );
@@ -101,12 +97,12 @@ fn program() -> (Arc<LocalProgram>, ProgramNodeId) {
         .unwrap();
     (program, ProgramNodeId::new(id))
 }
-fn scope(program: &Arc<LocalProgram>, refuse: bool) -> Scope {
+fn scope(program: &Arc<LocalProgram>, refusal: Option<ExecutionFailure>) -> Scope {
     Scope {
         program: Arc::clone(program),
         sites: Vec::new(),
         bodies: 0,
-        refuse,
+        refusal,
         outputs: Vec::new(),
     }
 }
@@ -166,7 +162,7 @@ fn graph(
 #[test]
 fn analytic_schema_original_factory_borrows_exact_site_and_runs_body_once() {
     let (program, node) = program();
-    let mut host = scope(&program, false);
+    let mut host = scope(&program, None);
     let error = Arc::new(RuntimeErrorState::default());
     let factory = hosted_window_factory(Arc::clone(&program), node, error, &mut host).unwrap();
     assert_eq!(host.sites, vec![CompiledSchemaSite::AnalyticOutput(node)]);
@@ -191,7 +187,7 @@ fn analytic_schema_original_precheck_preserves_message_before_host() {
         CompiledWindowProcessorFactory::try_new(Arc::clone(&program), missing, Arc::clone(&error))
             .err()
             .unwrap();
-    let mut host = scope(&program, false);
+    let mut host = scope(&program, None);
     let hosted = hosted_window_factory(Arc::clone(&program), missing, error, &mut host)
         .err()
         .unwrap();
@@ -203,7 +199,7 @@ fn analytic_schema_original_precheck_preserves_message_before_host() {
 #[test]
 fn analytic_metadata_host_actual_builder_consumes_each_original_occurrence() {
     let (program, node) = program();
-    let mut host = scope(&program, false);
+    let mut host = scope(&program, None);
     let graph = graph(&program, &mut host).unwrap();
     assert_eq!(
         host.sites
@@ -219,18 +215,19 @@ fn analytic_metadata_host_actual_builder_consumes_each_original_occurrence() {
 #[test]
 fn analytic_metadata_host_actual_builder_preserves_nominal_refusal_without_body() {
     let (program, node) = program();
-    let mut host = scope(&program, true);
+    let original = ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
+        novarocks_execution_contract::AbortCause::LeaseExpired,
+    ));
+    let mut host = scope(&program, Some(original.clone()));
     let failure = graph(&program, &mut host).err().unwrap();
-    assert_eq!(
-        failure.cause(),
-        &ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-            PreparationMemoryRefusal::Interrupted(
-                crate::runtime::task::ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
-                    novarocks_execution_contract::AbortCause::LeaseExpired
-                ),)
-            )
-        ))
-    );
+    let ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
+        PreparationMemoryRefusal::Interrupted(actual),
+    )) = failure.cause()
+    else {
+        panic!("the builder must retain the original metadata refusal: {failure:?}");
+    };
+    assert_eq!(failure.failure_fact(), original.failure_fact());
+    assert!(actual.same_occurrence(&original));
     assert_eq!(host.sites, vec![CompiledSchemaSite::AnalyticOutput(node)]);
     assert_eq!(host.bodies, 0);
     assert!(host.outputs.is_empty());

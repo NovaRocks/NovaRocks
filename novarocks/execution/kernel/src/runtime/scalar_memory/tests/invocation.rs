@@ -599,15 +599,14 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     )
     .unwrap();
 
-    let mut config = novarocks_memory::AuthorityConfig::new(1024 * 1024, 128 * 1024, 0);
-    config.max_accounts = 32;
-    config.max_active_owners = 32;
-    // The authority holds stopped funding records until maintenance. Keep
-    // room in its index so the payload budget selects when to reclaim them.
-    config.metadata_budget_bytes = 1024 * 1024;
-    let authority = Arc::new(novarocks_memory::MemoryAuthority::new(config).unwrap());
-    let binding = super::bind(authority);
+    let binding = super::bound();
+    let domains = binding.authority().funding_domains_created();
     let tracker = MemTracker::new_root("wide-dynamic-in");
+    let retained_candidate_ordinals = i64::try_from(rows * candidate_count * size_of::<usize>())
+        .expect("fixture ordinal memory fits the tracker");
+    tracker
+        .install_limit_once(retained_candidate_ordinals)
+        .unwrap();
     let mut control = super::control(Some(&binding), Arc::default());
     control.bind_mem_tracker(tracker.clone());
     let mut instance = frame(&program, site, &control);
@@ -637,17 +636,16 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     drop(output);
     drop(instance);
 
-    // The original account can fund one candidate and its temporary work.
-    // Retaining all admitted value buffers would exceed its configured budget.
-    let retained_all = (rows * candidate_count * size_of::<i64>()) as u64;
+    // Each completed candidate owns its tracked parent ordinal reservation.
+    // The evaluator allocates enough to visit the full list while keeping less
+    // live than simultaneous retention of all those original reservations.
+    assert!(tracker.allocated() >= retained_candidate_ordinals);
+    assert!((1..retained_candidate_ordinals).contains(&tracker.peak()));
+    assert_eq!(tracker.current(), 0);
+    assert_eq!(tracker.allocated(), tracker.deallocated());
+    assert_eq!(binding.authority().funding_domains_created(), domains);
     let snapshot = binding.account().snapshot();
-    assert!(snapshot.peak_committed_bytes > 0);
-    assert!(snapshot.peak_committed_bytes < retained_all);
     assert_eq!(snapshot.active_scopes, 0);
     assert_eq!(snapshot.sampled_payload_live_bytes, 0);
-    assert_eq!(tracker.current(), 0);
-    let authority = binding.authority();
-    let maintenance = authority.maintain(authority.maintenance_scan_bound().unwrap());
-    assert!(maintenance.complete);
-    assert_eq!(binding.account().snapshot().granted_bytes, 0);
+    assert_eq!(snapshot.granted_bytes, 0);
 }

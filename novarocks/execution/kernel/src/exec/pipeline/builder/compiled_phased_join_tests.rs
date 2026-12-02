@@ -819,7 +819,11 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
 
 #[test]
 fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
-    use crate::exec::operators::hashjoin::compiled_hash_join::CompiledJoinTailSourceFactory;
+    use crate::exec::operators::{
+        LocalExchangeSinkFactory, LocalExchangeSourceFactory,
+        hashjoin::compiled_hash_join::CompiledJoinTailSourceFactory,
+        local_exchanger::LocalExchanger,
+    };
     use crate::exec::pipeline::{shape::SourceDrain, step::StepResult};
 
     let build_rows: Vec<Row> = (0..2048)
@@ -828,15 +832,18 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     let spec = Spec::hash(JoinKind::RightOuter, true);
     let mut packages = packages(&single_plan(spec, &[], &RIGHT_ROWS[..1]));
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
-    let declaration = declaration(
-        &program,
+    let handoff = LocalExchanger::new_handoff(3, 1, 1);
+    let declaration = Arc::new(CompiledJoinFrame::new(
+        program.clone(),
+        Arc::new(CompiledHashJoinPlan::try_new(&program, program.graph().root()).unwrap()),
         JoinParticipants {
             inputs: 1,
             finalizers: NonZeroUsize::MIN,
             probes: 1,
             tails: 2,
         },
-    );
+        Some(handoff.clone()),
+    ));
     let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
     let tracker = MemTracker::new_root("Join tail drain range fixture");
@@ -852,9 +859,14 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
         CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone()).create(1, 0);
     let factory = CompiledJoinTailSourceFactory::new(declaration.clone(), error.clone());
     let mut tails = [factory.create(2, 0), factory.create(2, 1)];
+    let sink = LocalExchangeSinkFactory::new(0, handoff.clone());
+    let mut sinks = [sink.create(3, 0), sink.create(3, 1), sink.create(3, 2)];
+    let mut consumer = LocalExchangeSourceFactory::new(0, 1, handoff.clone()).create(1, 0);
     for operator in [&mut build, &mut finalizers[0], &mut probe]
         .into_iter()
         .chain(tails.iter_mut())
+        .chain(sinks.iter_mut())
+        .chain(std::iter::once(&mut consumer))
     {
         bind(operator.as_mut(), &runtime, &tracker, &construction);
     }
@@ -886,15 +898,32 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     };
     let frame = declaration.prepared().unwrap();
     let ranges_changed = frame.completion.observable();
+    let mut output = Vec::new();
+    let mut deliver = |tail: usize, page| {
+        TestDriver::new(sinks[1 + tail].as_mut(), &runtime)
+            .input_without_output(page)
+            .unwrap();
+        output.push(
+            TestDriver::new(consumer.as_mut(), &runtime)
+                .advance_to_boundary()
+                .unwrap()
+                .output
+                .expect("the original handoff delivered the page"),
+        );
+    };
     let first = drive(tails[0].as_mut(), 64, false);
-    let mut output = vec![first.output.expect("the first driver owns a partial range")];
+    deliver(
+        0,
+        first.output.expect("the first driver owns a partial range"),
+    );
     assert!(matches!(
         tails[0].source_drain().unwrap(),
         Some(SourceDrain::Ready)
     ));
     let generation = ranges_changed.generation();
     let last = drive(tails[0].as_mut(), 4096, true);
-    output.push(
+    deliver(
+        0,
         last.output
             .expect("a held range can finish scanning under the gate"),
     );
@@ -920,13 +949,15 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     assert_eq!(ranges_changed.generation(), generation + 1);
 
     let sibling = drive(tails[1].as_mut(), 4096, false);
-    output.push(
+    deliver(
+        1,
         sibling
             .output
             .expect("the sibling can claim the next range"),
     );
     let resumed = drive(tails[0].as_mut(), 4096, false);
-    output.push(
+    deliver(
+        0,
         resumed
             .output
             .expect("the first driver can claim after the gate opens"),
@@ -934,12 +965,14 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
 
     let mut finished = [false; 2];
     for _ in 0..16 {
-        for (tail, done) in tails.iter_mut().zip(&mut finished) {
+        for (id, (tail, done)) in tails.iter_mut().zip(&mut finished).enumerate() {
             if *done {
                 continue;
             }
             let step = drive(tail.as_mut(), 4096, false);
-            output.extend(step.output);
+            if let Some(page) = step.output {
+                deliver(id, page);
+            }
             *done = matches!(step.next, NextStep::Finished);
         }
         if finished.iter().all(|done| *done) {
@@ -948,6 +981,19 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     }
     assert_eq!(finished, [true; 2]);
     assert!(frame.tails_drained().unwrap());
+    for sink in &mut sinks {
+        let mut driver = TestDriver::new(sink.as_mut(), &runtime);
+        driver.signal_eos().unwrap();
+        driver.advance_to_boundary().unwrap();
+    }
+    assert_eq!(handoff.remaining_producers(), 0);
+    assert!(matches!(
+        TestDriver::new(consumer.as_mut(), &runtime)
+            .advance_to_boundary()
+            .unwrap()
+            .next,
+        NextStep::Finished
+    ));
     assert_eq!(
         sorted(int64_rows(&output)),
         sorted(oracle(spec, &[], &build_rows))
@@ -955,6 +1001,8 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     for operator in [&mut build, &mut finalizers[0], &mut probe]
         .into_iter()
         .chain(tails.iter_mut())
+        .chain(sinks.iter_mut())
+        .chain(std::iter::once(&mut consumer))
     {
         operator.begin_exit().unwrap();
         operator.close().unwrap();

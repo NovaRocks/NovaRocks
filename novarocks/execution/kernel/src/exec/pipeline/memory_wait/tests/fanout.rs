@@ -217,6 +217,10 @@ fn fanout_keeps_the_memory_reason_and_an_independent_siblings_deadline() {
         );
         prepare(&mut fanout);
         assert!(matches!(
+            until_wait_or_input(&mut fanout),
+            NextStep::NeedInput
+        ));
+        assert!(matches!(
             context(|ctx| fanout.try_push(ctx, RawInput::for_test(typed_i32(vec![7, 8])))),
             InputResult::Accepted(Ok(_))
         ));
