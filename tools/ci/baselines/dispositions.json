@@ -202,36 +202,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:iceberg-ivm/iceberg_backed_mv_aggregate_avg_min_max",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 3; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_backed_mv_refresh_strategy",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 5 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_a11_base_nullability_change_referenced",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 2 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_a11_base_rename_group_key",
       "failure": {
         "class": "error_code",
@@ -252,222 +222,12 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_base_partition_evolution",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 4 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_bool_and",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/bool_and_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 7 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_bool_or",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/bool_or_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 8 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_count_only_delete_boundary",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 4 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_cross_join",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 8 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_cross_join_bag_delta",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 10 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_filter_join",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 8 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_bool",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 7 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_date",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_decimal128",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_delete_boundary",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 5 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_delete_non_boundary",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_float",
       "failure": {
         "class": "error_code",
         "code": "sql.analyze.unavailable_implementation"
       },
       "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_insert_only",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 4 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_partitioned",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_string",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 7 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_timestamp",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_nested_join",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 11 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_target",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_branch_union_aggregate",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_fan_in_aggregate_union",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_join_aggregate",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 19 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
       "owner": "UEA-7B4",
       "expires": "2026-12-15"
     },
@@ -492,102 +252,12 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_base_partition_evolution",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 4 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_min_max",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 4 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:iceberg-ivm/iceberg_ivm_mv_dependency_graph",
       "failure": {
         "class": "error_code",
         "code": "sql.analyze.unavailable_implementation"
       },
       "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/sum_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 7; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_optimize_replace_refresh",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 1; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_partitioned_aggregate_day_transform",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_partitioned_aggregate_target",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 5 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_partitioned_join_aggregate_dim_move",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 4 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_union_of_aggregate_over_join",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/count_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 8 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-mv-apply/iceberg_mv_aggregate_change_stream_apply",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.aggregate/count_state/derived-v1; owner B1, I5; remove after capability repair and native verification RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4, I5",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-rest/iceberg_rest_ivm_change_op_delta_source",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/sum_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 8 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-shared-02/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
       "owner": "UEA-7B4",
       "expires": "2026-12-15"
     },
@@ -609,46 +279,6 @@
       },
       "reason": "Historical CTE carrier refusal in the shared-input suffix. Native baseline f4bd895533 and the B4b candidate stop earlier at step 11 with sql.analyze.unknown_function for concat('str-', idx); this entry does not cover that failure. B4c owns reassessment of the shared-input suffix after setup succeeds. Remove only after the original complete native case and cleanup pass.",
       "owner": "UEA-5E B4c",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:optimizer/imv_aggregate_filter_join_logical",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.aggregate/count_state/derived-v1; owner B1, I5; remove after capability repair and native verification RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4, I5",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:optimizer/imv_aggregate_logical_cutover",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.aggregate/count_state/derived-v1; owner B1, I5; remove after capability repair and native verification RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4, I5",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:optimizer/imv_aggregate_nested_join_logical",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.aggregate/count_state/derived-v1; owner B1, I5; remove after capability repair and native verification RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4, I5",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:optimizer/imv_join_aggregate_logical_cutover",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.aggregate/sum_state/derived-v1; owner B1, I5; remove after capability repair and native verification RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4, I5",
       "expires": "2026-12-15"
     },
     {
@@ -702,106 +332,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_count_rollup_empty",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/count_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_expr_agg",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/sum_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_freshness",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/count_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_hit_basic",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/count_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_miss",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/count_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_or_residual",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Historical execution reached statement 25 and refused builtin.aggregate/sum_state/derived-v1 for its selected carrier. The RWM-10d candidate and the verified 10c baseline both first fail the statement 9 rewrite-plan oracle with the same base scan. Statement 25 was not executed in either run. This disposition covers the recorded missing aggregate implementation at statement 25. UEA-7B4 receives that capability obligation. The original deadline remains pending a confirmed milestone. Rerun the unchanged complete case before removing this record.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_planning_robustness",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 15 and the frozen selected overload builtin.aggregate/count_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_single_table_multi_mv",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/count_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_switches",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/count_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-rewrite/mv_rewrite_unordered_alias_expr",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 8 and the frozen selected overload builtin.aggregate/sum_state/derived-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:complex-type/complex_in_predicate",
       "failure": {
         "class": "error_code",
@@ -822,16 +352,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:iceberg-ivm/iceberg_backed_mv_base_recreate_and_rewrite",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/sum_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:complex-type/complex_test_array",
       "failure": {
         "class": "error_code",
@@ -849,26 +369,6 @@
       },
       "reason": "The unchanged case first refuses at statement 4: its ARRAY comparison is retained as the original nested-loop predicate and the exact prepared comparison recipe supports flat leaves, not List carriers. Frozen optimizer/lowering and typed source projection identify the B7 nested comparison capability before runtime. No other failed oracle or cleanup violation accompanies it. Restore this capability and pass the entire unchanged native case and all original positive/negative oracles before removal. Actual source 70fce8ee795bf4af335afa2d131e1f378289177d. Native b722 and TST-G9b1 c30 both refuse unchanged step 4; the typed FE Coordinator projection now reports query.execution.unsupported. Original failure, repair owner and exit requirement remain.",
       "owner": "UEA-5E B7",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_projection_repartition",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Approved B1b-10 exact first-cause handoff to the existing B1a aggregate-state capability, explicitly anticipated for this unit by accepted spec section 5.10. Original complete native 1FE+3BE p11-native-private-sql-current-01 remains FAIL (exit1, stable input 391c2211): iceberg_ivm_projection_repartition first fails at step 11, statement 2/2, with [sql.analyze.unavailable_implementation] selected overload `builtin.aggregate/count_state/derived-v1` having no installed implementation for the selected carrier. Required result oracles at steps 3/5/7/9/10 passed; required result oracles 13/14/16/17 and expected-error oracle 18 remain unfulfilled, and original cleanup step 19 passed. The new predicate deliberately changes the exact public code from UnsupportedCompiledShape to sql.analyze.unavailable_implementation; class remains error_code. Unit and expiry are unchanged. This code-only classifier does not establish the overload or dispose a later first failure: every newly exposed first cause requires original statement/source review. Preserve the old Unsupported/B3 raw FAIL, all original result/expected-error oracles and unexecuted suffix. Evidence: p11-private-sql-current-01/sql.results.jsonl, its original case failure.txt, p11-private-sql-first-cause-disposition-review/exact-forty-seven-failures.json, and p11-repartition-pure-handoff-proposal/mapping.json. Remove only after the same complete original native case passes every required oracle and its original case/suite/server/fixture cleanup; no case PASS, System or final CI acceptance is inferred. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:mv-storage-contract/mv_storage_contract_spine",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "RWM-5 baseline e869bf82f: unchanged native 1FE+3BE case first fails at step 9 because builtin.aggregate/sum_state/derived-v1 has no installed implementation for the selected carrier. The prior step 8 text assertion passes; step 22 legacy golden is unreachable. Suite, server and private fixture cleanup completed. Evidence: /Users/harbor/.local/state/novarocks/experiments/rwm-5/20261106T032100Z-7f66244c/p01-mv-original/. Exit: UEA-7B4 delivers the aggregate-state implementation, the entire unchanged case passes and step 22 is strictly converted, then remove this entry.",
-      "owner": "UEA-7B4",
       "expires": "2026-12-15"
     }
   ],
@@ -935,13 +435,6 @@
       "review_by": "2026-12-15",
       "reason": "User ruling on 2026-11-03 permits exact blocked depth64 cases to be temporarily ignored without imposing new limits. The original 1FE+3BE attempts 20261103T111804Z-candidate-2381d00-dev-sql-f97868 and 20261103T112438Z-dev-sql-derived-inputs-distribution-7318c3 stopped at the missing MAP constructor. B7a installs that owner. Native query 2 now stops in FE compilation with query.execution.resource_exhausted. The isolated compiled-statement reproducer retains Flow(TooDeep) at the existing 96-position dependency depth, with both a MAP call and a value ARRAY call per level. The 2026-11-27 F9 native 1FE+3BE dev checkpoint reproduced query.execution.resource_exhausted at query 2 with successful cleanup. CAP-1C owns the expression-control boundary. The original partitioned and broadcast result and plan oracles remain outstanding.",
       "exit_condition": "Review the expression control depth and subsequent supported value path. Run the complete original positive logical64 case under native 1FE+3BE in both placements, verify all value/type and plan oracles and actual cleanup, then remove this exact quarantine."
-    },
-    {
-      "unit": "sql-case:mv-storage-contract/mv_storage_contract_postcommit_projection_failure",
-      "owner": "UEA-7B4",
-      "review_by": "2026-12-15",
-      "reason": "RWM-5 baseline e869bf82f: unchanged native step 8 reports an infrastructure failure (query completed before the post-query marker barrier was reached), so it cannot be a known-failure error-code exemption. In a separate diagnostic copy with only the step 8 kill/expected-error directives removed, the refresh fails with sql.analyze.unavailable_implementation for builtin.aggregate/sum_state/derived-v1, matching the spine aggregate-state blocker. The original negative assertion remains failed and the hold wiring is not qualified. Original evidence: /Users/harbor/.local/state/novarocks/experiments/rwm-5/20261106T032100Z-7f66244c/p01-mv-original/; diagnostic only: /Users/harbor/.local/state/novarocks/experiments/rwm-5/20261106T032100Z-7f66244c/p01-mv-diagnostic/. All observed suite/server/private-fixture cleanup completed.",
-      "exit_condition": "UEA-7B4 installs the aggregate-state implementation; rerun the entire original case with its unchanged postcommit fault and negative oracle, prove the intended marker/crash/recovery and cleanup, strictly convert step 9, then remove quarantine. If the barrier still cannot be reached after the aggregate refusal is removed, hand the exact first failure to RWM-4 without weakening the oracle."
     }
   ]
 }
