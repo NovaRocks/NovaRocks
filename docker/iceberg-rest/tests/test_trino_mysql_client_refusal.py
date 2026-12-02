@@ -3,12 +3,16 @@
 # information. Licensed under the Apache License, Version 2.0.
 import sys
 from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 PROBE = (Path(__file__).resolve().parents[3]
          / "tests/system-test-runner/src/scenarios/trino_interop")
 sys.path.insert(0, str(PROBE))
-from mysql_client_refusal import classify_client
+from mysql_client_refusal import CLIENT_LABEL, classify_client, cleanup, runtime
 
 
 WAITING = (
@@ -42,3 +46,34 @@ class MySqlClientRefusalTests(unittest.TestCase):
         ]:
             with self.subTest(code=code, stderr=stderr):
                 self.assertEqual(classify_client(code, stderr), "unconfirmed")
+
+    def test_empty_cid_file_recovers_late_create_by_registered_name(self):
+        token = "a" * 32
+        name = "nr-trc9-mysql-" + token
+        identity = "b" * 64
+        args = SimpleNamespace(image="sha256:" + "c" * 64, image_alias="mysql:8.4.10",
+                               nova="http://127.0.0.1:30303")
+        context = {"schema": 1}
+        deadline = time.monotonic() + 10
+        owner = {"phase": "creating", "token": token, "name": name, "container_id": None,
+                 "image_id": args.image, "image_alias": args.image_alias,
+                 "target": args.nova, "run_context": context}
+        late_container = {"Id": identity, "Name": "/" + name, "Image": args.image,
+                          "Config": {"Labels": {CLIENT_LABEL: token}},
+                          "HostConfig": {"NetworkMode": "host"}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "container-id").touch()
+            runtime.atomic_json(root / "owner.json", owner)
+            with patch("mysql_client_refusal.inspect", return_value=None) as inspect:
+                self.assertFalse(cleanup(root, args, context, deadline))
+                inspect.assert_called_once_with(root, name, deadline, required=False)
+                self.assertEqual(runtime.read_json(root / "cleanup.json")["errors"],
+                                 ["MySQL client creation outcome is unknown"])
+            with patch("mysql_client_refusal.inspect", side_effect=[late_container, None]) as inspect, \
+                 patch("mysql_client_refusal.docker", return_value=SimpleNamespace(returncode=0)) as docker:
+                self.assertTrue(cleanup(root, args, context, deadline))
+                self.assertEqual([call.args[1] for call in inspect.call_args_list], [name, identity])
+                docker.assert_called_once_with(root, "remove", ["container", "rm", "--force", identity], deadline)
+                self.assertEqual(runtime.read_json(root / "cleanup.json")["container_absent"], identity)

@@ -211,7 +211,8 @@ def cleanup(root, args, context, deadline):
                 cidfile = root / "container-id"
                 identity = owner["container_id"]
                 if identity is None and cidfile.is_file():
-                    identity = cidfile.read_text().strip()
+                    # Docker opens the CID file before the daemon replies to create.
+                    identity = cidfile.read_text().strip() or None
                 require(identity is None or CONTAINER_ID.fullmatch(identity),
                         "invalid original MySQL client container ID")
                 info = inspect(root, identity or owner["name"], deadline, required=False)
