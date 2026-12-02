@@ -25,6 +25,7 @@ use novarocks_sql::{
         SqlCompileProgress, SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlNeedBatch,
         TableChangesFact, TableChangesSelectors,
     },
+    sql_mode::{SqlSemanticSettings, StatementSessionEnvironment},
 };
 use novarocks_type_contract::FunctionValueType;
 use novarocks_types::{naming::TableIdentity, schema::ColumnDef};
@@ -50,7 +51,14 @@ fn start(
     provider: &str,
     control: &SqlCompileControl,
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
-    let mut session = super::fixtures::session(Default::default(), true);
+    let semantics = SqlSemanticSettings::default().with_statement_session(Some(
+        StatementSessionEnvironment::new(
+            "reader".into(),
+            Some("ice".into()),
+            Some("fixture".into()),
+        ),
+    ));
+    let mut session = super::fixtures::session(semantics, true);
     session.current_catalog = Some("ice".into());
     let request = super::fixtures::table_free_request(sql, session, control)
         .with_catalog_qualifications(qualifications(provider));
