@@ -95,41 +95,44 @@ REFRESH MATERIALIZED VIEW ice_rest.${case_db}.mapping_count;
 -- query 17
 -- @result_contains=HIDDEN_EQUALITY_SOURCE_READY
 shell: workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" seed-late 'ns_${uuid0}_late' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}"
+bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" seed-late '${case_db_2}' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}"
 
 -- query 18
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW ice_rest.ns_${uuid0}_late.mapping_count AS
-SELECT count(*) AS entries FROM ice_rest.ns_${uuid0}_late.mapping_source;
+CREATE MATERIALIZED VIEW ice_rest.${case_db_2}.mapping_count AS
+SELECT count(*) AS entries FROM ice_rest.${case_db_2}.mapping_source;
 
 -- query 19
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}_late.mapping_count,publications=1,view=true,full-refreshes=1,logical-rows=1,total-records=1,source=mapping_source
-REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}_late.mapping_count;
+-- @mv_rest_document_graph=${case_db_2}.mapping_count,publications=1,view=true,full-refreshes=1,logical-rows=1,total-records=1,source=mapping_source
+REFRESH MATERIALIZED VIEW ice_rest.${case_db_2}.mapping_count;
 
 -- query 20
-SELECT entries FROM ice_rest.ns_${uuid0}_late.mapping_count;
+SELECT entries FROM ice_rest.${case_db_2}.mapping_count;
 
 -- query 21
 -- @result_contains=HIDDEN_EQUALITY_LATER_SNAPSHOT
 shell: workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" later-delete 'ns_${uuid0}_late' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}"
+bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh" later-delete '${case_db_2}' "$workspace/logs/sql-mv-mapping-visibility/${uuid0}"
 
 -- query 22
 -- @skip_result_check=true
--- @result_contains=SCAN ns_${uuid0}_late.mapping_source
+-- @result_contains=SCAN ${case_db_2}.mapping_source
 -- @result_not_contains=__novarocks_mv_storage_
-EXPLAIN ANALYZE SELECT entries FROM ice_rest.ns_${uuid0}_late.mapping_count;
+EXPLAIN ANALYZE SELECT entries FROM ice_rest.${case_db_2}.mapping_count;
 
 -- query 23
--- @mv_rest_document_graph=ns_${uuid0}_late.mapping_count,publications=1,view=true,full-refreshes=1,logical-rows=1,total-records=1
-SELECT entries FROM ice_rest.ns_${uuid0}_late.mapping_count;
+-- @mv_rest_document_graph=${case_db_2}.mapping_count,publications=1,view=true,full-refreshes=1,logical-rows=1,total-records=1
+SELECT entries FROM ice_rest.${case_db_2}.mapping_count;
 
 -- query 24
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}_late.mapping_count;
-DROP TABLE IF EXISTS ice_rest.ns_${uuid0}_late.mapping_source;
-DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0}_late;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.mapping_count;
 DROP TABLE IF EXISTS ice_rest.${case_db}.mapping_source;
+
+-- query 25
+-- @cleanup=true
+-- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db_2}.mapping_count;
+DROP TABLE IF EXISTS ice_rest.${case_db_2}.mapping_source;

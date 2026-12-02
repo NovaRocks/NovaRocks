@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Direct async leaves for the original table create, property and drop publications.
+//! Direct async leaves for catalog and table publications.
 
 use super::*;
 use crate::catalog::publication_dispatch::PreparationFailure;
@@ -69,8 +69,12 @@ pub(super) fn execute_async<'a>(
             return Ok(known_uncommitted(error));
         }
         match &original.request.operation {
-            ConnectorCatalogMutationOperation::CreateNamespace { .. } => {
-                create_namespace(&original, receiving).await
+            ConnectorCatalogMutationOperation::CreateNamespace { .. }
+            | ConnectorCatalogMutationOperation::DropNamespace { .. } => {
+                namespace_publication(&original, receiving).await
+            }
+            ConnectorCatalogMutationOperation::DropView { .. } => {
+                drop_ordinary_view(&original, receiving).await
             }
             ConnectorCatalogMutationOperation::CreateTable { .. } => {
                 create_table(&original, receiving).await
@@ -212,7 +216,7 @@ async fn create_table(
     Ok(outcome)
 }
 
-async fn create_namespace(
+async fn namespace_publication(
     original: &Original,
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
@@ -226,6 +230,101 @@ async fn create_namespace(
         receiving,
         frozen,
         external,
+        PublicationReceipts::same(seed),
+        None,
+    )
+    .await
+}
+
+async fn drop_ordinary_view(
+    original: &Original,
+    receiving: &ConnectorCatalogMutationReceiving,
+) -> Result<Outcome, ConnectorError> {
+    use crate::catalog::catalog_request::CatalogPublicationRequest;
+    use crate::catalog_control::views::current;
+    use crate::rest_protocol::view_metadata::ViewObjectKind;
+    use novarocks_spi::connector::{ConnectorViewMetadata, ConnectorViewRequest};
+
+    let provider = &original.provider;
+    let request = &original.request;
+    let ConnectorCatalogMutationOperation::DropView { view, policy } = &request.operation else {
+        unreachable!("only ordinary view DROP enters this author")
+    };
+    let prepared = provider
+        .runtime()
+        .resources()
+        .catalog_runtime()
+        .observe_preparation_async(
+            async {
+                let current = current::observe(
+                    provider,
+                    &ConnectorViewRequest {
+                        view: view.clone(),
+                        context: request.context.clone(),
+                    },
+                )
+                .await?;
+                let Some(current) = current else {
+                    return if *policy == DropPolicy::NoOpIfMissing {
+                        Ok(None)
+                    } else {
+                        Err(not_found("Iceberg view does not exist").into())
+                    };
+                };
+                if let ViewObjectKind::MaterializedView { storage_table } = current.identify()?.kind
+                {
+                    return Err(PreparationFailure(
+                        ConnectorMutationFailure::new(
+                            ConnectorMutationFailureKind::InvalidRequest,
+                            "DROP VIEW cannot drop an Iceberg materialized view",
+                        )
+                        .with_existing_object(storage_table.materialized_view_kind()),
+                    ));
+                }
+                let frozen = CatalogPublicationRequest::DropView(CatalogTableName::discovery(
+                    view.namespace.clone(),
+                    view.view.clone(),
+                ))
+                .freeze(request.operation_id.to_bytes())?;
+                let evidence = mutation_evidence(
+                    provider,
+                    request.operation_id,
+                    &request.operation,
+                    &request.context,
+                )?;
+                Ok::<_, PreparationFailure>(Some((frozen, evidence)))
+            },
+            |error| error.0.clone(),
+        )
+        .await;
+    let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+    let (frozen, evidence) = match prepared {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => {
+            receiving.record_needed_committed(
+                ExternalMutationEffect::NoOp,
+                &seed,
+                &ExternalMutationFinalization::Complete,
+            )?;
+            return Ok(Outcome::KnownCommitted {
+                effect: ExternalMutationEffect::NoOp,
+                receipt: seed,
+                finalization: ExternalMutationFinalization::Complete,
+                cleanup: ExternalMutationFinalization::Complete,
+            });
+        }
+        Err(PreparationFailure(failure)) => {
+            return Ok(Outcome::KnownUncommitted {
+                failure,
+                cleanup: ExternalMutationFinalization::Complete,
+            });
+        }
+    };
+    publish_catalog_request(
+        original,
+        receiving,
+        frozen,
+        evidence,
         PublicationReceipts::same(seed),
         None,
     )

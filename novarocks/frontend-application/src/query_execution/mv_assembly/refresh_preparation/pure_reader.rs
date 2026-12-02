@@ -2223,16 +2223,12 @@ async fn prepare_frontend_incremental_write(
         )?);
     }
     let pin = RefreshSnapshotPin::try_from_occurrences(pin_occurrences)?;
-    let (projection, _refresh_query_source) = io
-        .rebind_definition(
-            source,
-            &projection,
-            &contract_base_tables(contract),
-            &target,
-            None,
-            &connector_context,
-        )
-        .await?;
+    io.validate_definition_occurrences(
+        source,
+        &projection,
+        &contract_base_tables(contract),
+        &connector_context,
+    )?;
     let target_binding = captured.target.clone().ok_or_else(|| {
         PreparationError::user("MV incremental refresh lost its exact result storage")
     })?;

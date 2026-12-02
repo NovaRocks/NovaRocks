@@ -20,9 +20,7 @@ use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind}
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::refresh::target::IcebergMvTarget;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
-use crate::mv::domain::storage_observation::{
-    MvRefreshBaseObservation, MvSchemaValidationObservation, MvSourceSchemaObservation,
-};
+use crate::mv::domain::storage_observation::{MvRefreshBaseObservation, MvSourceSchemaObservation};
 use novarocks_spi::connector::*;
 use novarocks_types::naming::TableIdentity;
 
@@ -316,27 +314,6 @@ impl MvRefreshPreparationIo {
         )?;
         Ok(observed)
     }
-    pub(crate) async fn target_schema(
-        &self,
-        source: &IcebergMvCorePorts,
-        table: &TableIdentity,
-        context: &ConnectorRequestContext,
-    ) -> Result<MvSchemaValidationObservation, PreparationError> {
-        let (lease, metadata) = self
-            .table_metadata(source.connector_control(), table, context)
-            .await?;
-        let observed = crate::mv::domain::storage_observation::observe_schema_validation(
-            source.storage_observation(),
-            &lease,
-            &metadata,
-            context.clone(),
-        )?;
-        crate::mv::domain::refresh::observation::validate_observed_schema_locator(
-            observed.table(),
-            &metadata.identity,
-        )?;
-        Ok(observed)
-    }
     pub(crate) async fn current_base(
         &self,
         _source: &IcebergMvCorePorts,
@@ -579,41 +556,14 @@ impl MvRefreshPreparationIo {
         Ok(())
     }
 
-    pub(crate) async fn rebind_definition(
+    pub(crate) fn validate_definition_occurrences(
         &self,
         source: &IcebergMvCorePorts,
-        projection:&novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection,
+        projection: &novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection,
         refs: &[TableIdentity],
-        target: &IcebergMvTarget,
-        retained: Option<&MvSchemaValidationObservation>,
         context: &ConnectorRequestContext,
-    ) -> Result<
-        (
-            novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection,
-            String,
-        ),
-        PreparationError,
-    > {
+    ) -> Result<(), PreparationError> {
         use crate::mv::domain::refresh::{observation, schema_contract};
-        let loaded;
-        let target_observation = match retained {
-            Some(v) => v,
-            None => {
-                loaded = self
-                    .target_schema(
-                        source,
-                        &TableIdentity {
-                            catalog: target.catalog.clone(),
-                            namespace: target.namespace.clone(),
-                            table: target.table.clone(),
-                        },
-                        context,
-                    )
-                    .await?;
-                &loaded
-            }
-        };
-        schema_contract::validate_projection_target(projection, target_observation)?;
         let occurrences = &projection.facts.binding().occurrences;
         if occurrences.len() != refs.len() {
             return Err(PreparationError::user(
@@ -629,10 +579,7 @@ impl MvRefreshPreparationIo {
             )?);
         }
         observation::require_occurrence_rewriter(&renames)?;
-        Ok((
-            projection.clone(),
-            projection.facts.definition().query.effective_sql.clone(),
-        ))
+        Ok(())
     }
     pub(crate) async fn capture_pin(
         &self,

@@ -253,6 +253,8 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         if matches!(
             &request.operation,
             ConnectorCatalogMutationOperation::CreateNamespace { .. }
+                | ConnectorCatalogMutationOperation::DropNamespace { .. }
+                | ConnectorCatalogMutationOperation::DropView { .. }
                 | ConnectorCatalogMutationOperation::CreateTable { .. }
                 | ConnectorCatalogMutationOperation::DropTable { .. }
                 | ConnectorCatalogMutationOperation::PurgeTable { .. }

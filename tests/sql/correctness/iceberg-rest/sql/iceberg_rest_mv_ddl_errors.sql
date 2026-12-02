@@ -38,7 +38,7 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS ice_rest_mv.mv_ddl_${uuid0}.source_mv AS 
 
 -- query 4
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error='CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together
+-- @expect_error=[sql.admit.unsupported_statement] 'CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together at line 1 column 1
 CREATE OR REPLACE MATERIALIZED VIEW IF NOT EXISTS ice_rest_mv.mv_ddl_${uuid0}.source_mv AS SELECT id FROM ice_rest_mv.mv_ddl_${uuid0}.base_table;
 
 -- query 5

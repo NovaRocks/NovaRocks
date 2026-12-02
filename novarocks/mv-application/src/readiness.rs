@@ -1142,7 +1142,10 @@ impl MvKeyedReadinessExecution {
 #[cfg(test)]
 mod keyed_tests {
     use super::*;
-    use crate::persistence::keyed_documents::*;
+    use crate::persistence::{
+        keyed_documents::MvKeyedObservedCurrentDocuments,
+        test_support::{KeyedProjectionFixture, observed_current_keyed},
+    };
     struct Source(MvKeyedObservedCurrentDocuments);
     #[async_trait::async_trait]
     impl MvKeyedCurrentProjectionSource for Source {
@@ -1187,8 +1190,15 @@ mod keyed_tests {
         MvKeyedReadinessService::new(repository, Arc::new(ProcessRuntime::default()))
     }
     fn input(published: bool) -> (MvCurrentProjectionRequest, Source) {
-        let (catalog, view) = keyed_view_fixture(Some(17), published);
-        let decoded = decode_current_keyed_documents(view, catalog.clone()).unwrap();
+        let target = MvTarget::from_parts(Some("ice"), "sales", "mv");
+        let facts = KeyedProjectionFixture::new(target.clone(), published.then_some(17))
+            .build_view_backed()
+            .unwrap();
+        let catalog = CatalogHandle::new(
+            facts.source_revision().target.instance_id.clone(),
+            novarocks_spi::connector::CatalogVersion::from_bytes([1; 32]),
+        );
+        let decoded = observed_current_keyed(&facts, catalog.clone());
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
@@ -1198,12 +1208,7 @@ mod keyed_tests {
         )
         .unwrap();
         (
-            MvCurrentProjectionRequest::try_new(
-                catalog,
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                context,
-            )
-            .unwrap(),
+            MvCurrentProjectionRequest::try_new(catalog, target, context).unwrap(),
             Source(decoded),
         )
     }

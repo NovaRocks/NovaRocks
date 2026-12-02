@@ -10,7 +10,10 @@ set -euo pipefail
 phase=${1:?phase}
 namespace=${2:?namespace}
 output_dir=${3:?output directory}
-[[ "$namespace" =~ ^[a-z_][a-z0-9_]{0,62}$ ]]
+[[ "$namespace" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || {
+  printf 'invalid hidden equality-key fixture namespace: %s\n' "$namespace" >&2
+  exit 2
+}
 case "$phase" in
   seed|seed-late)
     marker=HIDDEN_EQUALITY_SOURCE_READY
