@@ -2195,7 +2195,7 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
 }
 
 fn aggregate_state_update(frame: &str) -> Option<AggregateStateUpdate> {
-    // Project the public update discriminator from the canonical v1 payload
+    // Project the update discriminator from the canonical v2 payload
     // prefix. The envelope, operation UUID, and remainder are never recorded.
     let (_, payload) = bound_record_payload(frame)?;
     let mut prefix = [0_u8; 22];
@@ -2204,7 +2204,7 @@ fn aggregate_state_update(frame: &str) -> Option<AggregateStateUpdate> {
         prefix[written] = byte;
         written += 1;
     })?;
-    if written != prefix.len() || prefix[..4] != [0x08, 0x01, 0x12, 0x10] || prefix[20] != 0x20 {
+    if written != prefix.len() || prefix[..4] != [0x08, 0x02, 0x12, 0x10] || prefix[20] != 0x20 {
         return None;
     }
     match prefix[21] {
@@ -3380,7 +3380,7 @@ mod tests {
                 .build()
                 .unwrap();
             let key = snapshot_record_key(RetainedMvCommit::AggregateState).unwrap();
-            let record = format!("2.{}.CAESEAAAAAAAAAAAAAAAAAAAAAAgAQ", "0".repeat(64));
+            let record = format!("2.{}.CAISEAAAAAAAAAAAAAAAAAAAAAAgAQ", "0".repeat(64));
             let status = client
                 .post(&uri)
                 .json(&json!({

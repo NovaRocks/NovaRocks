@@ -24,7 +24,10 @@ enum StorageRows<'a> {
         columns: [&'a str; 2],
         expected: &'a [(i32, Option<i64>)],
     },
-    RegionAggregate(&'a [(&'a str, i64, i64)]),
+    RegionAggregate {
+        count_column: &'a str,
+        expected: &'a [(&'a str, i64, i64)],
+    },
 }
 
 pub(super) struct CapturedStorage {
@@ -139,15 +142,20 @@ impl CapturedStorage {
         context: &mut ScenarioContext,
         reader: &StorageRowOracle,
         metadata: &Value,
+        count_column: &str,
         expected: &[(&str, i64, i64)],
         label: &str,
     ) -> Result<()> {
+        ensure!(matches!(count_column, "n" | "orders"));
         context.action(format!("read the exact physical S snapshot for {label}"));
         reader.read(
             context,
             self,
             self.published_snapshot(metadata)?,
-            StorageRows::RegionAggregate(expected),
+            StorageRows::RegionAggregate {
+                count_column,
+                expected,
+            },
             label,
         )
     }
@@ -233,7 +241,10 @@ impl StorageRowOracle {
                     serde_json::to_value(expected)?,
                 )
             }
-            StorageRows::RegionAggregate(expected) => {
+            StorageRows::RegionAggregate {
+                count_column,
+                expected,
+            } => {
                 let bag = expected
                     .iter()
                     .map(|(region, count, total)| {
@@ -244,7 +255,7 @@ impl StorageRowOracle {
                     .join(", ");
                 (
                     format!(
-                        r#"  val observed = rows.select("region", "orders", "total").collect().map {{ row =>
+                        r#"  val observed = rows.select("region", "{count_column}", "total").collect().map {{ row =>
     require(!row.isNullAt(0) && !row.isNullAt(1) && !row.isNullAt(2), "unexpected NULL in physical S")
     (row.getString(0), row.getLong(1), row.getLong(2))
   }}.toList.sorted

@@ -259,11 +259,12 @@ pub(super) fn verify_state_commit_races(
     context: &mut ScenarioContext,
     a: &mut SqlSession,
     b: &mut SqlSession,
-    rest: &str,
+    oracle: (&str, &StorageRowOracle),
     actor_a_route: (Actor<'_>, &FixtureControl),
     actor_b: Actor<'_>,
     object_exists: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<()> {
+    let (rest, _) = oracle;
     let (mut actor_a, forwarding_a) = actor_a_route;
     a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
     b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
@@ -284,7 +285,7 @@ pub(super) fn verify_state_commit_races(
         LateFullBasis::Expired,
         LateFullBasis::Replaced,
     ] {
-        verify_late_full(context, a, b, rest, &actor_a, &actor_b, variant)?;
+        verify_late_full(context, a, b, oracle, &actor_a, &actor_b, variant)?;
     }
     for old_first in [true, false] {
         verify_orphan_result_race(context, a, b, rest, &mut actor_a, &actor_b, old_first)?;
@@ -506,7 +507,7 @@ pub(super) fn verify_state_lineage_races(
     verify_compaction_race(context, a, b, fixture, &actor_a, &actor_b)?;
     actor_a.port = context.trino_port();
     select_catalog_and_database(context, a, CATALOG)?;
-    join_vector::verify(context, a, b, fixture.rest_uri(), &actor_a, &actor_b)?;
+    join_vector::verify(context, a, b, fixture, &actor_a, &actor_b)?;
     partition_isolation::verify(context, a, b, fixture, peer, &actor_a, &actor_b)
 }
 
@@ -1060,11 +1061,12 @@ fn verify_late_full(
     context: &mut ScenarioContext,
     a: &mut SqlSession,
     b: &mut SqlSession,
-    rest: &str,
+    oracle: (&str, &StorageRowOracle),
     actor_a: &Actor<'_>,
     actor_b: &Actor<'_>,
     variant: LateFullBasis,
 ) -> Result<()> {
+    let (rest, row_reader) = oracle;
     let label = match variant {
         LateFullBasis::Retained => "late_full",
         LateFullBasis::Expired => "late_expired",
@@ -1201,6 +1203,7 @@ fn verify_late_full(
             update: 2,
             result_shape: ResultPublicationShape::Full,
             east: (4, 67),
+            rows: ResultRows::Public,
         },
     )?;
     let (_, first_request) =
@@ -1243,6 +1246,12 @@ fn verify_late_full(
     let stale = old.finish()?;
     ensure!(stale.summary().contains("downstream-conflict"));
     original.recv_timeout(context.remaining("join the live full S retry")?)??;
+    let storage = CapturedStorage::capture(context, rest, &race.target)?;
+    ensure!(
+        storage.name == race.storage,
+        "the public view changed its S"
+    );
+    let read_offset = actor_b.proxy.request_observations()?.len();
     let late = prove_expected_publication(
         context,
         b,
@@ -1257,8 +1266,15 @@ fn verify_late_full(
             update: 2,
             result_shape: ResultPublicationShape::Full,
             east: (3, 60),
+            rows: ResultRows::Physical {
+                storage: &storage,
+                reader: row_reader,
+                label,
+            },
         },
     )?;
+    let public_while_stale = verify_visible_bag(context, b, &race, to, (4, 67))?;
+    require_read_only_catalog_requests(actor_b.proxy, read_offset)?;
     ensure!(window_snapshot(&load_metadata(context, rest, "ns", &race.state)?)? == first.t);
     let late_trace = actor_a.trace(a_offset)?;
     ensure!(
@@ -1300,6 +1316,7 @@ fn verify_late_full(
             update: 2,
             result_shape: ResultPublicationShape::Full,
             east: (4, 67),
+            rows: ResultRows::Public,
         },
     )?;
     let (_, after_request) =
@@ -1310,7 +1327,8 @@ fn verify_late_full(
         context,
         &format!("aggregate-{label}"),
         &json!({
-            "first": first, "late": late, "follow_up": after, "stale_original_response": stale.trace(),
+            "first": first, "late": late, "public_while_stale": public_while_stale,
+            "follow_up": after, "stale_original_response": stale.trace(),
             "first_trace": first_trace, "late_trace": late_trace, "next_trace": after_trace,
             "first_terminal": {"query_id": first_terminal.query_id, "pages": first_terminal.pages, "update_count": first_terminal.update_count},
             "next_terminal": {"query_id": after_terminal.query_id, "pages": after_terminal.pages, "update_count": after_terminal.update_count},
@@ -1488,6 +1506,7 @@ fn prove_publication(
             update: 1,
             result_shape: ResultPublicationShape::Direct,
             east,
+            rows: ResultRows::Public,
         },
     )
 }
@@ -1495,6 +1514,15 @@ fn prove_publication(
 enum ResultPublicationShape {
     Direct,
     Full,
+}
+
+enum ResultRows<'a> {
+    Public,
+    Physical {
+        storage: &'a CapturedStorage,
+        reader: &'a StorageRowOracle,
+        label: &'a str,
+    },
 }
 
 struct ExpectedPublication<'a> {
@@ -1506,6 +1534,7 @@ struct ExpectedPublication<'a> {
     update: u8,
     result_shape: ResultPublicationShape,
     east: (i64, i64),
+    rows: ResultRows<'a>,
 }
 
 fn prove_expected_publication(
@@ -1524,6 +1553,7 @@ fn prove_expected_publication(
         update,
         result_shape,
         east,
+        rows,
     } = expected;
     let metadata = load_metadata(context, rest, "ns", &race.storage)?;
     let state = load_metadata(context, rest, "ns", &race.state)?;
@@ -1564,7 +1594,20 @@ fn prove_expected_publication(
             }),
         "the native race did not write the declared update kind under P's exact binding",
     );
-    let bag = verify_visible_bag(context, reader, race, source, east)?;
+    let bag = match rows {
+        ResultRows::Public => verify_visible_bag(context, reader, race, source, east)?,
+        ResultRows::Physical {
+            storage,
+            reader: row_reader,
+            label,
+        } => {
+            let expected = fixture_bag(race, east);
+            let independent = source_bag(context, reader, race, source)?;
+            let bag = require_fixture_bag(&independent.rows, &expected)?;
+            storage.assert_aggregate_rows(context, row_reader, &metadata, "n", &expected, label)?;
+            bag
+        }
+    };
     let payload = &published.payload;
     Ok(Publication {
         s,
@@ -1647,7 +1690,21 @@ fn verify_visible_bag(
         ),
         "read the complete binding-backed visible bag",
     )?;
-    let independent = query(
+    let independent = source_bag(context, reader, race, source)?;
+    ensure!(
+        visible.rows == independent.rows,
+        "the public result disagrees with the definition at the expected source endpoint"
+    );
+    require_fixture_bag(&visible.rows, &fixture_bag(race, east))
+}
+
+fn source_bag(
+    context: &mut ScenarioContext,
+    reader: &mut SqlSession,
+    race: &Race,
+    source: i64,
+) -> Result<StatementResult> {
+    query(
         context,
         reader,
         &format!(
@@ -1655,9 +1712,25 @@ fn verify_visible_bag(
             qualified(&race.source)
         ),
         "evaluate the definition with rewrite disabled at the recorded source endpoint",
-    )?;
-    let bag = visible
-        .rows
+    )
+}
+
+fn fixture_bag(race: &Race, east: (i64, i64)) -> [(&str, i64, i64); 2] {
+    [
+        ("east", east.0, east.1),
+        (
+            race.cold_key,
+            COLD_ROWS,
+            (1..=COLD_ROWS).map(|id| id % 8191).sum(),
+        ),
+    ]
+}
+
+fn require_fixture_bag(
+    rows: &[Vec<TrinoValue>],
+    expected: &[(&str, i64, i64)],
+) -> Result<Vec<(String, i64, i64)>> {
+    let bag = rows
         .iter()
         .map(|row| match row.as_slice() {
             [
@@ -1668,15 +1741,11 @@ fn verify_visible_bag(
             _ => bail!("unexpected aggregate bag member {row:?}"),
         })
         .collect::<Result<Vec<_>>>()?;
-    let west_total = (1..=COLD_ROWS).map(|id| id % 8191).sum();
     ensure!(
-        visible.rows == independent.rows
-            && bag
-                == [
-                    ("east".into(), east.0, east.1),
-                    (race.cold_key.to_owned(), COLD_ROWS, west_total)
-                ],
-        "the complete published bag differs from its source and independently generated oracle: {bag:?}"
+        bag.iter()
+            .map(|(region, count, total)| (region.as_str(), *count, *total))
+            .eq(expected.iter().copied()),
+        "the complete bag differs from the independently generated oracle: {bag:?}"
     );
     Ok(bag)
 }

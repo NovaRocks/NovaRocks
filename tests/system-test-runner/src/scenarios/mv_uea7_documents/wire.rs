@@ -864,7 +864,7 @@ impl Graph {
                 "B names a different aggregate layout than its document relationship"
             );
         }
-        let d = hex(&anchor.definition_digest);
+        let d = hex(anchor.definition_digest);
         let l = find("interpretation")?;
         let m = find("mapping")?;
         let lv = self

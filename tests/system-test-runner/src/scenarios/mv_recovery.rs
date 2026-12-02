@@ -1296,7 +1296,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 context,
                 &mut a,
                 &mut b,
-                &rest_uri,
+                (&rest_uri, &row_reader),
                 (actor_a, &first_forwarding),
                 actor_b,
                 &object_exists,

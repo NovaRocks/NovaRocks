@@ -443,6 +443,7 @@ fn verify_missing(
         context,
         row_reader,
         &prepared.old_s,
+        "orders",
         &[("west", HISTORY_ROWS, history_total())],
         case.label(),
     )?;
