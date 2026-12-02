@@ -3447,8 +3447,8 @@ fn scalar_overload_effects(
         name if super::bit_shift_owner::operation(name).is_some() => {
             Some(super::bit_shift_owner::effects())
         }
-        name if super::bitwise_owner::operation(name).is_some() => {
-            Some(super::bitwise_owner::effects())
+        name if let Some(operation) = super::bitwise_owner::operation(name) => {
+            Some(super::bitwise_owner::effects(operation))
         }
         "rand" | "random" => Some(super::rand_owner::effects(!signature.starts_with("()"))),
         "sleep" => Some(super::sleep_owner::effects()),

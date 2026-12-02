@@ -207,7 +207,11 @@ impl CellCursor {
                 if !matches!(field.native_type, N::Binary) {
                     stream.utf8 = Some(Utf8::default());
                 }
-                if let N::BoundedCharacter(character) = field.native_type {
+                // VARCHAR declarations constrain typed construction and map-key
+                // object conversion. Ordinary JSON values write the evaluated text.
+                if let N::BoundedCharacter(character) = field.native_type
+                    && (key || character.kind() == CharacterKind::Char)
+                {
                     stream.character = Some((character, character.length()));
                 }
                 if !key {

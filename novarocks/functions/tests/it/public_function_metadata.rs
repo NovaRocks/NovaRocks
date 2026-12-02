@@ -341,3 +341,27 @@ fn public_binary_word_and_encoding_overloads_match_trino() {
     }
     assert_eq!(observed, expected);
 }
+
+#[test]
+fn radix_bits_and_numeric_text_publish_exact_signatures() {
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let expected = BTreeSet::from([
+        ("bit_count", "bigint, bigint", "bigint"),
+        ("to_base", "bigint, bigint", "varchar(64)"),
+        ("from_base", "varchar(x), bigint", "bigint"),
+        ("parse_data_size", "varchar(x)", "decimal(38,0)"),
+        ("parse_presto_data_size", "varchar(x)", "decimal(38,0)"),
+        ("format_number", "bigint", "varchar"),
+        ("format_number", "double", "varchar"),
+    ]);
+    let mut actual = BTreeSet::new();
+    for row in catalog
+        .public_function_overloads()
+        .filter(|row| expected.iter().any(|(name, _, _)| row.name == *name))
+    {
+        assert_eq!(row.kind, FunctionKind::Scalar);
+        assert!(row.deterministic);
+        assert!(actual.insert((row.name, row.argument_types, row.return_type)));
+    }
+    assert_eq!(actual, expected);
+}

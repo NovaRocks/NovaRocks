@@ -481,13 +481,53 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
+    use super::signature::CharacterWidth;
+    use novarocks_type_contract::CharacterKind;
+
+    let varchar = |width| TypeSpec::Character(CharacterKind::Varchar, width);
+    add(
+        m,
+        "to_base",
+        Signature::new(
+            vec![TypeSpec::Int64, TypeSpec::Int64],
+            varchar(CharacterWidth::Fixed(64)),
+        )
+        .with_argument_coercion(),
+    );
+    add(
+        m,
+        "from_base",
+        Signature::new(
+            vec![varchar(CharacterWidth::Argument("x")), TypeSpec::Int64],
+            TypeSpec::Int64,
+        )
+        .with_argument_coercion(),
+    );
+    for name in ["parse_data_size", "parse_presto_data_size"] {
+        add(
+            m,
+            name,
+            Signature::new(
+                vec![varchar(CharacterWidth::Argument("x"))],
+                TypeSpec::Decimal128(38, 0),
+            )
+            .with_argument_coercion(),
+        );
+    }
+    for argument in [TypeSpec::Int64, TypeSpec::Float64] {
+        add(
+            m,
+            "format_number",
+            Signature::new(vec![argument], TypeSpec::Utf8).with_argument_coercion(),
+        );
+    }
     for name in ["abs", "ceil", "ceiling", "floor", "sign"] {
         add_for_every(m, name, NUMERIC_PRESERVING_TYPES, |ty| {
             Signature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
         });
         let result = match name {
             "abs" => TypeSpec::Decimal128Of("D"),
-            "sign" => TypeSpec::DecimalSign,
+            "sign" => TypeSpec::Decimal128(1, 0),
             _ => TypeSpec::DecimalIntegralOf("D"),
         };
         add(
@@ -945,6 +985,12 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_bitwise_fns(m: &mut HashMap<String, Vec<Signature>>) {
+    add(
+        m,
+        "bit_count",
+        Signature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
+            .with_argument_coercion(),
+    );
     for name in ["bitwise_and", "bitwise_or", "bitwise_xor"] {
         add(
             m,

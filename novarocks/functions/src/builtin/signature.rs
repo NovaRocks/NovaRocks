@@ -98,8 +98,8 @@ pub enum TypeSpec {
     Decimal128Of(&'static str),
     /// Result of rounding a declared decimal towards an integer.
     DecimalIntegralOf(&'static str),
-    /// Result of taking the sign of a decimal.
-    DecimalSign,
+    /// Decimal128 with exact, declared precision and scale.
+    Decimal128(u8, i8),
     /// Analogous named decimal template for the Decimal256 carrier.
     Decimal256Of(&'static str),
     /// LARGEINT, whose physical carrier is `FixedSizeBinary(16)`. It is one
@@ -287,7 +287,10 @@ impl TypeSpec {
                 output.push_str("decimal(p,s)");
             }
             Self::DecimalIntegralOf(_) => output.push_str("decimal(rp,0)"),
-            Self::DecimalSign => output.push_str("decimal(1,0)"),
+            Self::Decimal128(precision, scale) => {
+                use std::fmt::Write;
+                write!(output, "decimal({precision},{scale})").expect("writing to a String");
+            }
             Self::LargeInt => output.push_str("largeint"),
             Self::List(item) => {
                 output.push_str("array(");
@@ -389,7 +392,10 @@ impl TypeSpec {
                 output.push_str(name);
                 output.push('>');
             }
-            Self::DecimalSign => output.push_str("decimal128(1,0)"),
+            Self::Decimal128(precision, scale) => {
+                use std::fmt::Write;
+                write!(output, "decimal128({precision},{scale})").expect("writing to a String");
+            }
             Self::Decimal256Of(name) => {
                 output.push_str("decimal256<");
                 output.push_str(name);
@@ -434,6 +440,9 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Binary, DataType::LargeBinary | DataType::BinaryView) => true,
         (TypeSpec::Date, DataType::Date32) => true,
         (TypeSpec::Datetime, DataType::Timestamp(_, _)) => true,
+        (TypeSpec::Decimal128(precision, scale), DataType::Decimal128(p, s)) => {
+            precision == p && scale == s
+        }
         (TypeSpec::AnyDecimal128, DataType::Decimal128(_, _)) => true,
         // Named decimals, like Any, fall through to the polymorphic pass
         // so the concrete decimal is bound before its use in the return type.
@@ -554,7 +563,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
             .ok_or_else(|| format!("invalid decimal type for integral result {name}"))?;
             DataType::Decimal128(precision, 0)
         }
-        TypeSpec::DecimalSign => DataType::Decimal128(1, 0),
+        TypeSpec::Decimal128(precision, scale) => DataType::Decimal128(*precision, *scale),
         TypeSpec::MapWithUninhabitedKey { map, .. } => bindings
             .lookup(map)
             .ok_or_else(|| format!("uninhabited-key Map variable {map} is unbound"))?,
