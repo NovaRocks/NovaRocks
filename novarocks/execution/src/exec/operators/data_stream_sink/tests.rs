@@ -39,7 +39,7 @@ fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
     let source = crate::exec::chunk::typed_fixture::columns(
         &["key"],
         &[SlotId::new(1)],
-        &[ty.clone()],
+        std::slice::from_ref(&ty),
         vec![array.clone()],
         6,
     );

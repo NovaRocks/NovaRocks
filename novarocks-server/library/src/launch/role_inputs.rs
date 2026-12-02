@@ -636,7 +636,7 @@ fn sidecar(
             if key.starts_with("novarocks.native.") && parsed == 0 {
                 return Err(invalid(input, &value, "A Native port must be nonzero").into());
             }
-            public_record(input, key, &value, &parsed, description);
+            public_record(input, key, &value, parsed, description);
             Ok(parsed)
         })
         .transpose()

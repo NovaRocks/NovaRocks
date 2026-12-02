@@ -2024,10 +2024,7 @@ fn json_join_match_declaration_roundtrips_with_ordinary_null_behavior() {
         keys[0].match_relation,
         novarocks_type_contract::JoinKeyMatch::JsonCanonical
     );
-    assert_eq!(
-        encode_join_keys(&keys, &mut work).unwrap(),
-        [original.clone()]
-    );
+    assert_eq!(encode_join_keys(&keys, &mut work).unwrap(), [original]);
     original.null_safe = true;
     assert!(decode_join_keys(&[original], &mut work).is_err());
 }

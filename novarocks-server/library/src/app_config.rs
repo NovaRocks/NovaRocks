@@ -377,6 +377,7 @@ mod cluster_hb_tests {
 
 #[derive(Clone)]
 #[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(not(test), derive(Default))]
 pub struct NovaRocksConfig {
     #[cfg(test)]
     #[cfg_attr(test, serde(default = "default_log_level"))]
@@ -640,30 +641,23 @@ pub(crate) fn reject_fault_injection_environment() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 impl Default for NovaRocksConfig {
     fn default() -> Self {
         Self {
-            #[cfg(test)]
             log_level: default_log_level(),
-            #[cfg(test)]
             log_filter: None,
-            #[cfg(test)]
             sys_log_dir: default_sys_log_dir(),
-            #[cfg(test)]
             sys_log_roll_mode: default_sys_log_roll_mode(),
-            #[cfg(test)]
             sys_log_roll_num: default_sys_log_roll_num(),
             server: ServerConfig::default(),
-            #[cfg(test)]
             catalog: CatalogDeploymentConfig::default(),
             prepared_catalogs: None,
             runtime: RuntimeConfig::default(),
             state_store: None,
             application: ApplicationConfig::default(),
-            #[cfg(test)]
             rejected_foundationdb_client: None,
             standalone_server: None,
-            #[cfg(test)]
             _connector: (),
             cluster: ClusterConfig::default(),
             native_trust: None,

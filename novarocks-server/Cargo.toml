@@ -28,3 +28,4 @@ tempfile.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = ["target/debug/novarocks", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
+env-inputs = []

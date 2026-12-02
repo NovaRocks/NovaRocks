@@ -120,6 +120,12 @@ impl ValidatedSharedSecret {
     }
 }
 
+impl fmt::Debug for ValidatedSharedSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ValidatedSharedSecret(REDACTED)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DeploymentId, NativeTrustFailureKind, SecretValue, ValidatedSharedSecret};
@@ -181,11 +187,5 @@ mod tests {
         let secret = ValidatedSharedSecret::new(SecretValue::new(input.clone())).unwrap();
         assert_eq!(secret.expose_for_kdf(), input.as_bytes());
         assert_eq!(format!("{secret:?}"), "ValidatedSharedSecret(REDACTED)");
-    }
-}
-
-impl fmt::Debug for ValidatedSharedSecret {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ValidatedSharedSecret(REDACTED)")
     }
 }
