@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded selected byte decoding.
+//! Selected byte operations and bounded decoders.
 use crate::{KernelFailure, kernel_control::internal, kernel_input::EvaluationCheckpoints};
 use base64::{
     DecodeSliceError, Engine, alphabet,
@@ -25,22 +25,25 @@ use base64::{
     },
 };
 
+mod byte_operation_owner;
+mod byte_operations;
 mod crc32;
 mod digest;
 mod encoding;
-mod trino;
-mod trino_owner;
-pub(super) use trino::TrinoByteOp;
-pub(super) use trino_owner::{definition as trino_definition, effects as trino_effects};
+pub(super) use byte_operation_owner::{
+    definition as byte_operation_definition, effects as byte_operation_effects,
+};
+pub(super) use byte_operations::ByteOperation;
 
 // Java's basic decoder accepts omitted final padding and nonzero unused bits.
 // Nonfinal quads cannot contain padding in either decoder.
-const TRINO_BASE64_CONFIG: GeneralPurposeConfig = GeneralPurposeConfig::new()
+const BASE64_FINAL_QUAD_CONFIG: GeneralPurposeConfig = GeneralPurposeConfig::new()
     .with_decode_allow_trailing_bits(true)
     .with_decode_padding_mode(DecodePaddingMode::Indifferent);
-const TRINO_BASE64: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, TRINO_BASE64_CONFIG);
-const TRINO_BASE64URL: GeneralPurpose =
-    GeneralPurpose::new(&alphabet::URL_SAFE, TRINO_BASE64_CONFIG);
+const BASE64_STANDARD_FINAL_QUAD: GeneralPurpose =
+    GeneralPurpose::new(&alphabet::STANDARD, BASE64_FINAL_QUAD_CONFIG);
+const BASE64_URL_FINAL_QUAD: GeneralPurpose =
+    GeneralPurpose::new(&alphabet::URL_SAFE, BASE64_FINAL_QUAD_CONFIG);
 
 #[derive(Clone, Copy)]
 enum Base64Alphabet {
@@ -124,8 +127,8 @@ fn base64(
         return Ok(false);
     }
     let (nonfinal_engine, final_engine) = match alphabet {
-        Base64Alphabet::Standard => (&STANDARD_NO_PAD, &TRINO_BASE64),
-        Base64Alphabet::Url => (&URL_SAFE_NO_PAD, &TRINO_BASE64URL),
+        Base64Alphabet::Standard => (&STANDARD_NO_PAD, &BASE64_STANDARD_FINAL_QUAD),
+        Base64Alphabet::Url => (&URL_SAFE_NO_PAD, &BASE64_URL_FINAL_QUAD),
     };
     let mut scratch = [0u8; 192];
     let chunks = text.chunks(256);

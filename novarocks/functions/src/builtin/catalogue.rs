@@ -39,7 +39,7 @@ use super::scalar_construction::{borrow_creator, with_binding_creation};
 use super::signature::declared_list;
 #[cfg(test)]
 use super::signature::declared_map;
-use super::string_binary::TrinoByteOp;
+use super::string_binary::ByteOperation;
 use super::{registry, resolver};
 use crate::{FunctionBindingCreationFailure, FunctionVolatility};
 use novarocks_type_contract::{CompileCheckpoints, PureCompileControl, ValueLogicalType};
@@ -1196,7 +1196,7 @@ fn scalar_result_nullable_from_types(
         // its declared argument types -- passes its arguments' nullability
         // through. Everything else is nullable.
         name if TOTAL_SCALAR_FUNCTIONS.contains(&name)
-            || TrinoByteOp::from_name(name).is_some()
+            || ByteOperation::from_name(name).is_some()
             || matches!(
                 name,
                 "url_encode"
@@ -3365,9 +3365,9 @@ fn scalar_overload_effects(
                 super::control_owner::operation(name).expect("matched control operation"),
             ))
         }
-        name if let Some(operation) = TrinoByteOp::from_name(name) => {
-            Some(super::string_binary::trino_effects(operation, signature))
-        }
+        name if let Some(operation) = ByteOperation::from_name(name) => Some(
+            super::string_binary::byte_operation_effects(operation, signature),
+        ),
         name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
             Some(super::parse_json_owner::effects(operation))
         }
@@ -3880,8 +3880,13 @@ pub fn contribute_builtin_functions(
             name if super::control_owner::operation(name).is_some() => {
                 super::control_owner::definition(name, declaration, resolver)?
             }
-            name if let Some(operation) = TrinoByteOp::from_name(name) => {
-                super::string_binary::trino_definition(operation, name, declaration, resolver)?
+            name if let Some(operation) = ByteOperation::from_name(name) => {
+                super::string_binary::byte_operation_definition(
+                    operation,
+                    name,
+                    declaration,
+                    resolver,
+                )?
             }
             name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
                 super::parse_json_owner::definition(operation, declaration, resolver)?
