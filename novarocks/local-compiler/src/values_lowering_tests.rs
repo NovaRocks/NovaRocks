@@ -471,7 +471,9 @@ fn repeated_values_cells_keep_flat_source_custody_until_the_last_copy() {
     let column = values.batch().unwrap().column(0);
     let column = column.as_any().downcast_ref::<Int64Array>().unwrap();
     assert_eq!(column.len(), rows.len());
-    assert!(column.values().chunks_exact(2).all(|pair| pair == [11, 29]));
+    let (pairs, tail) = column.values().as_chunks::<2>();
+    assert!(tail.is_empty());
+    assert!(pairs.iter().all(|pair| *pair == [11, 29]));
     drop(values);
     assert_eq!(released.load(Ordering::SeqCst), 2);
 }
