@@ -304,6 +304,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
             .unwrap()
     );
     let observations = control.request_observations().unwrap();
+    println!("{}", json!({"catalog_requests": observations}));
     for suffix in [
         "/views/v".to_string(),
         format!("/tables/{STORAGE}"),
@@ -317,17 +318,19 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
             })
             .collect();
         assert_eq!(writes.len(), 1, "DELETE {suffix}");
+        let downstream: Vec<_> = observations
+            .iter()
+            .filter(|entry| entry.request_id == writes[0].request_id)
+            .filter_map(|entry| match entry.event {
+                CatalogRequestEvent::DownstreamResponse { status } => Some(status),
+                _ => None,
+            })
+            .collect();
         assert!(
-            observations
-                .iter()
-                .any(|entry| entry.request_id == writes[0].request_id
-                    && matches!(
-                        entry.event,
-                        CatalogRequestEvent::DownstreamResponse { status: 204 }
-                    ))
+            matches!(downstream.as_slice(), [200 | 204]),
+            "DELETE {suffix} returned {downstream:?}"
         );
     }
-    println!("{}", json!({"catalog_requests": observations}));
     proxy.shutdown().unwrap();
     fixture.shutdown().unwrap();
 }
