@@ -4499,7 +4499,6 @@ pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
     ScenarioLaunchConfig {
         child_environment: CrossProcessChildEnvironment::default(),
         config_overlay: CrossProcessConfigOverlay {
-            fe: Some(READER_CACHE_OVERLAY.to_string()),
             be: Some(format!(
                 r#"
 [runtime]
@@ -4617,7 +4616,6 @@ fn static_credential_role_config(
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig {
         config_overlay: CrossProcessConfigOverlay {
-            fe: Some(READER_CACHE_OVERLAY.to_owned()),
             be: Some(READER_CACHE_OVERLAY.to_owned()),
             ..Default::default()
         },

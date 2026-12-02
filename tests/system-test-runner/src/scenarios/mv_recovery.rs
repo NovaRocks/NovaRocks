@@ -503,10 +503,12 @@ impl Scenario for MvExternallyTriggeredRefresh {
 }
 
 fn disable_aggregate_observation_caches(launch: &mut ScenarioLaunchConfig) {
-    const CACHE: &str = "\n[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\ndatacache_enable = false\n";
-    for role in [&mut launch.config_overlay.fe, &mut launch.config_overlay.be] {
-        role.get_or_insert_with(String::new).push_str(CACHE);
-    }
+    const CACHE: &str = "\n[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\n";
+    launch
+        .config_overlay
+        .be
+        .get_or_insert_with(String::new)
+        .push_str(CACHE);
 }
 
 fn verify_nested_rebuild(

@@ -41,7 +41,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 // Actual range/cancellation probes require object reads rather than cached pages.
-const FUNCTIONAL_CACHE_OVERLAY: &str = "[runtime.cache]\npage_cache_enable = false\nparquet_page_cache_enable = false\ndatacache_enable = false\n";
+const FUNCTIONAL_CACHE_OVERLAY: &str =
+    "[runtime.cache]\npage_cache_enable = false\nparquet_page_cache_enable = false\n";
 const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_SECRET_ACCESS_KEY";
 const CATALOG: &str = "range_fixture";
@@ -294,7 +295,6 @@ impl Scenario for RangeFunctional {
         let mut launch = ScenarioLaunchConfig {
             child_environment: child,
             config_overlay: CrossProcessConfigOverlay {
-                fe: Some(FUNCTIONAL_CACHE_OVERLAY.into()),
                 be: Some(FUNCTIONAL_CACHE_OVERLAY.into()),
                 ..Default::default()
             },
