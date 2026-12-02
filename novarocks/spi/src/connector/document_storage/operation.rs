@@ -476,11 +476,13 @@ impl ConnectorDocumentPublicationDeclaration {
     }
 
     pub(super) fn validate_aggregate_state_layout_preparation(&self) -> Result<(), ConnectorError> {
-        let original = match (self.aggregate_state_head(), self.expected_root()) {
-            (Some(Some(_)), Some((super::AGGREGATE_STATE_DOCUMENT_OWNER, _)))
-            | (Some(None), None) => true,
-            _ => false,
-        };
+        let original = matches!(
+            (self.aggregate_state_head(), self.expected_root()),
+            (
+                Some(Some(_)),
+                Some((super::AGGREGATE_STATE_DOCUMENT_OWNER, _))
+            ) | (Some(None), None)
+        );
         if !original
             || self.technique != crate::connector::ConnectorManagedPublicationTechnique::Full
             || self.partition_spec_replacement.is_some()
