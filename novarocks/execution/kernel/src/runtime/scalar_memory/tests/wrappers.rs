@@ -382,6 +382,16 @@ fn runtime_scalar_memory_actual_bitwise_bigint_sources_keep_exact_arity_mapping_
                 expected.into_iter().take(rows).collect()
             };
             assert_eq!(selected.values().data_type(), &ty);
+            assert_eq!(
+                selected
+                    .values()
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                expected
+            );
             assert!(
                 selected
                     .selection()
