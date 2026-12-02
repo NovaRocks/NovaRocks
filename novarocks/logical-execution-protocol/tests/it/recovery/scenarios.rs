@@ -922,6 +922,38 @@ fn accepted_scope_cancellation_during_recovery_overrides_client_fallback_exactly
     }
 }
 #[test]
+fn successor_catalog_placement_refusal_is_published_and_keeps_predecessor_failure() {
+    let (mut r, _, first) = first_unknown();
+    let prepare = r.f.take(|body| {
+        matches!(
+            body,
+            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+        )
+    });
+    let input = ExecutionFailureInput::new(
+        QueryFailureReason::NoNodesAvailable.failure_fact(),
+        SafeDetail::truncating("Fragment 2 requires 2 backends for catalog beta"),
+        ExecutionFailureSite::Coordinator,
+    );
+    let error = QueryExecutionError::from_execution(input.clone());
+    r.f.ack(
+        prepare.action,
+        ActionResult::Native(NativeFact::Failed {
+            execution: activation(2).execution(),
+            failure: FailureReport {
+                error: error.clone(),
+                original_attempt_failure: Some(Box::new(input)),
+                pre_ready_replacement: None,
+            },
+        }),
+    );
+    assert_eq!(r.f.core.facts().failure(), Some(&error));
+    assert_eq!(published_result_errors(&r), vec![error]);
+    assert_eq!(r.f.core.facts().attempts_started(), 1);
+    assert_old_failure(&r, &first);
+}
+
+#[test]
 fn activated_successor_owns_client_failure_and_does_not_inherit_predecessor_fallback() {
     let (mut r, _, first) = first_unknown();
     let (a, _) = successor(&mut r, 2);

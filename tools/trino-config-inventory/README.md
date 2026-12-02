@@ -33,9 +33,9 @@ Server 直接读取版本化的 `trino_484_keys.json`。常规构建、测试和
 
 `profiles.json` 是独立观察输入。它只包含角色、上游选项和使用真实模块所需的合成属性。Server 使用发行版 Server 的 `getAdditionalModules()`，Iceberg 由生产类加载器运行实际 `createConnector`。两个观察模块只注册 Airlift binding listener，它报告实际的 Guice key、类和完整前缀。配置哨兵令 Bootstrap 在校验后退出。观察在注册期发生，不依赖应用成功启动。
 
-已核对的 Server profile 包含 coordinator 和 worker 的静态、动态 catalog 装配，以及 HTTP PASSWORD 和启用 Web UI 表单认证的对照。Iceberg profile 固定 REST 并分别切换 S3，核对两种角色的绑定。每个 profile 的完整性只适用于该输入及其实际启用的模块。其它 Trino 模块组合需要自己的参考装配。`node` 域收录该文件的节点配置和 Launcher 直读项。Launcher 还会把节点条目传给 JVM 系统属性层，这不将所有 JVM 参数列为 NovaRocks 的节点配置键。
+已核对的 Server profile 包含 coordinator 和 worker 的静态、动态 catalog 装配，以及 HTTP PASSWORD 和启用 Web UI 表单认证的对照。Iceberg profile 覆盖 REST/NONE、REST/OAUTH2 和 HMS，分别核对两种角色及 S3 开关的绑定。每个 profile 的完整性只适用于该输入及其实际启用的模块。其它 Trino 模块组合需要自己的参考装配。`node` 域收录该文件的节点配置和 Launcher 直读项。Launcher 还会把节点条目传给 JVM 系统属性层，这不将所有 JVM 参数列为 NovaRocks 的节点配置键。
 
-键的身份包含域、绑定类、完整前缀、Guice key 和拼写。正式名、旧名、独立旧 setter、废弃以及敏感标记来自实际发行包的 Airlift 元数据。Iceberg 的元数据在同一生产插件类加载器内读取。个别拼写被多个配置类共同读取，数据保留各自的上游来源。只有有独立源码依据的参考缺省会写入清单。其他缺省由对应声明或领域 owner 提供，不能用探针 JVM 的派生值填充。
+键的身份包含域、绑定类、完整前缀、Guice key、拼写和正式名。正式名、旧名、独立旧 setter、废弃以及敏感标记来自实际发行包的 Airlift 元数据。Iceberg 的元数据在同一生产插件类加载器内读取。清单保留同一拼写在多个配置类中的来源，以及同一旧名映射到多个正式名的关系。只有有独立源码依据的参考缺省会写入清单。其他缺省由对应声明或领域 owner 提供，不能用探针 JVM 的派生值填充。
 
 ## 复现与核对
 
@@ -62,4 +62,4 @@ python3 "$cfg_tool" verify-readers --image "$cfg_image" --output "$cfg_attempt/r
 
 `generate` 独立观察实际绑定，并在相邻的 `.evidence` 目录保留执行和差异记录。它可以生成标为未完整的数据，用于分析未核实的域。`verify-coverage` 在声明与观察不一致时失败，输出缺少和多出的完整身份。`--verify-missing-group` 从独立清单的副本移除整组 `worker-info`，复用同一次实际观察，核对有该组的 coordinator profile 全部失去完整资格。它也验证把该组错误加入 worker 会产生多项差异。用 `generate --observed` 可对同一次捕获重生成原清单和缺组副本。
 
-两组实际 Launcher 差分分别对照 coordinator/worker 的 `catalog.store` 和 S3 开关下的 `s3.region`。四次配置校验退出均保留原始错误。双读取器探针将相同字节分别交给 Airlift `ConfigurationLoader` 和 Launcher 321，从 JVM 系统属性观察节点值，并独立确认 Launcher 实际以该节点值选择数据目录。材料保留输入字节、配置、镜像身份、日志与每个容器的退出及清理状态。
+Launcher 差分核对 coordinator/worker 的 `catalog.store`、S3 开关下的 `s3.region`、REST/NONE 与 REST/OAUTH2 的 token 键，以及默认 HMS 和 REST 对 `hive.metastore.uri` 的处理。12 次配置校验退出均保留原始错误。双读取器探针将相同字节分别交给 Airlift `ConfigurationLoader` 和 Launcher 321，从 JVM 系统属性观察节点值，并独立确认 Launcher 实际以该节点值选择数据目录。材料保留输入字节、配置、镜像身份、日志与每个容器的退出及清理状态。

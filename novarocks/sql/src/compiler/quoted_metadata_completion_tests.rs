@@ -156,6 +156,13 @@ fn quoted_metadata_requests_the_exact_base_kind_and_admitted_binding() {
             "events",
             SqlMetadataTableKind::Files,
         ),
+        (
+            r#"SELECT 1 FROM " Lake.Ä-One ".Sales."Events$Manifests""#,
+            " lake.ä-one ",
+            "sales",
+            "events",
+            SqlMetadataTableKind::Manifests,
+        ),
     ] {
         let observed = ready("iceberg", catalog, 2);
         let CatalogQualification::Ready { binding, .. } = &observed else {
@@ -251,7 +258,6 @@ fn quoted_metadata_requires_exact_simple_components_and_a_recognized_suffix() {
         (r#"ice.sales."order-items$entries""#, "order-items$entries"),
         (r#"ice.sales."orders $history""#, "orders $history"),
         (r#"ice.sales."`orders`$entries""#, "`orders`$entries"),
-        (r#""ice ".sales."orders$manifests""#, "orders$manifests"),
         (r#"ice." sales"."orders$partitions""#, "orders$partitions"),
     ] {
         let source = format!("SELECT 1 FROM {name}");

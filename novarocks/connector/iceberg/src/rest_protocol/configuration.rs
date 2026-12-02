@@ -198,6 +198,10 @@ pub(crate) async fn establish_in(
     merged.extend(config.overrides);
     merged.insert("uri".to_string(), uri);
     let mut binding = SessionBinding::from_merged_properties(&merged, owner.persistent())?;
+    binding.record_deployment_path_sources(
+        owner.persistent().uri(),
+        properties.get("prefix").map(String::as_str),
+    );
     binding.set_capabilities(config.endpoints, capability(config.lifetime.as_deref()))?;
     Ok(binding)
 }

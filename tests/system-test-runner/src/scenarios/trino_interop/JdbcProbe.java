@@ -5,6 +5,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.Types;
 import java.util.Arrays;
 import java.util.Map;
@@ -29,6 +30,7 @@ public final class JdbcProbe {
             System.out.println("JDBC_PROBE_OK validated=true server_version=" + version.get());
             jsonResults(connection);
             variantResults(connection);
+            showMetadata(connection);
         }
         for (boolean explicit : new boolean[] {true, false}) {
             properties.setProperty("explicitPrepare", Boolean.toString(explicit));
@@ -44,6 +46,53 @@ public final class JdbcProbe {
             check(rows.next() && rows.getLong(1) == 51, "explicit prepared INSERT readback");
             check(rows.next() && rows.getLong(1) == 52 && !rows.next(), "immediate prepared INSERT readback");
         }
+    }
+
+    private static void showMetadata(Connection connection) throws Exception {
+        try (var statement = connection.createStatement()) {
+            int catalogWidth = 0;
+            boolean foundSystem = false;
+            try (var rows = statement.executeQuery("SHOW CATALOGS")) {
+                while (rows.next()) {
+                    String name = rows.getString(1);
+                    catalogWidth = Math.max(catalogWidth, name.codePointCount(0, name.length()));
+                    foundSystem |= name.equals("system");
+                }
+                check(foundSystem, "SHOW CATALOGS contains system");
+                checkShowText(rows.getMetaData(), "Catalog", catalogWidth);
+            }
+            try (var rows = statement.executeQuery("SHOW CATALOGS LIKE 'system'")) {
+                checkShowText(rows.getMetaData(), "Catalog", catalogWidth);
+                check(rows.next() && rows.getString(1).equals("system") && !rows.next(), "filtered catalog row");
+            }
+            try (var rows = statement.executeQuery("SHOW CATALOGS LIKE 'missing_trc7_catalog'")) {
+                checkShowText(rows.getMetaData(), "Catalog", catalogWidth);
+                check(!rows.next(), "empty catalog filter");
+            }
+            try (var rows = statement.executeQuery("SHOW TABLES FROM system.information_schema")) {
+                checkShowText(rows.getMetaData(), "Table", "schemata".length());
+                for (String table : new String[] {"columns", "schemata", "tables", "views"}) {
+                    check(rows.next() && rows.getString(1).equals(table), "SHOW TABLES row " + table);
+                }
+                check(!rows.next(), "extra information_schema tables");
+            }
+            try (var rows = statement.executeQuery("SHOW FUNCTIONS FROM missing_trc7_catalog.some_schema")) {
+                var metadata = rows.getMetaData();
+                check(metadata.getColumnCount() == 6 && !rows.next(), "empty SHOW FUNCTIONS shape");
+                for (int column = 1; column <= 6; column++) {
+                    int expected = column == 5 ? Types.BOOLEAN : Types.VARCHAR;
+                    check(metadata.getColumnType(column) == expected, "SHOW FUNCTIONS JDBC type");
+                }
+            }
+        }
+        System.out.println("JDBC_SHOW_OK catalogs=true filtered=true tables=true functions=true");
+    }
+
+    private static void checkShowText(ResultSetMetaData metadata, String label, int width) throws Exception {
+        check(metadata.getColumnCount() == 1, "SHOW column count");
+        check(metadata.getColumnLabel(1).equals(label), "SHOW column label " + label);
+        check(metadata.getColumnType(1) == Types.VARCHAR, "SHOW VARCHAR JDBC type " + label);
+        check(metadata.getPrecision(1) == width, "SHOW VARCHAR width " + label);
     }
 
     private static void jsonResults(Connection connection) throws Exception {

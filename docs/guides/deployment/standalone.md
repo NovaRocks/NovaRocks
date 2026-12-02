@@ -40,10 +40,9 @@ FE 配置必须包括：
 - FE 客户端端口 `[standalone_server].trino_port`；
 - FE Native gRPC 的 `[server].grpc_port`；
 - FE management HTTP 的 `[server].http_port`；
-- 一个显式 `[catalog_source]`：静态部署使用随配置挂载的 snapshot；只有需要 SQL
-  `CREATE/DROP CATALOG` 时才选择 `dynamic-state-store` 并配置 `[state_store]`；
-- 可选 `[state_store]` Accelerator carrier（SQLite `emptyDir` 可以随 Pod 删除；它不是 StaticFile
-  catalog truth）；
+- 静态目录 `[catalog].config_dir`，缺省为 TOML 同目录下的 `catalog/`；
+- 可选本地 `[state_store]` Accelerator carrier，SQLite 可放在随 Pod 重建的 `emptyDir`；
+- 所需 catalog 的定义模板及各角色本机能力见[角色本地 catalog 部署](catalogs.md)；
 - 与 BE 相同的 mandatory `[native_trust]` deployment id、shared secret 和 transport mode；
 - BE 会向 FE Native gRPC endpoint 自注册；`[cluster].backends` 不是 deployment 配置。
 
@@ -197,8 +196,8 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 | --- | --- |
 | 启动前报 endpoint overlap | 为 FE Trino、FE Native、BE Data、BE Control 与两侧 management HTTP 分配不同端口；也检查 wildcard bind。 |
 | 启动前报 process configuration mismatch | 两份配置的 logging 与 data-runtime sizing 必须相同。 |
-| FE 提示缺少 StaticFile snapshot | 复制 `novarocks-catalogs.toml.example` 到 FE config 同目录，并使 `[catalog_source].static_file_path` 指向它；文件缺失不会降级为空 snapshot。 |
-| FE 提示 DynamicStateStore 缺少 StateStore | 仅在 `[catalog_source].mode = "dynamic-state-store"` 时配置 durable `[state_store]`；不要以 transient/in-memory membership 替代。 |
+| FE 报旧 catalog 配置 | 将 v3 快照或 StateStore 目录声明转换成各角色的属性文件。 |
+| 查询返回 NO_NODES_AVAILABLE | 检查所需 catalog 定义摘要及当前合格 BE 的清单。 |
 | native trust preflight failure | 使 FE/BE 的 `deployment_id`、resolved shared secret 与 transport mode 完全相同；完整 secret rotation 只能 homogeneous restart。 |
 | 缺少 BE Control 配置或 BE 不 Eligible | 显式填写 `[server].control_grpc_port`，核对两条 advertised endpoint 可达；FE Heartbeat 使用 Control，完整 descriptor 必须一致。 |
 | 启动拒绝 Native descriptor baseline | 在进程启动环境使 soft FD limit 至少 2048；Server 不会自动修改限制。 |

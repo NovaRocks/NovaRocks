@@ -43,11 +43,11 @@ provider = "sqlite"
 cluster_id = "novarocks-system-scenarios"
 path = "tmp/system-scenarios-state-store.sqlite"
 
-[catalog_source]
-# System scenarios create and mutate catalogs through SQL, so their FE uses
-# the explicit DynamicStateStore authority. The harness strips this section
-# while rendering every BE config.
-mode = "dynamic-state-store"
+[catalog]
+# This development test fixture permits uncredentialed catalog SQL. The
+# harness projects the frontend-only store key out of backend configurations.
+management = "dynamic"
+store = "memory"
 
 [standalone_server]
 user = "root"

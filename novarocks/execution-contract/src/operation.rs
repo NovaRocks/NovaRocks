@@ -974,6 +974,7 @@ impl AcquireParticipationAdmissionTicket {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct EstablishSemanticIdentity {
     catalog_binding: ContentFingerprint,
+    requires_task_catalogs: bool,
     initial_runtime_filter: ContentFingerprint,
     query_options: ContentFingerprint,
     credential_domain_id: CredentialDomainId,
@@ -994,12 +995,22 @@ impl EstablishSemanticIdentity {
     ) -> Self {
         Self {
             catalog_binding,
+            requires_task_catalogs: false,
             initial_runtime_filter,
             query_options,
             credential_domain_id,
             credential_epoch,
             initial_lease_valid_for,
         }
+    }
+
+    pub const fn with_required_task_catalogs(mut self, required: bool) -> Self {
+        self.requires_task_catalogs = required;
+        self
+    }
+
+    pub const fn requires_task_catalogs(self) -> bool {
+        self.requires_task_catalogs
     }
 
     pub const fn catalog_binding(self) -> ContentFingerprint {
@@ -1037,6 +1048,7 @@ pub struct EstablishParticipation {
     participation: ParticipationRef,
     admission_ticket_id: AdmissionTicketId,
     catalog_binding: Arc<dyn CodecOwnedContent>,
+    requires_task_catalogs: bool,
     initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     query_options: Arc<dyn CodecOwnedContent>,
     initial_credential: CredentialUpdate,
@@ -1052,6 +1064,7 @@ pub struct EstablishParticipationParts {
     pub participation: ParticipationRef,
     pub admission_ticket_id: AdmissionTicketId,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
+    pub requires_task_catalogs: bool,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     pub query_options: Arc<dyn CodecOwnedContent>,
     pub initial_credential: CredentialUpdate,
@@ -1065,6 +1078,7 @@ impl EstablishParticipation {
             participation,
             admission_ticket_id,
             catalog_binding,
+            requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
@@ -1075,6 +1089,7 @@ impl EstablishParticipation {
             participation,
             admission_ticket_id,
             catalog_binding,
+            requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
@@ -1099,11 +1114,17 @@ impl EstablishParticipation {
             participation,
             admission_ticket_id,
             catalog_binding,
+            requires_task_catalogs: false,
             initial_runtime_filter,
             query_options,
             initial_credential,
             initial_lease_valid_for,
         }
+    }
+
+    pub fn with_required_task_catalogs(mut self, required: bool) -> Self {
+        self.requires_task_catalogs = required;
+        self
     }
 
     pub const fn envelope(&self) -> OperationEnvelope {
@@ -1153,6 +1174,7 @@ impl EstablishParticipation {
     pub fn semantic_identity(&self) -> EstablishSemanticIdentity {
         EstablishSemanticIdentity {
             catalog_binding: self.catalog_binding.fingerprint(),
+            requires_task_catalogs: self.requires_task_catalogs,
             initial_runtime_filter: self.initial_runtime_filter.fingerprint(),
             query_options: self.query_options.fingerprint(),
             credential_domain_id: self.initial_credential.credential_domain_id(),

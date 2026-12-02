@@ -35,7 +35,6 @@ hmac.workspace = true
 hyper.workspace = true
 hyper-util = { workspace = true, features = ["tokio"] }
 libc.workspace = true
-novarocks-catalog-application.workspace = true
 novarocks-test-support.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }
 novarocks-native-trust.workspace = true

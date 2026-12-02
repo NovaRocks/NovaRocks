@@ -54,9 +54,9 @@ use super::native_direct_controls::{
 };
 
 use super::native_compatibility::{
-    RawUnaryConnection, RawUnaryResponse, authorization_header, raw_acquire_admission_ticket,
-    raw_establish, raw_operation_envelope, raw_participation, raw_unary_response,
-    raw_unary_response_until,
+    RawUnaryConnection, RawUnaryResponse, authorization_header, heartbeat_catalog_mode,
+    raw_acquire_admission_ticket, raw_establish, raw_operation_envelope, raw_participation,
+    raw_unary_response, raw_unary_response_until,
 };
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -635,7 +635,7 @@ impl Scenario for BlockingSaturationControl {
             backend,
             compatibility_id,
         )?;
-        let operation = ticket_operation(
+        let (operation, _) = ticket_operation(
             &control_connector,
             &authorization,
             backend,
@@ -1596,7 +1596,10 @@ fn ticket_operation(
     backend: BackendProcessId,
     compatibility_id: [u8; 32],
     deadline: Instant,
-) -> Result<proto::TaskOperation> {
+) -> Result<(
+    proto::TaskOperation,
+    novarocks_execution_contract::CatalogManagementMode,
+)> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
         control_connector,
         HEARTBEAT_PATH,
@@ -1612,15 +1615,14 @@ fn ticket_operation(
         heartbeat.grpc_status == 0,
         "heartbeat failed before held ordinary probe"
     );
-    let epoch = heartbeat
-        .message
-        .context("heartbeat omitted response")?
+    let response = heartbeat.message.context("heartbeat omitted response")?;
+    let catalog_mode = heartbeat_catalog_mode(&response)?;
+    let epoch = response
         .admission_epoch_capability
         .context("heartbeat omitted admission epoch")?;
-    Ok(raw_acquire_admission_ticket(
-        raw_participation(backend),
-        compatibility_id,
-        epoch,
+    Ok((
+        raw_acquire_admission_ticket(raw_participation(backend), compatibility_id, epoch),
+        catalog_mode,
     ))
 }
 
@@ -1634,7 +1636,7 @@ fn establish_declared_participation(
     deadline: Instant,
 ) -> Result<(proto::ParticipationRef, proto::ParticipationLeaseReceipt)> {
     let (declared_participation, lease_duration_millis) = declared;
-    let mut acquisition = ticket_operation(
+    let (mut acquisition, catalog_mode) = ticket_operation(
         control_connector,
         authorization,
         backend,
@@ -1685,6 +1687,7 @@ fn establish_declared_participation(
         target_participation.clone(),
         ticket_id,
         Some(compatibility_id.to_vec()),
+        catalog_mode,
     );
     let Some(proto::task_operation::Operation::UpdateParticipation(update)) =
         operation.operation.as_mut()
@@ -1706,7 +1709,7 @@ fn establish_declared_participation(
     let requested_sequence = initial.sequence;
     let requested_duration = initial.valid_for_millis;
     ensure!(
-        establish.catalog_set.is_some() && establish.initial_runtime_filter.is_some(),
+        establish.catalog_assignment.is_some() && establish.initial_runtime_filter.is_some(),
         "original Establish omitted its catalog or runtime-filter domain"
     );
     let credential = establish

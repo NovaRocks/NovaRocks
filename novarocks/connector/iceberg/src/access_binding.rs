@@ -25,10 +25,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use novarocks_fs::{
-    AcquisitionFailure, AuthorityCapabilityPath, AuthorityMaterial, AuthorityMaterialSource,
-    FileIdentity, FileIoRuntime, FileIoSpawner, FileReadContext, FsAccessHandle, FsAccessResolver,
-    FsAccessResources, FsScheme, ObjectStoreAccessContext, ObjectStoreEndpointConfig,
-    ObjectStoreSecretMaterial, RefreshExecutor, StorageAuthorityId,
+    AcquisitionFailure, AliyunEcsRamRoleConfig, AuthorityCapabilityPath, AuthorityMaterial,
+    AuthorityMaterialSource, FileIdentity, FileIoRuntime, FileIoSpawner, FileReadContext,
+    FsAccessHandle, FsAccessResolver, FsAccessResources, FsScheme, ObjectStoreAccessContext,
+    ObjectStoreEndpointConfig, ObjectStoreSecretMaterial, RefreshExecutor, StorageAuthorityId,
 };
 use novarocks_spi::connector::{
     CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
@@ -37,6 +37,12 @@ use novarocks_spi::connector::{
     NodeLocalCredentialReference, StaticCredentialReference, StorageAccessDomainId,
     StorageAccessRequest,
 };
+
+use novarocks_type_contract::CanonicalFactWriter;
+use novarocks_types::ClusterRole;
+use sha2::{Digest, Sha256};
+
+use crate::catalog_config::{IcebergS3Deployment, IcebergS3DeploymentAuthority};
 
 /// Role-local resolver for exact deployment-bound credential references.
 ///
@@ -148,6 +154,12 @@ enum IcebergStorageAccess {
         endpoint_config: ObjectStoreEndpointConfig,
         credential_reference: StaticCredentialReference,
     },
+    DeploymentObjectStore {
+        owner: novarocks_spi::connector::CatalogHandle,
+        access_domain: StorageAccessDomainId,
+        endpoint_config: ObjectStoreEndpointConfig,
+        material: DeploymentS3Material,
+    },
     VendedObjectStore {
         owner: novarocks_spi::connector::CatalogHandle,
         endpoint_config: ObjectStoreEndpointConfig,
@@ -168,7 +180,16 @@ enum IcebergStorageAccess {
 }
 
 #[derive(Clone)]
+enum DeploymentS3Material {
+    Static(ObjectStoreSecretMaterial),
+    Ecs(AliyunEcsRamRoleConfig),
+}
+
+#[derive(Clone)]
 pub struct IcebergReadBinding {
+    deployment_catalog: Option<Arc<CatalogProperties>>,
+    development_catalogs: bool,
+    execution_rest_authority: Option<Arc<crate::IcebergExecutionRestAuthority>>,
     #[cfg(novarocks_dev_controls)]
     observation_slot: Option<crate::test_observation::IcebergObservationSlot>,
     resources: FsAccessResources,
@@ -263,8 +284,28 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
+            deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
+        }
+    }
+
+    /// Build the process template for the admitted catalog management mode.
+    pub fn for_role_resources(
+        resources: FsAccessResources,
+        role: ClusterRole,
+        development_catalogs: bool,
+    ) -> Self {
+        let credential_purpose = match role {
+            ClusterRole::Fe => CatalogCredentialPurpose::ObjectStoreMetadata,
+            ClusterRole::Be => CatalogCredentialPurpose::ObjectStoreData,
+        };
+        Self {
+            credential_purpose,
+            development_catalogs: cfg!(novarocks_dev_controls) && development_catalogs,
+            ..Self::from_resources(resources)
         }
     }
 
@@ -284,6 +325,9 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
+            deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -305,6 +349,9 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
+            deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -442,15 +489,142 @@ impl IcebergReadBinding {
             data_credential_vending_declared: vending_reference(properties).is_some(),
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
+            deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         })
     }
 
+    /// Bind the prepared settings of a locally installed static catalog.
+    /// The public definition carries no credential material or references.
+    pub fn bind_role_deployment(
+        &self,
+        properties: &CatalogProperties,
+        storage: Option<&IcebergS3Deployment>,
+    ) -> Result<Self, ConnectorError> {
+        if self.deployment_catalog.is_some()
+            || self.development_catalogs
+            || properties.provider_id().as_str() != "iceberg"
+        {
+            return Err(invalid(
+                "Iceberg access does not accept this static catalog definition",
+            ));
+        }
+        if !properties.credential_bindings().is_empty()
+            || !properties.execution_properties().is_empty()
+        {
+            return Err(invalid(
+                "Iceberg static catalog cannot carry legacy execution properties or credential references",
+            ));
+        }
+        let owner = properties.handle();
+        if let Some(authority) = &self.execution_rest_authority
+            && (authority.handle() != owner
+                || !storage.is_some_and(|storage| {
+                    storage.role() == ClusterRole::Be
+                        && matches!(storage.authority(), IcebergS3DeploymentAuthority::Vended)
+                }))
+        {
+            return Err(invalid(
+                "Iceberg BE REST authority differs from the installed storage deployment",
+            ));
+        }
+        let uncredentialed = IcebergStorageAccess::Uncredentialed {
+            provider_id: properties.provider_id().clone(),
+            catalog_name: owner.catalog_name().clone(),
+            config_format_version: properties.config_format_version(),
+            non_secret_properties: Vec::new(),
+        };
+        let mut binding = self.clone();
+        binding.deployment_catalog = Some(Arc::new(properties.clone()));
+        binding.credential_resolver = None;
+        binding.catalog_control_reference = None;
+        binding.data_credential_vending_declared = false;
+        binding.storage_access = Some(uncredentialed);
+        if let Some(storage) = storage {
+            binding.install_deployment_s3(properties, storage)?;
+        }
+        Ok(binding)
+    }
+
+    fn install_deployment_s3(
+        &mut self,
+        properties: &CatalogProperties,
+        storage: &IcebergS3Deployment,
+    ) -> Result<(), ConnectorError> {
+        let owner = properties.handle();
+        self.credential_purpose = match storage.role() {
+            ClusterRole::Fe => CatalogCredentialPurpose::ObjectStoreMetadata,
+            ClusterRole::Be => CatalogCredentialPurpose::ObjectStoreData,
+        };
+        let (kind, material) = match storage.authority() {
+            IcebergS3DeploymentAuthority::Unbound => return Ok(()),
+            IcebergS3DeploymentAuthority::Static(material) => {
+                ("static", DeploymentS3Material::Static(material.clone()))
+            }
+            IcebergS3DeploymentAuthority::Ecs(definition) => {
+                ("ecs", DeploymentS3Material::Ecs(definition.clone()))
+            }
+            IcebergS3DeploymentAuthority::Vended => {
+                if storage.role() == ClusterRole::Be && self.execution_rest_authority.is_none() {
+                    return Err(invalid(
+                        "Iceberg BE vended storage requires an exact local REST authority",
+                    ));
+                }
+                self.data_credential_vending_declared = true;
+                self.storage_access = Some(IcebergStorageAccess::VendedObjectStore {
+                    owner: owner.clone(),
+                    endpoint_config: deployment_s3_endpoint(storage)?,
+                    catalog_definition: Arc::new(Vec::new()),
+                    vending_reference: None,
+                });
+                return Ok(());
+            }
+        };
+        let mut domain = CanonicalFactWriter::new("novarocks.iceberg.deployment-storage-access", 1);
+        domain.text(owner.catalog_name().as_str());
+        domain.bytes(owner.version().as_bytes());
+        domain.text(kind);
+        domain.u32(match storage.role() {
+            ClusterRole::Fe => 0,
+            ClusterRole::Be => 1,
+        });
+        let access_domain =
+            StorageAccessDomainId::from_bytes(Sha256::digest(domain.finish()).into());
+        self.storage_access = Some(IcebergStorageAccess::DeploymentObjectStore {
+            owner: owner.clone(),
+            access_domain,
+            endpoint_config: deployment_s3_endpoint(storage)?,
+            material,
+        });
+        Ok(())
+    }
+
     /// Rebind this role-local template to one immutable catalog definition.
-    /// Templates without a credential resolver are deliberately unusable for
-    /// catalog I/O: production composition must supply an exact resolver.
+    /// A deployed definition can only reuse its exact role-local binding.
+    /// Development templates accept validated uncredentialed definitions.
     pub fn bind_catalog(&self, properties: &CatalogProperties) -> Result<Self, ConnectorError> {
+        if let Some(deployment) = &self.deployment_catalog {
+            return (deployment.as_ref() == properties)
+                .then(|| self.clone())
+                .ok_or_else(|| {
+                    invalid("Iceberg storage deployment belongs to another catalog definition")
+                });
+        }
+        if self
+            .execution_rest_authority
+            .as_ref()
+            .is_some_and(|authority| authority.handle() != properties.handle())
+        {
+            return Err(invalid(
+                "Iceberg REST authority belongs to another catalog generation",
+            ));
+        }
+        if self.development_catalogs {
+            return self.bind_development_catalog(properties);
+        }
         let resolver = self.credential_resolver.clone().ok_or_else(|| {
             invalid("Iceberg catalog access binding has no role-local credential resolver")
         })?;
@@ -462,11 +636,45 @@ impl IcebergReadBinding {
         )?;
         Ok(Self {
             catalog_runtime: self.catalog_runtime.clone(),
+            execution_rest_authority: self.execution_rest_authority.clone(),
+            deployment_catalog: self.deployment_catalog.clone(),
+            development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]
             observation_slot: self.observation_slot.clone(),
             range_service: self.range_service.clone(),
             ..bound
         })
+    }
+
+    fn bind_development_catalog(
+        &self,
+        properties: &CatalogProperties,
+    ) -> Result<Self, ConnectorError> {
+        if properties.provider_id().as_str() != "iceberg" || self.execution_rest_authority.is_some()
+        {
+            return Err(invalid(
+                "Iceberg development access requires an uncredentialed Iceberg catalog",
+            ));
+        }
+        novarocks_spi::connector::DevMemoryCatalogDefinition::try_new(
+            properties.handle(),
+            properties.clone(),
+        )
+        .map_err(|error| invalid(error.to_string()))?;
+        let non_secret_properties = properties
+            .execution_properties()
+            .iter()
+            .map(|property| CatalogNonSecretProperty::try_new(property.key(), property.value()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut binding = self.clone();
+        binding.deployment_catalog = Some(Arc::new(properties.clone()));
+        binding.storage_access = Some(IcebergStorageAccess::Uncredentialed {
+            provider_id: properties.provider_id().clone(),
+            catalog_name: properties.handle().catalog_name().clone(),
+            config_format_version: properties.config_format_version(),
+            non_secret_properties,
+        });
+        Ok(binding)
     }
 
     /// Whether the catalog this binding was bound for declares a
@@ -505,6 +713,15 @@ impl IcebergReadBinding {
         catalog_runtime: crate::resources::IcebergCatalogRuntime,
     ) -> Self {
         self.catalog_runtime = Some(catalog_runtime);
+        self
+    }
+
+    /// Share the exact catalog generation's prepared BE REST authority.
+    pub(crate) fn with_execution_rest_authority(
+        mut self,
+        authority: Arc<crate::IcebergExecutionRestAuthority>,
+    ) -> Self {
+        self.execution_rest_authority = Some(authority);
         self
     }
 
@@ -575,6 +792,9 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
+            deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -597,6 +817,9 @@ impl IcebergReadBinding {
             data_credential_vending_declared: self.data_credential_vending_declared,
             request_context: Some(request_context),
             catalog_runtime: self.catalog_runtime.clone(),
+            execution_rest_authority: self.execution_rest_authority.clone(),
+            deployment_catalog: self.deployment_catalog.clone(),
+            development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]
             observation_slot: self.observation_slot.clone(),
         }
@@ -609,6 +832,19 @@ impl IcebergReadBinding {
             Arc::new(request.clone())
                 as Arc<dyn novarocks_spi::connector::ConnectorOperationControl>
         })
+    }
+
+    pub(crate) fn deployment_vending_catalog(
+        &self,
+    ) -> Option<&novarocks_spi::connector::CatalogHandle> {
+        let (Some(properties), Some(IcebergStorageAccess::VendedObjectStore { owner, .. })) =
+            (&self.deployment_catalog, &self.storage_access)
+        else {
+            return None;
+        };
+        (self.credential_purpose == CatalogCredentialPurpose::ObjectStoreMetadata
+            && properties.handle() == owner)
+            .then_some(owner)
     }
 
     /// Whether object-store access is intentionally unavailable until this
@@ -651,6 +887,9 @@ impl IcebergReadBinding {
             })
             | Some(IcebergStorageAccess::NodeLocalObjectStore {
                 endpoint_config, ..
+            })
+            | Some(IcebergStorageAccess::DeploymentObjectStore {
+                endpoint_config, ..
             }) => endpoint_config.clone(),
             _ => {
                 return Err(
@@ -686,6 +925,9 @@ impl IcebergReadBinding {
                 endpoint_config, ..
             })
             | Some(IcebergStorageAccess::VendedObjectStore {
+                endpoint_config, ..
+            })
+            | Some(IcebergStorageAccess::DeploymentObjectStore {
                 endpoint_config, ..
             }) => Some(endpoint_config),
             _ => None,
@@ -825,6 +1067,45 @@ impl IcebergReadBinding {
             .access_resolver()
             .parse_location(first)
             .map_err(file_error)?;
+        if let Some(properties) = &self.deployment_catalog
+            && !self.development_catalogs
+            && parsed.scheme() != FsScheme::ObjectStore
+        {
+            let domain = uncredentialed_access_domain(
+                properties.provider_id(),
+                properties.handle().catalog_name(),
+                properties.config_format_version(),
+                Vec::new(),
+                &parsed,
+            )?;
+            return Ok((domain, locations, None));
+        }
+        if let Some(IcebergStorageAccess::DeploymentObjectStore {
+            owner,
+            access_domain,
+            endpoint_config,
+            material,
+        }) = &self.storage_access
+        {
+            let access = match material {
+                DeploymentS3Material::Static(material) => {
+                    ObjectStoreAccessContext::for_deployment_static(
+                        endpoint_config.clone(),
+                        owner.clone(),
+                        material.clone(),
+                        self.resources.object_store_provider_pool(),
+                    )
+                }
+                DeploymentS3Material::Ecs(definition) => self.ecs_object_store_access(
+                    owner,
+                    endpoint_config,
+                    definition,
+                    AuthorityCapabilityPath::DeploymentEcs(self.credential_purpose),
+                    &locations,
+                )?,
+            };
+            return Ok((*access_domain, locations, Some(access)));
+        }
         if matches!(
             self.storage_access.as_ref(),
             Some(IcebergStorageAccess::VendedObjectStore { .. })
@@ -851,7 +1132,8 @@ impl IcebergReadBinding {
             invalid("Iceberg filesystem operation has no admitted storage capability")
         })? {
             IcebergStorageAccess::StaticObjectStore { access_domain, .. }
-            | IcebergStorageAccess::NodeLocalObjectStore { access_domain, .. } => {
+            | IcebergStorageAccess::NodeLocalObjectStore { access_domain, .. }
+            | IcebergStorageAccess::DeploymentObjectStore { access_domain, .. } => {
                 if location.scheme() != FsScheme::ObjectStore {
                     return Err(invalid(
                         "Iceberg object-store capability cannot resolve an uncredentialed location",
@@ -867,28 +1149,13 @@ impl IcebergReadBinding {
                 catalog_name,
                 config_format_version,
                 non_secret_properties,
-            } => {
-                let (kind, authority) = match location.scheme() {
-                    FsScheme::Local => (CatalogUncredentialedStorageKind::Local, None),
-                    FsScheme::Hdfs => {
-                        (CatalogUncredentialedStorageKind::Hdfs, location.authority())
-                    }
-                    FsScheme::ObjectStore => {
-                        return Err(invalid(
-                            "Iceberg object-store location has no admitted exact credential binding",
-                        ));
-                    }
-                };
-                CatalogStorageAccessDomainInput::try_new_uncredentialed(
-                    provider_id.clone(),
-                    catalog_name.clone(),
-                    *config_format_version,
-                    non_secret_properties.clone(),
-                    kind,
-                    authority,
-                )
-                .map(|input| input.derive_access_domain())
-            }
+            } => uncredentialed_access_domain(
+                provider_id,
+                catalog_name,
+                *config_format_version,
+                non_secret_properties.clone(),
+                location,
+            ),
         }
     }
 
@@ -975,9 +1242,17 @@ impl IcebergReadBinding {
             ));
         }
         let in_process_provider = selected.provider().cloned();
-        let renewal = match in_process_provider {
-            Some(_) => None,
-            None => {
+        let renewal = match (&self.execution_rest_authority, &in_process_provider) {
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "BE REST authority cannot use another role's acquisition provider",
+                ));
+            }
+            (Some(deployment), None) => {
+                Some(self.deployment_vended_renewal(deployment, selected.renewal_path())?)
+            }
+            (None, Some(_)) => None,
+            (None, None) => {
                 self.vended_renewal_identity(vending_reference.as_ref(), selected.renewal_path())?
             }
         };
@@ -1009,11 +1284,17 @@ impl IcebergReadBinding {
         // exchange per scan.
         // Expiry retires only the material. The original authority still
         // owns acquisition, even when no usable seed remains.
-        let seed_expiration = selected
-            .seed()
-            .map(|seed| credential_expiration(seed.not_after_unix_ms()))
-            .transpose()?
-            .flatten();
+        let seed_expiration = if self.execution_rest_authority.is_some() {
+            // The BE deployment acquires its first material along the same
+            // locally authorized route it will use for every renewal.
+            None
+        } else {
+            selected
+                .seed()
+                .map(|seed| credential_expiration(seed.not_after_unix_ms()))
+                .transpose()?
+                .flatten()
+        };
         let authority = self.resources.storage_authority_registry().authority(
             &authority_id,
             Instant::now(),
@@ -1097,11 +1378,37 @@ impl IcebergReadBinding {
             )
         })?;
         Ok(Some(VendedRenewalIdentity {
-            reference: reference.clone(),
+            authorization: VendedRenewalAuthorization::Legacy {
+                reference: reference.clone(),
+                material,
+            },
             path: crate::execution_authority::ExecutionNodeAcquisitionPath::project(announced)?,
-            material,
             runtime,
         }))
+    }
+
+    fn deployment_vended_renewal(
+        &self,
+        authority: &Arc<crate::IcebergExecutionRestAuthority>,
+        announced: Option<&CredentialRenewalPath>,
+    ) -> Result<VendedRenewalIdentity, ConnectorError> {
+        let announced = announced.ok_or_else(|| {
+            invalid("Iceberg BE REST credential vending requires the original table route")
+        })?;
+        let path = crate::execution_authority::ExecutionNodeAcquisitionPath::project(announced)?;
+        authority.require_route(path.routing())?;
+        let runtime = self
+            .catalog_runtime
+            .clone()
+            .ok_or_else(|| invalid("Iceberg BE REST authority has no catalog runtime to use it"))?;
+        Ok(VendedRenewalIdentity {
+            authorization: VendedRenewalAuthorization::Deployment {
+                authority: Arc::clone(authority),
+                route: announced.clone(),
+            },
+            path,
+            runtime,
+        })
     }
 
     fn node_local_object_store_access(
@@ -1123,18 +1430,26 @@ impl IcebergReadBinding {
             .ok_or_else(|| invalid("Iceberg node-local binding has no role-local resolver"))?;
         let definition = resolver
             .resolve_node_local_object_store(self.credential_purpose, credential_reference)?;
+        let capability = AuthorityCapabilityPath::NodeLocalProvider {
+            purpose: self.credential_purpose,
+            principal: credential_reference.clone(),
+            provider: definition.clone(),
+        };
+        self.ecs_object_store_access(owner, endpoint_config, &definition, capability, locations)
+    }
+
+    fn ecs_object_store_access(
+        &self,
+        owner: &novarocks_spi::connector::CatalogHandle,
+        endpoint_config: &ObjectStoreEndpointConfig,
+        definition: &AliyunEcsRamRoleConfig,
+        capability: AuthorityCapabilityPath,
+        locations: &[String],
+    ) -> Result<ObjectStoreAccessContext<'_>, ConnectorError> {
         let scope = definition
             .scope_for_locations(locations)
             .map_err(file_error)?;
-        let id = StorageAuthorityId::new(
-            owner.clone(),
-            scope,
-            AuthorityCapabilityPath::NodeLocalProvider {
-                purpose: self.credential_purpose,
-                principal: credential_reference.clone(),
-                provider: definition.clone(),
-            },
-        );
+        let id = StorageAuthorityId::new(owner.clone(), scope, capability);
         let authority =
             self.resources
                 .storage_authority_registry()
@@ -1311,12 +1626,90 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 /// Material still arrives through the coordinator's supply path, so an Iceberg
 /// One role's ability to acquire data credentials for itself, resolved before
 /// the authority identity is formed because the identity depends on it.
-#[derive(Debug)]
+fn uncredentialed_access_domain(
+    provider_id: &ConnectorProviderId,
+    catalog_name: &novarocks_spi::connector::ConnectorInstanceId,
+    config_format_version: u32,
+    non_secret_properties: Vec<CatalogNonSecretProperty>,
+    location: &novarocks_fs::FsLocation,
+) -> Result<StorageAccessDomainId, ConnectorError> {
+    let (kind, authority) = match location.scheme() {
+        FsScheme::Local => (CatalogUncredentialedStorageKind::Local, None),
+        FsScheme::Hdfs => (CatalogUncredentialedStorageKind::Hdfs, location.authority()),
+        FsScheme::ObjectStore => {
+            return Err(invalid(
+                "Iceberg object-store location has no admitted exact credential binding",
+            ));
+        }
+    };
+    CatalogStorageAccessDomainInput::try_new_uncredentialed(
+        provider_id.clone(),
+        catalog_name.clone(),
+        config_format_version,
+        non_secret_properties,
+        kind,
+        authority,
+    )
+    .map(|input| input.derive_access_domain())
+}
+
+fn deployment_s3_endpoint(
+    storage: &IcebergS3Deployment,
+) -> Result<ObjectStoreEndpointConfig, ConnectorError> {
+    let endpoint = match storage.endpoint() {
+        Some(endpoint) => endpoint.to_owned(),
+        None => {
+            let region = storage.region().unwrap_or("us-east-1");
+            if !region
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            {
+                return Err(invalid("Iceberg S3 region requires an explicit endpoint"));
+            }
+            let suffix = if region.starts_with("cn-") {
+                "amazonaws.com.cn"
+            } else {
+                "amazonaws.com"
+            };
+            format!("https://s3.{region}.{suffix}")
+        }
+    };
+    Ok(ObjectStoreEndpointConfig {
+        endpoint,
+        enable_path_style_access: Some(storage.path_style_access()),
+        region: storage.region().map(str::to_owned),
+        retry_max_times: None,
+        retry_min_delay_ms: None,
+        retry_max_delay_ms: None,
+        timeout_ms: None,
+        io_timeout_ms: None,
+    })
+}
+
 struct VendedRenewalIdentity {
-    reference: StaticCredentialReference,
+    authorization: VendedRenewalAuthorization,
     path: crate::execution_authority::ExecutionNodeAcquisitionPath,
-    material: IcebergRestAuthMaterial,
     runtime: crate::resources::IcebergCatalogRuntime,
+}
+
+enum VendedRenewalAuthorization {
+    Legacy {
+        reference: StaticCredentialReference,
+        material: IcebergRestAuthMaterial,
+    },
+    Deployment {
+        authority: Arc<crate::IcebergExecutionRestAuthority>,
+        route: CredentialRenewalPath,
+    },
+}
+
+impl std::fmt::Debug for VendedRenewalIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VendedRenewalIdentity")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl VendedRenewalIdentity {
@@ -1326,19 +1719,27 @@ impl VendedRenewalIdentity {
     /// along different paths, or under different principals, are different
     /// clients and must not share a provider-pool entry (CAD-1 D0, D7).
     fn capability_path(&self) -> AuthorityCapabilityPath {
+        let reference = match &self.authorization {
+            VendedRenewalAuthorization::Deployment { route, .. } => {
+                return AuthorityCapabilityPath::DeploymentRestRoute(route.clone());
+            }
+            VendedRenewalAuthorization::Legacy { reference, .. } => reference,
+        };
         match &self.path {
             crate::execution_authority::ExecutionNodeAcquisitionPath::CredentialsEndpoint {
                 routing,
+                table,
             } => AuthorityCapabilityPath::CredentialsEndpoint {
-                principal: self.reference.clone(),
+                principal: reference.clone(),
                 routing: routing.clone(),
+                table: table.clone(),
             },
             crate::execution_authority::ExecutionNodeAcquisitionPath::LoadTableDelegation {
                 routing,
                 table,
                 expected_table_uuid,
             } => AuthorityCapabilityPath::LoadTableDelegation {
-                principal: self.reference.clone(),
+                principal: reference.clone(),
                 routing: routing.clone(),
                 namespace: Arc::from(table.namespace().to_url_string().as_str()),
                 table: Arc::from(table.name()),
@@ -1352,13 +1753,25 @@ impl VendedRenewalIdentity {
         catalog_name: String,
         catalog_definition: Arc<Vec<(String, String)>>,
     ) -> crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher {
-        crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher::new(
-            catalog_name,
-            catalog_definition.as_ref().clone(),
-            self.material,
-            self.runtime,
-            self.path,
-        )
+        use crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher;
+        match self.authorization {
+            VendedRenewalAuthorization::Legacy { material, .. } => {
+                ExecutionNodeCredentialsEndpointRefresher::new(
+                    catalog_name,
+                    catalog_definition.as_ref().clone(),
+                    material,
+                    self.runtime,
+                    self.path,
+                )
+            }
+            VendedRenewalAuthorization::Deployment { authority, .. } => {
+                ExecutionNodeCredentialsEndpointRefresher::for_deployment(
+                    authority,
+                    self.runtime,
+                    self.path,
+                )
+            }
+        }
     }
 }
 
@@ -1570,9 +1983,10 @@ mod tests {
                 Some(SelectionDifference::Domain) => domain = [0x32; 32],
                 Some(SelectionDifference::Prefix) => prefix = "s3://warehouse/table/b",
                 Some(SelectionDifference::RenewalPath) => {
-                    path = Some(CredentialRenewalPath::CredentialsEndpoint(routing(
-                        "https://rest/v2/credentials",
-                    )))
+                    path = Some(CredentialRenewalPath::CredentialsEndpoint {
+                        routing: routing("https://rest/v2/credentials"),
+                        table: credential_table(),
+                    })
                 }
                 Some(SelectionDifference::MissingRenewalPath) => path = None,
                 None => {}
@@ -1835,6 +2249,15 @@ mod tests {
         .expect("catalog properties")
     }
 
+    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
+        novarocks_spi::connector::CredentialTableIdentity::try_new(
+            vec![std::sync::Arc::from("sales")],
+            std::sync::Arc::from("orders"),
+            std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+        )
+        .expect("table identity")
+    }
+
     fn routing(url: &str) -> novarocks_spi::connector::CredentialRoutingContext {
         novarocks_spi::connector::CredentialRoutingContext::try_new(
             url,
@@ -1844,7 +2267,10 @@ mod tests {
     }
 
     fn endpoint_path() -> CredentialRenewalPath {
-        CredentialRenewalPath::CredentialsEndpoint(routing("https://rest/v1/credentials"))
+        CredentialRenewalPath::CredentialsEndpoint {
+            routing: routing("https://rest/v1/credentials"),
+            table: credential_table(),
+        }
     }
 
     /// A resolver that answers the vending question the way one exact role
@@ -1960,7 +2386,10 @@ mod tests {
             .vended_renewal_identity(Some(&reference), Some(&endpoint_path()))
             .expect("resolved identity")
             .expect("both halves present");
-        assert_eq!(renewal.reference, reference);
+        assert!(matches!(
+            &renewal.authorization,
+            VendedRenewalAuthorization::Legacy { reference: selected, .. } if selected == &reference
+        ));
         assert!(matches!(
             renewal.capability_path(),
             AuthorityCapabilityPath::CredentialsEndpoint { routing: route, .. }
@@ -2007,7 +2436,7 @@ mod tests {
         let reference = StaticCredentialReference::try_new("executor", "v1").expect("reference");
         let announced = CredentialRenewalPath::LoadTableDelegation {
             routing: routing("https://rest/v1/namespaces/sales%1Feu/tables/orders"),
-            table: novarocks_spi::connector::CredentialLoadTableDelegation::try_new(
+            table: novarocks_spi::connector::CredentialTableIdentity::try_new(
                 vec![Arc::from("sales"), Arc::from("eu")],
                 Arc::from("orders"),
                 Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -2058,7 +2487,7 @@ mod tests {
         );
         let announced = CredentialRenewalPath::LoadTableDelegation {
             routing: routing("https://rest/v1/namespaces/sales/tables/orders"),
-            table: novarocks_spi::connector::CredentialLoadTableDelegation::try_new(
+            table: novarocks_spi::connector::CredentialTableIdentity::try_new(
                 vec![Arc::from("sales")],
                 Arc::from("orders"),
                 Arc::from("not-a-uuid"),
@@ -2072,7 +2501,11 @@ mod tests {
                 Some(&announced),
             )
             .expect_err("an unparseable table identity cannot be acquired against");
-        assert!(error.message().contains("uuid"));
+        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+        assert_eq!(
+            error.message(),
+            "announced credential table identity must contain a UUID"
+        );
     }
 
     #[test]
@@ -2097,6 +2530,7 @@ mod tests {
             owner,
             scope,
             AuthorityCapabilityPath::CredentialsEndpoint {
+                table: credential_table(),
                 principal: StaticCredentialReference::try_new("executor", "v1").expect("reference"),
                 routing: routing("https://rest/v1/credentials"),
             },
@@ -2597,5 +3031,218 @@ mod node_local_tests {
                 .misses,
             0
         );
+    }
+}
+
+#[cfg(test)]
+mod deployment_tests {
+    use super::*;
+    use crate::catalog_config::{
+        IcebergEcsStorageScopes, IcebergS3DeploymentInput, prepare_s3_deployment,
+    };
+    use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+    use novarocks_fs::{
+        AliyunEcsStorageScope, FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner,
+    };
+    use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+
+    fn template(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
+        IcebergReadBinding::new(
+            None,
+            FsAccessResolver::new(),
+            Arc::new(TokioFileIoRuntime::new(runtime.handle().clone())),
+            novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
+            Arc::new(TokioFileIoSpawner::new(runtime.handle().clone())),
+        )
+    }
+
+    fn definition(version: u8) -> CatalogProperties {
+        CatalogProperties::new(
+            CatalogHandle::new(
+                ConnectorInstanceId::parse("lake").unwrap(),
+                CatalogVersion::from_bytes([version; 32]),
+            ),
+            ConnectorProviderId::parse("iceberg").unwrap(),
+            1,
+            vec![],
+            vec![],
+        )
+        .unwrap()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[test]
+    fn development_binding_uses_local_access_and_refuses_object_store_credentials() {
+        use novarocks_spi::connector::CatalogProperty;
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let resources = template(&runtime).resources;
+        let public = definition(1);
+        let dynamic = CatalogProperties::new(
+            public.handle().clone(),
+            public.provider_id().clone(),
+            1,
+            vec![
+                CatalogProperty::new("iceberg.catalog.type", "hadoop").unwrap(),
+                CatalogProperty::new("iceberg.catalog.warehouse", "file:///tmp/warehouse").unwrap(),
+            ],
+            vec![],
+        )
+        .unwrap();
+        for role in [ClusterRole::Fe, ClusterRole::Be] {
+            let template = IcebergReadBinding::for_role_resources(resources.clone(), role, true);
+            assert!(template.bind_role_deployment(&public, None).is_err());
+            let binding = template.bind_catalog(&dynamic).unwrap();
+            assert!(binding.bind_catalog(&dynamic).is_ok());
+            assert!(binding.bind_catalog(&definition(2)).is_err());
+            assert!(
+                binding
+                    .access_resolution(["file:///tmp/warehouse/t"])
+                    .unwrap()
+                    .2
+                    .is_none()
+            );
+            assert!(
+                binding
+                    .access_resolution(["s3://bucket/warehouse/t"])
+                    .is_err()
+            );
+            assert!(
+                IcebergReadBinding::for_role_resources(resources.clone(), role, false)
+                    .bind_catalog(&dynamic)
+                    .is_err()
+            );
+        }
+    }
+
+    fn input(role: ClusterRole, endpoint: &str) -> IcebergS3DeploymentInput<'_> {
+        IcebergS3DeploymentInput {
+            role,
+            enabled: true,
+            vended: false,
+            endpoint: Some(endpoint),
+            region: Some("local-signing-region"),
+            path_style_access: Some(true),
+            access_key: None,
+            secret_key: None,
+            session_token: None,
+            credential_source: None,
+            role_name: None,
+            ecs_scopes: None,
+        }
+    }
+
+    #[test]
+    fn installed_static_generation_signs_with_its_own_role_material_and_checks_exact_handle() {
+        let server =
+            TestServer::start(Script::new().on("HEAD", "/bucket/path", Reply::status(200)));
+        let endpoint = server.url();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let template = template(&runtime);
+        let definition_v1 = definition(1);
+        for (role, key) in [(ClusterRole::Fe, "fe-key"), (ClusterRole::Be, "be-key")] {
+            let mut settings = input(role, &endpoint);
+            settings.access_key = Some(key);
+            settings.secret_key = Some("private-key");
+            settings.session_token = Some("private-session");
+            let prepared = prepare_s3_deployment(settings).unwrap().unwrap();
+            let binding = template
+                .bind_role_deployment(&definition_v1, Some(&prepared))
+                .unwrap()
+                .bind_catalog(&definition_v1)
+                .unwrap();
+            assert!(binding.bind_catalog(&definition(2)).is_err());
+            assert!(
+                binding
+                    .object_store_binding_for_location("file:///tmp/lake")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                binding
+                    .access_resolution(["file:///tmp/lake"])
+                    .unwrap()
+                    .2
+                    .is_none()
+            );
+            assert!(
+                binding
+                    .access_resolution(["hdfs://warehouse.example/lake"])
+                    .unwrap()
+                    .2
+                    .is_none()
+            );
+
+            let path = "s3://bucket/path";
+            let access = binding.resolve_access(path).unwrap();
+            let read = binding
+                .file_read_context(
+                    FileCancellation::new(),
+                    Instant::now() + Duration::from_secs(3),
+                )
+                .unwrap();
+            binding.file_size(path, &access, &read).unwrap();
+        }
+        let sent = server.requests_to("HEAD", "/bucket/path");
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[0]
+                .header("authorization")
+                .unwrap()
+                .contains("Credential=fe-key/")
+        );
+        assert!(
+            sent[1]
+                .header("authorization")
+                .unwrap()
+                .contains("Credential=be-key/")
+        );
+        for request in sent {
+            assert_eq!(
+                request.header("x-amz-security-token"),
+                Some("private-session")
+            );
+            assert!(
+                request
+                    .header("authorization")
+                    .unwrap()
+                    .contains("/local-signing-region/s3/")
+            );
+        }
+    }
+
+    #[test]
+    fn installed_ecs_generation_uses_only_its_frozen_role_scope() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let template = template(&runtime);
+        let scopes = IcebergEcsStorageScopes {
+            metadata: AliyunEcsStorageScope::try_new(&["s3://bucket/metadata/".to_owned()])
+                .unwrap(),
+            data: AliyunEcsStorageScope::try_new(&["s3://bucket/data/".to_owned()]).unwrap(),
+        };
+        for (role, allowed, refused) in [
+            (
+                ClusterRole::Fe,
+                "s3://bucket/metadata/a",
+                "s3://bucket/data/a",
+            ),
+            (
+                ClusterRole::Be,
+                "s3://bucket/data/a",
+                "s3://bucket/metadata/a",
+            ),
+        ] {
+            let mut settings = input(role, "http://127.0.0.1:9");
+            settings.credential_source = Some("aliyun-ecs-ram-role");
+            settings.role_name = Some("catalog-role");
+            settings.ecs_scopes = Some(&scopes);
+            let prepared = prepare_s3_deployment(settings).unwrap().unwrap();
+            let binding = template
+                .bind_role_deployment(&definition(1), Some(&prepared))
+                .unwrap();
+            assert!(binding.access_resolution([allowed]).unwrap().2.is_some());
+            let denied = binding.access_resolution([refused]).unwrap_err();
+            assert!(denied.message().contains("scope"));
+        }
     }
 }

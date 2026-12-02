@@ -312,6 +312,12 @@ impl SnapshotBoundDormantAttemptInputs {
         self.topology.eligible_backends()
     }
 
+    pub(crate) fn catalog_placement(
+        &self,
+    ) -> Option<novarocks_query_application::api::CatalogPlacementFacts<'_>> {
+        self.topology.catalog_placement()
+    }
+
     pub(crate) fn bind_manifest(
         self,
         schedule: &novarocks_query_application::coordination::AttemptSchedule,
@@ -1073,6 +1079,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
     pub fn prepare_task_execution(
         self,
         options: QueryInitOptions,
+        catalog_management_mode: Option<novarocks_execution_contract::CatalogManagementMode>,
     ) -> Result<TaskExecutionPreparedQuery, DistributedQueryError> {
         if options.execution_id().query_id() != self.schedule.execution_id.query_id()
             || options.execution_id().attempt_id().get()
@@ -1082,8 +1089,19 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
                 "task execution preparation execution id does not match validated schedule",
             ));
         }
-        let catalog_pin = freeze_query_catalog_lease(&self.attempt_access, options.catalog_set())?;
-        let options = options.with_catalog_set(catalog_pin.catalog_set().clone());
+        let (options, catalog_pin) = if catalog_management_mode
+            == Some(novarocks_execution_contract::CatalogManagementMode::Static)
+        {
+            // Static work carries only handles. The original attempt
+            // access retained below still owns the FE planning pins.
+            (options, None)
+        } else {
+            let pin = freeze_query_catalog_lease(&self.attempt_access, options.catalog_set())?;
+            (
+                options.with_catalog_set(pin.catalog_set().clone()),
+                Some(pin),
+            )
+        };
         Ok(TaskExecutionPreparedQuery {
             handoff_id: self.handoff_id,
             plan_facts: self.plan_facts,
@@ -1114,7 +1132,7 @@ pub struct TaskExecutionPreparedQuery {
     /// drops, and this value is what keeps them alive for the whole attempt.
     /// A backend still resolving a catalog through one of them must not find
     /// its planning ownership already gone.
-    _catalog_pin: QueryCatalogPin,
+    _catalog_pin: Option<QueryCatalogPin>,
     runtime_filter_contributions: BTreeMap<usize, novarocks::RuntimeFilterContribution>,
     _attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
 }

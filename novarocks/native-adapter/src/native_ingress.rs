@@ -94,6 +94,7 @@ pub struct NativeIngressOwnership {
     _permit: RunningPermit,
     arrival: Instant,
     deadline: Instant,
+    control_response_max_bytes: Option<usize>,
 }
 
 impl novarocks_worker::WorkerIngressBacking for NativeIngressOwnership {}
@@ -105,6 +106,10 @@ impl NativeIngressOwnership {
 
     pub fn deadline(&self) -> Instant {
         self.deadline
+    }
+
+    pub(crate) const fn control_response_max_bytes(&self) -> Option<usize> {
+        self.control_response_max_bytes
     }
 }
 
@@ -495,6 +500,9 @@ where
                 _permit: permit,
                 arrival,
                 deadline,
+                // The generated control listener uses this same ceiling.
+                control_response_max_bytes: (class == MethodClass::Control)
+                    .then_some(config.control_response_max_bytes),
             });
             let body_limit = match class {
                 MethodClass::Control => Some(config.control_request_max_bytes),
@@ -1164,6 +1172,7 @@ mod tests {
             _permit: permit,
             arrival: Instant::now(),
             deadline: Instant::now() + Duration::from_secs(1),
+            control_response_max_bytes: None,
         });
         let mut body = OwnedResponseBody::new(
             tonic::body::boxed(OneDataFrame(Some(Bytes::from_static(b"payload")))),

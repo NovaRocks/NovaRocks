@@ -188,7 +188,19 @@ impl ConnectorExecutionDistribution for PaimonGenericControl {
 }
 
 #[derive(Clone, Default)]
-pub struct PaimonControlRoleBindingFactory;
+pub struct PaimonControlRoleBindingFactory {
+    static_catalogs: Option<Arc<std::collections::BTreeMap<CatalogHandle, PausedPaimonDeployment>>>,
+}
+
+impl PaimonControlRoleBindingFactory {
+    pub fn with_static_catalogs(
+        catalogs: std::collections::BTreeMap<CatalogHandle, PausedPaimonDeployment>,
+    ) -> Self {
+        Self {
+            static_catalogs: Some(Arc::new(catalogs)),
+        }
+    }
+}
 impl ConnectorControlRoleBindingFactory for PaimonControlRoleBindingFactory {
     fn provider_id(&self) -> ConnectorProviderId {
         provider_id()
@@ -197,7 +209,7 @@ impl ConnectorControlRoleBindingFactory for PaimonControlRoleBindingFactory {
         &self,
         properties: CatalogProperties,
     ) -> Result<NormalizedCatalogProperties, ConnectorMaterializationError> {
-        validate_properties(&properties)?;
+        validate_role_properties(&properties, self.static_catalogs.as_deref())?;
         NormalizedCatalogProperties::try_new(properties).map_err(invalid_definition)
     }
     fn open_catalog(
@@ -214,10 +226,11 @@ impl ProviderCatalogControlFactory for PaimonControlRoleBindingFactory {
         context: MaterializationContext,
     ) -> BoxFuture<'static, Result<ConnectorControlRoleBinding, ConnectorMaterializationError>>
     {
+        let catalogs = self.static_catalogs.clone();
         Box::pin(async move {
             context.check_active()?;
             let catalog_properties = properties.as_catalog_properties().clone();
-            validate_properties(&catalog_properties)?;
+            validate_role_properties(&catalog_properties, catalogs.as_deref())?;
             let descriptor = descriptor(catalog_properties.handle());
             let generic = Arc::new(PaimonGenericControl {
                 descriptor: descriptor.clone(),
@@ -239,17 +252,54 @@ impl ProviderCatalogControlFactory for PaimonControlRoleBindingFactory {
     }
 }
 #[derive(Clone, Default)]
-pub struct PaimonExecutionRoleBindingFactory;
+pub struct PaimonExecutionRoleBindingFactory {
+    static_catalogs: Option<Arc<std::collections::BTreeMap<CatalogHandle, PausedPaimonDeployment>>>,
+}
+
+impl PaimonExecutionRoleBindingFactory {
+    pub fn with_static_catalogs(
+        catalogs: std::collections::BTreeMap<CatalogHandle, PausedPaimonDeployment>,
+    ) -> Self {
+        Self {
+            static_catalogs: Some(Arc::new(catalogs)),
+        }
+    }
+}
 impl ConnectorExecutionRoleBindingFactory for PaimonExecutionRoleBindingFactory {
     fn provider_id(&self) -> ConnectorProviderId {
         provider_id()
     }
     fn bind(
         &self,
-        _properties: &NormalizedCatalogProperties,
+        properties: &NormalizedCatalogProperties,
     ) -> Result<ConnectorExecutionRoleBinding, ConnectorMaterializationError> {
-        Err(suspended().into())
+        let Some(catalogs) = self.static_catalogs.as_deref() else {
+            return Err(suspended().into());
+        };
+        validate_role_properties(properties.as_catalog_properties(), Some(catalogs))?;
+        ConnectorExecutionRoleBinding::try_new(properties.clone(), None, None)
+            .map_err(ConnectorMaterializationError::from)
     }
+}
+
+fn validate_role_properties(
+    properties: &CatalogProperties,
+    catalogs: Option<&std::collections::BTreeMap<CatalogHandle, PausedPaimonDeployment>>,
+) -> Result<(), ConnectorMaterializationError> {
+    if let Some(catalogs) = catalogs {
+        if properties.provider_id().as_str() != PROVIDER_ID
+            || !properties.execution_properties().is_empty()
+            || !properties.credential_bindings().is_empty()
+            || !catalogs.contains_key(properties.handle())
+        {
+            return Err(invalid_definition(
+                "Paimon static catalog does not match the exact local definition",
+            ));
+        }
+    } else {
+        validate_properties(properties)?;
+    }
+    Ok(())
 }
 pub fn paimon_role_definition(
     control: PaimonControlRoleBindingFactory,
@@ -285,6 +335,39 @@ fn validate_properties(
             _ => {}
         }
     }
+    validate_filesystem_declaration(catalog_type, warehouse)
+}
+
+#[derive(Clone)]
+pub struct PausedPaimonDeployment {
+    warehouse: String,
+}
+
+impl PausedPaimonDeployment {
+    pub fn warehouse(&self) -> &str {
+        &self.warehouse
+    }
+}
+
+/// Keep the filesystem declaration for the paused catalog's projection.
+/// Validation never enters a storage or directory operation.
+pub fn prepare_paused_paimon_deployment(
+    catalog_type: Option<&str>,
+    warehouse: Option<&str>,
+) -> Result<PausedPaimonDeployment, ConnectorMaterializationError> {
+    validate_filesystem_declaration(
+        catalog_type,
+        warehouse.filter(|text| !text.trim().is_empty()),
+    )
+    .map(|warehouse| PausedPaimonDeployment {
+        warehouse: warehouse.to_owned(),
+    })
+}
+
+fn validate_filesystem_declaration<'a>(
+    catalog_type: Option<&str>,
+    warehouse: Option<&'a str>,
+) -> Result<&'a str, ConnectorMaterializationError> {
     if catalog_type != Some(PAIMON_FILESYSTEM_BINDING) {
         return Err(invalid_definition(
             "Paimon paimon.catalog.type must be filesystem",
@@ -360,7 +443,7 @@ mod suspension_tests {
     }
 
     async fn materialize(version: u8) -> ConnectorControlRoleBinding {
-        let factory = PaimonControlRoleBindingFactory;
+        let factory = PaimonControlRoleBindingFactory::default();
         let properties = factory
             .normalize_and_validate(properties(version))
             .expect("valid suspended catalog definition");
@@ -556,10 +639,10 @@ mod suspension_tests {
 
     #[test]
     fn execution_binding_retains_the_unsupported_cause_without_transient_retry() {
-        let properties = PaimonControlRoleBindingFactory
+        let properties = PaimonControlRoleBindingFactory::default()
             .normalize_and_validate(properties(1))
             .expect("normalized properties");
-        let error = match PaimonExecutionRoleBindingFactory.bind(&properties) {
+        let error = match PaimonExecutionRoleBindingFactory::default().bind(&properties) {
             Err(error) => error,
             Ok(_) => panic!("suspended execution must not bind"),
         };
@@ -576,5 +659,32 @@ mod suspension_tests {
             .and_then(|source| source.downcast_ref::<ConnectorError>())
             .expect("materialization retains the original connector error");
         assert_suspended(cause.clone());
+    }
+
+    #[test]
+    fn the_static_paused_catalog_accepts_only_its_exact_public_identity() {
+        let legacy = properties(1);
+        let handle = legacy.handle().clone();
+        let local = prepare_paused_paimon_deployment(Some("filesystem"), Some("file:///warehouse"))
+            .unwrap();
+        let catalogs = std::collections::BTreeMap::from([(handle.clone(), local)]);
+        let fe = PaimonControlRoleBindingFactory::with_static_catalogs(catalogs.clone());
+        let be = PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs);
+        assert!(fe.normalize_and_validate(legacy).is_err());
+        let public =
+            CatalogProperties::new(handle, provider_id(), 1, Vec::new(), Vec::new()).unwrap();
+        let normalized = fe.normalize_and_validate(public.clone()).unwrap();
+        let executable = be.bind(&normalized).unwrap();
+        assert!(executable.read().is_none());
+        assert!(executable.write().is_none());
+        let wrong = CatalogProperties::new(
+            properties(2).handle().clone(),
+            provider_id(),
+            1,
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(fe.normalize_and_validate(wrong).is_err());
     }
 }

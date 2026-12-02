@@ -325,6 +325,7 @@ pub struct VendedTargetedRefreshAudit {
 pub struct VendedRestCatalogFixture {
     uri: String,
     audit: Arc<Mutex<VendedRestCatalogAudit>>,
+    callers: Arc<Mutex<Option<VendedCallerObservation>>>,
     commit_response_hold: Option<Arc<CommitResponseHold>>,
     table_load_holds: Arc<ResponseHoldSequence>,
     refresh_holds: Arc<RefreshHoldSequence>,
@@ -351,6 +352,7 @@ impl VendedRestCatalogFixture {
         );
         let uri = format!("http://{address}");
         let audit = Arc::new(Mutex::new(VendedRestCatalogAudit::default()));
+        let callers = Arc::new(Mutex::new(None));
         let table_load_holds = Arc::new(ResponseHoldSequence::default());
         let refresh_holds = Arc::new(RefreshHoldSequence::default());
         let targeted_refresh = Arc::new(TargetedRefreshHold::new(config.scope_prefix.clone()));
@@ -370,6 +372,7 @@ impl VendedRestCatalogFixture {
                 .build()
                 .context("build vended REST catalog fixture client")?,
             audit: Arc::clone(&audit),
+            callers: Arc::clone(&callers),
             table_load_holds: Arc::clone(&table_load_holds),
             refresh_holds: Arc::clone(&refresh_holds),
             targeted_refresh: Arc::clone(&targeted_refresh),
@@ -409,6 +412,7 @@ impl VendedRestCatalogFixture {
         Ok(Self {
             uri,
             audit,
+            callers,
             commit_response_hold,
             table_load_holds,
             refresh_holds,
@@ -428,6 +432,39 @@ impl VendedRestCatalogFixture {
             .lock()
             .expect("vended REST catalog fixture audit lock poisoned")
             .clone()
+    }
+
+    pub fn observe_callers(&self, principals: Vec<SecretValue>) -> Result<()> {
+        ensure!(
+            !principals.is_empty(),
+            "the catalog fixture needs at least one expected caller"
+        );
+        let mut slot = self
+            .callers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("vended REST caller observer poisoned"))?;
+        ensure!(
+            slot.is_none(),
+            "the catalog fixture caller list has already been installed"
+        );
+        let outcomes = vec![VendedCallerRequests::default(); principals.len()];
+        *slot = Some(VendedCallerObservation {
+            principals,
+            outcomes,
+            unknown: 0,
+        });
+        Ok(())
+    }
+
+    pub fn caller_audit(&self) -> Result<(Vec<VendedCallerRequests>, u64)> {
+        let slot = self
+            .callers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("vended REST caller observer poisoned"))?;
+        let observed = slot
+            .as_ref()
+            .context("missing vended REST caller observer")?;
+        Ok((observed.outcomes.clone(), observed.unknown))
     }
 
     /// Wait until the fixture has forwarded one table commit successfully and
@@ -545,16 +582,15 @@ impl VendedRestCatalogFixture {
         self.targeted_refresh.finish()
     }
 
-    /// Advertise a genuinely unreachable loopback credentials endpoint. FE
-    /// passes this non-secret path to the execution node; only a consumer's
-    /// subsequent acquisition connects to it.
-    pub fn advertise_unreachable_refresh_endpoint(&self, endpoint: String) -> Result<()> {
+    /// Advertise an independently observed loopback credentials endpoint.
+    /// Consumers must use the announced path and the exact deployment origin policy.
+    pub fn advertise_external_refresh_endpoint(&self, endpoint: String) -> Result<()> {
         ensure!(
             endpoint.starts_with("http://127.0.0.1:")
                 && endpoint.ends_with(REFRESH_PATH)
                 && !endpoint.contains('?')
                 && endpoint != format!("{}{REFRESH_PATH}", self.uri),
-            "unreachable refresh endpoint must be a distinct loopback fixture path"
+            "external refresh endpoint must be a distinct loopback fixture path"
         );
         let mut slot = self
             .refresh_endpoint_override
@@ -614,11 +650,55 @@ struct AppState {
     refresh_endpoint: String,
     client: reqwest::Client,
     audit: Arc<Mutex<VendedRestCatalogAudit>>,
+    callers: Arc<Mutex<Option<VendedCallerObservation>>>,
     table_load_holds: Arc<ResponseHoldSequence>,
     refresh_holds: Arc<RefreshHoldSequence>,
     targeted_refresh: Arc<TargetedRefreshHold>,
     refresh_endpoint_override: Arc<Mutex<Option<String>>>,
     commit_response_hold: Option<Arc<CommitResponseHold>>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+pub struct VendedCallerRequests {
+    pub configuration: u64,
+    pub table_load: u64,
+    pub credential_endpoint: u64,
+    pub other: u64,
+}
+
+struct VendedCallerObservation {
+    principals: Vec<SecretValue>,
+    outcomes: Vec<VendedCallerRequests>,
+    unknown: u64,
+}
+
+impl VendedCallerObservation {
+    fn record(&mut self, method: &Method, uri: &Uri, headers: &HeaderMap) {
+        let mut authorization = headers.get_all(axum::http::header::AUTHORIZATION).iter();
+        let bearer = authorization
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        let principal = bearer
+            .filter(|_| authorization.next().is_none())
+            .and_then(|value| {
+                self.principals
+                    .iter()
+                    .position(|expected| expected.expose_secret() == value)
+            });
+        let Some(index) = principal else {
+            self.unknown += 1;
+            return;
+        };
+        let counts = &mut self.outcomes[index];
+        let path = uri.path();
+        match (method, path) {
+            (&Method::GET, "/v1/config") => counts.configuration += 1,
+            (_, REFRESH_PATH) => counts.credential_endpoint += 1,
+            (&Method::GET, path) if path.contains("/tables/") => counts.table_load += 1,
+            _ => counts.other += 1,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1139,6 +1219,14 @@ fn router(state: AppState) -> Router {
 
 async fn dispatch(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    if let Some(observed) = state
+        .callers
+        .lock()
+        .expect("vended REST caller observer poisoned")
+        .as_mut()
+    {
+        observed.record(&parts.method, &parts.uri, &parts.headers);
+    }
     if parts.uri.path() == REFRESH_PATH {
         return refresh_response(&state, &parts.method, &parts.uri, &parts.headers).await;
     }
@@ -1993,7 +2081,7 @@ mod tests {
         let fixture = refresh_fixture(downstream);
         let unreachable = "http://127.0.0.1:1/_fixture/vended-credentials/refresh";
         fixture
-            .advertise_unreachable_refresh_endpoint(unreachable.to_string())
+            .advertise_external_refresh_endpoint(unreachable.to_string())
             .expect("configure target endpoint");
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for bearer in ["be-0-principal", "be-1-principal"] {

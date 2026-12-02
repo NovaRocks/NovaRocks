@@ -31,15 +31,11 @@ role = "fe"
 # eligibility projection. SQL ADD/DROP BACKEND and cluster.backends are not
 # supported configuration or management surfaces.
 
-# This example uses one immutable catalog desired-state snapshot. Copy this
-# file together with novarocks-catalogs.toml.example and keep the relative path.
-# Use mode = "dynamic-state-store" instead when SQL CREATE/DROP CATALOG must be
-# the catalog authority; StateStore presence never selects that mode implicitly.
-# Set Iceberg write defaults in the catalog properties of that snapshot or
-# the SQL CREATE CATALOG request. See novarocks-catalogs.toml.example.
-[catalog_source]
-mode = "static-file"
-static_file_path = "novarocks-catalogs.toml"
+# Place each role's catalog declarations beside its TOML. The relative
+# catalog directory is resolved from this role's TOML path.
+[catalog]
+management = "static"
+config_dir = "catalog"
 
 [state_store]
 provider = "sqlite"

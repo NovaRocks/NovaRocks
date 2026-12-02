@@ -875,13 +875,17 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             raise ProbeFailure("JDBC probe did not confirm direct and nested JSON values and nulls")
         if b"JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true" not in result.stdout.splitlines():
             raise ProbeFailure("JDBC probe did not confirm Variant object, embedded null, and SQL NULL")
+        show = ["catalogs", "filtered", "tables", "functions"]
+        if ("JDBC_SHOW_OK " + " ".join(f"{name}=true" for name in show)).encode() not in result.stdout.splitlines():
+            raise ProbeFailure("JDBC probe did not confirm the SHOW metadata and rows")
         for mode in (b"true", b"false"):
             if b"JDBC_PREPARED_OK explicitPrepare=" + mode not in result.stdout:
                 raise ProbeFailure("JDBC prepared mode did not finish: " + mode.decode())
         write_json(self.root / "jdbc-probe.json", {"status": "PASS", "jar": str(self.args.trino_jdbc_jar),
                                                   "prepared_modes": ["explicit", "immediate"], "table": nova_table,
                                                   "json": ["direct", "nested", "sql_null", "json_null"],
-                                                  "variant": ["object", "embedded_null", "sql_null"]})
+                                                  "variant": ["object", "embedded_null", "sql_null"],
+                                                  "show": show})
 
 
 def resume_cleanup(args):

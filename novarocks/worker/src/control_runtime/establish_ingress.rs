@@ -69,6 +69,7 @@ struct Sources {
     ticket: AdmissionTicketId,
     payload: PayloadId,
     lease: LeaseValidFor,
+    requires_task_catalogs: bool,
     // A panic in any one destructor must not unwind through the other three.
     catalog: ManuallyDrop<Arc<dyn CodecOwnedContent>>,
     filter: ManuallyDrop<Arc<dyn CodecOwnedContent>>,
@@ -82,6 +83,7 @@ impl Sources {
             participation,
             admission_ticket_id,
             catalog_binding,
+            requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
@@ -93,6 +95,7 @@ impl Sources {
             ticket: admission_ticket_id,
             payload,
             lease: initial_lease_valid_for,
+            requires_task_catalogs,
             catalog: ManuallyDrop::new(catalog_binding),
             filter: ManuallyDrop::new(initial_runtime_filter),
             options: ManuallyDrop::new(query_options),
@@ -106,6 +109,7 @@ impl Sources {
             ticket: self.ticket,
             payload: self.payload,
             semantics: EstablishSemanticFacts {
+                requires_task_catalogs: self.requires_task_catalogs,
                 catalog: self.catalog.fingerprint(),
                 shared_filter: self.filter.fingerprint(),
                 query_options: self.options.fingerprint(),

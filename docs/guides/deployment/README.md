@@ -27,6 +27,7 @@ application role 或生产拓扑。
 - [all-in-one 部署](standalone.md)：在一个进程中运行 native FE/BE application host，适合本地验证和功能测试。
 - [Native trust、JWT 与可选 TLS](native-trust.md)：所有 deployable role 的 mandatory
   Native RPC caller authentication、TLS 1.3 选择、轮换与运维边界。
+- [Catalog 部署配置](catalogs.md)说明角色目录、凭据、开发模式和旧配置迁移。
 - [物化视图刷新、启动与升级](mv-management-continuation.md)说明显式触发、湖上状态与旧对象处置。
 
 ## 部署流程

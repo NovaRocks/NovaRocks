@@ -84,6 +84,7 @@ fn participation_actor() -> ActorId {
 }
 fn semantics() -> EstablishSemanticFacts {
     EstablishSemanticFacts {
+        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([1; 16]),
         query_options: ContentFingerprint::from_bytes([1; 16]),

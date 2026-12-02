@@ -186,10 +186,12 @@ enum Code {
     GenericInternal,
     PageTransportError,
     PageTransportTimeout,
+    NoNodesAvailable,
     RemoteTaskError,
     ServerShuttingDown,
     ServerStartingUp,
     RemoteHostGone,
+    CatalogNotAvailable,
     InsufficientResources,
     ExceededTimeLimit,
 }
@@ -290,10 +292,12 @@ impl Code {
             GenericInternal => (65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR"),
             PageTransportError => (65539, "PAGE_TRANSPORT_ERROR", "INTERNAL_ERROR"),
             PageTransportTimeout => (65540, "PAGE_TRANSPORT_TIMEOUT", "INTERNAL_ERROR"),
+            NoNodesAvailable => (65541, "NO_NODES_AVAILABLE", "INTERNAL_ERROR"),
             RemoteTaskError => (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR"),
             ServerShuttingDown => (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
+            CatalogNotAvailable => (65565, "CATALOG_NOT_AVAILABLE", "INTERNAL_ERROR"),
             InsufficientResources => (
                 131072,
                 "GENERIC_INSUFFICIENT_RESOURCES",
@@ -638,9 +642,13 @@ fn service_error(
             let public = error.diagnostic_with_execution_detail(&message, effect);
             return project_public_diagnostic(query_id, code, &public, None);
         }
-        if code == Code::IcebergTooManyOpenPartitions
-            || code == Code::TableAlreadyExists
-            || code.uses_iceberg_maintenance_detail()
+        if matches!(
+            code,
+            Code::IcebergTooManyOpenPartitions
+                | Code::TableAlreadyExists
+                | Code::NoNodesAvailable
+                | Code::CatalogNotAvailable
+        ) || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
         {
             let effect = StatementExternalEffectDisposition::combine(
@@ -751,7 +759,10 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
     }
     if commit_failure_code(input).is_some()
         || code.uses_iceberg_maintenance_detail()
-        || code == Code::TableAlreadyExists
+        || matches!(
+            code,
+            Code::TableAlreadyExists | Code::NoNodesAvailable | Code::CatalogNotAvailable
+        )
     {
         return PublicMessage::Borrowed(input.detail().as_str());
     }
@@ -774,7 +785,20 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     if input.row_match_violation_message().is_some() {
         return Code::MergeTargetRowMultipleMatches;
     }
+    if input.is_no_nodes_available() {
+        return Code::NoNodesAvailable;
+    }
     let fact = input.fact();
+    if fact.class() == FailureClass::Dependency
+        && fact.evidence() == FailureEvidence::Originating
+        && fact.reason() == novarocks_execution_contract::descriptor::CATALOG_NOT_AVAILABLE_REASON
+        && matches!(
+            input.site(),
+            ExecutionFailureSite::Task { .. } | ExecutionFailureSite::Operation { .. }
+        )
+    {
+        return Code::CatalogNotAvailable;
+    }
     use novarocks_execution_contract::failure::kernel_reason::{
         JSON_INPUT_CONVERSION_ERROR, JSON_OUTPUT_CONVERSION_ERROR, JSON_VALUE_RESULT_ERROR,
         PATH_EVALUATION_ERROR,

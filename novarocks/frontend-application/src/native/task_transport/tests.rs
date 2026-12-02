@@ -201,7 +201,7 @@ use novarocks_task_codec::operation::{
     encode_covered_status_event, encode_operation_outcome, encode_participation_ack,
 };
 use novarocks_task_codec::operation::{
-    ESTABLISH_CATALOG_DOMAIN_TAG, ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+    ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
 use novarocks_types::identity::{FrontendProcessId, QueryExecutionId, StageId, TaskId};
 use novarocks_types::{AttemptId, QueryId};
@@ -378,8 +378,9 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
         participation(backend),
         AdmissionTicketId::try_from_bytes([0x54; 16]).expect("the ticket is nonzero"),
         Arc::new(WireContent::new(
-            ESTABLISH_CATALOG_DOMAIN_TAG,
-            catalog::CatalogSet::default(),
+            novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
+            novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+                .into_proto(),
         )),
         Arc::new(WireContent::new(
             ESTABLISH_FILTER_DOMAIN_TAG,
@@ -418,6 +419,66 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
         panic!("the update carries an establish");
     };
     assert_eq!(establish.query_options, Some(expected));
+}
+
+#[test]
+fn source_backs_the_native_clones_of_both_managed_catalog_assignments() {
+    use catalog::participation_catalog_assignment::Mode;
+    use novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
+
+    let handles = catalog::CatalogHandles {
+        handles: vec![catalog::CatalogHandle {
+            catalog_name: "lake".into(),
+            version: vec![0x11; 32],
+        }],
+    };
+    let cases = [
+        (
+            Mode::StaticHandles(handles),
+            size_of::<catalog::CatalogHandle>() + "lake".len() + 32,
+        ),
+        (
+            Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
+                required_handles: Some(Default::default()),
+                definitions: Vec::new(),
+            }),
+            0,
+        ),
+    ];
+    for (mode, catalog_bytes) in cases {
+        let binding = Arc::new(WireContent::new(
+            MANAGED_CATALOG_DOMAIN_TAG,
+            catalog::ParticipationCatalogAssignment { mode: Some(mode) },
+        ));
+        let request = EstablishParticipation::new(
+            TaskOperationId::new_v7(),
+            participation(BackendProcessId::new_v7()),
+            AdmissionTicketId::try_from_bytes([0x54; 16]).unwrap(),
+            binding,
+            Arc::new(WireContent::new(
+                ESTABLISH_FILTER_DOMAIN_TAG,
+                proto::RuntimeFilterContribution::default(),
+            )),
+            Arc::new(WireContent::new(
+                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                proto::QueryOptions::default(),
+            )),
+            CredentialUpdate::new(
+                CredentialDomainId::new(1),
+                CredentialEpoch::FIRST,
+                Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
+            ),
+            LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+        )
+        .with_required_task_catalogs(true);
+        for operation in [
+            OperationIntent::EstablishParticipation(Arc::new(request.clone())),
+            OperationIntent::UpdateParticipation(Arc::new(UpdateParticipation::Establish(request))),
+        ] {
+            let cloned = joint_action::clone_input_backing(&[operation]).unwrap();
+            assert_eq!(cloned, 4 * 16 + 32 + catalog_bytes);
+        }
+    }
 }
 
 // -----------------------------------------------------------------------
@@ -1905,6 +1966,13 @@ impl NovaRocksGrpc for TaskWirePeer {
         Err(Self::rejected("AnnounceBackend"))
     }
 
+    async fn fetch_catalog_manifest_page(
+        &self,
+        _request: Request<proto::FetchCatalogManifestPageRequest>,
+    ) -> Result<Response<proto::FetchCatalogManifestPageResponse>, Status> {
+        Err(Self::rejected("FetchCatalogManifestPage"))
+    }
+
     async fn heartbeat(
         &self,
         request: Request<proto::HeartbeatRequest>,
@@ -2986,7 +3054,7 @@ async fn heartbeat_adapter_uses_the_frozen_control_socket_and_preserves_the_whol
     let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
     let control = loopback.control_endpoint.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        super::super::transport::heartbeat(&runtime, backend, control, Duration::from_secs(5))
+        super::super::transport::heartbeat(&runtime, backend, control, Duration::from_secs(5), None)
     })
     .await
     .unwrap();

@@ -25,7 +25,7 @@ use super::metadata_declarations::{
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_sql::system_table::{SystemTableBinding, SystemTableColumn, SystemTableDeclaration};
 use novarocks_type_contract::FunctionValueType;
-use novarocks_types::naming::{INFORMATION_SCHEMA, normalize_identifier};
+use novarocks_types::naming::{INFORMATION_SCHEMA, normalize_catalog_name, normalize_identifier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -173,7 +173,7 @@ impl SystemTableRegistry {
         let binding = match binding {
             SystemTableBinding::System => SystemTableBinding::System,
             SystemTableBinding::Catalog(catalog) => {
-                let Ok(catalog) = normalize_identifier(catalog) else {
+                let Ok(catalog) = normalize_catalog_name(catalog) else {
                     return SystemTableLookup::UnknownSchema;
                 };
                 SystemTableBinding::Catalog(catalog)
@@ -400,11 +400,12 @@ mod tests {
             );
             let external = declared(
                 &registry,
-                SystemTableBinding::Catalog("ice".into()),
+                SystemTableBinding::Catalog(" Lake.Ä-One ".into()),
                 INFORMATION_SCHEMA,
                 table,
             );
             assert_eq!(system.binding, SystemTableBinding::System);
+            assert_eq!(external.binding.catalog_name(), " lake.ä-one ");
             assert_eq!(system.schema, INFORMATION_SCHEMA);
             assert_eq!(system.table, table);
             assert_eq!(system.columns, external.columns);

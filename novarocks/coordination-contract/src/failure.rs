@@ -110,6 +110,10 @@ impl ExecutionFailureInput {
     pub const fn site(&self) -> ExecutionFailureSite {
         self.site
     }
+    pub fn is_no_nodes_available(&self) -> bool {
+        self.site == ExecutionFailureSite::Coordinator
+            && self.fact == QueryFailureReason::NoNodesAvailable.failure_fact()
+    }
     pub fn attempt_class(&self) -> AttemptFailureClass {
         if self.fact.class() == FailureClass::Dependency
             && self.fact.evidence()
@@ -194,6 +198,7 @@ pub enum QueryFailureReason {
     BlockingExecutorClosed,
     BlockingSourceContract,
     BlockingQueueFull,
+    NoNodesAvailable,
 }
 impl FailureProjection for QueryFailureReason {
     fn failure_fact(&self) -> FailureFact {
@@ -223,6 +228,7 @@ impl FailureProjection for QueryFailureReason {
             Self::BlockingExecutorClosed => (FailureClass::Dependency, 178),
             Self::BlockingSourceContract => (FailureClass::Invariant, 179),
             Self::BlockingQueueFull => (FailureClass::Resource, 180),
+            Self::NoNodesAvailable => (FailureClass::Dependency, 181),
         };
         let reason = FailureReason::new(domain::QUERY, NonZeroU16::new(code).unwrap());
         if matches!(self, Self::LogicalOwnerStopped) {

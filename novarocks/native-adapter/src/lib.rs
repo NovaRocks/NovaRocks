@@ -40,6 +40,7 @@ extern crate self as novarocks_native_adapter;
 
 pub mod backend_announce;
 pub mod backend_application;
+mod backend_catalog_manifest;
 pub mod backend_heartbeat;
 pub mod backend_metrics;
 pub mod backend_readiness;

@@ -48,7 +48,7 @@ mod write_layout;
 mod write_recipe;
 mod write_schema;
 
-pub use catalog::{CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion};
+pub use catalog::{CATALOG_VERSION_BYTES, CatalogHandle, CatalogManagementMode, CatalogVersion};
 pub use codec::{
     ConnectorCodecCategory, ConnectorCodecContractError, ConnectorCodecRevision,
     ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorReadRelationPayload,

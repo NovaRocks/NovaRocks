@@ -22,7 +22,8 @@
 //! compiler input for one request, but those derived values are not durable
 //! facts.
 
-use novarocks_types::naming::normalize_identifier;
+use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 use serde::{Deserialize, Serialize};
 
 pub const PERSISTED_QUERY_DEFINITION_FORMAT_VERSION: u16 = 1;
@@ -75,7 +76,7 @@ pub struct FrozenQueryResolutionContext {
 impl FrozenQueryResolutionContext {
     pub fn new(default_catalog: &str, default_database: &str) -> Result<Self, String> {
         let context = Self {
-            default_catalog: normalize_identifier(default_catalog)?,
+            default_catalog: normalize_catalog_name(default_catalog)?,
             default_database: normalize_identifier(default_database)?,
         };
         context.validate()?;
@@ -83,7 +84,9 @@ impl FrozenQueryResolutionContext {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        validate_normalized_identifier("default catalog", &self.default_catalog)?;
+        ConnectorInstanceId::try_from_canonical(&self.default_catalog).map_err(|error| {
+            format!("invalid persisted query definition default catalog: {error}")
+        })?;
         validate_normalized_identifier("default database", &self.default_database)
     }
 }
@@ -119,13 +122,13 @@ mod tests {
         let definition = PersistedQueryDefinition::new(
             raw,
             PersistedQueryDialect::Trino,
-            "  `Catalog_One` ",
+            " Catalog.Ä-One ",
             "  Db_One ",
         )
         .expect("definition");
 
         assert_eq!(definition.raw_query_source, raw);
-        assert_eq!(definition.resolution.default_catalog, "catalog_one");
+        assert_eq!(definition.resolution.default_catalog, " catalog.ä-one ");
         assert_eq!(definition.resolution.default_database, "db_one");
     }
 

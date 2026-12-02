@@ -11,10 +11,12 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-connector-contract.workspace = true
 novarocks-failure-contract.workspace = true
 bytes.workspace = true
 novarocks-types.workspace = true
 novarocks-result-contract.workspace = true
+sha2.workspace = true
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 
 [package.metadata.novarocks.test]

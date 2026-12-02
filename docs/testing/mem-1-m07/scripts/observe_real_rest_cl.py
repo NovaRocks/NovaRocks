@@ -342,7 +342,7 @@ class Audit:
             "requests", "upstream_requests_sent", "upstream_mutations_sent", "completed", "observer_connections_peak", "active_peak",
             "upstream_active_peak", "listing_active_peak", "failures", "admission_refusals",
             "pages", "names", "name_bytes", "upstream_body_bytes", "emitted_body_bytes",
-            "metadata_loads", "mutations", "successful_mutations")}
+            "metadata_load_attempts", "metadata_loads", "mutations", "successful_mutations")}
         self.routes = {}
         self.statuses = {}
 
@@ -412,10 +412,11 @@ class Audit:
                     "response_body_bytes": 0, "response_body_sha256": None,
                     "emitted_body_bytes": 0, "outcome": "incomplete"}
 
-    def sent(self, method):
+    def sent(self, method, category):
         with self.lock:
             self.counters["upstream_requests_sent"] += 1
             self.counters["upstream_mutations_sent"] += int(method in ("POST", "PUT", "PATCH", "DELETE"))
+            self.counters["metadata_load_attempts"] += int(category.startswith("load_"))
 
     def upstream_begin(self, category):
         with self.lock:
@@ -1134,7 +1135,7 @@ class ObserverHandler(BaseHTTPRequestHandler):
             connection.putheader("Host", upstream.netloc)
             connection.endheaders(body)
             record["upstream_request_sent"] = True
-            audit.sent(self.command)
+            audit.sent(self.command, category)
             stage = "upstream-response"
             operation = "receive_upstream_headers"
             response = connection.getresponse()
@@ -1572,7 +1573,7 @@ class LoopbackTests(unittest.TestCase):
                     inner.connection.shutdown(socket.SHUT_RDWR)
                     upstream_closed.set()
                     return
-                status = 409 if "error" in inner.path else 200
+                status = 404 if "missing-table" in inner.path else (409 if "error" in inner.path else 200)
                 if "slow" in inner.path:
                     time.sleep(0.2)
                 inner.send_response_only(status, "Literal reason")
@@ -1712,6 +1713,14 @@ class LoopbackTests(unittest.TestCase):
         snapshot = self.audit.snapshot()
         self.assertEqual(snapshot["counters"]["mutations"], 1)
         self.assertEqual(snapshot["statuses"], {"409": 1})
+
+    def test_a_forwarded_404_counts_as_a_metadata_load_attempt(self):
+        status, _, _, _ = self.call("GET", "/v1/namespaces/ns/tables/missing-table")
+        self.assertEqual(status, 404)
+        snapshot = self.audit.snapshot()
+        self.assertTrue(snapshot["valid_observation"])
+        self.assertEqual(snapshot["counters"]["metadata_load_attempts"], 1)
+        self.assertEqual(snapshot["counters"]["metadata_loads"], 0)
 
     def test_head_keeps_actual_representation_length(self):
         status, reason, headers, body = self.call("HEAD", "/v1/namespaces/ns/tables/literal")

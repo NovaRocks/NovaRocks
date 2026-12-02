@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Selected byte operations for text encodings, binary conversions, and digests.
+//! Selected byte operations for text encodings, binary conversions, digests, and hashes.
 
 use std::sync::Arc;
 
@@ -33,13 +33,15 @@ use novarocks_value_arrays::{
     access::ByteSource,
     build::{ValueBuilder, WriteFailure},
 };
+use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 
 use super::{
     Base64Alphabet,
     crc32::crc32_zlib_observed,
-    digest::{Observation, digest_bytes},
+    digest::{Observation, digest_bytes, hmac_bytes},
     encoding::{Format, visit_utf8},
+    hashes::{murmur3_bytes, spooky_hash64, xxhash64_bytes},
 };
 use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallInput,
@@ -71,9 +73,18 @@ pub(in crate::builtin) enum ByteOperation {
     FromBase64,
     ToBase64Url,
     FromBase64Url,
+    HmacMd5,
+    HmacSha1,
+    HmacSha256,
+    HmacSha512,
     Md5,
+    Sha1,
     Sha256,
     Sha512,
+    Murmur3,
+    SpookyHash32,
+    SpookyHash64,
+    XxHash64,
     Crc32,
 }
 
@@ -98,12 +109,28 @@ impl ByteOperation {
             "from_base64" => Self::FromBase64,
             "to_base64url" => Self::ToBase64Url,
             "from_base64url" => Self::FromBase64Url,
+            "hmac_md5" => Self::HmacMd5,
+            "hmac_sha1" => Self::HmacSha1,
+            "hmac_sha256" => Self::HmacSha256,
+            "hmac_sha512" => Self::HmacSha512,
             "md5" => Self::Md5,
+            "sha1" => Self::Sha1,
             "sha256" => Self::Sha256,
             "sha512" => Self::Sha512,
+            "murmur3" => Self::Murmur3,
+            "spooky_hash_v2_32" => Self::SpookyHash32,
+            "spooky_hash_v2_64" => Self::SpookyHash64,
+            "xxhash64" => Self::XxHash64,
             "crc32" => Self::Crc32,
             _ => return None,
         })
+    }
+
+    fn is_hmac(self) -> bool {
+        matches!(
+            self,
+            Self::HmacMd5 | Self::HmacSha1 | Self::HmacSha256 | Self::HmacSha512
+        )
     }
 
     pub(super) fn may_raise(self) -> bool {
@@ -118,10 +145,19 @@ impl ByteOperation {
                 | Self::FromBase32
                 | Self::FromBase64
                 | Self::FromBase64Url
-        )
+        ) || self.is_hmac()
     }
 
     pub(super) fn accepts(self, arguments: &[&DataType]) -> bool {
+        if self.is_hmac() {
+            return matches!(
+                arguments,
+                [
+                    DataType::Binary | DataType::BinaryView,
+                    DataType::Binary | DataType::BinaryView
+                ]
+            );
+        }
         matches!(
             (self, arguments),
             (Self::ToUtf8, [DataType::Utf8 | DataType::Utf8View])
@@ -155,8 +191,13 @@ impl ByteOperation {
                         | Self::FromIeee75432
                         | Self::FromIeee75464
                         | Self::Md5
+                        | Self::Sha1
                         | Self::Sha256
                         | Self::Sha512
+                        | Self::Murmur3
+                        | Self::SpookyHash32
+                        | Self::SpookyHash64
+                        | Self::XxHash64
                         | Self::Crc32,
                     [DataType::Binary | DataType::BinaryView],
                 )
@@ -182,8 +223,17 @@ impl ByteOperation {
             | Self::FromBase64
             | Self::FromBase64Url
             | Self::Md5
+            | Self::Sha1
             | Self::Sha256
-            | Self::Sha512 => matches!(result, DataType::Binary | DataType::BinaryView),
+            | Self::Sha512
+            | Self::Murmur3
+            | Self::SpookyHash32
+            | Self::SpookyHash64
+            | Self::XxHash64
+            | Self::HmacMd5
+            | Self::HmacSha1
+            | Self::HmacSha256
+            | Self::HmacSha512 => matches!(result, DataType::Binary | DataType::BinaryView),
         }
     }
 }
@@ -202,6 +252,7 @@ pub(super) fn evaluate<'a>(
     let mut work = EvaluationCheckpoints::new(control);
     let result = (|| {
         let source = row_reader(
+            operation,
             input.arguments(),
             &input.contract().selected().argument_types,
         )?;
@@ -281,7 +332,7 @@ pub(super) fn evaluate<'a>(
                         }
                         None => values.append_null(),
                         Some(_) => {
-                            return Err(internal("CRC32 requires a binary carrier"));
+                            return Err(internal("CRC32 requires an unkeyed byte carrier"));
                         }
                     }
                 }
@@ -597,6 +648,7 @@ enum Replacement<'a> {
 #[derive(Clone, Copy)]
 enum ByteRow<'a> {
     Bytes(&'a [u8], Replacement<'a>),
+    Keyed { bytes: &'a [u8], key: &'a [u8] },
     Int32(i32),
     Int64(i64),
     Float32(f32),
@@ -638,23 +690,33 @@ impl<'a> Values<'a> {
 
 struct Reader<'a> {
     source: (EvaluatedArgument<'a>, Values<'a>),
-    replacement: Option<(EvaluatedArgument<'a>, Values<'a>)>,
+    secondary: Option<Secondary<'a>>,
+}
+
+enum Secondary<'a> {
+    Replacement(EvaluatedArgument<'a>, Values<'a>),
+    Key(EvaluatedArgument<'a>, ByteSource<'a>),
 }
 
 fn row_reader<'a>(
+    operation: ByteOperation,
     arguments: &[EvaluatedArgument<'a>],
     types: &[crate::FunctionArgumentType],
 ) -> Result<Reader<'a>, KernelFailure> {
-    let (source, ty, replacement) = match (arguments, types) {
+    let (source, ty, secondary) = match (arguments, types) {
         ([source], [ty]) => (*source, ty, None),
-        ([source, replacement], [ty, replacement_type]) => (
-            *source,
-            ty,
-            Some((
-                *replacement,
-                Values::checked(*replacement, replacement_type)?,
-            )),
-        ),
+        ([source, secondary], [ty, secondary_type]) => {
+            let values = Values::checked(*secondary, secondary_type)?;
+            let secondary = if operation.is_hmac() {
+                let Values::Bytes(key) = values else {
+                    return Err(internal("HMAC key differs from its frozen byte carrier"));
+                };
+                Secondary::Key(*secondary, key)
+            } else {
+                Secondary::Replacement(*secondary, values)
+            };
+            (*source, ty, Some(secondary))
+        }
         _ => {
             return Err(invalid(
                 "byte operation received an unexpected argument count",
@@ -663,7 +725,7 @@ fn row_reader<'a>(
     };
     Ok(Reader {
         source: (source, Values::checked(source, ty)?),
-        replacement,
+        secondary,
     })
 }
 
@@ -696,9 +758,16 @@ impl<'a> Reader<'a> {
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        let replacement = match &self.replacement {
+        let replacement = match &self.secondary {
             None => Replacement::Default,
-            Some((argument, values)) => {
+            Some(Secondary::Key(argument, source)) => {
+                let row = argument.value_row(ordinal, row);
+                return Ok(source
+                    .value(row)
+                    .map_err(KernelFailure::from_domain)?
+                    .map(|key| ByteRow::Keyed { bytes, key }));
+            }
+            Some(Secondary::Replacement(argument, values)) => {
                 let row = argument.value_row(ordinal, row);
                 match values {
                     Values::Bytes(source) => {
@@ -739,9 +808,12 @@ fn measure(
     let result = match (operation, row) {
         (Op::ToBigEndian32, ByteRow::Int32(_)) | (Op::ToIeee75432, ByteRow::Float32(_)) => 4,
         (Op::ToBigEndian64, ByteRow::Int64(_)) | (Op::ToIeee75464, ByteRow::Float64(_)) => 8,
-        (Op::Md5, _) => 16,
-        (Op::Sha256, _) => 32,
-        (Op::Sha512, _) => 64,
+        (Op::SpookyHash32, _) => 4,
+        (Op::SpookyHash64 | Op::XxHash64, _) => 8,
+        (Op::Md5 | Op::HmacMd5 | Op::Murmur3, _) => 16,
+        (Op::Sha1 | Op::HmacSha1, _) => 20,
+        (Op::Sha256 | Op::HmacSha256, _) => 32,
+        (Op::Sha512 | Op::HmacSha512, _) => 64,
         (Op::ToUtf8, ByteRow::Bytes(bytes, _)) if char_width.is_none() => bytes.len(),
         (Op::ToHex, ByteRow::Bytes(bytes, _)) => Format::Hex.output_len(bytes)?,
         (Op::ToBase32, ByteRow::Bytes(bytes, _)) => Format::Base32.output_len(bytes)?,
@@ -775,6 +847,17 @@ fn visit(
     use ByteOperation as Op;
     let (bytes, replacement) = match (operation, row) {
         (_, ByteRow::Bytes(bytes, replacement)) => (bytes, replacement),
+        (_, ByteRow::Keyed { bytes, key }) => {
+            let mut observe = |event| observe_digest_work(work, event);
+            match operation {
+                Op::HmacMd5 => emit(&hmac_bytes::<Md5>(bytes, key, &mut observe)?)?,
+                Op::HmacSha1 => emit(&hmac_bytes::<Sha1>(bytes, key, &mut observe)?)?,
+                Op::HmacSha256 => emit(&hmac_bytes::<Sha256>(bytes, key, &mut observe)?)?,
+                Op::HmacSha512 => emit(&hmac_bytes::<Sha512>(bytes, key, &mut observe)?)?,
+                _ => return Err(internal("unexpected key for unary byte operation")),
+            }
+            return Ok(Ok(()));
+        }
         (Op::ToBigEndian32, ByteRow::Int32(value)) => {
             emit(&value.to_be_bytes())?;
             return Ok(Ok(()));
@@ -872,17 +955,31 @@ fn visit(
                 return Ok(Err(error));
             }
         }
-        Op::Md5 | Op::Sha256 | Op::Sha512 => {
-            let mut observe = |event| match event {
-                Observation::Step => work.step(),
-                Observation::OpaqueBoundary => work.flush(),
-            };
+        Op::Md5
+        | Op::Sha1
+        | Op::Sha256
+        | Op::Sha512
+        | Op::Murmur3
+        | Op::SpookyHash32
+        | Op::SpookyHash64
+        | Op::XxHash64 => {
+            let mut observe = |event| observe_digest_work(work, event);
             match operation {
                 Op::Md5 => emit(&digest_bytes::<Md5, _>(bytes, &mut observe)?)?,
+                Op::Sha1 => emit(&digest_bytes::<Sha1, _>(bytes, &mut observe)?)?,
                 Op::Sha256 => emit(&digest_bytes::<Sha256, _>(bytes, &mut observe)?)?,
                 Op::Sha512 => emit(&digest_bytes::<Sha512, _>(bytes, &mut observe)?)?,
+                Op::Murmur3 => emit(&murmur3_bytes(bytes, &mut observe)?)?,
+                Op::SpookyHash32 => {
+                    emit(&(spooky_hash64(bytes, &mut observe)? as u32).to_be_bytes())?
+                }
+                Op::SpookyHash64 => emit(&spooky_hash64(bytes, &mut observe)?.to_be_bytes())?,
+                Op::XxHash64 => emit(&xxhash64_bytes(bytes, &mut observe)?)?,
                 _ => unreachable!("checked byte digest operation"),
             }
+        }
+        Op::HmacMd5 | Op::HmacSha1 | Op::HmacSha256 | Op::HmacSha512 => {
+            return Err(internal("HMAC byte operation requires a key"));
         }
         Op::ToBigEndian32
         | Op::ToBigEndian64
@@ -895,6 +992,16 @@ fn visit(
         | Op::Crc32 => return Err(internal("unexpected numeric byte recipe")),
     }
     Ok(Ok(()))
+}
+
+fn observe_digest_work(
+    work: &mut EvaluationCheckpoints<'_>,
+    event: Observation,
+) -> Result<(), KernelFailure> {
+    match event {
+        Observation::Step => work.step(),
+        Observation::OpaqueBoundary => work.flush(),
+    }
 }
 
 #[cfg(test)]
@@ -1074,6 +1181,30 @@ mod tests {
             assert_eq!(
                 hex::encode(apply(operation, bytes(b"\xff\x00"), None).unwrap()),
                 expected
+            );
+        }
+    }
+
+    #[test]
+    fn noncryptographic_hashes_observe_stop_inside_one_selected_value() {
+        let input = [0x80u8; 4096];
+        for operation in [
+            ByteOperation::Murmur3,
+            ByteOperation::SpookyHash32,
+            ByteOperation::SpookyHash64,
+            ByteOperation::XxHash64,
+        ] {
+            let control = Control {
+                polls: AtomicUsize::new(0),
+                stop_at: Some(6),
+            };
+            let mut work = EvaluationCheckpoints::new(&control);
+            let result = visit(operation, bytes(&input), None, &mut work, |_| {
+                panic!("cancelled hash must not publish output")
+            });
+            assert!(
+                matches!(result, Err(KernelFailure::Cancelled)),
+                "{operation:?}"
             );
         }
     }

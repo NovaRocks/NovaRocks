@@ -119,7 +119,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_s3(
-            &scenario_root.join("catalog-snapshot.toml"),
+            &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
             proxy.entry.uri(),
             objects.endpoint(),
@@ -790,7 +790,7 @@ impl Scenario for MvConcurrentExternalRefresh {
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_s3(
-            &scenario_root.join("actor-a-catalog.toml"),
+            &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
             proxy.entry.uri(),
             objects.endpoint(),
@@ -877,7 +877,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             let objects =
                 S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
             let mut input = rest.static_launch_with_s3(
-                &context.scenario_root().join("actor-b-catalog.toml"),
+                &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
                 peer.entry.uri(),
                 objects.endpoint(),
@@ -3941,7 +3941,7 @@ impl MvRewriteBindingBarrier {
             let rest = fixture.rest.rest_uri().to_owned();
             let proxy = PublicationCatalogFixture::start(rest.clone())?;
             let input = fixture.rest.static_launch_at(
-                &root.join("rewrite-peer-catalog.toml"),
+                &root.join("rewrite-peer-catalog"),
                 CATALOG,
                 proxy.uri(),
             )?;
@@ -5075,7 +5075,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
         scenario_root: &Path,
         budget: &novarocks_cluster_harness::fixture_run::RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) = ManagedMvRestFixture::start_private_with_budget(
+        let (fixture, mut launch) = ManagedMvRestFixture::start_historical_producer_with_budget(
             scenario_root,
             "system_mv_legacy_interpretation",
             budget,
@@ -5094,7 +5094,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
         };
 
         let preconfigured = fixture.static_launch_at(
-            &scenario_root.join("legacy-candidate-catalog.toml"),
+            &scenario_root.join("legacy-candidate-catalog"),
             "system_mv_legacy_interpretation",
             fixture.rest_uri(),
         )?;
@@ -5131,7 +5131,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
             (
-                fixture.create_catalog_sql().to_owned(),
+                fixture.historical_create_catalog_sql().to_owned(),
                 fixture.rest_uri().to_owned(),
             )
         };
@@ -5999,7 +5999,7 @@ impl Scenario for MvLakePublicationRestartRebuild {
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let launch = fixture.static_launch_at(
-            &scenario_root.join("lake-publication-catalog.toml"),
+            &scenario_root.join("lake-publication-catalog"),
             "system_mv_lake_rebuild",
             fixture.rest_uri(),
         )?;

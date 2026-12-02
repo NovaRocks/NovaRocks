@@ -88,11 +88,14 @@ pub enum AuthorityCapabilityPath {
         principal: NodeLocalCredentialReference,
         provider: crate::AliyunEcsRamRoleConfig,
     },
+    /// Acquire through the configured ECS role of a static catalog.
+    DeploymentEcs(CatalogCredentialPurpose),
     /// Renew through the credentials endpoint the server advertised. The URL is
     /// never constructed by the client from a canonical spec path.
     CredentialsEndpoint {
         principal: StaticCredentialReference,
         routing: CredentialRoutingContext,
+        table: novarocks_spi::connector::CredentialTableIdentity,
     },
     /// Renew through load-table delegation. The table identity is part of the
     /// capability: this path has to know which table to load, which is why it
@@ -104,6 +107,9 @@ pub enum AuthorityCapabilityPath {
         table: Arc<str>,
         table_uuid: Arc<str>,
     },
+    /// The execution node uses its prepared local REST deployment for this
+    /// route. The enclosing authority ID carries its exact catalog generation.
+    DeploymentRestRoute(novarocks_spi::connector::CredentialRenewalPath),
     /// The consumer's own process already holds the provider capability, so it
     /// renews through that rather than by authenticating a path itself.
     ///
@@ -129,11 +135,13 @@ impl AuthorityCapabilityPath {
 
     /// Where and with which public headers a refresh along this path is sent,
     /// when there is one.
-    pub const fn routing(&self) -> Option<&CredentialRoutingContext> {
+    pub fn routing(&self) -> Option<&CredentialRoutingContext> {
         match self {
             Self::CredentialsEndpoint { routing, .. }
             | Self::LoadTableDelegation { routing, .. } => Some(routing),
+            Self::DeploymentRestRoute(path) => Some(path.routing()),
             Self::NodeLocalProvider { .. }
+            | Self::DeploymentEcs(_)
             | Self::InProcessProvider(_)
             | Self::SeededWithoutRenewal { .. } => None,
         }
@@ -146,7 +154,9 @@ impl AuthorityCapabilityPath {
         match self {
             Self::CredentialsEndpoint { principal, .. }
             | Self::LoadTableDelegation { principal, .. } => Some(principal),
-            Self::NodeLocalProvider { .. }
+            Self::DeploymentRestRoute(_)
+            | Self::NodeLocalProvider { .. }
+            | Self::DeploymentEcs(_)
             | Self::InProcessProvider(_)
             | Self::SeededWithoutRenewal { .. } => None,
         }

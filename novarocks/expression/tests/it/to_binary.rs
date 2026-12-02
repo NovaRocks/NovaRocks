@@ -36,6 +36,87 @@ const BYTE_FUNCTIONS: [&str; 5] = [
 ];
 
 #[test]
+fn hmac_empty_key_stays_internal_but_undemanded_rows_are_not_read() {
+    use arrow::{
+        array::{BinaryArray, BooleanArray, Int64Array},
+        datatypes::{DataType, Schema},
+        record_batch::RecordBatch,
+    };
+    use novarocks_expression::testkit::{
+        constant_policy,
+        expression_text::{TextColumn, TextContext, TextError, type_expression_text},
+    };
+    use novarocks_expression_contract::ValueId;
+    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, SemanticParameters};
+
+    let columns = [
+        ("include", DataType::Boolean),
+        ("message", DataType::Binary),
+        ("key_bytes", DataType::Binary),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(ordinal, (name, carrier))| TextColumn {
+        name: name.into(),
+        value: ValueId::new((ordinal + 1) as u32),
+        value_type: FunctionValueType::new(carrier, true),
+    })
+    .collect::<Vec<_>>();
+    let fields = columns
+        .iter()
+        .map(|column| column.value_type.try_to_field(&column.name).unwrap())
+        .collect::<Vec<_>>();
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(fields)),
+        vec![
+            Arc::new(BooleanArray::from(vec![false, true, true])),
+            Arc::new(BinaryArray::from(vec![
+                Some(&b"x"[..]),
+                Some(&b"y"[..]),
+                None,
+            ])),
+            Arc::new(BinaryArray::from(vec![&b""[..], &b"key"[..], &b""[..]])),
+        ],
+    )
+    .unwrap();
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let parameters = SemanticParameters::default();
+    let context = TextContext {
+        functions: &functions,
+        constant_policy: constant_policy(),
+        decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+        parameters: &parameters,
+    };
+    let compile = |sql| type_expression_text(sql, &columns, &context, &Control).unwrap();
+    for sql in [
+        "hmac_sha256(message, key_bytes)",
+        "TRY(hmac_sha256(message, key_bytes))",
+    ] {
+        let Err(TextError::Evaluation(cause)) = compile(sql).check_rows(&batch, &Control, &Control)
+        else {
+            panic!("{sql} must propagate the empty-key failure");
+        };
+        assert!(
+            matches!(*cause, ExprEvaluationFailure::Kernel(KernelFailure::Internal(message)) if message.message() == "Empty key")
+        );
+    }
+
+    let guarded = compile(
+        "CASE WHEN include THEN length(TRY(hmac_sha256(message, key_bytes))) ELSE BIGINT '0' END",
+    );
+    let output = guarded
+        .check_rows(&batch, &Control, &Control)
+        .unwrap()
+        .batch;
+    assert!(output.errors.is_empty());
+    let lengths = output.values.as_any().downcast_ref::<Int64Array>().unwrap();
+    assert_eq!(
+        lengths.iter().collect::<Vec<_>>(),
+        [Some(0), Some(32), None]
+    );
+}
+
+#[test]
 fn byte_functions_compile_ordered_strict_calls_and_preserve_selected_values_and_data() {
     use novarocks_type_contract::{ArgumentControl, FunctionNullBehavior};
 

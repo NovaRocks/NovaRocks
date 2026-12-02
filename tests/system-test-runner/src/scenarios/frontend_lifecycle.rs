@@ -2,7 +2,7 @@ use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, Tr
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{CrossProcessConfigOverlay, TestClusterOwner};
 use std::fs;
@@ -47,49 +47,26 @@ impl Scenario for CatalogPartialReadiness {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let warehouse = scenario_root.join("partial-ready-warehouse");
-        fs::create_dir_all(&warehouse).with_context(|| {
-            format!("create partial readiness warehouse {}", warehouse.display())
-        })?;
-        let snapshot = scenario_root.join("catalogs.toml");
-        fs::write(
-            &snapshot,
-            format!(
-                "format_version = 3\n\
-                 [[catalogs]]\n\
-                 instance_id = \"lnp8_healthy\"\n\
-                 provider_id = \"iceberg\"\n\
-                 display_name = \"lnp8_healthy\"\n\
-                 config_format_version = 3\n\
-                 credential_bindings = []\n\
-                 [catalogs.properties]\n\
-                 type = \"iceberg\"\n\
-                 \"iceberg.catalog.type\" = \"hadoop\"\n\
-                 \"iceberg.catalog.warehouse\" = \"{}\"\n\
-                 [[catalogs]]\n\
-                 instance_id = \"lnp8_unavailable\"\n\
-                 provider_id = \"iceberg\"\n\
-                 display_name = \"lnp8_unavailable\"\n\
-                 config_format_version = 3\n\
-                 credential_bindings = []\n\
-                 [catalogs.properties]\n\
-                 type = \"iceberg\"\n\
-                 \"iceberg.catalog.type\" = \"hadoop\"\n",
-                warehouse.display()
-            ),
-        )
-        .with_context(|| format!("write partial readiness snapshot {}", snapshot.display()))?;
-        Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(format!(
-                    "[catalog_source]\nmode = \"static-file\"\nstatic_file_path = \"{}\"\n",
-                    snapshot.display()
-                )),
-                be: None,
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        let healthy = super::static_catalog_placement::new_catalog(
+            scenario_root,
+            "lnp8_healthy",
+            "partial-ready-warehouse",
+        )?;
+        let paused = RoleCatalogFixture {
+            name: "lnp8_unavailable".to_owned(),
+            properties: [
+                ("connector.name".into(), "paimon".into()),
+                ("paimon.catalog.type".into(), "filesystem".into()),
+                (
+                    "warehouse".into(),
+                    format!("file://{}", scenario_root.join("paused-paimon").display()),
+                ),
+            ]
+            .into(),
+            extension: None,
+            trino_compatible: false,
+        };
+        role_catalog_launch(scenario_root, &[healthy.clone(), paused], &[healthy])
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -134,19 +111,18 @@ impl Scenario for CatalogPartialReadiness {
                 context.remaining("connect unavailable partial catalog")?;
                 SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
             };
-            let failure = match unavailable.execute(format!("USE lnp8_unavailable.{namespace}")) {
+            let failure = match unavailable.execute("SHOW SCHEMAS FROM lnp8_unavailable") {
                 Err(failure) => failure,
-                Ok(_) => anyhow::bail!("invalid catalog definition must remain unavailable"),
+                Ok(_) => anyhow::bail!("the paused catalog must remain unavailable"),
             };
             let StatementFailure::Trino(server) = &failure else {
                 return Err(failure.into());
             };
-            let error = &server.message;
             ensure!(
-                error.contains("iceberg.catalog.warehouse"),
-                "unavailable catalog returned an unexpected error: {error}"
+                server.error_name == "NOT_SUPPORTED",
+                "paused catalog returned an unexpected error: {server:?}"
             );
-            context.action("proved one unavailable StaticFile catalog leaves the healthy catalog and FE readiness usable");
+            context.action("verified FE readiness and a healthy static catalog with a paused provider also declared");
             Ok(())
         })();
         let cleanup = connection
@@ -172,46 +148,58 @@ impl Scenario for StaticFileDisposableCarrier {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let warehouse = scenario_root.join("static-file-warehouse");
-        fs::create_dir_all(&warehouse)
-            .with_context(|| format!("create StaticFile warehouse {}", warehouse.display()))?;
-        let warehouse = warehouse
-            .to_str()
-            .context("StaticFile warehouse path must be UTF-8")?;
-        let catalog = PreconfiguredCatalog::new(
+        let catalogs = [super::static_catalog_placement::new_catalog(
+            scenario_root,
             "lnp8_static",
-            "iceberg",
-            [
-                ("type".into(), "iceberg".into()),
-                ("iceberg.catalog.type".into(), "hadoop".into()),
-                ("iceberg.catalog.warehouse".into(), warehouse.into()),
-            ]
-            .into(),
-            Vec::new(),
-        )?;
-        let snapshot = PreconfiguredCatalogSnapshot::prepare(
-            &scenario_root.join("catalogs.toml"),
-            &[catalog],
-        )?;
-        Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(snapshot.fe_overlay()?),
-                be: None,
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+            "static-file-warehouse",
+        )?];
+        role_catalog_launch(scenario_root, &catalogs, &catalogs)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let frontend_before = context.process_launch_identities().0.clone();
-        let snapshot_path = context.handle().runtime_dir().join("catalogs.toml");
+        let snapshot_path = context
+            .handle()
+            .runtime_dir()
+            .join("fe.toml.d/novarocks/catalog/lnp8_static.properties");
         let snapshot_contents = fs::read(&snapshot_path).context("read launched FE snapshot")?;
         let mut connection = {
             context.remaining("connect StaticFile client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
         };
+        let catalog_admission = [
+            (
+                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 'file:///tmp/cfg3c-static-admission')"#,
+                13,
+                "NOT_SUPPORTED",
+            ),
+            ("DROP CATALOG lnp8_static", 13, "NOT_SUPPORTED"),
+            ("CREATE CATALOG system USING iceberg", 12, "ALREADY_EXISTS"),
+            (
+                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("type" = 'paimon')"#,
+                124,
+                "INVALID_CATALOG_PROPERTY",
+            ),
+        ];
+        for (statement, code, name) in catalog_admission {
+            let failure = connection
+                .execute(statement)
+                .err()
+                .with_context(|| format!("static catalog admission accepted {statement}"))?;
+            let StatementFailure::Trino(error) = failure else {
+                return Err(failure.into());
+            };
+            ensure!(
+                error.error_code == code
+                    && error.error_name == name
+                    && error.error_type == "USER_ERROR",
+                "unexpected static catalog admission result for {statement}: {error:?}"
+            );
+        }
+        context.action(
+            "verified static catalog DDL, reserved names, and connector property admission",
+        );
         let namespace = format!("lnp8ns_{}", context.trino_port());
         connection
             .execute(format!("CREATE SCHEMA lnp8_static.{namespace}"))
@@ -328,17 +316,17 @@ impl Scenario for BlueGreenSessionCutover {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let snapshot = scenario_root.join("blue-catalogs.toml");
-        write_rest_static_snapshot(&snapshot, "lnp8_blue")?;
-        Ok(static_snapshot_launch_config(&snapshot))
+        let root = scenario_root.join("blue-catalogs");
+        fs::create_dir(&root)?;
+        rest_catalog_launch(&root, "lnp8_blue")
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let green_snapshot = context.scenario_root().join("green-catalogs.toml");
-        write_rest_static_snapshot(&green_snapshot, "lnp8_green")?;
+        let root = context.scenario_root().join("green-catalogs");
+        fs::create_dir(&root)?;
         let mut green = context
-            .launch_peer_cluster("green", static_snapshot_launch_config(&green_snapshot))
+            .launch_peer_cluster("green", rest_catalog_launch(&root, "lnp8_green")?)
             .context("launch green 1FE+3BE cluster")?;
         let result = run_blue_green_cutover(context, &mut green);
         let cleanup = TestClusterOwner::shutdown(&mut green).context("stop green cluster");
@@ -577,78 +565,68 @@ fn assert_new_statement_is_rejected_during_drain(connection: &mut SqlSession) ->
     Ok(())
 }
 
-fn static_snapshot_launch_config(snapshot: &Path) -> ScenarioLaunchConfig {
-    let object_store_metadata_credential = r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "iceberg-test-data"
-generation = "v1"
-kind = "s3"
-access_key_id = "${ENV:AWS_S3_ACCESS_KEY_ID}"
-access_key_secret = "${ENV:AWS_S3_SECRET_ACCESS_KEY}"
-"#;
-    let object_store_data_credential =
-        object_store_metadata_credential.replace("object-store-metadata", "object-store-data");
-    ScenarioLaunchConfig {
+fn role_catalog_launch(
+    root: &Path,
+    fe_catalogs: &[RoleCatalogFixture],
+    be_catalogs: &[RoleCatalogFixture],
+) -> Result<ScenarioLaunchConfig> {
+    let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), fe_catalogs)?;
+    let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), be_catalogs)?;
+    Ok(ScenarioLaunchConfig {
         config_overlay: CrossProcessConfigOverlay {
-            fe: Some(format!(
-                "[catalog_source]\nmode = \"static-file\"\nstatic_file_path = \"{}\"\n{}",
-                snapshot.display(),
-                object_store_metadata_credential,
-            )),
-            be: Some(object_store_data_credential),
+            fe: Some(fe.overlay()?),
+            be: Some(be.overlay()?),
+            fe_catalog_root: Some(fe.root().to_owned()),
+            be_catalog_root: Some(be.root().to_owned()),
             ..Default::default()
         },
         ..Default::default()
-    }
+    })
 }
 
-fn write_rest_static_snapshot(snapshot: &Path, instance_id: &str) -> Result<()> {
-    let rest_uri = std::env::var("NOVAROCKS_ICEBERG_REST_URI").context(
-        "blue/green scenario requires NOVAROCKS_ICEBERG_REST_URI; source docker/iceberg-rest/runtime/current/env.sh",
-    )?;
-    let warehouse = std::env::var("NOVAROCKS_ICEBERG_REST_WAREHOUSE").context(
-        "blue/green scenario requires NOVAROCKS_ICEBERG_REST_WAREHOUSE; source docker/iceberg-rest/runtime/current/env.sh",
-    )?;
-    let s3_endpoint = std::env::var("AWS_S3_ENDPOINT").context(
-        "blue/green scenario requires AWS_S3_ENDPOINT; source docker/iceberg-rest/runtime/current/env.sh",
-    )?;
-    fs::write(
-        snapshot,
-        format!(
-            "format_version = 3\n\
-             [[catalogs]]\n\
-             instance_id = \"{instance_id}\"\n\
-             provider_id = \"iceberg\"\n\
-             display_name = \"{instance_id}\"\n\
-             config_format_version = 3\n\
-             [catalogs.properties]\n\
-             type = \"iceberg\"\n\
-             \"iceberg.catalog.type\" = \"rest\"\n\
-             uri = \"{rest_uri}\"\n\
-             warehouse = \"{warehouse}\"\n\
-             \"aws.s3.endpoint\" = \"{s3_endpoint}\"\n\
-             \"aws.s3.enable_path_style_access\" = \"true\"\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-metadata\"\n\
-             consumer_role = \"frontend\"\n\
-             mode = \"static\"\n\
-             name = \"iceberg-test-data\"\n\
-             generation = \"v1\"\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-data\"\n\
-             consumer_role = \"backend\"\n\
-             mode = \"static\"\n\
-             name = \"iceberg-test-data\"\n\
-             generation = \"v1\"\n"
-        ),
-    )
-    .with_context(|| {
-        format!(
-            "write blue/green StaticFile snapshot {}",
-            snapshot.display()
-        )
-    })
+fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> {
+    let env = |key: &str| {
+        std::env::var(key).with_context(|| format!("blue/green REST fixture omitted {key}"))
+    };
+    let catalogs = [RoleCatalogFixture {
+        name: name.into(),
+        properties: [
+            ("connector.name".into(), "iceberg".into()),
+            ("iceberg.catalog.type".into(), "rest".into()),
+            (
+                "iceberg.rest-catalog.uri".into(),
+                env("NOVAROCKS_ICEBERG_REST_URI")?,
+            ),
+            (
+                "iceberg.rest-catalog.warehouse".into(),
+                env("NOVAROCKS_ICEBERG_REST_WAREHOUSE")?,
+            ),
+            ("fs.s3.enabled".into(), "true".into()),
+            ("s3.endpoint".into(), env("AWS_S3_ENDPOINT")?),
+            ("s3.path-style-access".into(), "true".into()),
+            (
+                "s3.aws-access-key".into(),
+                "${ENV:AWS_S3_ACCESS_KEY_ID}".into(),
+            ),
+            (
+                "s3.aws-secret-key".into(),
+                "${ENV:AWS_S3_SECRET_ACCESS_KEY}".into(),
+            ),
+        ]
+        .into(),
+        extension: None,
+        trino_compatible: true,
+    }];
+    let mut launch = role_catalog_launch(root, &catalogs, &catalogs)?;
+    for key in ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"] {
+        let value = env(key)?;
+        launch
+            .child_environment
+            .fe
+            .insert(key.into(), value.clone());
+        launch.child_environment.be.insert(key.into(), value);
+    }
+    Ok(launch)
 }
 
 fn run_blue_green_cutover(

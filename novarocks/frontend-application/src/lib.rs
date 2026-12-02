@@ -39,8 +39,6 @@ pub use application::{
 };
 pub(crate) mod capabilities;
 mod catalog_application;
-mod catalog_controller;
-mod catalog_projection_metrics;
 mod catalog_prune;
 pub(crate) mod connector;
 mod dml;

@@ -32,7 +32,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::TaskIdentity;
 use novarocks_execution_contract::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
@@ -42,10 +41,12 @@ use novarocks_execution_contract::task_execution::operation::{
     CredentialUpdate, ParticipationDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
     TaskDomainUpdate,
 };
-use novarocks_proto_models::novarocks;
+use novarocks_execution_contract::{CatalogManagementMode, TaskIdentity};
+use novarocks_proto_models::{catalog, novarocks};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
+use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
 use novarocks_proto_codec::connector_read::SplitAssignment;
 use novarocks_proto_codec::lifecycle::{
     decode_credential_lease_descriptor, validate_initial_credential_lease_descriptors,
@@ -161,7 +162,29 @@ pub fn stored_credential(content: &dyn ConfidentialContent) -> Option<&WireCrede
 
 const SPLIT_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.split_assignment.v1";
 const TASK_FILTER_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.task_dynamic_filter.v1";
-const CATALOG_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.catalog_binding.v1";
+pub const MANAGED_CATALOG_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.catalog_assignment.v1";
+
+pub(crate) fn decode_catalog_assignment(
+    assignment: Option<&catalog::ParticipationCatalogAssignment>,
+    path: FieldPath,
+) -> Result<(Arc<dyn CodecOwnedContent>, CatalogManagementMode), ProtocolError> {
+    let path = path.field("catalog_assignment");
+    let assignment = assignment.ok_or_else(|| {
+        missing(
+            path.clone(),
+            "a participation catalog assignment is required",
+        )
+    })?;
+    let mode = ParticipationCatalogAssignment::from_proto(assignment, path)?.mode();
+    Ok((
+        Arc::new(WireContent::new(
+            MANAGED_CATALOG_DOMAIN_TAG,
+            assignment.clone(),
+        )),
+        mode,
+    ))
+}
+
 const SHARED_FILTER_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.shared_dynamic_filter.v1";
 
 /// The storage scopes one rotation announces, and how each is acquired.
@@ -540,18 +563,18 @@ pub fn encode_neutral_participation_domain(
 ) -> Result<novarocks::ParticipationDomainUpdate, ProtocolError> {
     let domain = match value {
         ParticipationDomainUpdate::CatalogBinding { version, payload } => {
-            let catalog_set =
-                stored_message::<novarocks_proto_models::catalog::CatalogSet>(payload.as_ref())
+            let assignment =
+                stored_message::<catalog::ParticipationCatalogAssignment>(payload.as_ref())
                     .ok_or_else(|| {
                         invalid(
                             path.field("catalog_binding"),
-                            "catalog binding payload is not a codec-produced catalog set",
+                            "catalog binding payload is not codec-produced",
                         )
                     })?;
             novarocks::participation_domain_update::Domain::CatalogBinding(
                 novarocks::ParticipationCatalogDomain {
                     version: version.get(),
-                    catalog_set: Some(catalog_set.clone()),
+                    catalog_assignment: Some(assignment.clone()),
                 },
             )
         }
@@ -692,7 +715,7 @@ pub fn encode_neutral_task_domain(
 pub enum DecodedParticipationDomain {
     CatalogBinding {
         version: DomainVersion,
-        content: Arc<WireContent<novarocks_proto_models::catalog::CatalogSet>>,
+        content: Arc<dyn CodecOwnedContent>,
     },
     SharedDynamicFilter {
         version: DomainVersion,
@@ -712,7 +735,7 @@ impl DecodedParticipationDomain {
             Self::CatalogBinding { version, content } => {
                 ParticipationDomainUpdate::CatalogBinding {
                     version: *version,
-                    payload: Arc::clone(content) as Arc<dyn CodecOwnedContent>,
+                    payload: Arc::clone(content),
                 }
             }
             Self::SharedDynamicFilter { version, content } => {
@@ -775,16 +798,9 @@ pub fn decode_participation_domain(
             let version = DomainVersion::new(catalog.version).map_err(|error| {
                 invalid(catalog_path.clone().field("version"), error.to_string())
             })?;
-            let catalog_set = catalog.catalog_set.clone().ok_or_else(|| {
-                missing(
-                    catalog_path.field("catalog_set"),
-                    "catalog binding requires a catalog set",
-                )
-            })?;
-            Ok(DecodedParticipationDomain::CatalogBinding {
-                version,
-                content: Arc::new(WireContent::new(CATALOG_DOMAIN_TAG, catalog_set)),
-            })
+            let (content, _) =
+                decode_catalog_assignment(catalog.catalog_assignment.as_ref(), catalog_path)?;
+            Ok(DecodedParticipationDomain::CatalogBinding { version, content })
         }
         novarocks::participation_domain_update::Domain::SharedDynamicFilter(filter) => {
             let filter_path = path.field("shared_dynamic_filter");
@@ -1015,7 +1031,15 @@ mod tests {
                 ],
                 99,
                 true,
-                Some(CredentialRenewalPath::CredentialsEndpoint(routing)),
+                Some(CredentialRenewalPath::CredentialsEndpoint {
+                    routing,
+                    table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                        vec![std::sync::Arc::from("sales")],
+                        std::sync::Arc::from("orders"),
+                        std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                    )
+                    .unwrap(),
+                }),
                 StorageAccessDomainId::from_bytes([8; 32]),
             )
             .expect("descriptor"),

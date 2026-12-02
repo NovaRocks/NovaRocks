@@ -917,13 +917,17 @@ impl DeclarationRegistry {
             .iter()
             .copied()
             .find(|key| key.kind == KeyKind::Canonical)
-            .or_else(|| {
-                active
-                    .iter()
-                    .copied()
-                    .find(|key| key.kind == KeyKind::Legacy)
-            })
         {
+            return Ok(Some(key));
+        }
+        let mut legacy = active
+            .iter()
+            .copied()
+            .filter(|key| key.kind == KeyKind::Legacy);
+        if let Some(key) = legacy.next() {
+            if legacy.any(|other| other.canonical != key.canonical) {
+                return Err(DiagnosticKind::AliasConflict);
+            }
             return Ok(Some(key));
         }
         if !active.is_empty() {
@@ -1021,5 +1025,34 @@ fn property_report(
         status,
         legacy_alias: metadata.is_some_and(|key| key.kind == KeyKind::Legacy),
         protection: None,
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn hms_legacy_timeout_cannot_select_only_one_of_its_two_bindings() {
+        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let profile = "iceberg-hms-coordinator";
+        assert!(matches!(
+            registry.bind_key(
+                FilePurpose::Catalog,
+                profile,
+                true,
+                "hive.metastore-timeout"
+            ),
+            Err(DiagnosticKind::AliasConflict)
+        ));
+        for key in [
+            "hive.metastore.thrift.client.connect-timeout",
+            "hive.metastore.thrift.client.read-timeout",
+        ] {
+            assert!(matches!(
+                registry.bind_key(FilePurpose::Catalog, profile, true, key),
+                Ok(Some(binding)) if binding.kind == KeyKind::Canonical
+            ));
+        }
     }
 }

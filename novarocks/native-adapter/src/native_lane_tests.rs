@@ -574,6 +574,15 @@ impl NovaRocksGrpc for LaneProbe {
     ) -> Result<tonic::Response<proto::AnnounceBackendResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("probe"))
     }
+    async fn fetch_catalog_manifest_page(
+        &self,
+        _request: tonic::Request<proto::FetchCatalogManifestPageRequest>,
+    ) -> Result<tonic::Response<proto::FetchCatalogManifestPageResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "catalog manifest paging is unavailable in this test service",
+        ))
+    }
+
     async fn heartbeat(
         &self,
         _request: tonic::Request<proto::HeartbeatRequest>,

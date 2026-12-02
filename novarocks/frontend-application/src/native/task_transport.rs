@@ -60,7 +60,6 @@ use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
 #[cfg(test)]
 use novarocks_proto_codec::native_rpc::NativeRpcMethod;
-use novarocks_proto_models::catalog::CatalogSet;
 use novarocks_proto_models::novarocks as proto;
 use novarocks_task_codec::domain::{stored_credential, stored_message};
 use novarocks_task_codec::operation as codec;

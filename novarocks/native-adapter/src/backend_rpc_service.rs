@@ -24,10 +24,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
+use novarocks_execution_contract::CatalogManifest;
 use novarocks_proto_models::{catalog, filter, novarocks as proto};
 
 use crate::native_ingress::NativeIngressOwnership;
 use crate::{
+    backend_catalog_manifest::{BackendCatalogManifestAuthority, authenticate_manifest_frontend},
     backend_heartbeat::BackendHeartbeatResponder,
     catalog_prune_rpc::{CatalogReachabilityAuthority, handle_prune_catalogs},
     exchange_data_plane::NativeExchangeDataPlane,
@@ -44,6 +46,7 @@ pub struct BackendRpcService {
     task_execution_ingress: Arc<dyn TaskExecutionIngress>,
     catalog_reachability: Arc<dyn CatalogReachabilityAuthority>,
     heartbeat: BackendHeartbeatResponder,
+    catalog_manifest: Option<BackendCatalogManifestAuthority>,
     exchange_data_plane: NativeExchangeDataPlane,
     observation: Option<novarocks_memory::LaneShards>,
     runtime_filter_ingress: Arc<dyn BackendRuntimeFilterEnvelopeIngress>,
@@ -85,6 +88,7 @@ impl BackendRpcService {
             task_execution_ingress,
             catalog_reachability,
             heartbeat,
+            catalog_manifest: None,
             exchange_data_plane: NativeExchangeDataPlane::new_with_observation(
                 exchange_receiver_port,
                 task_inbound_capabilities,
@@ -97,6 +101,22 @@ impl BackendRpcService {
             test_controls: None,
         }
     }
+    /// Install the one manifest already bound to this process's descriptor,
+    /// before cloning the service into its Native listeners.
+    pub fn with_catalog_manifest(
+        mut self,
+        manifest: Arc<CatalogManifest>,
+    ) -> Result<Self, &'static str> {
+        if self.catalog_manifest.is_some() {
+            return Err("backend process catalog manifest authority is already installed");
+        }
+        self.catalog_manifest = Some(BackendCatalogManifestAuthority::try_new(
+            self.heartbeat.descriptor(),
+            manifest,
+        )?);
+        Ok(self)
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
@@ -327,6 +347,46 @@ impl NovaRocksGrpc for BackendRpcService {
         .await
         .map_err(|error| {
             tonic::Status::internal(format!("heartbeat handler panicked: {error}"))
+        })??;
+        Ok(tonic::Response::new(response))
+    }
+
+    async fn fetch_catalog_manifest_page(
+        &self,
+        request: tonic::Request<proto::FetchCatalogManifestPageRequest>,
+    ) -> Result<tonic::Response<proto::FetchCatalogManifestPageResponse>, tonic::Status> {
+        authenticate_manifest_frontend(&request)?;
+        let (ownership, response_limit) = ingress_ownership(&request)
+            .and_then(|ownership| {
+                ownership
+                    .control_response_max_bytes()
+                    .map(|limit| (ownership, limit))
+            })
+            .ok_or_else(|| {
+                tonic::Status::failed_precondition(
+                    "catalog manifest page requires backend control ingress",
+                )
+            })?;
+        let authority = self.catalog_manifest.clone();
+        let raw = request.into_inner();
+        let queued_at = Instant::now();
+        let response = serve_blocking(self.observation.clone(), move || {
+            crate::backend_metrics::native_blocking_queue_wait(
+                "fetch_catalog_manifest_page",
+                queued_at.elapsed(),
+            );
+            if Instant::now() >= ownership.deadline() {
+                return Err(tonic::Status::deadline_exceeded(
+                    "catalog manifest page reached its ingress deadline before dispatch",
+                ));
+            }
+            BackendCatalogManifestAuthority::respond(authority.as_ref(), raw, response_limit)
+        })
+        .await
+        .map_err(|error| {
+            tonic::Status::internal(format!(
+                "fetch_catalog_manifest_page handler panicked: {error}"
+            ))
         })??;
         Ok(tonic::Response::new(response))
     }

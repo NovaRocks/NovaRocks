@@ -41,7 +41,6 @@ import entry_publication as publication
 import oss_ops
 
 HERE = Path(__file__).resolve().parent
-FILES = runtime.ENTRY_FILES
 LOCAL_RANGES = {"trino": 8640, "fe_grpc": 9080, "be_grpc": 9280, "be_control_grpc": 9480, "fe_http": 8240, "be_http": 8440}
 MANAGED = """NOVA_ENV_CONFIG_FILE NOVA_ENV_ID NOVA_ENV_SHARED_DOCKER NOVA_ENV_COMPOSE_PROJECT
 NOVA_ENV_RUNTIME_DIR NOVA_ENV_CURRENT_DIR NOVA_ENV_REST_ENV_FILE NOVA_ENV_MANIFEST NOVA_ENV_README
@@ -79,7 +78,8 @@ def cloud_base(config):
 
 def text_file(directory: Path, name: str, text: str) -> None:
     path = directory / name
-    path.write_text(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o600)
 
 
@@ -158,8 +158,9 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
     staging = Path(staging_dir)
     staging.mkdir(parents=True, exist_ok=True)
     config = context["config"]
-    publication = Path(context["publication_dir"])
+    publication_dir = Path(context["publication_dir"])
     stable = Path(context["stable_runtime_dir"])
+    role_paths = {role: publication_dir / publication.role_config_path(role) for role in ("fe", "be")}
     env_id = context.get("env_id", context["worktree"])
     ready = bool(context["ready"])
     shared = config.get("shared_docker", True)
@@ -171,19 +172,20 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         "benchmark_fixture": config["benchmark"], "fixture_inputs": config["fixture_inputs"],
         "runtime": {"profile": context.get("profile", "stock"), "control_uri": context.get("control_uri"),
                     "template_model_sha256": context.get("template_model_sha256"),
-                    "publication_dir": str(publication), "entry_root": str(stable),
+                    "publication_dir": str(publication_dir), "entry_root": str(stable),
                     "producer_receipt": context.get("producer_receipt")},
     }
     exports = {
         "NOVAROCKS_WORKSPACE_ROOT": config["workspace_root"], "NOVA_ENV_CONFIG_FILE": config["config_file"],
         "NOVA_ENV_ID": env_id, "NOVA_ENV_SHARED_DOCKER": str(shared).lower(),
         "NOVA_ENV_READY": str(ready).lower(), "NOVA_ENV_RUNTIME_DIR": str(stable),
-        "NOVA_ENV_CURRENT_DIR": manifest["current_dir"], "NOVA_ENV_REST_ENV_FILE": str(publication / "env.sh"),
-        "NOVA_ENV_MANIFEST": str(publication / "manifest.json"), "NOVA_ENV_README": str(publication / "README.md"),
+        "NOVA_ENV_CURRENT_DIR": manifest["current_dir"], "NOVA_ENV_REST_ENV_FILE": str(publication_dir / "env.sh"),
+        "NOVA_ENV_MANIFEST": str(publication_dir / "manifest.json"), "NOVA_ENV_README": str(publication_dir / "README.md"),
         "NOVA_ENV_SHARED_BENCHMARK_ROOT": config["benchmark"]["shared_root"],
         "NOVA_ENV_BENCHMARK_BUILD_TIMEOUT_SECONDS": config["benchmark"]["build_timeout_seconds"],
     }
-    for name in FILES:
+    files = publication.files_for_renderer(publication.ROLE_CATALOGS_REVISION)
+    for name in files:
         text_file(staging, name, "# Fixture is not ready; run docker/iceberg-rest/up.sh.\n")
     if ready:
         record = context["machine"] if shared else context["private_record"]
@@ -231,11 +233,11 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
                                            "server_default_warehouse": server_warehouses["rest-mv"]}
         manifest["spark"] = {"image": record["images"]["spark"]["tag"], "spark_version": versions["spark"], "iceberg_version": versions["iceberg"],
             "ui": endpoint["spark_ui"], "container_rest_uri": endpoint["container_rest_uri"], "object_store_endpoint": container_endpoint,
-            "defaults_file": str(publication / "spark-defaults.conf"), "v3_smoke_sql": str(publication / "spark-iceberg-v3-smoke.sql"), "helper": str(repo / "docker/iceberg-rest/spark-sql.sh")}
+            "defaults_file": str(publication_dir / "spark-defaults.conf"), "v3_smoke_sql": str(publication_dir / "spark-iceberg-v3-smoke.sql"), "helper": str(repo / "docker/iceberg-rest/spark-sql.sh")}
         manifest["novarocks"] = {**{name + "_port": value for name, value in ports.items()},
-            "native_trust_deployment_id": trust["deployment_id"], "fe_config": str(publication / "fe.toml"),
-            "be_config": str(publication / "be.toml"), "state_store_path": str(stable / "frontend-state.sqlite"),
-            "sql_test_config": str(publication / "sql-test.toml"),
+            "native_trust_deployment_id": trust["deployment_id"], "fe_config": str(role_paths["fe"]),
+            "be_config": str(role_paths["be"]), "state_store_path": str(stable / "frontend-state.sqlite"),
+            "sql_test_config": str(publication_dir / "sql-test.toml"),
             "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"]}
         exports.update({
             "NOVA_ENV_COMPOSE_PROJECT": record["project"], "NOVA_ENV_COMPOSE_FILE": record["compose_file"], "NOVA_ENV_COMPOSE_ENV": record["compose_env"],
@@ -250,13 +252,13 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "CATALOG_WAREHOUSE_URI": warehouse["catalog"], "NOVAROCKS_ICEBERG_TEST_WAREHOUSE": warehouse["test"],
             "NOVAROCKS_ICEBERG_REST_URI": endpoint["rest_uri"], "NOVA_ENV_REST_SERVER_WAREHOUSE_URI": server_warehouses["rest"],
             "NOVA_ENV_REST_WAREHOUSE_URI": rest, "NOVAROCKS_ICEBERG_REST_WAREHOUSE": rest,
-            "NOVAROCKS_FE_CONFIG": str(publication / "fe.toml"), "NOVAROCKS_BE_CONFIG": str(publication / "be.toml"),
-            "NOVAROCKS_STATE_STORE_PATH": str(stable / "frontend-state.sqlite"), "NOVAROCKS_SQL_TEST_CONFIG": str(publication / "sql-test.toml"),
+            "NOVAROCKS_FE_CONFIG": str(role_paths["fe"]), "NOVAROCKS_BE_CONFIG": str(role_paths["be"]),
+            "NOVAROCKS_STATE_STORE_PATH": str(stable / "frontend-state.sqlite"), "NOVAROCKS_SQL_TEST_CONFIG": str(publication_dir / "sql-test.toml"),
             "NOVAROCKS_SPARK_IMAGE": record["images"]["spark"]["tag"],
             "NOVA_ENV_SPARK_VERSION": versions["spark"], "NOVA_ENV_ICEBERG_VERSION": versions["iceberg"],
             "NOVAROCKS_SPARK_UI": endpoint["spark_ui"], "NOVAROCKS_SPARK_REST_URI": endpoint["container_rest_uri"],
-            "NOVAROCKS_SPARK_S3_ENDPOINT": container_endpoint, "NOVAROCKS_SPARK_DEFAULTS": str(publication / "spark-defaults.conf"),
-            "NOVAROCKS_SPARK_V3_SMOKE_SQL": str(publication / "spark-iceberg-v3-smoke.sql"), "NOVAROCKS_SPARK_SQL": manifest["spark"]["helper"],
+            "NOVAROCKS_SPARK_S3_ENDPOINT": container_endpoint, "NOVAROCKS_SPARK_DEFAULTS": str(publication_dir / "spark-defaults.conf"),
+            "NOVAROCKS_SPARK_V3_SMOKE_SQL": str(publication_dir / "spark-iceberg-v3-smoke.sql"), "NOVAROCKS_SPARK_SQL": manifest["spark"]["helper"],
         })
         if cloud:
             exports.update(NOVA_ENV_OBJECT_STORE_KIND="aliyun-oss", NOVA_ENV_OBJECT_STORE_CONFIG=record["object_store_config_file"],
@@ -285,11 +287,14 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             })
         if context.get("control_uri"):
             exports["NOVA_ENV_PUBLICATION_HOOK_CONTROL_URI"] = context["control_uri"]
-        render_role_configs(staging, stable, env_id, ports, trust, object_store=cloud)
+        render_role_configs(staging, stable, env_id, ports, trust,
+                            rest=manifest["iceberg_rest"], rest_mv=manifest.get("iceberg_rest_mv"),
+                            hadoop_warehouse=warehouse["catalog"], store_endpoint=store_endpoint,
+                            region=region, path_style=path_style, object_store=cloud)
         values = {"url": "http://127.0.0.1:8030", "oss_endpoint": store_endpoint,
                   "iceberg_catalog_type": "hadoop", "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"],
                   "iceberg_rest_uri": endpoint["rest_uri"], "iceberg_rest_warehouse": rest, "iceberg_object_store_credential_name": "iceberg-test-data",
-                  "iceberg_object_store_credential_generation": generation, "benchmark_shared_root": config["benchmark"]["shared_root"], "fixture_env_file": str(publication / "env.sh"),
+                  "iceberg_object_store_credential_generation": generation, "benchmark_shared_root": config["benchmark"]["shared_root"], "fixture_env_file": str(publication_dir / "env.sh"),
                   "fixture_object_store_kind": "aliyun-oss" if cloud else "minio", "oss_region": region, "oss_path_style": path_style,
                   "iceberg_object_store_credential_mode": mode, "iceberg_object_store_metadata_credential_name": metadata_name,
                   "iceberg_object_store_data_credential_name": data_name}
@@ -340,12 +345,32 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         text_file(staging, "spark-iceberg-v3-smoke.sql", smoke_sql)
     text_file(staging, "env.sh", '# Generated fixture publication.\nunset ' + ' '.join(MANAGED) + '\n' + ''.join(f'export {key}={shlex.quote(str(value))}\n' for key, value in sorted(exports.items())))
     text_file(staging, "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + '\n')
-    text_file(staging, "README.md", f'# NovaRocks fixture {env_id}\n\nReady: {str(ready).lower()}\n\nPublication: `{publication}`\n\nStable runtime data: `{stable}`\n\n' + (f'REST: {manifest["iceberg_rest"]["uri"]}\n\nObject store: {store_endpoint}\n' if ready else 'Run `docker/iceberg-rest/up.sh` to bind this worktree.\n') +
+    text_file(staging, "README.md", f'# NovaRocks fixture {env_id}\n\nReady: {str(ready).lower()}\n\nPublication: `{publication_dir}`\n\nStable runtime data: `{stable}`\n\n' + (f'REST: {manifest["iceberg_rest"]["uri"]}\n\nObject store: {store_endpoint}\n' if ready else 'Run `docker/iceberg-rest/up.sh` to bind this worktree.\n') +
               ('\nShared writers use run names, location checks, the original budget, and catalog-first cleanup. Node-local cloud credentials do not grant per-run IAM isolation or TTL deletion rights. Run identity and deadlines belong to the caller.\n' if ready and machine_record and cloud else '\nShared REST and Spark use shared storage credentials. Run IAM policies constrain only writers using the run credentials; shared writers rely on run names, location checks, the original budget, and catalog-first cleanup. Run identity and deadlines belong to the caller and are not stored in this publication.\n' if ready and machine_record else ''))
-    return list(FILES)
+    return list(files)
 
 
-def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, trust: dict, *, object_store=None) -> None:
+def write_properties(root, filename, properties):
+    def escape(value):
+        return (str(value).replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+                .replace("\t", "\\t").replace("\f", "\\f"))
+    text_file(root, filename, ''.join(f"{key}={escape(value)}\n" for key, value in sorted(properties.items())))
+
+
+def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, trust: dict, *,
+                        rest, rest_mv, hadoop_warehouse, store_endpoint, region, path_style, object_store=None) -> None:
+    storage = {"fs.s3.enabled": "true", "s3.endpoint": store_endpoint,
+               "s3.region": region, "s3.path-style-access": path_style}
+    extension = {}
+    scopes = []
+    if object_store:
+        scopes = [cloud_base(object_store)]
+        extension.update({"s3.credential-source": "aliyun-ecs-ram-role", "s3.role-name": object_store["role_name"],
+                          "s3.metadata.scope-prefixes-file": "storage-scope.json",
+                          "s3.data.scope-prefixes-file": "storage-scope.json"})
+    else:
+        storage.update({"s3.aws-access-key": "${ENV:AWS_S3_ACCESS_KEY_ID}",
+                        "s3.aws-secret-key": "${ENV:AWS_S3_SECRET_ACCESS_KEY}"})
     for role in ("fe", "be"):
         control = f'control_grpc_port = {ports["be_control_grpc"]}\n' if role == "be" else ""
         value = f'''[native_trust]
@@ -362,8 +387,9 @@ role = "{role}"
 '''
         if role == "be":
             value += f'advertise_host = "127.0.0.1"\nfrontend_endpoint = "127.0.0.1:{ports["fe_grpc"]}"\n'
-        else:
-            value += '\n[catalog_source]\nmode = "dynamic-state-store"\n'
+        value += '\n[catalog]\nmanagement = "static"\n'
+        if rest_mv is None:
+            value += 'disabled_catalogs = ["ice_rest_mv"]\n'
         value += '\n[runtime]\n'
         if role == "fe":
             value += f'''connector_split_initial_dynamic_filter_wait_cap_ms = 1000
@@ -381,26 +407,24 @@ cluster_id = {json_string(env_id)}
 trino_port = {ports["trino"]}
 user = "root"
 '''
-        purpose = "metadata" if role == "fe" else "data"
-        if object_store:
-            value += f'''\n[[connector.credentials]]
-purpose = "object-store-{purpose}"
-name = "iceberg-oss-{purpose}"
-generation = {json_string(cloud_generation(object_store))}
-kind = "aliyun-ecs-ram-role"
-role_name = {json_string(object_store["role_name"])}
-scope_prefixes = [{json_string(cloud_base(object_store))}]
-'''
-        else:
-            value += f'''\n[[connector.credentials]]
-purpose = "object-store-{purpose}"
-name = "iceberg-test-data"
-generation = "v1"
-kind = "s3"
-access_key_id = "${{ENV:AWS_S3_ACCESS_KEY_ID}}"
-access_key_secret = "${{ENV:AWS_S3_SECRET_ACCESS_KEY}}"
-'''
-        text_file(staging, role + ".toml", value)
+        config_path = Path(publication.role_config_path(role))
+        text_file(staging, config_path, value)
+        role_root = staging / config_path.parent
+        for name, catalog in (("ice_rest", rest), ("ice_rest_mv", rest_mv)):
+            if catalog is not None:
+                write_properties(role_root, f"catalog/{name}.properties", {
+                    "connector.name": "iceberg", "iceberg.catalog.type": "rest",
+                    "iceberg.rest-catalog.uri": catalog["uri"],
+                    "iceberg.rest-catalog.warehouse": catalog["warehouse"], **storage,
+                })
+                write_properties(role_root, f"novarocks/catalog-extensions/{name}.properties", extension)
+        text_file(role_root, "novarocks/catalog-extensions/storage-scope.json", json.dumps(scopes) + "\n")
+        hadoop_extension = {key: "../catalog-extensions/" + value if key.endswith(".scope-prefixes-file") else value
+                            for key, value in extension.items()}
+        write_properties(role_root, "novarocks/catalog/ice_hadoop.properties", {
+            "connector.name": "iceberg", "iceberg.catalog.type": "hadoop",
+            "iceberg.catalog.warehouse": hadoop_warehouse, **storage, **hadoop_extension,
+        })
 
 
 def sections(text: str) -> dict[str, str]:

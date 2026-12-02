@@ -30,6 +30,11 @@ advertise_host = "127.0.0.1"
 # advertise_port = 29081
 # advertise_control_port = 29082
 
+# Install the matching catalog declarations needed by this backend.
+[catalog]
+management = "static"
+config_dir = "catalog"
+
 [runtime]
 # Per-scan speculative successor bounds. Demand reads use the shared range
 # service windows independently of these limits.

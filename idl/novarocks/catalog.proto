@@ -19,11 +19,29 @@ syntax = "proto3";
 
 package novarocks.catalog;
 
+enum CatalogManagementMode {
+  CATALOG_MANAGEMENT_MODE_UNSPECIFIED = 0;
+  CATALOG_MANAGEMENT_MODE_STATIC = 1;
+  CATALOG_MANAGEMENT_MODE_DEV_MEMORY = 2;
+}
+
+message CatalogManifestCommitment {
+  CatalogManagementMode mode = 1;
+  // SHA-256 of the canonical, ordered manifest stream.
+  bytes root = 2;
+}
+
 // Immutable catalog content identity. The version is exactly 32 bytes at
 // validated ingress and never carries a Frontend process generation.
 message CatalogHandle {
   string catalog_name = 1;
   bytes version = 2;
+}
+
+// Presence distinguishes an authorized empty set from missing metadata.
+// Handles are strictly ordered by canonical name and version.
+message CatalogHandles {
+  repeated CatalogHandle handles = 1;
 }
 
 message CatalogProperty {
@@ -86,6 +104,28 @@ message CatalogProperties {
 // that establishes a query context, never by a separate Ensure RPC.
 message CatalogSet {
   repeated CatalogProperties catalogs = 1;
+}
+
+// Exact catalog authority for the Tasks assigned to one participation.
+// The arm declares how the backend obtains the corresponding runtimes.
+message ParticipationCatalogAssignment {
+  oneof mode {
+    CatalogHandles static_handles = 1;
+    DevelopmentCatalogAssignment dev_memory = 2;
+  }
+}
+
+message DevelopmentCatalogAssignment {
+  CatalogHandles required_handles = 1;
+  repeated DevelopmentCatalogDefinition definitions = 2;
+}
+
+// Development-only replay of a canonically admitted uncredentialed catalog.
+message DevelopmentCatalogDefinition {
+  CatalogHandle handle = 1;
+  string provider_id = 2;
+  uint32 config_format_version = 3;
+  repeated CatalogProperty execution_properties = 4;
 }
 
 // A complete reachable snapshot; partial or delta snapshots are invalid.

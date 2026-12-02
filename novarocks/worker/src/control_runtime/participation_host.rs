@@ -361,6 +361,10 @@ pub(crate) struct ParticipationHostRecord {
     >,
 }
 impl ParticipationHostRecord {
+    pub(super) fn requires_task_catalogs(&self) -> bool {
+        self.establishment.semantics.requires_task_catalogs
+    }
+
     #[cfg(test)]
     pub(crate) fn adopt(
         runtime: &ActorRuntime<WorkerActor>,
@@ -1853,6 +1857,7 @@ mod tests {
                     ticket,
                     payload: PayloadId(1),
                     semantics: EstablishSemanticFacts {
+                        requires_task_catalogs: false,
                         catalog: ContentFingerprint::from_bytes([1; 16]),
                         shared_filter: ContentFingerprint::from_bytes([2; 16]),
                         query_options: ContentFingerprint::from_bytes([3; 16]),

@@ -58,6 +58,9 @@ service NovaRocksGrpc {
   rpc AnnounceBackend(AnnounceBackendRequest) returns (AnnounceBackendResponse);
   // FE-pull cluster heartbeat (unary). Consumer: src/runtime/heartbeat_mgr.rs.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // Authenticated FE read from the exact backend control process.
+  rpc FetchCatalogManifestPage(FetchCatalogManifestPageRequest)
+      returns (FetchCatalogManifestPageResponse);
 
   // Native task protocol. One batched mutation entry, two typed observation
   // reads, one status subscription, and the root result data plane.
@@ -216,6 +219,24 @@ message BackendProcessDescriptor {
   BoundedRootSupport bounded_root_support = 7;
   // Mandatory independent lifecycle/control endpoint, even without root support.
   QueryControlEndpoint control_endpoint = 8;
+  // Required for the local compatibility island. Older other islands may omit it.
+  novarocks.catalog.CatalogManifestCommitment catalog_manifest = 9;
+}
+
+message FetchCatalogManifestPageRequest {
+  BackendProcessId expected_process_id = 1;
+  bytes expected_root = 2;   // exactly 32 bytes
+  uint64 offset = 3;         // starting byte in the canonical manifest
+  // Positive upper bound for the complete decoded protobuf response.
+  uint64 maximum_response_bytes = 4;
+}
+
+message FetchCatalogManifestPageResponse {
+  BackendProcessId process_id = 1;
+  bytes root = 2;          // exactly 32 bytes
+  uint64 offset = 3;       // actual starting byte
+  bytes entries = 4;       // consecutive bytes, possibly across entry boundaries
+  bool last = 5;
 }
 
 message AnnounceBackendRequest {
@@ -283,12 +304,25 @@ message CredentialLeaseDescriptor {
 // selects exactly one and never probes the other after a failure. Both carry
 // the routing context the coordinator froze from its one catalog session.
 message CredentialRenewalPath {
+  reserved 1;
+  reserved "credentials_endpoint";
   oneof path {
-    // The address this scope's credentials are served from directly.
-    CredentialRoutingContext credentials_endpoint = 1;
     // A catalog that vends only through load-table responses.
     CredentialLoadTableDelegation load_table = 2;
+    // The address this exact table's scoped credentials are served from.
+    CredentialTableEndpoint table_credentials_endpoint = 3;
   }
+}
+
+message CredentialTableEndpoint {
+  CredentialRoutingContext routing = 1;
+  CredentialTableIdentity table = 2;
+}
+
+message CredentialTableIdentity {
+  repeated string namespace = 1;  // 1..=16 non-empty levels
+  string table = 2;
+  string table_uuid = 3;
 }
 
 // Public routing context: the complete request address and the public routing
@@ -951,6 +985,9 @@ message TaskDescriptor {
   TaskExchangeTopology topology = 5;
   reserved 6;
   reserved "fragment";
+  // Exact catalog generations consumed by this task. Presence is required in
+  // catalog-managed deployments, including for a task with no bindings.
+  novarocks.catalog.CatalogHandles catalog_handles = 7;
 }
 
 // One contiguous split assignment batch for one plan node. The watermark
@@ -998,7 +1035,9 @@ message TaskDomainUpdate {
 // A shared catalog binding of one query context.
 message ParticipationCatalogDomain {
   uint64 version = 1;  // nonzero, strictly monotonic
-  novarocks.catalog.CatalogSet catalog_set = 2;
+  reserved 2;
+  reserved "catalog_set";
+  novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 3;
 }
 
 // A shared dynamic filter domain of one query context.
@@ -1080,13 +1119,15 @@ message UpdateTaskRequest {
 // closed.
 message EstablishParticipationRequest {
   ParticipationRef participation = 1;
-  novarocks.catalog.CatalogSet catalog_set = 2;
+  reserved 2;
+  reserved "catalog_set";
   RuntimeFilterContribution initial_runtime_filter = 3;
   ParticipationCredentialDomain initial_credential = 4;
   ParticipationLeaseGrant initial_lease = 5;  // sequence must be 0
   QueryOptions query_options = 6;
   NativeCompatibilityId native_compatibility_id = 7;
   AdmissionTicketId admission_ticket_id = 8;
+  novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 9;
 }
 
 // Advance one shared domain of an existing query context. It cannot create

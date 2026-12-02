@@ -26,17 +26,70 @@ use std::fmt::{Debug, Formatter};
 use std::path::{Path, PathBuf};
 
 use novarocks_fs::{
-    ObjectStoreConfig, ObjectStoreEndpointConfig, is_object_store_location_parse_only,
-    normalize_aws_s3_catalog_properties, object_store_config_from_aws_s3_catalog_properties,
+    AliyunEcsStorageScope, ObjectStoreConfig, ObjectStoreEndpointConfig,
+    is_object_store_location_parse_only, normalize_aws_s3_catalog_properties,
+    object_store_config_from_aws_s3_catalog_properties,
 };
 
-use novarocks_spi::connector::ConnectorMaintenanceDuration;
+use novarocks_spi::connector::{ConnectorMaintenanceDuration, SelectedThriftServiceOrigin};
 pub use novarocks_spi::connector::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
 };
+use novarocks_types::ClusterRole;
+use sha2::{Digest, Sha256};
 
+pub use crate::catalog::publication::EVIDENCE_TIMEOUT as PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
+
+mod credential_origins;
+mod definition;
+mod deployment_settings;
+mod hadoop_deployment;
+mod oauth2;
+mod rest_deployment;
+mod storage_deployment;
+pub use credential_origins::{
+    IcebergRestCredentialOrigins, InvalidIcebergRestCredentialOrigin,
+    REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
+};
+pub use definition::{
+    IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
+    IcebergSensitiveTemplateSegment, static_iceberg_catalog_version,
+};
+pub use deployment_settings::{
+    IcebergCatalogDeploymentSettings, IcebergCatalogDeploymentSettingsError,
+};
+pub use hadoop_deployment::{
+    IcebergHadoopDeploymentError, prepare_hadoop_deployment_configuration,
+};
+pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2IdentityError};
+pub use rest_deployment::{
+    IcebergOAuth2Deployment, IcebergOAuth2DeploymentInput, IcebergRestDeploymentAccess,
+    IcebergRestDeploymentAuthentication, IcebergRestDeploymentHeaders, IcebergRestDeploymentInput,
+    IcebergRestDeploymentPreflightError, PreparedIcebergRestDeployment,
+    prepare_role_rest_deployment_configuration,
+};
+pub use storage_deployment::{
+    IcebergS3Deployment, IcebergS3DeploymentAuthority, IcebergS3DeploymentError,
+    IcebergS3DeploymentInput, prepare_s3_deployment,
+};
+
+/// The canonical scopes covered by the declaration for each consumer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IcebergEcsStorageScopes {
+    pub metadata: AliyunEcsStorageScope,
+    pub data: AliyunEcsStorageScope,
+}
+
+impl IcebergEcsStorageScopes {
+    pub fn for_role(&self, role: ClusterRole) -> &AliyunEcsStorageScope {
+        match role {
+            ClusterRole::Fe => &self.metadata,
+            ClusterRole::Be => &self.data,
+        }
+    }
+}
 
 /// Catalog property declaring which request headers a REST server may supply
 /// through `/v1/config` and still route an execution node's requests (L15).
@@ -90,17 +143,16 @@ impl IcebergCatalogReadConfig {
     fn parse(properties: &HashMap<String, String>) -> Result<(Self, &str), String> {
         let rows = properties
             .get(PARQUET_MAX_READ_BLOCK_ROW_COUNT)
-            .map(|text| text.trim().parse::<i32>())
-            .transpose()
-            .map_err(|_| format!("{PARQUET_MAX_READ_BLOCK_ROW_COUNT} requires a SQL INTEGER"))?
-            .unwrap_or(DEFAULT_PARQUET_MAX_READ_ROWS);
+            .map(|text| parse_catalog_parquet_read_rows(text))
+            .transpose()?
+            .unwrap_or(DEFAULT_PARQUET_MAX_READ_ROWS as u32);
         let size = properties
             .get(PARQUET_MAX_READ_BLOCK_SIZE)
             .map(String::as_str)
             .unwrap_or(DEFAULT_PARQUET_MAX_READ_SIZE);
         Ok((
             Self {
-                max_read_rows: validate_parquet_read_block_rows(rows)?,
+                max_read_rows: rows,
                 max_read_bytes: parse_parquet_read_block_size(size)?,
             },
             size,
@@ -112,6 +164,14 @@ impl IcebergCatalogReadConfig {
         let (config, size) = Self::parse(&properties)?;
         Ok((config.max_read_rows as i32, size.to_owned()))
     }
+}
+
+fn parse_catalog_parquet_read_rows(value: &str) -> Result<u32, String> {
+    let rows = value
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| format!("{PARQUET_MAX_READ_BLOCK_ROW_COUNT} requires a SQL INTEGER"))?;
+    validate_parquet_read_block_rows(rows)
 }
 
 pub fn validate_parquet_read_block_rows(rows: i32) -> Result<u32, String> {
@@ -288,7 +348,7 @@ pub struct IcebergCatalogConfiguration {
     pub read: IcebergCatalogReadConfig,
     pub add_files_enabled: bool,
     pub maintenance: IcebergCatalogMaintenanceConfig,
-    pub(crate) deployment_sensitivity: RestDeploymentSensitivity,
+    pub(crate) deployment_sensitivity: DeploymentSensitivity,
 }
 
 impl IcebergCatalogConfiguration {
@@ -302,7 +362,7 @@ impl IcebergCatalogConfiguration {
 }
 
 impl IcebergCatalogConfiguration {
-    /// The validated persistent REST definition: its public `header.*`
+    /// The validated persistent REST definition: its local `header.*`
     /// entries and the declared server-supplied routing headers.
     ///
     /// Parsing already rejects an invalid definition; generation construction
@@ -323,11 +383,10 @@ impl IcebergCatalogConfiguration {
     }
 }
 
-/// The public, non-secret request facts a REST catalog definition states.
+/// Request facts from the catalog's persistent REST definition.
 ///
-/// Header values are public by construction (the definition crosses to every
-/// execution node), but they are still request data rather than diagnostics,
-/// so `Debug` prints names only.
+/// Deployment header values can come from private references. Their source is
+/// retained by the role-local access configuration. Debug prints names only.
 #[derive(Clone, Eq, PartialEq)]
 pub struct RestPersistentDefinition {
     /// `header.<name>` entries, lowercase names in ascending order.
@@ -491,9 +550,15 @@ impl std::fmt::Display for IcebergRestDeploymentError {
 impl std::error::Error for IcebergRestDeploymentError {}
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct RestDeploymentSensitivity {
+pub(crate) struct DeploymentSensitivity {
     uri: bool,
     warehouse: bool,
+}
+
+impl DeploymentSensitivity {
+    fn endpoint(self, endpoint: Option<&str>) -> Option<&str> {
+        endpoint.map(|value| if self.uri { "<redacted>" } else { value })
+    }
 }
 
 /// Construct the REST configuration without opening the catalog or binding
@@ -512,11 +577,129 @@ pub fn prepare_rest_deployment_configuration(
     }
     let mut config = parse_rest_configuration(properties, None, None)
         .map_err(|_| IcebergRestDeploymentError::InvalidConfiguration)?;
-    config.deployment_sensitivity = RestDeploymentSensitivity {
+    config.deployment_sensitivity = DeploymentSensitivity {
         uri: uri.sensitive,
         warehouse: warehouse_sensitive,
     };
     Ok(config)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IcebergHmsDeploymentError {
+    MissingUri,
+    InvalidUri,
+    MissingWarehouse,
+    EmptyWarehouse,
+    UnsupportedAuthentication,
+    InvalidConfiguration,
+}
+
+impl IcebergHmsDeploymentError {
+    /// The property to which the role's preparation diagnostics are attached.
+    pub const fn property_key(self) -> &'static str {
+        match self {
+            Self::MissingUri | Self::InvalidUri | Self::InvalidConfiguration => {
+                "hive.metastore.uri"
+            }
+            Self::MissingWarehouse | Self::EmptyWarehouse => "hms.warehouse",
+            Self::UnsupportedAuthentication => "hive.metastore.authentication.type",
+        }
+    }
+}
+
+impl std::fmt::Display for IcebergHmsDeploymentError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::MissingUri => "Iceberg HMS catalog requires hive.metastore.uri",
+            Self::InvalidUri => "hive.metastore.uri requires one thrift://host:port endpoint",
+            Self::MissingWarehouse => "Iceberg HMS catalog requires hms.warehouse",
+            Self::EmptyWarehouse => "hms.warehouse requires a nonempty location",
+            Self::UnsupportedAuthentication => {
+                "hive.metastore.authentication.type only supports NONE"
+            }
+            Self::InvalidConfiguration => "Invalid Iceberg HMS catalog configuration",
+        })
+    }
+}
+
+impl std::error::Error for IcebergHmsDeploymentError {}
+
+/// Preflight the role-local HMS definition without opening the catalog or
+/// resolving its host. The legacy catalog property path retains its behavior.
+pub fn prepare_hms_deployment_configuration(
+    uri: Option<IcebergDeploymentText<'_>>,
+    warehouse: Option<IcebergDeploymentText<'_>>,
+    authentication_type: Option<&str>,
+) -> Result<IcebergCatalogConfiguration, IcebergHmsDeploymentError> {
+    use IcebergHmsDeploymentError as Error;
+
+    if authentication_type.is_some_and(|value| !value.trim().eq_ignore_ascii_case("NONE")) {
+        return Err(Error::UnsupportedAuthentication);
+    }
+    let uri = uri.ok_or(Error::MissingUri)?;
+    let endpoint = uri.value.trim();
+    if !valid_hms_endpoint(endpoint) {
+        return Err(Error::InvalidUri);
+    }
+    let warehouse = warehouse.ok_or(Error::MissingWarehouse)?;
+    if warehouse.value.trim().is_empty() {
+        return Err(Error::EmptyWarehouse);
+    }
+    let properties = HashMap::from([
+        ("hive.metastore.uris".to_owned(), endpoint.to_owned()),
+        (
+            "iceberg.catalog.warehouse".to_owned(),
+            warehouse.value.to_owned(),
+        ),
+    ]);
+    let mut config = parse_hive_configuration(properties, None, None)
+        .map_err(|_| Error::InvalidConfiguration)?;
+    config.deployment_sensitivity = DeploymentSensitivity {
+        uri: uri.sensitive,
+        warehouse: warehouse.sensitive,
+    };
+    Ok(config)
+}
+
+fn valid_hms_endpoint(value: &str) -> bool {
+    let Some(authority) = value.strip_prefix("thrift://") else {
+        return false;
+    };
+    // Reuse the address admission used by HMS dependency selection before
+    // handing the unresolved address to the SDK.
+    if SelectedThriftServiceOrigin::from_selected_address(authority).is_err() {
+        return false;
+    }
+    url::Url::parse(value).is_ok_and(|uri| {
+        uri.port().is_some()
+            && match uri.host() {
+                Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
+                Some(url::Host::Domain(host)) => valid_hms_domain(host),
+                None => false,
+            }
+    })
+}
+
+fn valid_hms_domain(host: &str) -> bool {
+    // Trino 484 requires a server-based host (java.net.URI.getHost).
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if let Some((_, suffix)) = host.rsplit_once('.')
+        && !suffix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+    {
+        let mut labels = host.split('.');
+        return labels.clone().count() == 4 && labels.all(|label| label.parse::<u8>().is_ok());
+    }
+    host.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    })
 }
 
 impl Debug for IcebergCatalogConfiguration {
@@ -526,22 +709,30 @@ impl Debug for IcebergCatalogConfiguration {
         } else {
             self.warehouse_uri.as_str()
         };
-        let rest_uri = self.rest_uri.as_deref().map(|uri| {
-            if self.deployment_sensitivity.uri {
-                "<redacted>"
-            } else {
-                uri
-            }
-        });
+        let warehouse_path: &dyn Debug = if self.deployment_sensitivity.warehouse {
+            &"<redacted>"
+        } else {
+            &self.warehouse_path
+        };
         formatter
             .debug_struct("IcebergCatalogConfiguration")
             .field("kind", &self.kind)
             .field("warehouse_uri", &warehouse)
-            .field("rest_uri", &rest_uri)
-            .field("hms_uris", &self.hms_uris)
+            .field(
+                "rest_uri",
+                &self
+                    .deployment_sensitivity
+                    .endpoint(self.rest_uri.as_deref()),
+            )
+            .field(
+                "hms_uris",
+                &self
+                    .deployment_sensitivity
+                    .endpoint(self.hms_uris.as_deref()),
+            )
             .field("property_count", &self.properties.len())
             .field("object_store_config", &self.object_store_config)
-            .field("warehouse_path", &self.warehouse_path)
+            .field("warehouse_path", warehouse_path)
             .field("write", &self.write)
             .field("add_files_enabled", &self.add_files_enabled)
             .finish()
@@ -685,9 +876,7 @@ fn parse_hadoop_configuration(
         // Authorization belongs to the role-local Iceberg access capability.
         // Configuration parsing must not construct an unscoped filesystem
         // operator from catalog properties.
-        let cache_dir = std::env::temp_dir()
-            .join("novarocks_iceberg_cache")
-            .join(catalog_name);
+        let cache_dir = object_store_cache_directory(catalog_name);
         std::fs::create_dir_all(&cache_dir)
             .map_err(|error| format!("create iceberg cache dir failed: {error}"))?;
         (raw_warehouse, cache_dir, object_store_config)
@@ -722,10 +911,37 @@ fn parse_hadoop_configuration(
     })
 }
 
+fn object_store_cache_directory(catalog_name: &str) -> PathBuf {
+    // Decoded SQL names are identities and can contain path separators.
+    let name_digest = format!("{:x}", Sha256::digest(catalog_name.as_bytes()));
+    std::env::temp_dir()
+        .join("novarocks_iceberg_cache")
+        .join(name_digest)
+}
+
 fn parse_rest_configuration(
+    properties: HashMap<String, String>,
+    injected_object_store_config: Option<&ObjectStoreConfig>,
+    endpoint_binding: Option<&ObjectStoreEndpointConfig>,
+) -> Result<IcebergCatalogConfiguration, String> {
+    normalize_rest_configuration(
+        properties,
+        injected_object_store_config,
+        endpoint_binding,
+        RestUriSource::ExistingProperties,
+    )
+}
+
+enum RestUriSource {
+    ExistingProperties,
+    RoleLocal(Option<String>),
+}
+
+fn normalize_rest_configuration(
     mut properties: HashMap<String, String>,
     injected_object_store_config: Option<&ObjectStoreConfig>,
     endpoint_binding: Option<&ObjectStoreEndpointConfig>,
+    uri_source: RestUriSource,
 ) -> Result<IcebergCatalogConfiguration, String> {
     let write = IcebergCatalogWriteConfig::parse(&properties)?;
     let (read, _) = IcebergCatalogReadConfig::parse(&properties)?;
@@ -739,13 +955,19 @@ fn parse_rest_configuration(
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str())),
     )?;
-    let uri = properties
-        .get("uri")
-        .or_else(|| properties.get("iceberg.catalog.uri"))
-        .cloned()
-        .ok_or_else(|| {
-            "REST iceberg catalog requires `uri` property pointing at the REST endpoint".to_string()
-        })?;
+    let uri = match uri_source {
+        RestUriSource::ExistingProperties => Some(
+            properties
+                .get("uri")
+                .or_else(|| properties.get("iceberg.catalog.uri"))
+                .cloned()
+                .ok_or_else(|| {
+                    "REST iceberg catalog requires `uri` property pointing at the REST endpoint"
+                        .to_string()
+                })?,
+        ),
+        RestUriSource::RoleLocal(uri) => uri,
+    };
     let warehouse_uri = properties
         .get("warehouse")
         .or_else(|| properties.get("iceberg.catalog.warehouse"))
@@ -758,7 +980,9 @@ fn parse_rest_configuration(
     };
     properties.insert("type".to_string(), "iceberg".to_string());
     properties.insert("iceberg.catalog.type".to_string(), "rest".to_string());
-    properties.insert("uri".to_string(), uri.clone());
+    if let Some(uri) = &uri {
+        properties.insert("uri".to_string(), uri.clone());
+    }
     if !warehouse_uri.is_empty() {
         properties.insert(
             "iceberg.catalog.warehouse".to_string(),
@@ -772,7 +996,7 @@ fn parse_rest_configuration(
         maintenance,
         kind: IcebergCatalogKind::Rest,
         warehouse_uri,
-        rest_uri: Some(uri),
+        rest_uri: uri,
         hms_uris: None,
         properties: sorted_properties(&properties),
         object_store_config,

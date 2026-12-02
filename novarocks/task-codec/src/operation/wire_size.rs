@@ -79,12 +79,15 @@ pub fn credential(value: &CredentialUpdate) -> SizeResult {
 pub fn participation_domain(value: &ParticipationDomainUpdate) -> SizeResult {
     match value {
         ParticipationDomainUpdate::CatalogBinding { version, payload } => {
-            let original =
-                stored_message::<novarocks_proto_models::catalog::CatalogSet>(payload.as_ref())
+            let assignment =
+                stored_message::<catalog::ParticipationCatalogAssignment>(payload.as_ref())
                     .ok_or(WireSizeError::NotCodecProduced)?;
             message(
                 1,
-                add(uint(1, version.get()), message(2, original.encoded_len())?)?,
+                add(
+                    uint(1, version.get()),
+                    message(3, assignment.encoded_len())?,
+                )?,
             )
         }
         ParticipationDomainUpdate::SharedDynamicFilter { version, payload } => {
@@ -303,10 +306,9 @@ pub fn advance(value: &AdvanceParticipationDomain) -> SizeResult {
     )
 }
 pub fn establish(value: &EstablishParticipation) -> SizeResult {
-    let catalog = stored_message::<novarocks_proto_models::catalog::CatalogSet>(
-        value.catalog_binding().as_ref(),
-    )
-    .ok_or(WireSizeError::NotCodecProduced)?;
+    let catalog =
+        stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
+            .ok_or(WireSizeError::NotCodecProduced)?;
     let filter = stored_message::<novarocks::RuntimeFilterContribution>(
         value.initial_runtime_filter().as_ref(),
     )
@@ -317,7 +319,7 @@ pub fn establish(value: &EstablishParticipation) -> SizeResult {
         + uint(2, value.initial_lease_valid_for().get().as_millis() as u64);
     let body = sum([
         message(1, participation(value.participation())?)?,
-        message(2, catalog.encoded_len())?,
+        message(9, catalog.encoded_len())?,
         message(3, filter.encoded_len())?,
         message(4, credential(value.initial_credential())?)?,
         message(5, lease)?,

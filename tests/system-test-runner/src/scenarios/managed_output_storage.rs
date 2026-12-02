@@ -150,32 +150,16 @@ impl Scenario for ManagedOutputStorage {
             rest,
             proxy,
         });
-        let config = delete_launch_config(
-            root,
-            &fixture.rest,
-            false,
-            fixture.proxy.endpoint(),
-            [
-                ("aws.s3.max_retries".into(), RETRIES.to_string()),
-                ("aws.s3.retry_min_delay_ms".into(), RETRY_MIN_MS.to_string()),
-                ("aws.s3.retry_max_delay_ms".into(), RETRY_MAX_MS.to_string()),
-                (
-                    "aws.s3.request_timeout_ms".into(),
-                    REQUEST_TIMEOUT_MS.to_string(),
-                ),
-                ("aws.s3.io_timeout_ms".into(), IO_TIMEOUT_MS.to_string()),
-            ]
-            .into(),
-        )?;
+        let config = delete_launch_config(root, &fixture.rest, false, fixture.proxy.endpoint())?;
         std::fs::write(
             root.join("managed-output-runtime.json"),
             serde_json::to_vec_pretty(&json!({
                 "fixture":identity?,
-                "retry_max_times":RETRIES,
-                "retry_min_delay_ms":RETRY_MIN_MS,
-                "retry_max_delay_ms":RETRY_MAX_MS,
-                "request_timeout_ms":REQUEST_TIMEOUT_MS,
-                "io_timeout_ms":IO_TIMEOUT_MS,
+                "probe_retry_max_times":RETRIES,
+                "probe_retry_min_delay_ms":RETRY_MIN_MS,
+                "probe_retry_max_delay_ms":RETRY_MAX_MS,
+                "probe_request_timeout_ms":REQUEST_TIMEOUT_MS,
+                "probe_io_timeout_ms":IO_TIMEOUT_MS,
             }))?,
         )?;
         Ok(config)

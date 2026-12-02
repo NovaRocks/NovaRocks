@@ -16,12 +16,10 @@
 // under the License.
 
 use super::super::exchange_flow::{QueryJob, explain_partitioned_join_streams, settings};
+use super::super::mv_uea7::install_role_local_catalogs;
 use super::super::paimon::scan_statement_actor::combine;
+use super::super::static_catalog_placement::new_catalog;
 use super::*;
-use novarocks_cluster_harness::CrossProcessConfigOverlay;
-use novarocks_cluster_harness::preconfigured_catalog::{
-    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
-};
 use novarocks_cluster_harness::process_resources::{
     ProcessLaunchIdentity, recheck_process_launch_identity,
 };
@@ -314,33 +312,10 @@ impl Scenario for FrontendCrash {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let warehouse = scenario_root.join("i4-warehouse");
-        std::fs::create_dir(&warehouse)?;
-        let catalog = PreconfiguredCatalog::new(
-            "i4_catalog",
-            "iceberg",
-            [
-                ("type".into(), "iceberg".into()),
-                ("iceberg.catalog.type".into(), "hadoop".into()),
-                (
-                    "iceberg.catalog.warehouse".into(),
-                    warehouse.to_str().context("non-UTF8 warehouse")?.into(),
-                ),
-            ]
-            .into(),
-            Vec::new(),
-        )?;
-        let snapshot = PreconfiguredCatalogSnapshot::prepare(
-            &scenario_root.join("catalogs.toml"),
-            &[catalog],
-        )?;
-        Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(snapshot.fe_overlay()?),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        let catalog = new_catalog(scenario_root, "i4_catalog", "i4-warehouse")?;
+        let mut launch = ScenarioLaunchConfig::default();
+        install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
+        Ok(launch)
     }
 
     fn test_session_plan(

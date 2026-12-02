@@ -23,7 +23,8 @@ use super::{
 };
 use novarocks_failpoint::scope::{ControlCancellation, GrantHandle, ProcessBinding};
 use novarocks_spi::connector::{
-    ConnectorInstanceId, StaticCredentialReference, StorageCredentialScopePrefix,
+    ConnectorInstanceId, CredentialRenewalPath, StaticCredentialReference,
+    StorageCredentialScopePrefix,
 };
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -48,43 +49,50 @@ struct Grant {
 struct TargetIntent {
     catalog: ConnectorInstanceId,
     scope: StorageCredentialScopePrefix,
-    principal: StaticCredentialReference,
+    capability: TargetCapability,
     endpoint: String,
 }
+#[derive(Clone, Eq, PartialEq)]
+enum TargetCapability {
+    Legacy(StaticCredentialReference),
+    Deployment { namespace: String, table: String },
+}
+
 impl TargetIntent {
     fn from_handle(handle: &GrantHandle) -> Result<Self, String> {
         let target = handle.parameters()["target"]
             .as_object()
             .ok_or("authority control requires a finite target intent")?;
-        let fields = [
-            "catalog",
-            "scope",
-            "principal_name",
-            "principal_generation",
-            "capability",
-            "endpoint",
-        ];
-        if target.len() != fields.len() || fields.iter().any(|key| !target.contains_key(*key)) {
-            return Err("authority target intent fields are invalid".into());
-        }
         let text = |key: &str| {
-            target[key]
-                .as_str()
+            target
+                .get(key)
+                .and_then(|value| value.as_str())
                 .filter(|value| !value.is_empty() && value.len() <= 4096)
                 .ok_or("authority target intent value is invalid")
         };
-        if text("capability")? != "credentials-endpoint" {
-            return Err("authority target intent capability is unsupported".into());
-        }
+        let capability = match text("capability")? {
+            "credentials-endpoint" if target.len() == 6 => TargetCapability::Legacy(
+                StaticCredentialReference::try_new(
+                    text("principal_name")?,
+                    text("principal_generation")?,
+                )
+                .map_err(|_| "authority target principal is invalid")?,
+            ),
+            "deployment-credentials-endpoint" if target.len() == 6 => {
+                TargetCapability::Deployment {
+                    namespace: text("namespace")?.to_owned(),
+                    table: text("table")?.to_owned(),
+                }
+            }
+            "credentials-endpoint" | "deployment-credentials-endpoint" => {
+                return Err("authority target intent fields are invalid".into());
+            }
+            _ => return Err("authority target intent capability is unsupported".into()),
+        };
         let catalog = ConnectorInstanceId::try_from_canonical(text("catalog")?)
             .map_err(|_| "authority target catalog is invalid")?;
         let scope = StorageCredentialScopePrefix::try_from_normalized(text("scope")?)
             .map_err(|_| "authority target scope is invalid")?;
-        let principal = StaticCredentialReference::try_new(
-            text("principal_name")?,
-            text("principal_generation")?,
-        )
-        .map_err(|_| "authority target principal is invalid")?;
         let endpoint = text("endpoint")?.to_owned();
         let parsed =
             url::Url::parse(&endpoint).map_err(|_| "authority target endpoint is invalid")?;
@@ -99,16 +107,37 @@ impl TargetIntent {
         Ok(Self {
             catalog,
             scope,
-            principal,
+            capability,
             endpoint,
         })
     }
 
     fn matches(&self, id: &StorageAuthorityId) -> bool {
-        id.catalog().catalog_name() == &self.catalog
-            && id.scope() == &self.scope
-            && matches!(id.capability(), AuthorityCapabilityPath::CredentialsEndpoint { principal, routing }
-                if principal == &self.principal && routing.url() == self.endpoint.as_str())
+        if id.catalog().catalog_name() != &self.catalog || id.scope() != &self.scope {
+            return false;
+        }
+        match (&self.capability, id.capability()) {
+            (
+                TargetCapability::Legacy(expected),
+                AuthorityCapabilityPath::CredentialsEndpoint {
+                    principal, routing, ..
+                },
+            ) => principal == expected && routing.url() == self.endpoint.as_str(),
+            (
+                TargetCapability::Deployment { namespace, table },
+                AuthorityCapabilityPath::DeploymentRestRoute(
+                    CredentialRenewalPath::CredentialsEndpoint {
+                        routing,
+                        table: identity,
+                    },
+                ),
+            ) => {
+                routing.url() == self.endpoint.as_str()
+                    && identity.table() == table.as_str()
+                    && matches!(identity.namespace(), [level] if level.as_ref() == namespace.as_str())
+            }
+            _ => false,
+        }
     }
 }
 struct Inner {
@@ -438,8 +467,15 @@ fn identity_record(id: &StorageAuthorityId, key: &str) -> String {
     }
     let path = match id.capability() {
         AuthorityCapabilityPath::NodeLocalProvider { .. } => "node-local-provider",
+        AuthorityCapabilityPath::DeploymentEcs(_) => "deployment-ecs",
         AuthorityCapabilityPath::CredentialsEndpoint { .. } => "credentials-endpoint",
         AuthorityCapabilityPath::LoadTableDelegation { .. } => "load-table-delegation",
+        AuthorityCapabilityPath::DeploymentRestRoute(
+            novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint { .. },
+        ) => "deployment-credentials-endpoint",
+        AuthorityCapabilityPath::DeploymentRestRoute(
+            novarocks_spi::connector::CredentialRenewalPath::LoadTableDelegation { .. },
+        ) => "deployment-load-table-delegation",
         AuthorityCapabilityPath::InProcessProvider(_) => "in-process-provider",
         AuthorityCapabilityPath::SeededWithoutRenewal { .. } => "seeded-without-renewal",
     };

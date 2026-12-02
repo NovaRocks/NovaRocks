@@ -30,6 +30,7 @@ mod byte_operations;
 mod crc32;
 mod digest;
 mod encoding;
+mod hashes;
 pub(super) use byte_operation_owner::{
     definition as byte_operation_definition, effects as byte_operation_effects,
 };

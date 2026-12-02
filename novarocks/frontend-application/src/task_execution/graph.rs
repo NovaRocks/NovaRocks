@@ -171,6 +171,7 @@ pub struct TaskNode {
     instance_index: usize,
     task_key: UniqueId,
     split_plan_nodes: Vec<PlanNodeId>,
+    catalog_handles: Arc<[novarocks_spi::connector::CatalogHandle]>,
 }
 
 impl TaskNode {
@@ -509,7 +510,8 @@ fn bind_creation_seed(
             instance_ordinal: assignment.instance_ordinal(),
             initial_scan_ranges: assignment.into_initial_scan_ranges(),
         },
-    ))
+    )
+    .with_catalog_handles(Arc::clone(&node.catalog_handles)))
 }
 
 /// Builds the Task protocol graph from the exact application-bound manifest.
@@ -619,6 +621,7 @@ pub(crate) fn build_task_graph_from_manifest(
             instance_index: task.instance_index(),
             task_key: task.task_key(),
             split_plan_nodes,
+            catalog_handles: Arc::clone(task.catalog_handles()),
         };
         if tasks.insert(identity.task_id(), node).is_some()
             || tasks_by_identity

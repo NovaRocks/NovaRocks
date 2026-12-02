@@ -29,10 +29,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, CredentialRoutingContext, MAX_CREDENTIALS_ENDPOINT_BYTES,
+    ConnectorError, ConnectorErrorKind, CredentialRoutingContext, CredentialTableIdentity,
+    MAX_CREDENTIALS_ENDPOINT_BYTES,
 };
 
-use crate::catalog_config::REST_SERVER_ROUTING_HEADERS_PROPERTY;
+use crate::catalog_config::{IcebergRestDeploymentAccess, REST_SERVER_ROUTING_HEADERS_PROPERTY};
 use crate::iceberg::TableIdent;
 use crate::rest_protocol::binding::{HeaderProvenance, SessionBinding};
 
@@ -51,10 +52,27 @@ pub(crate) struct RouteAdmission<'a> {
     pub(crate) vending_declared: bool,
     /// The server-supplied header names the definition declares public.
     pub(crate) declared_headers: &'a BTreeSet<String>,
+    pub(crate) deployment_access: Option<&'a IcebergRestDeploymentAccess>,
 }
 
 /// One public routing header as it is forwarded: lowercase name and value.
 type RouteHeader = (Arc<str>, Arc<str>);
+
+pub(crate) fn credential_table_identity(
+    table: &TableIdent,
+    uuid: uuid::Uuid,
+) -> Result<CredentialTableIdentity, ConnectorError> {
+    CredentialTableIdentity::try_new(
+        table
+            .namespace()
+            .as_ref()
+            .iter()
+            .map(|level| Arc::from(level.as_str()))
+            .collect(),
+        Arc::from(table.name()),
+        Arc::from(uuid.to_string()),
+    )
+}
 
 /// Check everything about a route that does not depend on the response:
 /// the execution node's acquisition identity and every bound header. CTAS
@@ -76,7 +94,17 @@ pub(crate) fn preflight_route(
     for header in binding.headers() {
         let name = header.name().as_str();
         let public = match header.provenance() {
-            HeaderProvenance::Persistent => true,
+            HeaderProvenance::Persistent => {
+                if admission
+                    .deployment_access
+                    .is_some_and(|access| access.header_is_private(header.name()))
+                {
+                    return Err(refusal(format!(
+                        "Iceberg REST request header `{name}` uses a private deployment value and cannot be sent to execution nodes"
+                    )));
+                }
+                true
+            }
             HeaderProvenance::Server => admission.declared_headers.contains(name),
         };
         if !public {
@@ -107,10 +135,23 @@ pub(crate) fn route_for_lease(
     let headers = preflight_route(binding, admission)?;
     let url = match target {
         RouteTarget::CredentialsEndpoint(endpoint) => endpoint.to_string(),
-        RouteTarget::LoadTable(table) => binding.table_url(table),
+        RouteTarget::LoadTable(table) => {
+            if let Some(property) = admission
+                .deployment_access
+                .and_then(|access| binding.private_path_property(access))
+            {
+                return Err(refusal(format!(
+                    "Iceberg REST load-table route uses the private deployment property `{property}` and cannot be sent to execution nodes"
+                )));
+            }
+            binding.table_url(table)
+        }
     };
-    let url = canonical_route_url(&url)?;
-    CredentialRoutingContext::try_new(url, headers).map_err(|error| {
+    let url = parse_route_url(&url)?;
+    if let Some(access) = admission.deployment_access {
+        require_deployment_credential_origin(access, &url)?;
+    }
+    CredentialRoutingContext::try_new(url.to_string(), headers).map_err(|error| {
         refusal(format!(
             "the REST routing context for execution nodes exceeds its bounds: {}",
             error.message()
@@ -123,6 +164,10 @@ pub(crate) fn route_for_lease(
 /// Parsing also percent-encodes what the client would encode (the U+001F
 /// namespace separator, for one), so both roles reach the same target.
 pub(crate) fn canonical_route_url(raw: &str) -> Result<String, ConnectorError> {
+    parse_route_url(raw).map(|url| url.into())
+}
+
+fn parse_route_url(raw: &str) -> Result<url::Url, ConnectorError> {
     let parsed = url::Url::parse(raw)
         .map_err(|_| refusal("the REST routing address is not a valid URL".to_string()))?;
     if !matches!(parsed.scheme(), "https" | "http")
@@ -138,13 +183,24 @@ pub(crate) fn canonical_route_url(raw: &str) -> Result<String, ConnectorError> {
                 .to_string(),
         ));
     }
-    let canonical: String = parsed.into();
-    if canonical.len() > MAX_CREDENTIALS_ENDPOINT_BYTES {
+    if parsed.as_str().len() > MAX_CREDENTIALS_ENDPOINT_BYTES {
         return Err(refusal(format!(
             "the REST routing address exceeds {MAX_CREDENTIALS_ENDPOINT_BYTES} bytes"
         )));
     }
-    Ok(canonical)
+    Ok(parsed)
+}
+
+pub(crate) fn require_deployment_credential_origin(
+    access: &IcebergRestDeploymentAccess,
+    url: &url::Url,
+) -> Result<(), ConnectorError> {
+    if !access.allows_credential_request(url) {
+        return Err(refusal(
+            "Iceberg REST credential route origin is outside the local deployed URI and `iceberg.rest.allowed-credential-origins`".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn refusal(message: String) -> ConnectorError {
@@ -158,9 +214,19 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::sync::Arc;
 
+    use novarocks_types::ClusterRole;
+
     use super::{RouteAdmission, RouteTarget, preflight_route, route_for_lease};
+    use crate::catalog_config::{
+        IcebergDeploymentText, IcebergRestCredentialOrigins, IcebergRestDeploymentAuthentication,
+        IcebergRestDeploymentHeaders, IcebergRestDeploymentInput,
+        prepare_role_rest_deployment_configuration,
+    };
     use crate::iceberg::{NamespaceIdent, TableIdent};
+    use crate::rest_protocol::auth::{PersistentRestConfig, RestAuthOwner};
     use crate::rest_protocol::binding::SessionBinding;
+    use crate::rest_protocol::endpoints::RestEndpoints;
+    use crate::rest_protocol::http::RestHttpClient;
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 
     async fn binding(defaults: &[(&str, &str)]) -> (Arc<SessionBinding>, TestServer) {
@@ -196,6 +262,7 @@ mod tests {
         let admission = RouteAdmission {
             vending_declared: true,
             declared_headers: &declared,
+            deployment_access: None,
         };
         let route =
             route_for_lease(&binding, &admission, RouteTarget::LoadTable(&table())).unwrap();
@@ -228,6 +295,7 @@ mod tests {
             &RouteAdmission {
                 vending_declared: true,
                 declared_headers: &none,
+                deployment_access: None,
             },
         )
         .expect_err("undeclared server header");
@@ -245,6 +313,7 @@ mod tests {
             &RouteAdmission {
                 vending_declared: false,
                 declared_headers: &declared,
+                deployment_access: None,
             },
         )
         .expect_err("no execution-node identity");
@@ -258,6 +327,7 @@ mod tests {
         let admission = RouteAdmission {
             vending_declared: true,
             declared_headers: &none,
+            deployment_access: None,
         };
         for endpoint in [
             "https://user:pw@catalog.example/credentials",
@@ -285,6 +355,7 @@ mod tests {
             &RouteAdmission {
                 vending_declared: true,
                 declared_headers: &declared,
+                deployment_access: None,
             },
             RouteTarget::CredentialsEndpoint("https://catalog.example/credentials"),
         )
@@ -294,5 +365,155 @@ mod tests {
 
     async fn binding_with(defaults: &[(&str, &str)]) -> (Arc<SessionBinding>, TestServer) {
         binding(defaults).await
+    }
+
+    fn deployed_endpoints(
+        uri: &str,
+        uri_private: bool,
+        prefix_private: bool,
+        headers: Option<IcebergRestDeploymentHeaders<'_>>,
+        allowed_origins: IcebergRestCredentialOrigins,
+    ) -> RestEndpoints {
+        let prepared = prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
+            role: ClusterRole::Fe,
+            uri: Some(IcebergDeploymentText {
+                value: uri,
+                sensitive: uri_private,
+            }),
+            prefix: Some(IcebergDeploymentText {
+                value: "tenant-private",
+                sensitive: prefix_private,
+            }),
+            warehouse: None,
+            http_headers: headers,
+            server_routing_headers: None,
+            allowed_credential_origins: allowed_origins,
+            vended_credentials_enabled: true,
+            authentication: IcebergRestDeploymentAuthentication::None,
+        })
+        .unwrap();
+        let properties: HashMap<_, _> = prepared.catalog.properties.into_iter().collect();
+        let persistent = PersistentRestConfig::from_properties(&properties).unwrap();
+        let owner = RestAuthOwner::for_deployment(
+            ClusterRole::Fe,
+            prepared.access.oauth2(),
+            persistent,
+            RestHttpClient::new().unwrap(),
+            None,
+        )
+        .unwrap();
+        RestEndpoints::new(
+            Arc::new(properties),
+            owner,
+            crate::iceberg::Runtime::try_current().unwrap(),
+            None,
+            BTreeSet::new(),
+            true,
+        )
+        .with_deployment_access(prepared.access)
+    }
+
+    #[tokio::test]
+    async fn private_path_components_are_refused_only_when_a_route_carries_them() {
+        let catalog = TestServer::start(Script::new().on(
+            "GET",
+            "/private-base/v1/config",
+            Reply::config(&[], &[], None),
+        ));
+        let uri = format!("{}/private-base", catalog.url());
+        let endpoint = format!("{}/public-credentials", catalog.url());
+        for (uri_private, prefix_private, property) in [
+            (true, false, "iceberg.rest-catalog.uri"),
+            (false, true, "iceberg.rest-catalog.prefix"),
+        ] {
+            let endpoints =
+                deployed_endpoints(&uri, uri_private, prefix_private, None, Default::default());
+            let binding = endpoints.binding().await.unwrap();
+            let admission = endpoints.route_admission();
+            let error = route_for_lease(&binding, &admission, RouteTarget::LoadTable(&table()))
+                .unwrap_err();
+            assert!(error.message().contains(property));
+            assert!(!error.message().contains("private-base"));
+            assert!(!error.message().contains("tenant-private"));
+            let allowed = route_for_lease(
+                &binding,
+                &admission,
+                RouteTarget::CredentialsEndpoint(&endpoint),
+            )
+            .unwrap();
+            assert_eq!(allowed.url(), endpoint);
+        }
+    }
+
+    #[tokio::test]
+    async fn private_headers_are_refused_when_the_endpoint_is_public() {
+        let catalog =
+            TestServer::start(Script::new().on("GET", "/v1/config", Reply::config(&[], &[], None)));
+        let value = "x-tenant:tenant-private";
+        let endpoints = deployed_endpoints(
+            &catalog.url(),
+            false,
+            false,
+            Some(IcebergRestDeploymentHeaders {
+                value,
+                private_ranges: std::slice::from_ref(&("x-tenant:".len()..value.len())),
+            }),
+            Default::default(),
+        );
+        let binding = endpoints.binding().await.unwrap();
+        let endpoint = format!("{}/public-credentials", catalog.url());
+        let error = route_for_lease(
+            &binding,
+            &endpoints.route_admission(),
+            RouteTarget::CredentialsEndpoint(&endpoint),
+        )
+        .unwrap_err();
+        assert!(error.message().contains("x-tenant"));
+        assert!(!error.message().contains("tenant-private"));
+    }
+
+    #[tokio::test]
+    async fn the_server_override_cannot_authorize_a_credential_destination() {
+        let destination = TestServer::start(Script::new());
+        let remote = destination.url();
+        let catalog = TestServer::start(Script::new().on(
+            "GET",
+            "/v1/config",
+            Reply::config(&[], &[("uri", remote.as_str())], None),
+        ));
+        let endpoint = format!("{remote}/credentials");
+        let endpoints = deployed_endpoints(&catalog.url(), false, false, None, Default::default());
+        let binding = endpoints.binding().await.unwrap();
+        let admission = endpoints.route_admission();
+        for target in [
+            RouteTarget::CredentialsEndpoint(&endpoint),
+            RouteTarget::LoadTable(&table()),
+        ] {
+            let error = route_for_lease(&binding, &admission, target).unwrap_err();
+            assert!(
+                error
+                    .message()
+                    .contains("iceberg.rest.allowed-credential-origins")
+            );
+        }
+        assert!(endpoints.load_table(&table(), true).await.is_err());
+        assert!(endpoints.load_credentials(&endpoint).await.is_err());
+        assert!(endpoints.load_table_credentials(&table()).await.is_err());
+        assert!(destination.requests().is_empty());
+
+        let allowed = IcebergRestCredentialOrigins::parse(&remote).unwrap();
+        let endpoints = deployed_endpoints(&catalog.url(), false, false, None, allowed);
+        let binding = endpoints.binding().await.unwrap();
+        let admission = endpoints.route_admission();
+        let route = route_for_lease(
+            &binding,
+            &admission,
+            RouteTarget::CredentialsEndpoint(&endpoint),
+        )
+        .unwrap();
+        assert_eq!(route.url(), endpoint);
+        let route =
+            route_for_lease(&binding, &admission, RouteTarget::LoadTable(&table())).unwrap();
+        assert!(route.url().starts_with(&remote));
     }
 }

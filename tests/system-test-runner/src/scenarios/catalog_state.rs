@@ -1,25 +1,33 @@
-use super::mv_uea7::{ManagedMvRestFixture, assert_rows, mv_public_error};
+use super::connector::connector_control_plan::{self, Owner, READER, Spec};
+use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
+use super::mv_uea7::{assert_rows, mv_public_error};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
+use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 const REQUIRED_BACKENDS: usize = 3;
+const RESTART_CATALOG: &str = "tst3_attachment";
+const ATTACHMENT_READ: &str = "SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id";
 const W6_CATALOG: &str = "system_w6_guard";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(CatalogAttachmentRestart),
+        Box::<CatalogAttachmentRestart>::default(),
         Box::<CatalogDropBlockedByMv>::default(),
     ]
 }
 
-struct CatalogAttachmentRestart;
+#[derive(Default)]
+struct CatalogAttachmentRestart {
+    controls: Owner,
+}
 
 impl Scenario for CatalogAttachmentRestart {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
@@ -33,6 +41,27 @@ impl Scenario for CatalogAttachmentRestart {
 
     fn name(&self) -> &'static str {
         "catalog-state/catalog-attachment-restart"
+    }
+
+    fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
+        Ok(development_catalog_launch())
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        let reads = vec![
+            Spec::observed(ATTACHMENT_READ.into(), &[READER]),
+            Spec::observed(ATTACHMENT_READ.into(), &[READER]).after_fe_restart(),
+        ];
+        self.controls
+            .freeze(reads, true, &[], cluster_size, binary, deadline)
+            .map(Some)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -51,11 +80,12 @@ impl Scenario for CatalogAttachmentRestart {
             )
         })?;
         let warehouse = warehouse.to_string_lossy().replace('\'', "''");
+        let create_catalog = format!(
+            "CREATE CATALOG tst3_attachment USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
+        );
         connection
-            .execute(format!(
-                "CREATE CATALOG tst3_attachment USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
-            ))
-            .context("create durable catalog attachment")?;
+            .execute(&create_catalog)
+            .context("create development catalog")?;
         connection
             .execute("CREATE SCHEMA tst3_attachment.ns")
             .context("create catalog attachment namespace")?;
@@ -66,13 +96,26 @@ impl Scenario for CatalogAttachmentRestart {
             .execute("INSERT INTO tst3_attachment.ns.orders VALUES (1, 10), (2, 20), (3, 30)")
             .context("write catalog attachment rows")?;
         let before = attachment_rows(
-            &connection
-                .execute("SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id")
-                .context("query catalog attachment before FE restart")?,
+            &connector_control_plan::query(
+                context,
+                &self.controls.take(0)?,
+                &mut connection,
+                ATTACHMENT_READ,
+            )
+            .context("query catalog attachment before FE restart")?,
         )?;
         ensure!(
             before == vec![(1, 10), (2, 20), (3, 30)],
             "unexpected attachment rows: {before:?}"
+        );
+        let logs =
+            wait_for_backend_logs(context, "observe the first attachment on a BE", |logs| {
+                !observed_reader_catalog_versions(logs, RESTART_CATALOG).is_empty()
+            })?;
+        let before_versions = observed_reader_catalog_versions(&logs, RESTART_CATALOG);
+        ensure!(
+            before_versions.len() == 1,
+            "one created catalog exposed multiple versions"
         );
         context.action("created attachment and verified a distributed public-SQL read");
 
@@ -81,34 +124,77 @@ impl Scenario for CatalogAttachmentRestart {
         context
             .handle()
             .restart_fe_until(deadline)
-            .context("restart FE with durable catalog attachment")?;
-        context.action("restarted FE with the attachment in its durable StateStore");
+            .context("restart FE with its StateStore retained")?;
+        require_catalog_absent(context, "tst3_attachment")?;
+        context.action("verified the process-local catalog disappeared after ordinary FE restart");
         context.remaining("reconnect after catalog attachment restart")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        connection
+            .execute(&create_catalog)
+            .context("recreate development catalog with the same definition")?;
         let restored = attachment_rows(
-            &connection
-                .execute("SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id")
-                .context("query catalog attachment restored by FE restart")?,
+            &connector_control_plan::query(
+                context,
+                &self.controls.take(1)?,
+                &mut connection,
+                ATTACHMENT_READ,
+            )
+            .context("query the same lake through the recreated catalog")?,
         )?;
         ensure!(
             restored == before,
             "attachment rows changed after FE restart: {restored:?}"
         );
-        context
-            .action("verified catalog attachment restored and served the same distributed query");
+        let logs = wait_for_backend_logs(
+            context,
+            "observe the recreated attachment on a BE",
+            |logs| {
+                let observed = observed_reader_catalog_versions(logs, RESTART_CATALOG);
+                observed.difference(&before_versions).next().is_some()
+            },
+        )?;
+        let observed = observed_reader_catalog_versions(&logs, RESTART_CATALOG);
+        let new_versions = observed.difference(&before_versions).collect::<Vec<_>>();
+        ensure!(
+            new_versions.len() == 1,
+            "one recreated catalog exposed multiple new versions"
+        );
+        std::fs::write(
+            context
+                .scenario_root()
+                .join("recreated-development-catalog.json"),
+            serde_json::to_vec_pretty(&json!({
+                "catalog": RESTART_CATALOG,
+                "before_versions": before_versions,
+                "new_versions": new_versions,
+                "rows": restored,
+            }))?,
+        )?;
+        context.action("verified the recreated catalog uses a new reader version and reads the original lake rows");
         connection
             .execute("DROP CATALOG tst3_attachment")
-            .context("drop durable catalog attachment")?;
+            .context("drop the recreated development catalog")?;
         drop(connection);
         require_catalog_absent(context, "tst3_attachment")?;
         Ok(())
     }
 }
 
+fn development_catalog_launch() -> ScenarioLaunchConfig {
+    ScenarioLaunchConfig {
+        config_overlay: novarocks_cluster_harness::CrossProcessConfigOverlay {
+            fe: Some("[catalog]\nmanagement = 'dynamic'\nstore = 'memory'\n".to_owned()),
+            be: Some("[catalog]\nmanagement = 'dynamic'\n".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 #[derive(Default)]
 struct CatalogDropBlockedByMv {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
+    fixture: Mutex<Option<LocalWarehouseRestFixture>>,
 }
 
 impl Scenario for CatalogDropBlockedByMv {
@@ -124,11 +210,11 @@ impl Scenario for CatalogDropBlockedByMv {
         let mut declaration =
             super::declarations::for_module("catalog_state", self.name(), true, false);
         declaration.basis = Some(
-            "Fresh native 1FE+3BE with a private authenticated REST/S3 warehouse and explicit DynamicStateStore catalog authority. The same catalog must survive its original MV reference rejection, then drop after SQL cleanup. The isolated fixture owns provider shutdown.",
+            "Fresh native 1FE+3BE with a private stock REST catalog and one shared absolute local warehouse. The development catalog survives its original MV reference rejection, then drops after SQL cleanup. The isolated fixture owns provider shutdown.",
         );
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
-            detail: "requires an isolated authenticated Iceberg REST/S3 fixture and native 1FE+3BE",
+            detail: "requires an isolated local-warehouse Iceberg REST fixture and native 1FE+3BE",
         });
         declaration
     }
@@ -138,20 +224,14 @@ impl Scenario for CatalogDropBlockedByMv {
         root: &Path,
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start_private_with_budget(root, W6_CATALOG, budget)?;
-        launch
-            .config_overlay
-            .fe
-            .get_or_insert_with(String::new)
-            .push_str("\n[catalog_source]\nmode = \"dynamic-state-store\"\n");
+        let fixture = LocalWarehouseRestFixture::start(root, budget)?;
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("W6 fixture lock poisoned"))?;
         ensure!(slot.is_none(), "W6 fixture was initialized twice");
         *slot = Some(fixture);
-        Ok(launch)
+        Ok(development_catalog_launch())
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -164,9 +244,13 @@ impl Scenario for CatalogDropBlockedByMv {
             let fixture = slot
                 .as_ref()
                 .context("W6 fixture is missing after launch")?;
+            let rest_uri = fixture.uri().to_owned();
+            let warehouse = fixture.warehouse_uri().replace('\'', "''");
             (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
+                format!(
+                    "CREATE CATALOG {W6_CATALOG} USING iceberg WITH (\"iceberg.catalog.type\"='rest', \"iceberg.rest-catalog.uri\"='{rest_uri}', \"iceberg.rest-catalog.warehouse\"='{warehouse}')"
+                ),
+                rest_uri,
             )
         };
         let mut connection =

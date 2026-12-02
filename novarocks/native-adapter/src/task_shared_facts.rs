@@ -28,9 +28,11 @@ use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_contract::task_execution::domain::{CodecOwnedContent, ContentFingerprint};
 use novarocks_execution_contract::task_execution::operation::CredentialUpdate;
 use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+#[cfg(test)]
 use novarocks_proto_codec::catalog::CatalogSet;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_proto_models::novarocks as proto;
+#[cfg(test)]
 use novarocks_spi::connector::CatalogProperties;
 use novarocks_task_codec::domain::{WireCredential, stored_credential, stored_message};
 use novarocks_worker::{
@@ -43,6 +45,7 @@ use crate::query_options::decode_query_options;
 const RELEASE_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG: &[u8] =
     b"novarocks.task_execution.release.runtime_filter_evidence.v1";
 
+#[cfg(test)]
 pub fn catalog_bindings(
     payload: &dyn CodecOwnedContent,
 ) -> Result<Vec<CatalogProperties>, HostRejection> {
@@ -119,6 +122,7 @@ pub fn credential_material(update: &CredentialUpdate) -> Result<&WireCredential,
 /// diagnostic wording. Connector/protocol errors retain their own projections.
 #[derive(Debug)]
 enum SharedFactCarrier {
+    #[cfg(test)]
     Catalog,
     RuntimeFilter,
     Terminal,
@@ -128,6 +132,7 @@ enum SharedFactCarrier {
 impl std::fmt::Display for SharedFactCarrier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            #[cfg(test)]
             Self::Catalog => "catalog binding payload is not a catalog set",
             Self::RuntimeFilter => "runtime filter payload is not a participant contribution",
             Self::Terminal => "release runtime-filter evidence is not terminal telemetry",
@@ -141,6 +146,7 @@ impl novarocks_execution_contract::failure::FailureProjection for SharedFactCarr
     fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
         use novarocks_execution_contract::failure::*;
         let code = match self {
+            #[cfg(test)]
             Self::Catalog => 800,
             Self::RuntimeFilter => 801,
             Self::Terminal => 802,

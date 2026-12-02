@@ -131,6 +131,15 @@ fn principal(generation: &str) -> StaticCredentialReference {
     StaticCredentialReference::try_new("vending", generation).expect("credential reference")
 }
 
+fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
+    novarocks_spi::connector::CredentialTableIdentity::try_new(
+        vec![std::sync::Arc::from("sales")],
+        std::sync::Arc::from("orders"),
+        std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+    )
+    .expect("table identity")
+}
+
 fn routing(url: &str, headers: &[(&str, &str)]) -> CredentialRoutingContext {
     CredentialRoutingContext::try_new(
         url,
@@ -143,6 +152,7 @@ fn routing(url: &str, headers: &[(&str, &str)]) -> CredentialRoutingContext {
 
 fn endpoint_capability(url: &str) -> AuthorityCapabilityPath {
     AuthorityCapabilityPath::CredentialsEndpoint {
+        table: credential_table(),
         principal: principal("g1"),
         routing: routing(url, &[]),
     }
@@ -150,6 +160,7 @@ fn endpoint_capability(url: &str) -> AuthorityCapabilityPath {
 
 fn endpoint_capability_as(generation: &str, url: &str) -> AuthorityCapabilityPath {
     AuthorityCapabilityPath::CredentialsEndpoint {
+        table: credential_table(),
         principal: principal(generation),
         routing: routing(url, &[]),
     }
@@ -274,10 +285,10 @@ fn a_coordinator_and_an_execution_node_never_share_one_authority() {
             novarocks_spi::connector::VendedS3InProcessAcquisitionIdentity::try_new(
                 novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
                 Some(
-                    novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint(routing(
-                        "https://catalog/credentials",
-                        &[],
-                    )),
+                    novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                        routing: routing("https://catalog/credentials", &[]),
+                        table: credential_table(),
+                    },
                 ),
                 vec![scope.clone()],
             )
@@ -288,6 +299,7 @@ fn a_coordinator_and_an_execution_node_never_share_one_authority() {
         owner,
         scope,
         AuthorityCapabilityPath::CredentialsEndpoint {
+            table: credential_table(),
             principal: StaticCredentialReference::try_new("executor", "v1").unwrap(),
             routing: routing("https://catalog/credentials", &[]),
         },
@@ -1071,6 +1083,7 @@ fn a_different_route_over_the_same_scope_is_a_different_authority() {
             catalog("lake"),
             prefix("s3://warehouse/sales/orders/"),
             AuthorityCapabilityPath::CredentialsEndpoint {
+                table: credential_table(),
                 principal: principal("g1"),
                 routing,
             },
@@ -1987,14 +2000,14 @@ fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
     let other_owner = CredentialAcquisitionOwnerId::new();
     let a = prefix("s3://warehouse/a/");
     let b = prefix("s3://warehouse/b/");
-    let original_path = CredentialRenewalPath::CredentialsEndpoint(routing(
-        "https://catalog/credentials",
-        &[("x-tenant", "a")],
-    ));
-    let other_path = CredentialRenewalPath::CredentialsEndpoint(routing(
-        "https://catalog/credentials",
-        &[("x-tenant", "b")],
-    ));
+    let original_path = CredentialRenewalPath::CredentialsEndpoint {
+        routing: routing("https://catalog/credentials", &[("x-tenant", "a")]),
+        table: credential_table(),
+    };
+    let other_path = CredentialRenewalPath::CredentialsEndpoint {
+        routing: routing("https://catalog/credentials", &[("x-tenant", "b")]),
+        table: credential_table(),
+    };
     let key = |owner, path, prefixes| {
         StorageAuthorityId::new(
             catalog("lake"),

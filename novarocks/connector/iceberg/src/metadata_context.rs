@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher,
-    CredentialLoadTableDelegation, CredentialRenewalPath, MaterializationContext,
+    CredentialRenewalPath, MaterializationContext, VendedS3CredentialLeaseContribution,
 };
 use novarocks_types::naming::normalize_identifier;
 
@@ -329,6 +329,42 @@ impl IcebergMetadataContext {
         rest_access_delegation: crate::catalog_runtime::RestAccessDelegationMode,
         control: Option<MaterializationContext>,
     ) -> Result<Self, String> {
+        Self::try_new_with_catalog_access(
+            control_state,
+            resources,
+            rest_access_delegation,
+            control,
+            None,
+        )
+    }
+
+    /// Construct the FE generation with its preflighted local REST authority.
+    pub(crate) fn try_new_with_deployment_rest_access(
+        control_state: IcebergCatalogControlState,
+        resources: IcebergMetadataResources,
+        access: crate::catalog_config::IcebergRestDeploymentAccess,
+        control: Option<MaterializationContext>,
+    ) -> Result<Self, String> {
+        if access.role() != novarocks_types::ClusterRole::Fe
+            || control_state.configuration().kind != crate::catalog_config::IcebergCatalogKind::Rest
+        {
+            return Err("local Iceberg REST authority requires an FE REST deployment".to_owned());
+        }
+        let mode = if access.vended_credentials_enabled() {
+            crate::catalog_runtime::RestAccessDelegationMode::Vended
+        } else {
+            crate::catalog_runtime::RestAccessDelegationMode::Static
+        };
+        Self::try_new_with_catalog_access(control_state, resources, mode, control, Some(access))
+    }
+
+    fn try_new_with_catalog_access(
+        control_state: IcebergCatalogControlState,
+        resources: IcebergMetadataResources,
+        rest_access_delegation: crate::catalog_runtime::RestAccessDelegationMode,
+        control: Option<MaterializationContext>,
+        deployment_access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
+    ) -> Result<Self, String> {
         if let Some(control) = &control {
             ConnectorOperationControl::check_active(control).map_err(|error| error.to_string())?;
         }
@@ -351,6 +387,7 @@ impl IcebergMetadataContext {
                         rest_access_delegation,
                         iceberg_runtime,
                         activity,
+                        deployment_access,
                     )
                     .await?;
                 if let Some(control) = &build_control {
@@ -1158,8 +1195,7 @@ impl IcebergMetadataContext {
                 self.vended_attempt_contribution(seed, ident, frozen.metadata().uuid())?
             }
         };
-        collection
-            .offer_vended_s3_credential_lease(contribution)
+        self.collect_vended_s3_credentials(collection, contribution)
             .map_err(|error| {
                 (
                     error.kind(),
@@ -1305,8 +1341,7 @@ impl IcebergMetadataContext {
                 self.vended_attempt_contribution(seed, ident, frozen.metadata().uuid())?
             }
         };
-        collection
-            .offer_vended_s3_credential_lease(contribution)
+        self.collect_vended_s3_credentials(collection, contribution)
             .map_err(|error| {
                 (
                     error.kind(),
@@ -1706,7 +1741,7 @@ impl IcebergMetadataContext {
                     ident,
                     observed_table.metadata().uuid(),
                 )?;
-                collection.offer_vended_s3_credential_lease(contribution)?;
+                self.collect_vended_s3_credentials(collection, contribution)?;
             } else if request_context
                 .is_some_and(|context| context.vended_credential_lease_sink().is_some())
             {
@@ -1736,6 +1771,22 @@ impl IcebergMetadataContext {
         Ok(physical)
     }
 
+    pub(crate) fn collect_vended_s3_credentials(
+        &self,
+        collection: &ConnectorVendedCredentialLeaseCollectionPort,
+        contribution: VendedS3CredentialLeaseContribution,
+    ) -> Result<(), ConnectorError> {
+        let contribution = match self
+            .resources
+            .planning_binding()
+            .deployment_vending_catalog()
+        {
+            Some(owner) => contribution.with_deployment_catalog(owner.clone()),
+            None => contribution,
+        };
+        collection.offer_vended_s3_credential_lease(contribution)
+    }
+
     /// The routed acquisition path for one vended observation (L15), or the
     /// refusal that keeps a query an execution node could not serve from
     /// being dispatched at all (L25).
@@ -1755,7 +1806,9 @@ impl IcebergMetadataContext {
         table: &TableIdent,
         expected_table_uuid: uuid::Uuid,
     ) -> Result<CredentialRenewalPath, ConnectorError> {
-        use crate::rest_protocol::routing::{RouteTarget, route_for_lease};
+        use crate::rest_protocol::routing::{
+            RouteTarget, credential_table_identity, route_for_lease,
+        };
         let endpoints = self
             .novarocks_catalog
             .vended_credential_refresh_catalog()
@@ -1772,6 +1825,7 @@ impl IcebergMetadataContext {
             )
         })?;
         let admission = endpoints.route_admission();
+        let identity = credential_table_identity(table, expected_table_uuid)?;
         match renewal {
             IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope) => {
                 let routing = route_for_lease(
@@ -1779,23 +1833,16 @@ impl IcebergMetadataContext {
                     &admission,
                     RouteTarget::CredentialsEndpoint(scope.endpoint()),
                 )?;
-                Ok(CredentialRenewalPath::CredentialsEndpoint(routing))
+                Ok(CredentialRenewalPath::CredentialsEndpoint {
+                    routing,
+                    table: identity,
+                })
             }
             IcebergVendedS3RenewalCapability::LoadTableDelegation(_) => {
                 let routing = route_for_lease(&binding, &admission, RouteTarget::LoadTable(table))?;
-                let delegation = CredentialLoadTableDelegation::try_new(
-                    table
-                        .namespace()
-                        .as_ref()
-                        .iter()
-                        .map(|level| Arc::from(level.as_str()))
-                        .collect(),
-                    Arc::from(table.name()),
-                    Arc::from(expected_table_uuid.to_string().as_str()),
-                )?;
                 Ok(CredentialRenewalPath::LoadTableDelegation {
                     routing,
-                    table: delegation,
+                    table: identity,
                 })
             }
         }

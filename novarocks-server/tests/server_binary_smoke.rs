@@ -129,8 +129,8 @@ role = "fe"
 heartbeat_interval_ms = 100
 heartbeat_timeout_retries = 10
 
-[catalog_source]
-mode = "dynamic-state-store"
+[catalog]
+management = "static"
 
 [state_store]
 provider = "sqlite"
@@ -686,8 +686,8 @@ trino_port = {}
 [cluster]
 role = "fe"
 
-[catalog_source]
-mode = "dynamic-state-store"
+[catalog]
+management = "static"
 
 [state_store]
 provider = "sqlite"

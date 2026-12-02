@@ -47,8 +47,6 @@ pub use command::main;
 
 pub mod app_config;
 pub mod build_information;
-pub mod catalog_credential_registry;
-pub mod catalog_source_config;
 pub mod cgroup_memory;
 mod compiled_composition;
 pub mod composition;

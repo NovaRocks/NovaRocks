@@ -189,6 +189,7 @@ fn schedule(execution: QueryExecutionId) -> Arc<AttemptSchedule> {
         topological_fragment_order: vec![1],
         execution_anchor_fragment_id: 1,
         fragments: vec![crate::api::FragmentSchedulingFacts {
+            required_catalogs: Default::default(),
             fragment_id: 1,
             placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
             scans: Vec::new(),

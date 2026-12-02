@@ -26,10 +26,14 @@ owner = importlib.util.module_from_spec(spec); spec.loader.exec_module(owner)
 
 class StrictCreateTests(unittest.TestCase):
     def report(self):
-        return {"failure":{"Trino":{"errorCode":12,"errorName":"ALREADY_EXISTS","errorType":"USER_ERROR","message":"arbitrary text"}},"worker_joined":True,"cleanup_failures":[]}
+        return {"failure":{"Trino":{"errorCode":50,"errorName":"TABLE_ALREADY_EXISTS","errorType":"USER_ERROR","message":"arbitrary text"}},"worker_joined":True,"cleanup_failures":[]}
 
     def test_only_typed_original_identity_and_actual_join_satisfy_oracle(self):
         owner.require_already_exists(self.report())
+        generic_exists = self.report()
+        generic_exists["failure"]["Trino"].update(errorCode=12, errorName="ALREADY_EXISTS")
+        with self.assertRaises(ValueError):
+            owner.require_already_exists(generic_exists)
         for key,value in [("errorCode",65536),("errorName","GENERIC_INTERNAL_ERROR"),("errorType","INTERNAL_ERROR")]:
             report = self.report(); report["failure"]["Trino"][key]=value
             report["failure"]["Trino"]["message"]="AlreadyExists"

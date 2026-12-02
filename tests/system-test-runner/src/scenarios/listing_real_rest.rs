@@ -37,6 +37,8 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const NATIVE_WINDOW: Duration = Duration::from_secs(1800);
+
 fn repo() -> Result<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -356,8 +358,7 @@ struct PreparedListing {
 
 impl PreparedListing {
     fn start(root: &Path, budget: &RunBudget) -> Result<(Self, ScenarioLaunchConfig)> {
-        let (mut fixture, launch) =
-            ManagedMvRestFixture::start_private_with_budget(root, "cl_normal", budget)?;
+        let mut fixture = ManagedMvRestFixture::start_unbound_private_with_budget(root, budget)?;
         let prepared = (|| -> Result<_> {
             let preparation_root = root.join("real-rest-preparation");
             std::fs::create_dir(&preparation_root)?;
@@ -400,33 +401,41 @@ impl PreparedListing {
                 preparation_root.join("bulk/READY.json").is_file(),
                 "actual REST metadata did not publish READY"
             );
-            let observer = Observer::start(&preparation_root, &producer_freeze)?;
-            ensure!(
-                fixture
-                    .create_catalog_sql()
-                    .matches(fixture.rest_uri())
-                    .count()
-                    == 1,
-                "catalog SQL must contain its private REST URI exactly once"
-            );
-            let catalog_sql = fixture
-                .create_catalog_sql()
-                .replace(fixture.rest_uri(), &observer.uri);
+            let mut observer = Observer::start(&preparation_root, &producer_freeze)?;
+            let mut launch = fixture.static_launch(root, "cl_normal", &observer.uri)?;
+            let catalog_sql = "USE cl_normal.information_schema".to_owned();
             std::fs::write(
                 preparation_root.join("actual-native-catalog.sql"),
                 &catalog_sql,
             )?;
-            Ok((observer, producer_freeze, preparation_root, catalog_sql))
+            let native_deadline = budget.work_deadline().min(Instant::now() + NATIVE_WINDOW);
+            observer.reset("catalog_startup_and_admission")?;
+            launch.native_startup_deadline = Some(native_deadline);
+            Ok((
+                observer,
+                producer_freeze,
+                preparation_root,
+                catalog_sql,
+                native_deadline,
+                launch,
+            ))
         })();
         match prepared {
-            Ok((observer, producer_freeze, preparation_root, catalog_sql)) => Ok((
+            Ok((
+                observer,
+                producer_freeze,
+                preparation_root,
+                catalog_sql,
+                native_deadline,
+                launch,
+            )) => Ok((
                 Self {
                     fixture,
                     observer,
                     producer_freeze,
                     preparation_root,
                     catalog_sql,
-                    native_deadline: None,
+                    native_deadline: Some(native_deadline),
                     budget: budget.clone(),
                 },
                 launch,
@@ -472,6 +481,16 @@ fn actual_count(audit: &Value, field: &str) -> Result<u64> {
         .context("actual REST counter missing")
 }
 
+fn route_attempts(audit: &Value, route: &str) -> Result<u64> {
+    let routes = audit["routes"]
+        .as_object()
+        .context("actual REST route counters missing")?;
+    match routes.get(route) {
+        Some(value) => value.as_u64().context("invalid actual REST route counter"),
+        None => Ok(0),
+    }
+}
+
 fn phase_work_matches(audit: &Value, expected_loads: Option<u64>) -> Result<bool> {
     ensure!(
         audit["valid_observation"] == true,
@@ -482,6 +501,14 @@ fn phase_work_matches(audit: &Value, expected_loads: Option<u64>) -> Result<bool
         "actual catalog listing exceeded eight concurrent requests"
     );
     let loads = actual_count(audit, "metadata_loads")?;
+    if expected_loads == Some(0) {
+        ensure!(
+            route_attempts(audit, "load_tables")? == 0
+                && route_attempts(audit, "load_views")? == 0
+                && actual_count(audit, "metadata_load_attempts")? == 0,
+            "actual REST received an unexpected metadata load attempt"
+        );
+    }
     if let Some(expected) = expected_loads {
         ensure!(
             loads <= expected,
@@ -725,13 +752,8 @@ impl Scenario for RealRestListing {
             .as_u64()
             .context("native frozen deadline missing")?;
         ensure!(
-            native_seconds == 1800,
+            native_seconds == NATIVE_WINDOW.as_secs(),
             "native frozen acceptance deadline changed"
-        );
-        fixture.native_deadline = Some(
-            context
-                .deadline()
-                .min(Instant::now() + Duration::from_secs(native_seconds)),
         );
         // Reuse the already frozen native deadline, never a renewed SQL clock.
         let deadline = fixture
@@ -744,16 +766,27 @@ impl Scenario for RealRestListing {
             context,
             "real-rest-catalog-admission",
             || {
-                let result = fixture.phase("catalog_admission", timeout, Some(0), || {
-                    listing_sql(&mut control, &admission, deadline)?;
-                    Ok(json!({"catalog":"cl_normal"}))
-                })?;
+                listing_sql(&mut control, &admission, deadline)?;
+                let audit = fixture.observer.quiesce_until(deadline)?;
                 ensure!(
-                    actual_count(&result["provider"], "listing_active_peak")? == 0
-                        && actual_count(&result["provider"], "mutations")? == 0,
+                    idle(&audit) && phase_work_matches(&audit, Some(0))?,
+                    "catalog startup did not quiesce"
+                );
+                write_json(
+                    &fixture
+                        .preparation_root
+                        .join("native-catalog-startup-and-admission.json"),
+                    &audit,
+                )?;
+                ensure!(
+                    route_attempts(&audit, "list_namespaces")? == 0
+                        && route_attempts(&audit, "list_tables")? == 0
+                        && route_attempts(&audit, "list_views")? == 0
+                        && actual_count(&audit, "listing_active_peak")? == 0
+                        && actual_count(&audit, "mutations")? == 0,
                     "catalog admission listed or mutated provider state"
                 );
-                Ok(result)
+                Ok(json!({"sql":{"catalog":"cl_normal"},"provider":audit}))
             },
         )?);
         for clients in [1usize, 8, 16] {
@@ -1023,6 +1056,20 @@ sys.exit(1)
         assert!(idle(&audit));
         audit["counters"]["metadata_loads"] = json!(16385);
         assert!(phase_work_matches(&audit, Some(16384)).is_err());
+    }
+
+    #[test]
+    fn a_zero_load_window_rejects_a_forwarded_missing_table() {
+        let mut audit = json!({
+            "valid_observation":true,
+            "counters":{"metadata_loads":0,"metadata_load_attempts":0,"listing_active_peak":0},
+            "routes":{},"statuses":{}
+        });
+        assert!(phase_work_matches(&audit, Some(0)).unwrap());
+        audit["routes"]["load_tables"] = json!(1);
+        audit["statuses"]["404"] = json!(1);
+        audit["counters"]["metadata_load_attempts"] = json!(1);
+        assert!(phase_work_matches(&audit, Some(0)).is_err());
     }
 
     #[test]

@@ -84,9 +84,10 @@ pub use binding::{
 pub use cancellation::{ConnectorStopOwner, ConnectorStopView};
 pub use catalog::{
     CATALOG_VERSION_BYTES, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
-    ConnectorControlRuntimeId, MAX_CATALOG_PROPERTIES, MAX_CATALOG_PROPERTY_KEY_BYTES,
-    MAX_CATALOG_PROPERTY_VALUE_BYTES, MAX_CATALOG_SET_BYTES, MAX_CATALOGS_PER_QUERY,
-    MAX_PRUNE_CATALOG_SET_BYTES, MAX_REACHABLE_CATALOGS_PER_PRUNE,
+    ConnectorControlRuntimeId, DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
+    MAX_CATALOG_PROPERTIES, MAX_CATALOG_PROPERTY_KEY_BYTES, MAX_CATALOG_PROPERTY_VALUE_BYTES,
+    MAX_CATALOG_SET_BYTES, MAX_CATALOGS_PER_QUERY, MAX_PRUNE_CATALOG_SET_BYTES,
+    MAX_REACHABLE_CATALOGS_PER_PRUNE, canonical_dev_memory_catalog_properties,
 };
 pub use catalog_runtime::{CatalogRuntime, CatalogRuntimeMaterializer};
 pub use cleanup_maintenance::{
@@ -132,8 +133,8 @@ pub use credential_lease::{
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
     ConnectorVendedS3CredentialLeaseRefresher, CredentialAcquisitionOwnerId,
     CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
-    CredentialLeaseSecretEnvelope, CredentialLoadTableDelegation, CredentialRenewalPath,
-    CredentialRoutingContext, CredentialRoutingHeader, MAX_CREDENTIAL_IDENTIFIER_BYTES,
+    CredentialLeaseSecretEnvelope, CredentialRenewalPath, CredentialRoutingContext,
+    CredentialRoutingHeader, CredentialTableIdentity, MAX_CREDENTIAL_IDENTIFIER_BYTES,
     MAX_CREDENTIAL_LEASE_ID_BYTES, MAX_CREDENTIAL_LEASE_PREFIXES,
     MAX_CREDENTIAL_LEASE_SECRET_ENVELOPE_BYTES, MAX_CREDENTIAL_LEASE_SECRET_SCALAR_BYTES,
     MAX_CREDENTIAL_LEASES_PER_QUERY, MAX_CREDENTIAL_NAMESPACE_LEVELS,

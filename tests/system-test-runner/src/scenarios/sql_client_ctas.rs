@@ -18,7 +18,7 @@
 //! Literal rows and counts are independent of the returned completion carrier.
 
 use super::catalog_publication::{publication_catalog_binding, publication_role_config};
-use super::mv_uea7::{install_static_catalogs, require_preconfigured_catalog};
+use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use crate::{
     actors::{sql, trino_protocol::TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -70,9 +70,9 @@ impl Scenario for SharedCtasCount {
             "publication fixture was prepared more than once"
         );
         let fixture = PublicationFixture::start(root)?;
-        let catalog = publication_catalog_binding(&fixture, CATALOG, PUBLICATION_EVIDENCE_MS)?;
+        let catalog = publication_catalog_binding(&fixture, CATALOG, PUBLICATION_EVIDENCE_MS);
         let mut launch = publication_role_config(&fixture);
-        install_static_catalogs(root, &mut launch, &[catalog])?;
+        install_role_local_catalogs(root, &mut launch, &[catalog])?;
         *slot = Some(fixture);
         Ok(launch)
     }

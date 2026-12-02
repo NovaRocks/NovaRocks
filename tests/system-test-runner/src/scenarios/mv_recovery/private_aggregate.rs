@@ -84,9 +84,7 @@ fn with_successor<T>(
     let outcome = (|| -> Result<T> {
         let proxy = catalog.entry.control()?;
         let mut launch = fixture.static_launch_with_s3(
-            &context
-                .scenario_root()
-                .join(format!("{peer_name}-catalog.toml")),
+            &context.scenario_root().join(format!("{peer_name}-catalog")),
             MvExternallyTriggeredRefresh::CATALOG,
             catalog.entry.uri(),
             objects.endpoint(),

@@ -13,20 +13,17 @@ Filesystem Catalog、Parquet 数据文件、append-only 表，以及
 `merge-engine=deduplicate` 的主键表；这些读取能力仅在恢复并重新验收后适用。
 NovaRocks 不拥有 Paimon 写入、提交、DDL、维护或统计信息采集权限。
 
-## 创建 Catalog（配置保留）
+## Catalog 配置保留
 
-下面的例子假设 FE 与 BE 的 Server 配置都注册了名为 `paimon-prod-data`、代次为
-`v1` 的对象存储 credential binding。FE 注册 `object-store-metadata` 用于读取
-schema、manifest 和统计文件，BE 注册 `object-store-data` 用于执行 attempt 的数据
-读取；两项绑定可以复用相同的名称和代次，但用途与消费角色必须分别声明。Catalog
-属性中不能放入访问密钥。
+在部署角色的 `novarocks/catalog/paimon_prod.properties` 声明：
 
-``` sql
-CREATE CATALOG paimon_prod USING paimon WITH ("paimon.catalog.type" = 'filesystem', "warehouse" = 's3://company-lake/paimon', "aws.s3.endpoint" = 'https://s3.example.com', "aws.s3.region" = 'us-east-1', "aws.s3.enable_path_style_access" = 'true', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = 'static', "credential.object-store-metadata.name" = 'paimon-prod-data', "credential.object-store-metadata.generation" = 'v1', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = 'static', "credential.object-store-data.name" = 'paimon-prod-data', "credential.object-store-data.generation" = 'v1');
+```properties
+connector.name=paimon
+paimon.catalog.type=filesystem
+warehouse=s3://company-lake/paimon
 ```
 
-`paimon.catalog.type` 在 PAI-1 中必须为 `filesystem`，`warehouse` 必须存在。
-对象存储 endpoint、region 与 path-style 设置按实际部署填写。
+配置保留 catalog 注册和展示，Paimon 目录与读取操作仍返回 `Unsupported`。本阶段仅接受 `paimon.catalog.type` 与 `warehouse` 两项 Paimon 属性。
 
 ## 历史读取语义（仅恢复后适用）
 

@@ -16,32 +16,86 @@
 // under the License.
 
 //! Incremental digest computation with bounded observations.
-use sha2::Digest;
+use hmac::{Mac, SimpleHmac};
+use sha2::{
+    Digest,
+    digest::{Output, crypto_common::BlockSizeUser},
+};
+
+use crate::{KernelFailure, kernel_control::internal};
 
 #[derive(Clone, Copy)]
 pub enum Observation {
     Step,
     OpaqueBoundary,
 }
-pub(super) fn digest_bytes<D: Digest, E>(
-    text: &[u8],
+
+pub(super) fn update_observed<E>(
+    bytes: &[u8],
     observe: &mut impl FnMut(Observation) -> Result<(), E>,
-) -> Result<sha2::digest::Output<D>, E> {
+    mut update: impl FnMut(&[u8]),
+) -> Result<(), E> {
+    for chunk in bytes.chunks(256) {
+        observe_block(chunk.len(), observe, || update(chunk))?;
+    }
+    Ok(())
+}
+
+pub(super) fn observe_block<E>(
+    size: usize,
+    observe: &mut impl FnMut(Observation) -> Result<(), E>,
+    update: impl FnOnce(),
+) -> Result<(), E> {
+    observe(Observation::OpaqueBoundary)?;
+    update();
+    observe(Observation::OpaqueBoundary)?;
+    for _ in 0..size {
+        observe(Observation::Step)?;
+    }
+    Ok(())
+}
+
+pub(super) fn digest_bytes<D: Digest, E>(
+    bytes: &[u8],
+    observe: &mut impl FnMut(Observation) -> Result<(), E>,
+) -> Result<Output<D>, E> {
     observe(Observation::OpaqueBoundary)?;
     let mut digest = D::new();
     observe(Observation::OpaqueBoundary)?;
-    // SHA update is the same original stream author. Batching exposes the
-    // existing selected kernel's boundaries; digest compression stays opaque.
-    for chunk in text.chunks(256) {
-        observe(Observation::OpaqueBoundary)?;
-        digest.update(chunk);
-        observe(Observation::OpaqueBoundary)?;
-        for _ in chunk {
-            observe(Observation::Step)?;
-        }
-    }
+    update_observed(bytes, observe, |chunk| digest.update(chunk))?;
     observe(Observation::OpaqueBoundary)?;
     let output = digest.finalize();
+    observe(Observation::OpaqueBoundary)?;
+    Ok(output)
+}
+
+pub(super) fn hmac_bytes<D: Digest + BlockSizeUser>(
+    bytes: &[u8],
+    key: &[u8],
+    observe: &mut impl FnMut(Observation) -> Result<(), KernelFailure>,
+) -> Result<Output<SimpleHmac<D>>, KernelFailure> {
+    if key.is_empty() {
+        return Err(internal("Empty key"));
+    }
+    // RFC 2104 normalizes oversized keys with the same digest. Do this here
+    // so the library's key initialization sees at most a single block.
+    let normalized;
+    let key = if key.len() > D::block_size() {
+        normalized = digest_bytes::<D, _>(key, observe)?;
+        &normalized[..]
+    } else {
+        key
+    };
+    observe(Observation::OpaqueBoundary)?;
+    let mut mac = SimpleHmac::<D>::new_from_slice(key)
+        .map_err(|_| internal("HMAC key initialization failed"))?;
+    observe(Observation::OpaqueBoundary)?;
+    for _ in key {
+        observe(Observation::Step)?;
+    }
+    update_observed(bytes, observe, |chunk| mac.update(chunk))?;
+    observe(Observation::OpaqueBoundary)?;
+    let output = mac.finalize().into_bytes();
     observe(Observation::OpaqueBoundary)?;
     Ok(output)
 }

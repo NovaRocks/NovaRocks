@@ -36,16 +36,14 @@ use serde::Serialize;
 #[serde(rename_all = "kebab-case")]
 pub enum FrontendCatalogSourceMode {
     StaticFile,
-    DynamicStateStore,
-    ManagedController,
+    DevMemory,
 }
 
 impl FrontendCatalogSourceMode {
     pub const fn as_metric_label(self) -> &'static str {
         match self {
             Self::StaticFile => "static_file",
-            Self::DynamicStateStore => "dynamic_state_store",
-            Self::ManagedController => "managed_controller",
+            Self::DevMemory => "dev_memory",
         }
     }
 }

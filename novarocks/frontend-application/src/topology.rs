@@ -29,11 +29,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use novarocks_execution::task_execution::AdmissionEpochCapability;
 use novarocks_execution_contract::{
-    BackendProcessDescriptor, BackendReportedState, RuntimeEndpoint,
+    BackendProcessDescriptor, BackendReportedState, CatalogManagementMode, RuntimeEndpoint,
+    VerifiedCatalogManifest,
 };
 use novarocks_types::{BackendProcessId, ClusterRole, NativeCompatibilityId};
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
+
+mod catalog_manifest;
 
 use crate::metrics::{record_backend_announce, record_backend_heartbeat};
 use crate::native::data_runtime::FrontendDataRuntime;
@@ -52,6 +55,7 @@ pub struct ClusterBackendOpenConfig {
     heartbeat_interval: Duration,
     heartbeat_timeout_retries: u32,
     announce_lease_ttl: Duration,
+    catalog_management_mode: Option<CatalogManagementMode>,
 }
 
 /// Sanitized compatibility-island facts read from the topology authority.
@@ -230,8 +234,15 @@ impl ClusterBackendOpenConfig {
             heartbeat_interval,
             heartbeat_timeout_retries,
             announce_lease_ttl,
+            catalog_management_mode: None,
         })
     }
+
+    pub const fn with_required_catalog_manifest(mut self, mode: CatalogManagementMode) -> Self {
+        self.catalog_management_mode = Some(mode);
+        self
+    }
+
     pub const fn role(&self) -> ClusterRole {
         self.role
     }
@@ -288,6 +299,7 @@ impl Compatibility {
 #[derive(Clone, Debug)]
 struct BackendFacts {
     descriptor: BackendProcessDescriptor,
+    catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
     announce_lease_valid: bool,
     announce_lease_expires_at: std::time::Instant,
     last_announce_ms: i64,
@@ -328,6 +340,7 @@ impl BackendFacts {
             && self.compatibility.is_compatible()
             && self.endpoint_owned
             && self.admission_epoch_capability.is_some()
+            && (self.descriptor.catalog_manifest().is_none() || self.catalog_manifest.is_some())
     }
 }
 
@@ -352,6 +365,7 @@ struct HeartbeatSignal {
 pub(crate) struct ClusterBackendService {
     state: Mutex<TopologyState>,
     native_compatibility_id: NativeCompatibilityId,
+    catalog_management_mode: Option<CatalogManagementMode>,
     heartbeat_interval: Duration,
     announce_lease_ttl: Duration,
     heartbeat_probe: Arc<HeartbeatProbe>,
@@ -360,6 +374,8 @@ pub(crate) struct ClusterBackendService {
     heartbeat_round: Mutex<()>,
     heartbeat_signal: Mutex<HeartbeatSignal>,
     heartbeat_wake: Condvar,
+    catalog_manifest_wake: Notify,
+    catalog_manifest_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     topology_wake: Condvar,
     process_epoch: watch::Sender<u64>,
     #[cfg(test)]
@@ -374,6 +390,12 @@ impl ClusterBackendService {
             .unwrap_or(u64::MAX)
     }
 
+    pub(crate) fn required_catalog_manifest_island(&self) -> Option<NativeCompatibilityId> {
+        self.catalog_management_mode
+            .is_some()
+            .then_some(self.native_compatibility_id)
+    }
+
     pub(crate) async fn open(
         config: ClusterBackendOpenConfig,
         runtime: Handle,
@@ -383,15 +405,44 @@ impl ClusterBackendService {
             return Err("role=be must not open ClusterBackendService".to_string());
         }
         let heartbeat_runtime = data_runtime.clone();
+        let manifest_runtime = data_runtime.clone();
         let heartbeat_timeout = config.heartbeat_interval();
+        let required_manifest_island = config
+            .catalog_management_mode
+            .is_some()
+            .then_some(config.native_compatibility_id());
+        let catalog_limits =
+            catalog_manifest::CatalogManifestFetchLimits::from_runtime(&data_runtime)?;
         let service = Arc::new(Self::new(
             &config,
             move |endpoint, process_id| {
-                native_heartbeat(&heartbeat_runtime, process_id, endpoint, heartbeat_timeout)
+                native_heartbeat(
+                    &heartbeat_runtime,
+                    process_id,
+                    endpoint,
+                    heartbeat_timeout,
+                    required_manifest_island,
+                )
             },
             move |process_id| data_runtime.invalidate_peer(process_id),
         ));
-        let _ = runtime;
+        let owner = Arc::clone(&service);
+        *service.catalog_manifest_task.lock().unwrap() = Some(runtime.spawn(async move {
+            owner
+                .run_catalog_manifest_collector(
+                    catalog_limits,
+                    move |endpoint, request, deadline| {
+                        let runtime = manifest_runtime.clone();
+                        async move {
+                            crate::native::transport::fetch_catalog_manifest_page(
+                                &runtime, &endpoint, request, deadline,
+                            )
+                            .await
+                        }
+                    },
+                )
+                .await;
+        }));
         // Only a BE can create its immutable ProcessId descriptor through
         // AnnounceBackend.
         service.publish_snapshot();
@@ -414,6 +465,7 @@ impl ClusterBackendService {
                 pending_endpoint_owners: BTreeMap::new(),
             }),
             native_compatibility_id: config.native_compatibility_id(),
+            catalog_management_mode: config.catalog_management_mode,
             heartbeat_interval: config.heartbeat_interval(),
             announce_lease_ttl: config.announce_lease_ttl(),
             heartbeat_probe: Arc::new(probe),
@@ -425,6 +477,8 @@ impl ClusterBackendService {
                 stopping: false,
             }),
             heartbeat_wake: Condvar::new(),
+            catalog_manifest_wake: Notify::new(),
+            catalog_manifest_task: Mutex::new(None),
             topology_wake: Condvar::new(),
             process_epoch,
             #[cfg(test)]
@@ -454,7 +508,7 @@ impl ClusterBackendService {
         let mut service = Self::new(
             &config,
             move |endpoint, process_id| {
-                native_heartbeat(&data_runtime, process_id, endpoint, heartbeat_timeout)
+                native_heartbeat(&data_runtime, process_id, endpoint, heartbeat_timeout, None)
             },
             |_| {},
         );
@@ -482,6 +536,13 @@ impl ClusterBackendService {
         descriptor: BackendProcessDescriptor,
         reported_state: BackendReportedState,
     ) -> Result<(), String> {
+        if self.required_catalog_manifest_island() == Some(descriptor.native_compatibility_id())
+            && descriptor.catalog_manifest().is_none()
+        {
+            return Err(
+                "backend on the local island omitted its catalog manifest commitment".into(),
+            );
+        }
         let endpoint = descriptor_runtime_endpoint(&descriptor)?;
         let process_id = descriptor.process_id();
         self.refresh_expired_announce_leases(std::time::Instant::now());
@@ -513,6 +574,7 @@ impl ClusterBackendService {
             .entry(process_id)
             .or_insert_with(|| BackendFacts {
                 descriptor: descriptor.clone(),
+                catalog_manifest: None,
                 announce_lease_valid: true,
                 announce_lease_expires_at: std::time::Instant::now() + self.announce_lease_ttl,
                 last_announce_ms: now_ms(),
@@ -611,6 +673,7 @@ impl ClusterBackendService {
             join.join()
                 .map_err(|payload| format!("frontend heartbeat manager panicked: {payload:?}"))?;
         }
+        self.join_catalog_manifest_collector_until(deadline).await?;
         Ok(())
     }
 
@@ -624,6 +687,7 @@ impl ClusterBackendService {
             signal.generation = signal.generation.wrapping_add(1);
         }
         self.heartbeat_wake.notify_all();
+        self.catalog_manifest_wake.notify_one();
         Ok(())
     }
 
@@ -760,6 +824,7 @@ impl ClusterBackendService {
             {
                 old.endpoint_owned = false;
                 old.superseded = true;
+                old.catalog_manifest = None;
             }
         }
         let endpoint_owned = state.endpoint_owners.get(&endpoint) == Some(&process_id);
@@ -787,6 +852,7 @@ impl ClusterBackendService {
         } else {
             "identity_mismatch"
         });
+        self.catalog_manifest_wake.notify_one();
     }
 
     #[cfg(test)]
@@ -817,6 +883,7 @@ impl ClusterBackendService {
         if changed {
             self.publish_snapshot();
         }
+        self.catalog_manifest_wake.notify_one();
         changed
     }
 
@@ -852,7 +919,18 @@ impl ClusterBackendService {
                 message: message.clone(),
             });
         }
-        BackendTopologySnapshot::try_new(state.revision, live_targets(&state))
+        self.snapshot_from_state(&state)
+    }
+
+    fn snapshot_from_state(
+        &self,
+        state: &TopologyState,
+    ) -> Result<BackendTopologySnapshot, BackendTopologyError> {
+        let snapshot = BackendTopologySnapshot::try_new(state.revision, live_targets(state))?;
+        match self.catalog_management_mode {
+            Some(mode) => snapshot.with_catalog_management_mode(mode),
+            None => Ok(snapshot),
+        }
     }
 
     /// Captures all projected fields under the same topology observation.
@@ -1049,7 +1127,7 @@ impl BackendTopologyPort for ClusterBackendService {
                     message: message.clone(),
                 });
             }
-            let snapshot = BackendTopologySnapshot::try_new(state.revision, live_targets(&state))?;
+            let snapshot = self.snapshot_from_state(&state)?;
             if snapshot.revision() > revision && !snapshot.targets().is_empty() {
                 return Ok(snapshot);
             }
@@ -1163,6 +1241,11 @@ fn diagnostic_status(facts: &BackendFacts) -> String {
     }
     if facts.superseded {
         states.push("Replaced");
+    } else if facts.compatibility.is_compatible()
+        && facts.descriptor.catalog_manifest().is_some()
+        && facts.catalog_manifest.is_none()
+    {
+        states.push("CatalogManifestPending");
     }
     if states.is_empty() {
         "Live".to_string()
@@ -1184,13 +1267,19 @@ fn live_targets(state: &TopologyState) -> Vec<LiveBackendTarget> {
         .filter(|facts| facts.eligible())
         .enumerate()
         .map(|(membership_ordinal, facts)| {
-            LiveBackendTarget::new(
+            let target = LiveBackendTarget::new(
                 membership_ordinal,
                 facts.descriptor.clone(),
                 facts
                     .admission_epoch_capability
                     .expect("eligible backend has an admission epoch capability"),
-            )
+            );
+            match &facts.catalog_manifest {
+                Some(manifest) => target
+                    .with_catalog_manifest(Arc::clone(manifest))
+                    .expect("the topology owner validates a manifest before publishing"),
+                None => target,
+            }
         })
         .collect()
 }
@@ -1199,6 +1288,7 @@ fn expire_announce_leases(state: &mut TopologyState, now: std::time::Instant) ->
     for facts in state.processes.values_mut() {
         if facts.announce_lease_valid && facts.announce_lease_expires_at <= now {
             facts.announce_lease_valid = false;
+            facts.catalog_manifest = None;
         }
     }
     advance_if_membership_changed(state, before).unwrap_or(false)

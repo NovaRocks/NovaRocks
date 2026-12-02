@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Catalog mutations retain their original StateStore calls in the SQL Source.
+//! Development catalog DROP retains the MV reference read in the original SQL Source.
 
 use super::command::{CatalogCommandExecutor, lower_semantic_create_catalog};
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
@@ -48,7 +48,7 @@ enum Mutation {
 }
 struct State {
     application: Arc<dyn novarocks_catalog_application::CatalogApplicationPort>,
-    binding: StateStoreOriginalBinding,
+    binding: Option<StateStoreOriginalBinding>,
     receipt: Arc<novarocks_catalog_application::CatalogMutationReceipt>,
     scope: WorkScope,
     deadline: std::time::Instant,
@@ -88,14 +88,12 @@ fn work_at(error: WorkError, detail: &'static str) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::from_static_detail(error, detail))
 }
 /// Reuse the original pure name admission before property computation and
-/// again before the StateStore mutation. No placeholder command is required.
+/// again before the catalog mutation. No placeholder command is required.
 pub(crate) fn admit_create_catalog_name(
     name: &str,
 ) -> Result<novarocks_spi::connector::ConnectorInstanceId, SharedFailureCause> {
-    let instance = novarocks_spi::connector::ConnectorInstanceId::parse(
-        &novarocks_types::naming::normalize_identifier(name).map_err(invalid)?,
-    )
-    .map_err(|error| invalid(error.to_string()))?;
+    let instance = novarocks_spi::connector::ConnectorInstanceId::parse(name)
+        .map_err(|error| invalid(error.to_string()))?;
     novarocks_catalog_application::validate_catalog_create_name(&instance)
         .map_err(SharedFailureCause::new)?;
     Ok(instance)
@@ -127,10 +125,8 @@ pub(crate) fn prepare_for_application(
             Mutation::Create(lower_semantic_create_catalog(&command).map_err(invalid)?)
         }
         CatalogSqlCommand::DropCatalog { name, if_exists } => Mutation::Drop(CatalogDropCommand {
-            instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(
-                &novarocks_types::naming::normalize_identifier(&name).map_err(invalid)?,
-            )
-            .map_err(|error| invalid(error.to_string()))?,
+            instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(&name)
+                .map_err(|error| invalid(error.to_string()))?,
             if_exists,
         }),
         _ => {
@@ -152,9 +148,10 @@ pub(crate) fn prepare_for_application(
     application
         .require_catalog_mutation_admission()
         .map_err(SharedFailureCause::new)?;
-    let binding = binding.ok_or_else(|| {
-        novarocks_state_store_api::StateStoreOriginalUnsupported.into_original_failure()
-    })?;
+    let binding = match &input {
+        Mutation::Create(_) => None,
+        Mutation::Drop(_) => binding,
+    };
     let delivery = context
         .result_window_alias()
         .ok_or_else(|| invalid("catalog mutation has no original result window"))?;
@@ -186,30 +183,9 @@ impl State {
         &self,
     ) -> Option<novarocks_query_application::api::StatementExternalEffectDisposition> {
         use novarocks_query_application::api::StatementExternalEffectDisposition as Effect;
-        use novarocks_state_store_api::{AttemptOutcome, CommitObservationState};
-        if self.receipt.has_committed_effect() {
-            return Some(Effect::KnownCommitted);
-        }
-        // Read only the SAME issued slot. A reserved attempt is not dispatch,
-        // and a terminal slot is not a proof of physical Source exit.
-        match self
-            .receipt
-            .commit_observation()?
-            .publication_state()
-            .unwrap_or_else(|cause| std::panic::panic_any(cause))
-        {
-            CommitObservationState::NotDispatched => None,
-            CommitObservationState::Dispatched => Some(Effect::CommitUnknown),
-            CommitObservationState::Terminal(AttemptOutcome::Committed(_)) => {
-                Some(Effect::KnownCommitted)
-            }
-            CommitObservationState::Terminal(AttemptOutcome::NotCommitted) => {
-                Some(Effect::KnownUncommitted)
-            }
-            CommitObservationState::Terminal(AttemptOutcome::Unresolved) => {
-                Some(Effect::CommitUnknown)
-            }
-        }
+        self.receipt
+            .has_committed_effect()
+            .then_some(Effect::KnownCommitted)
     }
     fn progress(&mut self, cx: &mut Context<'_>) {
         if let Some(original) = &self.original
@@ -223,8 +199,7 @@ impl State {
         if let Some(future) = self.future.as_mut()
             && let Poll::Ready(outcome) = future.as_mut().poll(cx)
         {
-            // Whole domain error, SAME observation and committed evidence
-            // are retained before any public result projection or Drop.
+            // Retain the domain result before projecting the public outcome.
             self.outcome = Some(outcome);
             drop(self.future.take());
         }
@@ -292,11 +267,32 @@ impl State {
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| work(WorkError::NotReady))?;
+        let Some(binding) = &self.binding else {
+            if !self.started {
+                let application = self.application.clone();
+                let receipt = self.receipt.clone();
+                let input = self.input.take().expect("one local catalog mutation");
+                self.future = Some(Box::pin(async move {
+                    match input {
+                        Mutation::Create(command) => application
+                            .create_catalog_in_memory(command, &receipt)
+                            .await
+                            .map(|_| ()),
+                        Mutation::Drop(command) => {
+                            application.drop_catalog_in_memory(command, &receipt).await
+                        }
+                    }
+                }));
+                self.started = true;
+            }
+            self.poll_business(cx);
+            return self.business_result();
+        };
         if self.io.is_none() {
             self.io = Some(
                 MetadataIoAdmission::for_original_source(
                     work_owner,
-                    self.binding.blocking_dependency_facts().to_vec(),
+                    binding.blocking_dependency_facts().to_vec(),
                 )
                 .map_err(|error| {
                     work_at(error, "catalog original metadata source creation failed")
@@ -313,27 +309,23 @@ impl State {
             {
                 return Poll::Pending;
             }
-            let original = self
-                .binding
+            let original = binding
                 .for_root(self.scope.clone())
                 .map_err(QueryServiceError::from_failure_cause)?;
             let context = original.context(self.deadline);
             self.original = Some(original);
             let application = self.application.clone();
             let receipt = self.receipt.clone();
-            let input = self.input.take().expect("one original catalog mutation");
+            let Some(Mutation::Drop(command)) = self.input.take() else {
+                return Poll::Ready(Err(QueryServiceError::new(
+                    QueryServiceErrorKind::Internal,
+                    "only catalog DROP can own a StateStore reference read",
+                )));
+            };
             self.future = Some(Box::pin(async move {
-                match input {
-                    Mutation::Create(command) => application
-                        .create_catalog_in(command, &context, &receipt)
-                        .await
-                        .map(|_| ()),
-                    Mutation::Drop(command) => {
-                        application
-                            .drop_catalog_in(command, &context, &receipt)
-                            .await
-                    }
-                }
+                application
+                    .drop_catalog_in(command, &context, &receipt)
+                    .await
             }));
             self.started = true;
         }
@@ -374,10 +366,13 @@ impl State {
                 )));
             }
         }
-        let outcome = self
-            .outcome
-            .as_ref()
-            .expect("catalog business result received");
+        self.business_result()
+    }
+
+    fn business_result(&self) -> Poll<Result<StatementActionValue, QueryServiceError>> {
+        let Some(outcome) = &self.outcome else {
+            return Poll::Pending;
+        };
         Poll::Ready(match outcome {
             Ok(()) => Ok(StatementActionValue::Ok(
                 novarocks_query_application::session_control::StatementCommandCompletion::empty(),

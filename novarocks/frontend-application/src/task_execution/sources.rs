@@ -22,7 +22,7 @@
 //! produced. Nothing here plans, schedules, or encodes: it indexes sealed
 //! output so a builder never has to know which artifact a fact came from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,20 +32,27 @@ use novarocks_execution::task_execution::domain::{
 };
 use novarocks_execution::task_execution::identity::ParticipationRef;
 use novarocks_execution::task_execution::operation::CredentialUpdate;
+use novarocks_execution_contract::CatalogManagementMode;
 use novarocks_proto_codec::FieldPath;
+use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
+use novarocks_spi::connector::{
+    CatalogHandle, CredentialLeaseDescriptor, DevMemoryCatalogDefinition,
+};
 
 use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
+#[cfg(test)]
 use novarocks_proto_models::catalog::CatalogSet;
 use novarocks_proto_models::novarocks::{QueryOptions, RuntimeFilterContribution};
-use novarocks_task_codec::domain::{WireContent, WireCredential};
+use novarocks_task_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
 use novarocks_task_codec::operation::{
-    ESTABLISH_CATALOG_DOMAIN_TAG, ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+    ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
 use novarocks_types::identity::BackendProcessId;
 
 use crate::query_execution::artifact::FragmentId;
 
 use crate::query_execution::artifact::{TaskManifestBinding, ValidatedNativeSubmission};
+#[cfg(test)]
 use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 use crate::task_execution::error::TaskExecutionError;
 use crate::task_execution::graph::{TaskPlanFacts, TaskPlanSource};
@@ -62,6 +69,7 @@ pub(crate) const ADMISSION_TICKET_VALID_FOR: Duration = Duration::from_secs(10);
 /// printable form at all.
 #[derive(Clone)]
 pub struct ParticipationEstablishFacts {
+    pub requires_task_catalogs: bool,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     pub query_options: Arc<dyn CodecOwnedContent>,
@@ -194,10 +202,20 @@ const ATTEMPT_CREDENTIAL_DOMAIN: CredentialDomainId = CredentialDomainId::new(1)
 /// is keyed by backend and why a scheduled backend with no contribution is an
 /// error rather than an empty install.
 pub struct AttemptEstablishFacts {
-    catalog_binding: Arc<dyn CodecOwnedContent>,
+    catalogs: CatalogEstablishFacts,
     filters: BTreeMap<BackendProcessId, Arc<dyn CodecOwnedContent>>,
     query_options: Arc<dyn CodecOwnedContent>,
+}
+
+struct CatalogEstablishBinding {
+    catalog: Arc<dyn CodecOwnedContent>,
     credential: CredentialUpdate,
+}
+
+enum CatalogEstablishFacts {
+    #[cfg(test)]
+    Fixture(CatalogEstablishBinding),
+    Managed(BTreeMap<ParticipationRef, CatalogEstablishBinding>),
 }
 
 impl fmt::Debug for AttemptEstablishFacts {
@@ -220,52 +238,150 @@ impl AttemptEstablishFacts {
     /// attempt with no vended credential carries an empty table rather than a
     /// missing one, because the backend installs what it is given and an
     /// absent domain would be a different statement.
+    #[cfg(test)]
     pub fn freeze(
         catalog_set: CatalogSet,
         filters: impl IntoIterator<Item = (BackendProcessId, RuntimeFilterContribution)>,
         query_options: QueryOptions,
         leases: &QueryCredentialLeases,
     ) -> Result<Self, TaskExecutionError> {
-        let mut descriptors = Vec::new();
-        for lease in leases.leases() {
-            descriptors.push(encode_credential_lease_descriptor(lease.descriptor()));
-        }
-        let material = WireCredential::decode(&descriptors, FieldPath::root("initial_credential"))
-            .map_err(|error| {
-                TaskExecutionError::Schedule(format!(
-                    "credential announcement is not installable: {error}"
-                ))
-            })?;
+        let handles = novarocks_proto_codec::catalog::CatalogSet::parse(catalog_set)
+            .and_then(|set| set.catalogs())
+            .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?
+            .into_iter()
+            .map(|definition| definition.handle().clone())
+            .collect();
+        let catalog = Arc::new(WireContent::new(
+            MANAGED_CATALOG_DOMAIN_TAG,
+            ParticipationCatalogAssignment::Static(handles).into_proto(),
+        ));
+        let credential = freeze_credential(leases.leases().iter().map(|lease| lease.descriptor()))?;
+        Ok(Self::new(
+            CatalogEstablishFacts::Fixture(CatalogEstablishBinding {
+                catalog,
+                credential,
+            }),
+            filters,
+            query_options,
+        ))
+    }
 
-        Ok(Self {
-            catalog_binding: Arc::new(WireContent::new(ESTABLISH_CATALOG_DOMAIN_TAG, catalog_set)),
+    pub(crate) fn freeze_managed<'a>(
+        mode: CatalogManagementMode,
+        required_by_participation: BTreeMap<ParticipationRef, BTreeSet<CatalogHandle>>,
+        development_catalogs: &novarocks_proto_codec::catalog::CatalogSet,
+        filters: impl IntoIterator<Item = (BackendProcessId, RuntimeFilterContribution)>,
+        query_options: QueryOptions,
+        leases: impl IntoIterator<Item = &'a CredentialLeaseDescriptor>,
+    ) -> Result<Self, TaskExecutionError> {
+        let leases = leases.into_iter().collect::<Vec<_>>();
+        let definitions = if mode == CatalogManagementMode::DevMemory {
+            development_catalogs
+                .catalogs()
+                .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?
+                .into_iter()
+                .map(|definition| (definition.handle().clone(), definition))
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
+        let mut managed = BTreeMap::new();
+        for (participation, required) in required_by_participation {
+            let local_leases = leases
+                .iter()
+                .copied()
+                .filter(|descriptor| required.contains(descriptor.owner()));
+            if mode == CatalogManagementMode::DevMemory && local_leases.clone().next().is_some() {
+                return Err(TaskExecutionError::Schedule(
+                    "Development catalogs cannot authorize credential leases".into(),
+                ));
+            }
+            let credential = freeze_credential(local_leases)?;
+            let required = required.into_iter().collect::<Vec<_>>();
+            let catalog = match mode {
+                CatalogManagementMode::Static => ParticipationCatalogAssignment::Static(required),
+                CatalogManagementMode::DevMemory => {
+                    let definitions = required
+                        .iter()
+                        .map(|handle| {
+                            let definition = definitions.get(handle).cloned().ok_or_else(|| {
+                                TaskExecutionError::Schedule(format!(
+                                    "Task catalog {} has no original development definition",
+                                    handle.catalog_name().as_str()
+                                ))
+                            })?;
+                            DevMemoryCatalogDefinition::try_new(handle, definition)
+                                .map_err(|error| TaskExecutionError::Schedule(error.to_string()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    ParticipationCatalogAssignment::DevMemory {
+                        required,
+                        definitions,
+                    }
+                }
+            };
+            let catalog = Arc::new(WireContent::new(
+                MANAGED_CATALOG_DOMAIN_TAG,
+                catalog.into_proto(),
+            ));
+            managed.insert(
+                participation,
+                CatalogEstablishBinding {
+                    catalog,
+                    credential,
+                },
+            );
+        }
+        Ok(Self::new(
+            CatalogEstablishFacts::Managed(managed),
+            filters,
+            query_options,
+        ))
+    }
+
+    fn new(
+        catalogs: CatalogEstablishFacts,
+        filters: impl IntoIterator<Item = (BackendProcessId, RuntimeFilterContribution)>,
+        query_options: QueryOptions,
+    ) -> Self {
+        Self {
+            catalogs,
             filters: filters
                 .into_iter()
                 .map(|(backend, contribution)| {
-                    (
-                        backend,
+                    let content =
                         Arc::new(WireContent::new(ESTABLISH_FILTER_DOMAIN_TAG, contribution))
-                            as Arc<dyn CodecOwnedContent>,
-                    )
+                            as Arc<dyn CodecOwnedContent>;
+                    (backend, content)
                 })
                 .collect(),
             query_options: Arc::new(WireContent::new(
                 ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
                 query_options,
             )),
-            // The protocol's lease id names the attempt's credential domain,
-            // not a storage lease: a participation has exactly one such
-            // domain, and each vended lease keeps its own sixteen-byte
-            // identity inside the table. The refresh owner adopts this value
-            // from the establish, so an install and its first rotation are
-            // provably the same domain.
-            credential: CredentialUpdate::new(
-                ATTEMPT_CREDENTIAL_DOMAIN,
-                CredentialEpoch::FIRST,
-                Arc::new(material),
-            ),
-        })
+        }
     }
+}
+
+fn freeze_credential<'a>(
+    leases: impl Iterator<Item = &'a CredentialLeaseDescriptor>,
+) -> Result<CredentialUpdate, TaskExecutionError> {
+    let descriptors = leases
+        .map(encode_credential_lease_descriptor)
+        .collect::<Vec<_>>();
+    let material = WireCredential::decode(&descriptors, FieldPath::root("initial_credential"))
+        .map_err(|error| {
+            TaskExecutionError::Schedule(format!(
+                "credential announcement is not installable: {error}"
+            ))
+        })?;
+    // Each Participation has one credential domain. Its original leases retain
+    // their own identities as the refresh owner advances the table epoch.
+    Ok(CredentialUpdate::new(
+        ATTEMPT_CREDENTIAL_DOMAIN,
+        CredentialEpoch::FIRST,
+        Arc::new(material),
+    ))
 }
 
 impl ParticipationEstablishSource for AttemptEstablishFacts {
@@ -280,11 +396,23 @@ impl ParticipationEstablishSource for AttemptEstablishFacts {
                  contribution for it"
             ))
         })?;
+        let binding = match &self.catalogs {
+            #[cfg(test)]
+            CatalogEstablishFacts::Fixture(binding) => binding,
+            CatalogEstablishFacts::Managed(bindings) => {
+                bindings.get(&participation).ok_or_else(|| {
+                    TaskExecutionError::Schedule(format!(
+                        "Participation {participation} has no frozen Task catalog assignment"
+                    ))
+                })?
+            }
+        };
         Ok(ParticipationEstablishFacts {
-            catalog_binding: Arc::clone(&self.catalog_binding),
+            requires_task_catalogs: matches!(&self.catalogs, CatalogEstablishFacts::Managed(_)),
+            catalog_binding: Arc::clone(&binding.catalog),
             initial_runtime_filter,
             query_options: Arc::clone(&self.query_options),
-            initial_credential: self.credential.clone(),
+            initial_credential: binding.credential.clone(),
         })
     }
 }
@@ -542,6 +670,96 @@ mod tests {
         // empty install.
         let stranger = ParticipationRef::new(execution_id(), frontend, BackendProcessId::new_v7());
         assert!(facts.facts_for(stranger).is_err());
+    }
+
+    #[test]
+    fn managed_establish_announces_only_its_catalogs_and_descriptor_owners() {
+        use novarocks_proto_models::catalog::{self, participation_catalog_assignment::Mode};
+        use novarocks_spi::connector::{
+            CatalogVersion, ConnectorInstanceId, CredentialLeaseId, CredentialLeaseProvider,
+            StorageAccessDomainId, StorageCredentialScopePrefix,
+        };
+        use novarocks_task_codec::domain::{stored_credential, stored_message};
+        use novarocks_types::FrontendProcessId;
+
+        let handle = |name| {
+            CatalogHandle::new(
+                ConnectorInstanceId::try_from_canonical(name).unwrap(),
+                CatalogVersion::from_bytes([7; 32]),
+            )
+        };
+        let alpha = handle("alpha");
+        let beta = handle("beta");
+        let lease = |id, owner, prefix| {
+            CredentialLeaseDescriptor::try_new(
+                CredentialLeaseId::try_from_bytes([id; 16]).unwrap(),
+                1,
+                owner,
+                CredentialLeaseProvider::S3,
+                vec![StorageCredentialScopePrefix::try_from_normalized(prefix).unwrap()],
+                1,
+                true,
+                None,
+                StorageAccessDomainId::from_bytes([id; 32]),
+            )
+            .unwrap()
+        };
+        let leases = [
+            lease(1, alpha.clone(), "s3://bucket/alpha"),
+            lease(2, beta.clone(), "s3://bucket/beta"),
+        ];
+        let frontend = FrontendProcessId::new_v7();
+        let participation =
+            || ParticipationRef::new(execution_id(), frontend, BackendProcessId::new_v7());
+        let tasks = [
+            (participation(), Some(alpha)),
+            (participation(), Some(beta)),
+            (participation(), None),
+        ];
+        let required = tasks
+            .iter()
+            .map(|(participation, catalog)| (*participation, catalog.iter().cloned().collect()))
+            .collect();
+        let facts = AttemptEstablishFacts::freeze_managed(
+            CatalogManagementMode::Static,
+            required,
+            &novarocks_proto_codec::catalog::CatalogSet::new([]).unwrap(),
+            tasks.iter().map(|(participation, _)| {
+                (
+                    participation.backend_process_id(),
+                    RuntimeFilterContribution::default(),
+                )
+            }),
+            QueryOptions::default(),
+            &leases,
+        )
+        .unwrap();
+        for (participation, handle) in tasks {
+            let facts = facts.facts_for(participation).unwrap();
+            let payload = stored_message::<catalog::ParticipationCatalogAssignment>(
+                facts.catalog_binding.as_ref(),
+            )
+            .unwrap();
+            let Some(Mode::StaticHandles(projected)) = &payload.mode else {
+                panic!("the static carrier must contain only handles");
+            };
+            let projected = novarocks_proto_codec::catalog::decode_catalog_handles(
+                projected,
+                FieldPath::root("catalog"),
+            )
+            .unwrap();
+            assert_eq!(projected, handle.iter().cloned().collect::<Vec<_>>());
+            let credential =
+                stored_credential(facts.initial_credential.material().as_ref()).unwrap();
+            assert_eq!(
+                credential
+                    .leases()
+                    .iter()
+                    .map(|lease| lease.owner())
+                    .collect::<Vec<_>>(),
+                handle.iter().collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

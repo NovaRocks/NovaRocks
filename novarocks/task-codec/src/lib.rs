@@ -72,7 +72,9 @@ pub(crate) fn duplicate(path: FieldPath, detail: impl Into<String>) -> ProtocolE
 #[cfg(test)]
 mod tests {
     use super::creation::{decode_static_package, encode_creation_metadata, take_task_assignment};
-    use super::descriptor::{decode_task_descriptor, decode_topology, encode_topology};
+    use super::descriptor::{
+        decode_task_descriptor, decode_topology, encode_task_descriptor, encode_topology,
+    };
     use super::identity::{
         decode_participation_ref, decode_task_identity, encode_admission_ticket_id,
         encode_participation_ref, encode_task_identity,
@@ -111,7 +113,7 @@ mod tests {
     };
     use novarocks_execution_contract::task_execution::transition::ParticipationState;
     use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
-    use novarocks_proto_models::{catalog, common, filter, novarocks};
+    use novarocks_proto_models::{common, filter, novarocks};
     use novarocks_types::NativeCompatibilityId;
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
@@ -259,6 +261,74 @@ mod tests {
             pipeline_dop: 4,
             split_plan_nodes: vec![10, 11],
             topology: Some(novarocks::TaskExchangeTopology::default()),
+            catalog_handles: None,
+        }
+    }
+
+    #[test]
+    fn task_catalog_handles_preserve_presence_order_and_exact_wire_size() {
+        use crate::creation::size;
+        use novarocks_proto_models::catalog::{CatalogHandle, CatalogHandles};
+        use prost::encoding::encoded_len_varint;
+
+        let alpha = CatalogHandle {
+            catalog_name: "alpha".into(),
+            version: vec![1; 32],
+        };
+        let beta = CatalogHandle {
+            catalog_name: "β-lake".into(),
+            version: vec![2; 32],
+        };
+        let roster = |handles| Some(CatalogHandles { handles });
+        let path = FieldPath::root("descriptor");
+        let process = backend();
+        let mut wire = simple_descriptor(process);
+        for handles in [
+            None,
+            roster(vec![]),
+            roster(vec![alpha.clone(), beta.clone()]),
+        ] {
+            wire.catalog_handles = handles;
+            let typed = decode_task_descriptor(&wire, path.clone()).unwrap();
+            assert_eq!(
+                typed.catalog_handles().map(<[_]>::len),
+                wire.catalog_handles
+                    .as_ref()
+                    .map(|value| value.handles.len())
+            );
+            assert_eq!(encode_task_descriptor(&typed), wire);
+            let split_bytes = wire
+                .split_plan_nodes
+                .iter()
+                .map(|&node| encoded_len_varint(node as u64))
+                .sum();
+            assert_eq!(
+                size::descriptor(
+                    typed.identity(),
+                    typed.task_key(),
+                    typed.pipeline_dop().get(),
+                    split_bytes,
+                    wire.topology.as_ref().unwrap().encoded_len(),
+                    typed.catalog_handles(),
+                )
+                .unwrap(),
+                wire.encoded_len(),
+            );
+        }
+        for handles in [
+            vec![beta, alpha.clone()],
+            vec![alpha.clone(), alpha],
+            vec![CatalogHandle {
+                catalog_name: "ALPHA".into(),
+                version: vec![1; 32],
+            }],
+            vec![CatalogHandle {
+                catalog_name: "alpha".into(),
+                version: vec![1; 31],
+            }],
+        ] {
+            wire.catalog_handles = roster(handles);
+            assert!(decode_task_descriptor(&wire, path.clone()).is_err());
         }
     }
 
@@ -855,6 +925,7 @@ mod tests {
                 }],
                 inbound: Vec::new(),
             }),
+            catalog_handles: None,
         };
         let create = |descriptor: novarocks::TaskDescriptor, sink_edge_ids: Vec<u32>| {
             novarocks::CreateTaskRequest {
@@ -1587,7 +1658,7 @@ mod tests {
                                         participation: Some(encode_participation_ref(
                                             participation(process),
                                         )),
-                                        catalog_set: Some(catalog::CatalogSet::default()),
+                                        catalog_assignment: Some(novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new()).into_proto()),
                                         initial_runtime_filter: Some(
                                             novarocks::RuntimeFilterContribution::default(),
                                         ),

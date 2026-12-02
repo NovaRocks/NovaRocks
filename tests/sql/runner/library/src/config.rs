@@ -21,6 +21,8 @@ use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestEndpoints, IsolatedS3Identity,
 };
+use novarocks_cluster_harness::preconfigured_catalog::PublishedRoleCatalogs;
+use novarocks_types::ClusterRole;
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -171,6 +173,13 @@ pub(crate) struct FixtureEndpoints {
     generation: String,
     env_file: PathBuf,
     isolated_hadoop_roots: Option<[String; 2]>,
+}
+
+pub(crate) struct FixtureCatalogAccess {
+    pub properties: BTreeMap<String, String>,
+    pub extension: BTreeMap<String, String>,
+    pub scope_files: BTreeMap<String, Vec<String>>,
+    pub environment: novarocks_cluster_harness::CrossProcessChildEnvironment,
 }
 
 impl FixtureEndpoints {
@@ -377,41 +386,53 @@ impl FixtureEndpoints {
         matches!(self.object_store, FixtureObjectStore::NodeLocal)
     }
 
-    pub(crate) fn catalog_credentials(
-        &self,
-    ) -> Result<Vec<novarocks_spi::connector::CatalogCredentialBinding>> {
-        use novarocks_spi::connector::{
-            CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-            CredentialConsumerRole, NodeLocalCredentialReference, StaticCredentialReference,
+    pub(crate) fn role_local_catalog_access(&self) -> Result<FixtureCatalogAccess> {
+        let mut access = FixtureCatalogAccess {
+            properties: BTreeMap::new(),
+            extension: BTreeMap::new(),
+            scope_files: BTreeMap::new(),
+            environment: Default::default(),
         };
-        [
-            (
-                &self.metadata_name,
-                CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
-            ),
-            (
-                &self.data_name,
-                CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend,
-            ),
-        ]
-        .into_iter()
-        .map(|(name, purpose, role)| {
-            let mode = if self.is_node_local() {
-                CatalogCredentialMode::NodeLocal(NodeLocalCredentialReference::try_new(
-                    name,
-                    &self.generation,
-                )?)
-            } else {
-                CatalogCredentialMode::Static(StaticCredentialReference::try_new(
-                    name,
-                    &self.generation,
-                )?)
-            };
-            Ok(CatalogCredentialBinding::try_new(purpose, role, mode)?)
-        })
-        .collect()
+        match &self.object_store {
+            FixtureObjectStore::Static {
+                access_key,
+                secret_key,
+            } => {
+                for (property, key, material) in [
+                    ("s3.aws-access-key", "AWS_S3_ACCESS_KEY_ID", access_key),
+                    ("s3.aws-secret-key", "AWS_S3_SECRET_ACCESS_KEY", secret_key),
+                ] {
+                    access
+                        .properties
+                        .insert(property.into(), format!("${{ENV:{key}}}"));
+                    access.environment.fe.insert(key.into(), material.clone());
+                    access.environment.be.insert(key.into(), material.clone());
+                }
+            }
+            FixtureObjectStore::NodeLocal => {
+                access
+                    .extension
+                    .insert("s3.credential-source".into(), "aliyun-ecs-ram-role".into());
+                access
+                    .extension
+                    .insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
+                let published = PublishedRoleCatalogs::from_environment(&self.env_file)?;
+                for (role, purpose, target) in [
+                    (ClusterRole::Fe, "metadata", &mut access.environment.fe),
+                    (ClusterRole::Be, "data", &mut access.environment.be),
+                ] {
+                    let (role_name, prefixes) = published.node_local_scope(role)?;
+                    target.insert("NOVA_OSS_ROLE_NAME".into(), role_name.into());
+                    let filename = format!("ecs-{purpose}-scope.json");
+                    access.extension.insert(
+                        format!("s3.{purpose}.scope-prefixes-file"),
+                        filename.clone(),
+                    );
+                    access.scope_files.insert(filename, prefixes);
+                }
+            }
+        }
+        Ok(access)
     }
 
     pub(crate) fn storage_kind(config: &RunnerConfig) -> Result<FixtureStorageKind> {

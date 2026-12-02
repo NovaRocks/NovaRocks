@@ -26,8 +26,8 @@ def require_already_exists(report):
     failure = cause.get("Trino") if isinstance(cause, dict) else None
     if not isinstance(failure, dict) or (
         failure.get("errorCode"), failure.get("errorName"), failure.get("errorType")
-    ) != (12, "ALREADY_EXISTS", "USER_ERROR"):
-        raise ValueError("strict CREATE did not return typed ALREADY_EXISTS/12/USER_ERROR")
+    ) != (50, "TABLE_ALREADY_EXISTS", "USER_ERROR"):
+        raise ValueError("strict CREATE did not return typed TABLE_ALREADY_EXISTS/50/USER_ERROR")
     if report.get("worker_joined") is not True or report.get("cleanup_failures") != []:
         raise ValueError("strict CREATE query worker or cleanup did not settle")
 

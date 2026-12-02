@@ -401,8 +401,13 @@ def inventory_keys(source, manifest, metadata):
             "binding_source": source_url(source, row["binding"]), "description": row["description"],
             "trino_default": None, "trino_default_source": None,
         })
-    keys.sort(key=lambda entry: (entry["domain"], entry["binding_class"], entry["prefix"], entry["spelling"], entry["guice_key"] or ""))
-    unique = {(entry["domain"], entry["binding_class"], entry["prefix"], entry["spelling"], entry["guice_key"]) for entry in keys}
+    def key_identity(entry):
+        # Airlift can map a legacy spelling to multiple setters in one binding.
+        return (entry["domain"], entry["binding_class"], entry["prefix"], entry["spelling"],
+                entry["guice_key"] or "", entry["canonical"] or "")
+
+    keys.sort(key=key_identity)
+    unique = {key_identity(entry) for entry in keys}
     if len(unique) != len(keys):
         raise ValueError("Duplicate inventory identity in generated keys")
     return keys
@@ -519,14 +524,26 @@ def verify_coverage(source, manifest, observed_path, evidence, verify_missing_gr
 
 def launcher_diff(image, evidence):
     # Invoke the unmodified launcher and original Server for the differential witnesses.
+    rest = {"iceberg.catalog.type": "rest", "iceberg.rest-catalog.uri": "http://127.0.0.1:1"}
+    token_key = "iceberg.rest-catalog.oauth2.token"
+    hms_key = "hive.metastore.uri"
+    hms = {hms_key: "thrift://127.0.0.1:1"}
     cases = [
         ("dynamic-coordinator", True, "dynamic", None, set()),
         ("dynamic-worker", False, "dynamic", None, {"catalog.store"}),
-        ("iceberg-s3-on", True, "static", True, set()),
-        ("iceberg-s3-off", True, "static", False, {"s3.region"}),
+        ("iceberg-s3-on", True, "static", rest | {"fs.s3.enabled": "true", "s3.region": "us-east-1"}, set()),
+        ("iceberg-s3-off", True, "static", rest | {"fs.s3.enabled": "false", "s3.region": "us-east-1"}, {"s3.region"}),
     ]
+    for coordinator, role in ((True, "coordinator"), (False, "worker")):
+        for security, unused in (("NONE", {token_key}), ("OAUTH2", set())):
+            catalog = rest | {"iceberg.rest-catalog.security": security, token_key: "inventory-token"}
+            cases.append((f"iceberg-rest-{security.lower()}-{role}", coordinator, "static", catalog, unused))
+        cases.extend([
+            (f"iceberg-rest-hms-input-{role}", coordinator, "static", rest | hms, {hms_key}),
+            (f"iceberg-default-hms-{role}", coordinator, "static", hms, set()),
+        ])
     summaries = []
-    for label, coordinator, mode, s3, additional_unused in cases:
+    for label, coordinator, mode, catalog, additional_unused in cases:
         fixture = evidence / label
         fixture.mkdir()
         config = {
@@ -535,15 +552,13 @@ def launcher_diff(image, evidence):
             "discovery.uri": "http://127.0.0.1:8080",
             "http-server.http.port": "8080",
         }
-        if s3 is None:
+        if catalog is None:
             config |= {STOP: "yes", "catalog.store": "memory"}
         else:
             config["catalog.config-dir"] = "/inventory-input/catalog"
             (fixture / "catalog").mkdir()
             properties(fixture / "catalog" / "iceberg.properties", {
-                "connector.name": "iceberg", "iceberg.catalog.type": "rest",
-                "iceberg.rest-catalog.uri": "http://127.0.0.1:1",
-                "fs.s3.enabled": str(s3).lower(), "s3.region": "us-east-1", STOP: "yes",
+                "connector.name": "iceberg", STOP: "yes", **catalog,
             })
         properties(fixture / "config.properties", config)
         properties(fixture / "node.properties", {"node.environment": "cfgprobe", "node.data-dir": "/tmp/cfgprobe"})

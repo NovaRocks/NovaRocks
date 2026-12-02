@@ -3205,7 +3205,6 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "bytes",
- "chrono",
  "futures",
  "hex",
  "novarocks-connector-contract",
@@ -3223,7 +3222,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
- "toml",
  "tracing",
  "uuid",
 ]
@@ -3241,7 +3239,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
- "novarocks-catalog-application",
  "novarocks-execution-contract",
  "novarocks-failpoint",
  "novarocks-native-trust",
@@ -3491,9 +3488,11 @@ name = "novarocks-execution-contract"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "novarocks-connector-contract",
  "novarocks-failure-contract",
  "novarocks-result-contract",
  "novarocks-types",
+ "sha2 0.10.9",
  "uuid",
 ]
 
@@ -3683,10 +3682,12 @@ dependencies = [
  "datasketches",
  "hashbrown 0.14.5",
  "hex",
+ "hmac 0.12.1",
  "icu_casemap",
  "icu_normalizer",
  "icu_properties",
  "md-5 0.10.6",
+ "mur3",
  "novarocks-arrow-batch-codec",
  "novarocks-constant-contract",
  "novarocks-failure-contract",
@@ -3703,6 +3704,7 @@ dependencies = [
  "ryu",
  "serde",
  "serde_json",
+ "sha1 0.10.6",
  "sha2 0.10.9",
  "xxhash-rust",
 ]
@@ -4118,6 +4120,7 @@ dependencies = [
  "prost 0.13.5",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
@@ -4467,9 +4470,11 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures",
+ "novarocks-connector-iceberg",
  "novarocks-fs",
  "novarocks-server-application",
  "novarocks-spi",
+ "novarocks-types",
  "parquet",
  "tokio",
 ]
@@ -4531,6 +4536,7 @@ dependencies = [
  "arrow-cast",
  "arrow-schema",
  "chrono",
+ "novarocks-connector-contract",
  "novarocks-failure-contract",
  "novarocks-functions",
  "novarocks-type-contract",

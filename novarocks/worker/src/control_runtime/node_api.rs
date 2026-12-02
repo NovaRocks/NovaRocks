@@ -192,22 +192,26 @@ pub struct WorkerParticipationDelivery {
 pub enum WorkerCreateDelivery {
     Participation(WorkerParticipationDelivery),
     BeforeParticipation(WorkerControlDelivery),
+    MissingCatalogMetadata { operation: TaskOperationId },
 }
 pub enum WorkerCreateReply<'a> {
     Participation(&'a WorkerParticipationReplyBody),
     Root(&'a WorkerControlReplyBody),
+    MissingCatalogMetadata,
 }
 impl WorkerCreateDelivery {
     pub fn operation(&self) -> TaskOperationId {
         match self {
             Self::Participation(original) => original.operation(),
             Self::BeforeParticipation(original) => original.operation(),
+            Self::MissingCatalogMetadata { operation } => *operation,
         }
     }
     pub fn reply(&self) -> WorkerCreateReply<'_> {
         match self {
             Self::Participation(original) => WorkerCreateReply::Participation(original.body()),
             Self::BeforeParticipation(original) => WorkerCreateReply::Root(original.body()),
+            Self::MissingCatalogMetadata { .. } => WorkerCreateReply::MissingCatalogMetadata,
         }
     }
 }
@@ -407,6 +411,7 @@ impl WorkerTaskControl {
         deadline: WorkerMonotonicInstant,
         ingress: WorkerIngressResponsibility,
     ) -> Result<WorkerCreateDelivery, WorkerRequestError> {
+        let operation = request.envelope().operation_id();
         let payload = TaskCreatePayload {
             id: self.node.next_payload(),
             request,
@@ -433,6 +438,9 @@ impl WorkerTaskControl {
                 Ok(WorkerCreateDelivery::BeforeParticipation(
                     WorkerControlDelivery { original },
                 ))
+            }
+            NodeCreateHandle::MissingCatalogMetadata => {
+                Ok(WorkerCreateDelivery::MissingCatalogMetadata { operation })
             }
         }
     }

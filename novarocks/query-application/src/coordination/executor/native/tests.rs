@@ -570,6 +570,7 @@ fn schedule_for(execution: QueryExecutionId) -> AttemptSchedule {
         topological_fragment_order: vec![1],
         execution_anchor_fragment_id: 1,
         fragments: vec![crate::api::FragmentSchedulingFacts {
+            required_catalogs: Default::default(),
             fragment_id: 1,
             placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
             scans: vec![],
@@ -3618,6 +3619,7 @@ async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dorm
             topological_fragment_order: vec![1],
             execution_anchor_fragment_id: 1,
             fragments: vec![crate::api::FragmentSchedulingFacts {
+                required_catalogs: Default::default(),
                 fragment_id: 1,
                 placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
                 scans: vec![],

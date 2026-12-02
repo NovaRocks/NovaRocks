@@ -1,0 +1,269 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use std::fmt;
+
+use crate::catalog::publication::{EVIDENCE_TIMEOUT, parse_publication_budget};
+
+use super::{
+    ADD_FILES_ENABLED, ConnectorMaintenanceDuration, EXPIRE_SNAPSHOTS_MIN_RETENTION,
+    IcebergCatalogConfiguration, IcebergCatalogMaintenanceConfig, IcebergCatalogReadConfig,
+    IcebergCatalogWriteConfig, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
+    PARQUET_MAX_READ_BLOCK_SIZE, REMOVE_ORPHAN_FILES_MIN_RETENTION, TARGET_MAX_FILE_SIZE,
+    parse_catalog_parquet_read_rows, parse_file_size, parse_max_partitions_per_writer,
+    parse_parquet_read_block_size,
+};
+
+/// Canonical property text consumed by this deployment role.
+#[derive(Default)]
+pub struct IcebergCatalogDeploymentSettings<'a> {
+    pub max_partitions_per_writer: Option<&'a str>,
+    pub target_max_file_size: Option<&'a str>,
+    pub add_files_enabled: Option<&'a str>,
+    pub expire_snapshots_min_retention: Option<&'a str>,
+    pub remove_orphan_files_min_retention: Option<&'a str>,
+    pub parquet_max_read_block_row_count: Option<&'a str>,
+    pub parquet_max_read_block_size: Option<&'a str>,
+    pub publication_evidence_timeout: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IcebergCatalogDeploymentSettingsError {
+    property_key: &'static str,
+}
+
+impl IcebergCatalogDeploymentSettingsError {
+    pub const fn property_key(self) -> &'static str {
+        self.property_key
+    }
+}
+
+impl fmt::Display for IcebergCatalogDeploymentSettingsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Invalid Iceberg catalog property {}",
+            self.property_key
+        )
+    }
+}
+
+impl std::error::Error for IcebergCatalogDeploymentSettingsError {}
+
+impl IcebergCatalogConfiguration {
+    /// Apply the role's validated common settings together. A missing setting
+    /// leaves its previously prepared value and declaration intact.
+    pub fn apply_deployment_settings(
+        &mut self,
+        settings: IcebergCatalogDeploymentSettings<'_>,
+    ) -> Result<(), IcebergCatalogDeploymentSettingsError> {
+        let write = IcebergCatalogWriteConfig {
+            max_partitions_per_writer: apply(
+                MAX_PARTITIONS_PER_WRITER,
+                settings.max_partitions_per_writer,
+                self.write.max_partitions_per_writer,
+                |value| {
+                    parse_max_partitions_per_writer(Some(value))
+                        .ok()
+                        .map(|value| value as u32)
+                },
+            )?,
+            target_file_size_bytes: apply(
+                TARGET_MAX_FILE_SIZE,
+                settings.target_max_file_size,
+                self.write.target_file_size_bytes,
+                parse_file_size,
+            )?,
+        };
+        let read = IcebergCatalogReadConfig {
+            max_read_rows: apply(
+                PARQUET_MAX_READ_BLOCK_ROW_COUNT,
+                settings.parquet_max_read_block_row_count,
+                self.read.max_read_rows,
+                |value| parse_catalog_parquet_read_rows(value).ok(),
+            )?,
+            max_read_bytes: apply(
+                PARQUET_MAX_READ_BLOCK_SIZE,
+                settings.parquet_max_read_block_size,
+                self.read.max_read_bytes,
+                |value| parse_parquet_read_block_size(value).ok(),
+            )?,
+        };
+        let maintenance = IcebergCatalogMaintenanceConfig {
+            expire_snapshots_min_retention: apply(
+                EXPIRE_SNAPSHOTS_MIN_RETENTION,
+                settings.expire_snapshots_min_retention,
+                self.maintenance.expire_snapshots_min_retention,
+                ConnectorMaintenanceDuration::parse,
+            )?,
+            remove_orphan_files_min_retention: apply(
+                REMOVE_ORPHAN_FILES_MIN_RETENTION,
+                settings.remove_orphan_files_min_retention,
+                self.maintenance.remove_orphan_files_min_retention,
+                ConnectorMaintenanceDuration::parse,
+            )?,
+        };
+        let add_files_enabled = apply(
+            ADD_FILES_ENABLED,
+            settings.add_files_enabled,
+            self.add_files_enabled,
+            |value| value.parse::<bool>().ok(),
+        )?;
+        if let Some(value) = settings.publication_evidence_timeout {
+            parse_publication_budget(EVIDENCE_TIMEOUT, value).map_err(|_| {
+                IcebergCatalogDeploymentSettingsError {
+                    property_key: EVIDENCE_TIMEOUT,
+                }
+            })?;
+        }
+        for (key, value) in [
+            (EVIDENCE_TIMEOUT, settings.publication_evidence_timeout),
+            (
+                MAX_PARTITIONS_PER_WRITER,
+                settings.max_partitions_per_writer,
+            ),
+            (TARGET_MAX_FILE_SIZE, settings.target_max_file_size),
+            (ADD_FILES_ENABLED, settings.add_files_enabled),
+            (
+                EXPIRE_SNAPSHOTS_MIN_RETENTION,
+                settings.expire_snapshots_min_retention,
+            ),
+            (
+                REMOVE_ORPHAN_FILES_MIN_RETENTION,
+                settings.remove_orphan_files_min_retention,
+            ),
+            (
+                PARQUET_MAX_READ_BLOCK_ROW_COUNT,
+                settings.parquet_max_read_block_row_count,
+            ),
+            (
+                PARQUET_MAX_READ_BLOCK_SIZE,
+                settings.parquet_max_read_block_size,
+            ),
+        ] {
+            if let Some(value) = value {
+                self.properties.retain(|(existing, _)| existing != key);
+                self.properties.push((key.to_owned(), value.to_owned()));
+            }
+        }
+        self.properties
+            .sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        self.write = write;
+        self.read = read;
+        self.maintenance = maintenance;
+        self.add_files_enabled = add_files_enabled;
+        Ok(())
+    }
+}
+
+fn apply<T>(
+    property_key: &'static str,
+    configured: Option<&str>,
+    previous: T,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, IcebergCatalogDeploymentSettingsError> {
+    match configured {
+        Some(value) => parse(value).ok_or(IcebergCatalogDeploymentSettingsError { property_key }),
+        None => Ok(previous),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog_config::{IcebergDeploymentText, prepare_rest_deployment_configuration};
+
+    fn catalog() -> IcebergCatalogConfiguration {
+        prepare_rest_deployment_configuration(
+            IcebergDeploymentText {
+                value: "https://lake.example",
+                sensitive: false,
+            },
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deployment_settings_update_the_original_catalog_properties_and_typed_values() {
+        let mut config = catalog();
+        config
+            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
+                max_partitions_per_writer: Some("16385"),
+                target_max_file_size: Some("64MB"),
+                add_files_enabled: Some("true"),
+                expire_snapshots_min_retention: Some("9d"),
+                remove_orphan_files_min_retention: Some("3h"),
+                parquet_max_read_block_row_count: Some("128"),
+                parquet_max_read_block_size: Some("0B"),
+                publication_evidence_timeout: Some("500"),
+            })
+            .unwrap();
+        assert_eq!(
+            crate::catalog::publication::CatalogEvidencePolicy::from_properties(&config.properties)
+                .unwrap()
+                .evidence,
+            std::time::Duration::from_millis(500),
+        );
+        assert_eq!(config.write.max_partitions_per_writer(), 16_385);
+        assert_eq!(config.write.target_file_size_bytes, 64 << 20);
+        assert!(config.add_files_enabled);
+        assert_eq!(config.read.max_read_rows, 128);
+        assert_eq!(config.read.max_read_bytes, 0);
+        assert_eq!(
+            IcebergCatalogReadConfig::session_defaults(&config.properties).unwrap(),
+            (128, "0B".to_owned())
+        );
+        assert_eq!(
+            IcebergCatalogMaintenanceConfig::from_properties(&config.properties).unwrap(),
+            config.maintenance,
+        );
+        assert_eq!(
+            config.maintenance.remove_orphan_files_min_retention,
+            ConnectorMaintenanceDuration::parse("3h").unwrap()
+        );
+        config
+            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
+                parquet_max_read_block_row_count: Some("65536"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(config.read.max_read_rows, 65_536);
+        assert_eq!(config.read.max_read_bytes, 0);
+        assert_eq!(config.write.max_partitions_per_writer(), 16_385);
+    }
+
+    #[test]
+    fn rejected_deployment_settings_leave_the_batch_intact_and_redact_its_value() {
+        let mut config = catalog();
+        let original = config.clone();
+        let error = config
+            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
+                max_partitions_per_writer: Some("17"),
+                remove_orphan_files_min_retention: Some("60m"),
+                add_files_enabled: Some("private-invalid-boolean"),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(error.property_key(), ADD_FILES_ENABLED);
+        assert!(!error.to_string().contains("private-invalid-boolean"));
+        assert_eq!(config.properties, original.properties);
+        assert_eq!(config.write, original.write);
+        assert_eq!(config.maintenance, original.maintenance);
+        assert_eq!(config.add_files_enabled, original.add_files_enabled);
+    }
+}

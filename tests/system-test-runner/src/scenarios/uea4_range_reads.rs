@@ -19,7 +19,7 @@
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::mv_uea7::{
-    install_static_catalogs, preconfigured_rest_catalog, require_preconfigured_catalog,
+    install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use super::provider_mysql_actors::{
     ActorStatements, ProviderActor, ProviderCheck, finish_provider_operation,
@@ -44,8 +44,6 @@ use std::time::Duration;
 const FUNCTIONAL_CACHE_OVERLAY: &str = "[runtime.cache]\npage_cache_enable = false\nparquet_page_cache_enable = false\ndatacache_enable = false\n";
 const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_SECRET_ACCESS_KEY";
-const CREDENTIAL_NAME: &str = "range-fixture";
-const CREDENTIAL_GENERATION: &str = "v1";
 const CATALOG: &str = "range_fixture";
 const NAMESPACE: &str = "range_source";
 const TABLE: &str = "sample_data";
@@ -63,12 +61,6 @@ struct SeedFile {
     path: String,
     rows: u64,
     size: u64,
-}
-
-fn credential_overlay(purpose: &str) -> String {
-    format!(
-        "[[connector.credentials]]\npurpose = \"{purpose}\"\nname = \"{CREDENTIAL_NAME}\"\ngeneration = \"{CREDENTIAL_GENERATION}\"\nkind = \"s3\"\naccess_key_id = \"${{ENV:{ACCESS_KEY_ENV}}}\"\naccess_key_secret = \"${{ENV:{SECRET_KEY_ENV}}}\"\n{FUNCTIONAL_CACHE_OVERLAY}"
-    )
 }
 
 fn source_sql(rows: u64, files: usize, value: &str) -> String {
@@ -282,14 +274,14 @@ impl Scenario for RangeFunctional {
         }
         let proxy = fixture.proxy.insert(proxy);
         let endpoints = fixture.rest.endpoints();
-        let catalog = preconfigured_rest_catalog(
+        let catalog = role_local_rest_catalog(
             CATALOG,
             &endpoints.rest_uri,
             &endpoints.rest_warehouse,
             proxy.endpoint(),
-            (CREDENTIAL_NAME, CREDENTIAL_GENERATION),
+            (ACCESS_KEY_ENV, SECRET_KEY_ENV),
             Default::default(),
-        )?;
+        );
         let identity = fixture.rest.static_s3_identity();
         let mut child = CrossProcessChildEnvironment::default();
         for role in [&mut child.fe, &mut child.be] {
@@ -302,13 +294,13 @@ impl Scenario for RangeFunctional {
         let mut launch = ScenarioLaunchConfig {
             child_environment: child,
             config_overlay: CrossProcessConfigOverlay {
-                fe: Some(credential_overlay("object-store-metadata")),
-                be: Some(credential_overlay("object-store-data")),
+                fe: Some(FUNCTIONAL_CACHE_OVERLAY.into()),
+                be: Some(FUNCTIONAL_CACHE_OVERLAY.into()),
                 ..Default::default()
             },
             ..Default::default()
         };
-        install_static_catalogs(scenario_root, &mut launch, &[catalog])?;
+        install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
         Ok(launch)
     }
 

@@ -107,6 +107,14 @@ fn stored<T: GeneratedCloneBacking + prost::Message + Default + 'static>(
 ) -> Result<(), WorkError> {
     invoice.visit(stored_message::<T>(content).ok_or(WorkError::Conflict)?)
 }
+
+fn catalog_binding(
+    invoice: &mut CloneInvoice,
+    content: &dyn novarocks_execution_contract::domain::CodecOwnedContent,
+) -> Result<(), WorkError> {
+    stored::<novarocks_proto_models::catalog::ParticipationCatalogAssignment>(invoice, content)
+}
+
 fn credential(
     invoice: &mut CloneInvoice,
     material: &dyn novarocks_execution_contract::domain::ConfidentialContent,
@@ -124,7 +132,7 @@ fn participation_domain(
 ) -> Result<(), WorkError> {
     use novarocks_execution::task_execution::ParticipationDomainUpdate as D;
     match domain {
-        D::CatalogBinding { payload, .. } => stored::<CatalogSet>(invoice, payload.as_ref()),
+        D::CatalogBinding { payload, .. } => catalog_binding(invoice, payload.as_ref()),
         D::SharedDynamicFilter { payload, .. } => {
             stored::<proto::RuntimeFilterContribution>(invoice, payload.as_ref())
         }
@@ -140,7 +148,7 @@ pub(crate) fn clone_input_backing(operations: &[OperationIntent]) -> Result<usiz
         invoice.add(4 * 16 + 32)?;
         match operation {
             OperationIntent::EstablishParticipation(value) => {
-                stored::<CatalogSet>(&mut invoice, value.catalog_binding().as_ref())?;
+                catalog_binding(&mut invoice, value.catalog_binding().as_ref())?;
                 stored::<proto::RuntimeFilterContribution>(
                     &mut invoice,
                     value.initial_runtime_filter().as_ref(),
@@ -149,7 +157,7 @@ pub(crate) fn clone_input_backing(operations: &[OperationIntent]) -> Result<usiz
             }
             OperationIntent::UpdateParticipation(value) => match value.as_ref() {
                 UpdateParticipation::Establish(value) => {
-                    stored::<CatalogSet>(&mut invoice, value.catalog_binding().as_ref())?;
+                    catalog_binding(&mut invoice, value.catalog_binding().as_ref())?;
                     stored::<proto::RuntimeFilterContribution>(
                         &mut invoice,
                         value.initial_runtime_filter().as_ref(),

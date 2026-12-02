@@ -22,7 +22,7 @@ use novarocks_proto_codec::native_rpc::{
     NativeEndpointDomain, NativeRpcMethod, NativeTrafficClass,
 };
 use novarocks_query_application::api::HeartbeatOutcome;
-use novarocks_types::{BackendProcessId, NativeEndpoint};
+use novarocks_types::{BackendProcessId, NativeCompatibilityId, NativeEndpoint};
 
 use super::data_runtime::{CachedNativeChannel, FrontendDataRuntime, NativeChannelKey};
 use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
@@ -30,7 +30,10 @@ use novarocks_native_adapter::native_lane::{
     NativeLane, NativeLaneChannel, configure_native_endpoint, frontend_lane_connector,
 };
 
+mod catalog_manifest;
 mod cold_dial;
+
+pub(crate) use catalog_manifest::fetch_catalog_manifest_page;
 #[cfg(test)]
 pub(crate) use cold_dial::NativeDialAttempt;
 pub(crate) use cold_dial::{NativeChannelSource, NativeDialHandoff};
@@ -578,6 +581,7 @@ pub(crate) fn heartbeat(
     process_id: BackendProcessId,
     endpoint: RuntimeEndpoint,
     timeout: Duration,
+    required_manifest_island: Option<NativeCompatibilityId>,
 ) -> HeartbeatOutcome {
     let started = Instant::now();
     let outcome = (|| -> Result<_, String> {
@@ -624,7 +628,11 @@ pub(crate) fn heartbeat(
             .descriptor
             .ok_or_else(|| "heartbeat response missing descriptor".to_string())
             .and_then(|descriptor| {
-                BackendProcessDescriptor::parse(descriptor).map_err(|error| error.to_string())
+                let result = match required_manifest_island {
+                    Some(local) => BackendProcessDescriptor::parse_for_island(descriptor, local),
+                    None => BackendProcessDescriptor::parse(descriptor),
+                };
+                result.map_err(|error| error.to_string())
             })
             .and_then(|descriptor| {
                 parse_reported_state(response.reported_state)

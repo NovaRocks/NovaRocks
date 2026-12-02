@@ -61,7 +61,7 @@ use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
 use super::{
     LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeRegistryError,
     LogicalExecutionRuntimeRegistryHandle, LogicalExecutionRuntimeShutdownError,
-    assert_shutdown_complete, build_attempt_schedule,
+    assert_shutdown_complete, build_attempt_schedule_with_catalogs,
 };
 use novarocks_coordination_contract::{MonotonicClock, RecoveryMode};
 
@@ -1767,23 +1767,19 @@ async fn run_logical_role(
         Err(error) => return fail_uninstalled_start(pending_owner, reply, contract_error(error)),
     };
     debug_assert_eq!(prepared.execution, initial_execution);
-    let schedule = match build_attempt_schedule(
+    let owner = dormant.as_mut();
+    let schedule = match build_attempt_schedule_with_catalogs(
         initial_execution,
         frontend_process_id,
         &prepared.eligible_backends,
         &prepared.scheduling,
+        owner.catalog_placement(),
         #[cfg(novarocks_dev_controls)]
-        dormant
-            .as_mut()
-            .test_preferred_backend_process(initial_execution),
+        owner.test_preferred_backend_process(initial_execution),
     ) {
         Ok(schedule) => schedule,
         Err(error) => {
-            return fail_uninstalled_start(
-                pending_owner,
-                reply,
-                QueryExecutionError::new(QueryExecutionErrorKind::Failed, error.to_string()),
-            );
+            return fail_uninstalled_start(pending_owner, reply, error.into_query_error());
         }
     };
     let stage = match scope.track_stage(Stage::Execution) {

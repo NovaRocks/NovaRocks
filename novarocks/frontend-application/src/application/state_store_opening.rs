@@ -33,6 +33,7 @@ pub(super) struct FrontendStateStoreOpening {
     owner: Option<StateStoreOriginalOwner>,
     instance_close: Option<InstanceClose>,
     evidence_owner: Option<StateStoreOriginalOwner>,
+    #[cfg(test)]
     bootstrap_read: Option<StateStoreOriginalOwner>,
     started: bool,
     closing: bool,
@@ -45,6 +46,7 @@ impl FrontendStateStoreOpening {
             owner: None,
             instance_close: None,
             evidence_owner: None,
+            #[cfg(test)]
             bootstrap_read: None,
             started: false,
             closing: false,
@@ -69,7 +71,8 @@ impl FrontendStateStoreOpening {
         }
         Ok(self.evidence_owner.as_ref().unwrap().progress_handle())
     }
-    /// Install the finite startup reader before any repository future exists.
+    /// Install a borrowed startup reader for the physical close witness.
+    #[cfg(test)]
     pub(super) fn bootstrap_read_execution(
         &mut self,
         ready: &StateStoreHost,
@@ -99,14 +102,7 @@ impl FrontendStateStoreOpening {
             .unwrap()
             .read_execution(store.limits().transaction_deadline)
     }
-    pub(super) fn poll_bootstrap_read(&mut self, cx: &mut Context<'_>) -> Result<bool, Failure> {
-        self.bootstrap_read
-            .as_ref()
-            .ok_or_else(|| {
-                novarocks_state_store_api::StateStoreOriginalUnsupported.into_original_failure()
-            })?
-            .poll_progress(cx)
-    }
+    #[cfg(test)]
     pub(super) fn poll_bootstrap_read_closed(
         &mut self,
         cx: &mut Context<'_>,
@@ -230,6 +226,7 @@ impl FrontendStateStoreOpening {
         }
         // A cancelled startup borrower may leave an exact read/close receipt.
         // It remains in this Host field until its original physical exit.
+        #[cfg(test)]
         std::task::ready!(self.poll_bootstrap_read_closed(cx))?;
         // The cadence was stopped/joined and its final borrowed pass ended
         // before this method. Keep the same evidence receiver until real exit;

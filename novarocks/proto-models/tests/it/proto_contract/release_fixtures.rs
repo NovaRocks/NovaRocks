@@ -210,6 +210,7 @@ fn release_creation_metadata() -> novarocks::CreationMetadata {
                 }],
                 inbound: vec![],
             }),
+            catalog_handles: None,
         }),
         initial_domains: vec![],
         assignment: Some(novarocks::TaskAssignment {
@@ -390,6 +391,7 @@ fn release_create_task_carrier_fixtures_decode() {
 #[test]
 fn release_query_options_fixture_round_trips_through_establish() {
     let establish = novarocks::EstablishParticipationRequest {
+        catalog_assignment: None,
         query_options: Some(release_query_options()),
         ..Default::default()
     };

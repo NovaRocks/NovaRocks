@@ -2,9 +2,9 @@
 id: ADR-0115
 title: "Catalog desired state as one typed snapshot from mutually exclusive source modes"
 domain: [catalog-attachment]
-status: active
+status: superseded
 supersedes: [ADR-0066]
-superseded-by: null
+superseded-by: ADR-0292
 date: 2026-08-26
 provenance:
   - "PR: https://github.com/NovaRocks/NovaRocks/pull/984"

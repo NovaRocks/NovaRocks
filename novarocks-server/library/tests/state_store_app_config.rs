@@ -16,9 +16,7 @@
 // under the License.
 
 use novarocks_server_application::app_config::{ApplicationConfig, NovaRocksConfig};
-use novarocks_spi::connector::{CatalogCredentialPurpose, StaticCredentialReference};
 use novarocks_state_store_runtime::StateStoreRunPolicy;
-use novarocks_types::ClusterRole;
 use std::process::Command;
 use std::time::Duration;
 
@@ -27,27 +25,17 @@ fn server_load_resolves_environment_references_once_without_secret_diagnostics()
 -> anyhow::Result<()> {
     const CHILD_CONFIG_ENV: &str = "NOVAROCKS_NWT1_ENV_REFERENCE_CONFIG";
     const CHILD_SCENARIO_ENV: &str = "NOVAROCKS_NWT1_ENV_REFERENCE_SCENARIO";
-    const ACCESS_KEY_ENV: &str = "NOVAROCKS_NWT1_ACCESS_KEY";
-    const ACCESS_SECRET_ENV: &str = "NOVAROCKS_NWT1_ACCESS_SECRET";
-    const CANARY: &str = "nwt-1-config-secret-canary";
+    const SHARED_SECRET_ENV: &str = "NOVAROCKS_NWT1_SHARED_SECRET";
+    const CANARY: &str = "nwt-1-config-secret-canary-0123456789abcdef";
 
     if let Some(config_path) = std::env::var_os(CHILD_CONFIG_ENV) {
         let result = NovaRocksConfig::load_from_file(std::path::Path::new(&config_path));
         match std::env::var(CHILD_SCENARIO_ENV).as_deref() {
             Ok("success") => {
                 let config = result?;
-                let registry = config
-                    .connector
-                    .credential_registry(ClusterRole::Fe)
-                    .map_err(anyhow::Error::msg)?;
-                let reference = StaticCredentialReference::try_new("warehouse", "blue")?;
-                let object_store = registry
-                    .resolve(CatalogCredentialPurpose::ObjectStoreMetadata, &reference)
-                    .and_then(|material| material.as_s3())
-                    .expect("object-store credential");
-                assert_eq!(object_store.access_key_id().expose_secret(), CANARY);
-                assert_eq!(object_store.access_key_secret().expose_secret(), CANARY);
-                assert!(!format!("{object_store:?}").contains(CANARY));
+                let trust = config.native_trust.expect("startup native trust");
+                assert_eq!(trust.shared_secret.expose_secret(), CANARY);
+                assert!(!format!("{:?}", trust.shared_secret).contains(CANARY));
             }
             Ok("missing") => assert_error_category(result, "missing"),
             Ok("empty") => assert_error_category(result, "empty"),
@@ -57,64 +45,23 @@ fn server_load_resolves_environment_references_once_without_secret_diagnostics()
         return Ok(());
     }
 
-    for (scenario, config, access_key, access_secret) in [
+    for (scenario, reference, material) in [
         (
             "success",
-            r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "${ENV:NOVAROCKS_NWT1_ACCESS_KEY}"
-access_key_secret = "${ENV:NOVAROCKS_NWT1_ACCESS_SECRET}"
-"#,
-            Some(CANARY),
+            "${ENV:NOVAROCKS_NWT1_SHARED_SECRET}",
             Some(CANARY),
         ),
-        (
-            "missing",
-            r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "${ENV:NOVAROCKS_NWT1_ACCESS_KEY}"
-access_key_secret = "secret"
-"#,
-            None,
-            None,
-        ),
-        (
-            "empty",
-            r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "${ENV:NOVAROCKS_NWT1_ACCESS_KEY}"
-access_key_secret = "secret"
-"#,
-            Some(""),
-            None,
-        ),
+        ("missing", "${ENV:NOVAROCKS_NWT1_SHARED_SECRET}", None),
+        ("empty", "${ENV:NOVAROCKS_NWT1_SHARED_SECRET}", Some("")),
         (
             "malformed",
-            r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "prefix-${ENV:NOVAROCKS_NWT1_ACCESS_KEY}"
-access_key_secret = "secret"
-"#,
+            "prefix-${ENV:NOVAROCKS_NWT1_SHARED_SECRET}",
             Some(CANARY),
-            None,
         ),
     ] {
+        let config = format!(
+            "[native_trust]\ndeployment_id = 'env-resolution-test'\nshared_secret = '{reference}'\n",
+        );
         let config_path = tempfile::NamedTempFile::new()?;
         std::fs::write(config_path.path(), config)?;
         let output = Command::new(std::env::current_exe()?)
@@ -123,10 +70,8 @@ access_key_secret = "secret"
             .arg("--nocapture")
             .env(CHILD_CONFIG_ENV, config_path.path())
             .env(CHILD_SCENARIO_ENV, scenario)
-            .env_remove(ACCESS_KEY_ENV)
-            .env_remove(ACCESS_SECRET_ENV)
-            .envs(access_key.map(|value| (ACCESS_KEY_ENV, value)))
-            .envs(access_secret.map(|value| (ACCESS_SECRET_ENV, value)))
+            .env_remove(SHARED_SECRET_ENV)
+            .envs(material.map(|value| (SHARED_SECRET_ENV, value)))
             .output()?;
         let diagnostics = format!(
             "stdout:\n{}\nstderr:\n{}",

@@ -129,6 +129,16 @@ use novarocks_worker::{
 pub use crate::established_query_options::EstablishedQueryOptions;
 
 pub trait TaskParticipationFacts: Send + Sync {
+    /// Validate a descriptor against the same local Participation authority.
+    /// Returns true for the managed lane that requires compiled binding proof.
+    fn validate_task_catalogs(
+        &self,
+        _execution: QueryExecutionId,
+        _handles: Option<&[CatalogHandle]>,
+    ) -> Result<bool, HostRejection> {
+        Ok(false)
+    }
+
     #[cfg(test)]
     fn install_query_context_for_test(
         &self,
@@ -906,12 +916,6 @@ impl NativeTaskExecutionHost {
         let task_stop = ConnectorStopOwner::new();
         let stop_guard = PreparationStopGuard::new(task_stop.clone());
         let read_context = Arc::new(TaskReadBindingRegistry::new());
-        let typed_runtime = self.typed_scan_runtime(
-            execution,
-            descriptor_task_key,
-            Arc::clone(&read_context),
-            Arc::clone(&splits),
-        )?;
 
         #[cfg(novarocks_dev_controls)]
         let prepared_exit_readiness = preparation_scope.readiness_waker();
@@ -996,6 +1000,27 @@ impl NativeTaskExecutionHost {
         }
         let compiled = compiled.map_err(|error| compiled_package_rejection(identity, error))?;
         let program = compiled.program();
+        let managed = self
+            .participation_facts
+            .validate_task_catalogs(execution, descriptor.catalog_handles())?;
+        let task_catalogs = if managed {
+            let handles = descriptor.share_catalog_handles().ok_or_else(|| {
+                super::catalog_authority::rejection(
+                    super::catalog_authority::CatalogAuthorityFailure::TaskSubset,
+                )
+            })?;
+            super::catalog_authority::validate_compiled_task_catalogs(program, &handles)?;
+            Some(handles)
+        } else {
+            None
+        };
+        let typed_runtime = self.typed_scan_runtime(
+            execution,
+            descriptor_task_key,
+            Arc::clone(&read_context),
+            Arc::clone(&splits),
+            task_catalogs,
+        )?;
         let runtime_filters = &compiled.runtime_filters;
         // The bindings this program's runtime-filter sites bind. They decide
         // whether the task needs the participation's filter session. The
@@ -1483,6 +1508,7 @@ impl NativeTaskExecutionHost {
         task_key: UniqueId,
         read_context: Arc<TaskReadBindingRegistry>,
         splits: Arc<SplitQueues<ReceivedReadSplit>>,
+        task_catalogs: Option<Arc<[CatalogHandle]>>,
     ) -> Result<TypedScanRuntime, HostRejection> {
         // Role-local and credential-free: object-store access stays with the
         // binding owner, which is the participation.
@@ -1514,6 +1540,14 @@ impl NativeTaskExecutionHost {
         let catalog_write_execution: CatalogWriteExecutionResolver =
             Arc::new(move |handle| facts.catalog_write_execution(execution, handle));
 
+        let participation_storage = self.participation_facts.storage_resolver(execution)?;
+        let storage: Arc<dyn ConnectorStorageResolver> = match task_catalogs {
+            Some(handles) => Arc::new(super::catalog_authority::TaskCatalogStorageResolver {
+                handles,
+                participation: participation_storage,
+            }),
+            None => participation_storage,
+        };
         Ok(TypedScanRuntime::new(
             execution,
             catalog_read_execution,
@@ -1522,7 +1556,7 @@ impl NativeTaskExecutionHost {
             session,
             runtime_filter,
             read_context,
-            self.participation_facts.storage_resolver(execution)?,
+            storage,
             self.scan_stream_host.clone(),
         ))
     }

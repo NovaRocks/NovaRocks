@@ -25,7 +25,9 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use super::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderId};
+use super::{
+    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderId,
+};
 
 pub const MAX_CATALOG_CREDENTIAL_REFERENCE_BYTES: usize = 128;
 pub const MAX_CATALOG_CREDENTIAL_BINDINGS: usize = 16;
@@ -399,6 +401,10 @@ enum StorageAccessScope {
         consumer_role: CredentialConsumerRole,
         prefixes: Vec<StorageCredentialScopePrefix>,
     },
+    DeploymentVended {
+        version: super::CatalogVersion,
+        prefix: StorageCredentialScopePrefix,
+    },
     NodeLocal {
         purpose: CatalogCredentialPurpose,
         consumer_role: CredentialConsumerRole,
@@ -513,6 +519,25 @@ impl CatalogStorageAccessDomainInput {
         Ok(input)
     }
 
+    pub fn try_new_deployment_vended(
+        provider_id: ConnectorProviderId,
+        owner: &CatalogHandle,
+        config_format_version: u32,
+        prefix: StorageCredentialScopePrefix,
+    ) -> Result<Self, ConnectorError> {
+        let mut input = Self::try_new_common(
+            provider_id,
+            owner.catalog_name().clone(),
+            config_format_version,
+            vec![],
+        )?;
+        input.storage_scope = StorageAccessScope::DeploymentVended {
+            version: owner.version(),
+            prefix,
+        };
+        Ok(input)
+    }
+
     fn try_new_common(
         provider_id: ConnectorProviderId,
         catalog_name: ConnectorInstanceId,
@@ -579,6 +604,11 @@ impl CatalogStorageAccessDomainInput {
                 for prefix in prefixes {
                     hash_bytes(&mut digest, prefix.0.as_bytes());
                 }
+            }
+            StorageAccessScope::DeploymentVended { version, prefix } => {
+                digest.update([5]);
+                hash_bytes(&mut digest, version.as_bytes());
+                hash_bytes(&mut digest, prefix.as_str().as_bytes());
             }
             StorageAccessScope::NodeLocal {
                 purpose,

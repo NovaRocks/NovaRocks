@@ -23,6 +23,8 @@ use crate::api::{
     NativeAttemptTopologyRequirement, NativeRowsAttemptRuntime, QueryExecutionError,
     QueryExecutionErrorKind,
 };
+#[cfg(test)]
+use crate::coordination::schedule::build_attempt_schedule;
 use crate::coordination::{
     AttemptSchedule, LogicalExecutionRegistration, LogicalExecutionRuntimeRegistryHandle,
     native_active_custody::NativeActivationReturnObligation,
@@ -34,7 +36,7 @@ use crate::coordination::{
         ReplacementQualificationIdentity, ReplacementQualificationRequest,
         ReplacementQualificationSettlement, receipt_channel,
     },
-    schedule::build_attempt_schedule,
+    schedule::build_attempt_schedule_with_catalogs,
 };
 use novarocks_coordination_contract::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, MonotonicClock,
@@ -1444,21 +1446,18 @@ impl NativeExecutor {
             }
         };
         self.lock().dormant_execution = Some(execution);
-        let schedule = match build_attempt_schedule(
+        let owner = dormant.as_mut();
+        let schedule = match build_attempt_schedule_with_catalogs(
             execution,
             self.frontend_process,
             &facts.eligible_backends,
             &facts.scheduling,
+            owner.catalog_placement(),
             #[cfg(novarocks_dev_controls)]
-            dormant.as_mut().test_preferred_backend_process(execution),
+            owner.test_preferred_backend_process(execution),
         ) {
             Ok(schedule) => Arc::new(schedule),
-            Err(error) => {
-                return failed(
-                    execution,
-                    QueryExecutionError::new(QueryExecutionErrorKind::Failed, error.to_string()),
-                );
-            }
+            Err(error) => return failed(execution, error.into_query_error()),
         };
         {
             let mut storage = self.lock();

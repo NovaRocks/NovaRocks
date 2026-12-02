@@ -23,6 +23,8 @@ use novarocks_proto_codec::native_rpc::NATIVE_METHODS;
 use std::future::{Ready, ready};
 use std::sync::atomic::AtomicUsize;
 
+const CONTROL_RESPONSE_CAP: usize = 1729;
+
 #[derive(Default)]
 struct Observed {
     clones: AtomicUsize,
@@ -52,6 +54,7 @@ struct Handler {
     observed: Arc<Observed>,
     forbidden: bool,
     expected_gate: Option<&'static str>,
+    expected_control_response_max_bytes: Option<usize>,
 }
 impl Clone for Handler {
     fn clone(&self) -> Self {
@@ -64,6 +67,7 @@ impl Clone for Handler {
             observed: self.observed.clone(),
             forbidden: false,
             expected_gate: self.expected_gate,
+            expected_control_response_max_bytes: self.expected_control_response_max_bytes,
         }
     }
 }
@@ -87,6 +91,10 @@ impl Service<Request<Body>> for Handler {
             ownership.map(|owner| owner._permit.class),
             self.expected_gate
         );
+        assert_eq!(
+            ownership.and_then(|owner| owner.control_response_max_bytes()),
+            self.expected_control_response_max_bytes,
+        );
         drop(request);
         ready(Ok(Response::new(tonic::body::empty_body())))
     }
@@ -97,6 +105,8 @@ fn config(domain: NativeEndpointDomain) -> NativeIngressConfig {
         ordinary_waiting: 0,
         control_running: usize::from(domain == NativeEndpointDomain::BackendControl),
         control_waiting: 0,
+        ordinary_response_max_bytes: 2048,
+        control_response_max_bytes: CONTROL_RESPONSE_CAP,
         ..NativeIngressConfig::default()
     }
 }
@@ -115,6 +125,7 @@ fn forbidden(
             observed: observed.clone(),
             forbidden: true,
             expected_gate: None,
+            expected_control_response_max_bytes: None,
         },
         config(domain),
         "diagnostic-name-is-not-a-routing-prefix",
@@ -221,6 +232,9 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                         NativeEndpointDomain::BackendControl => Some("control"),
                         NativeEndpointDomain::FrontendMembership => None,
                     },
+                    expected_control_response_max_bytes: (domain
+                        == NativeEndpointDomain::BackendControl)
+                        .then_some(CONTROL_RESPONSE_CAP),
                 },
                 config(domain),
                 "Ignored",
@@ -259,6 +273,7 @@ async fn heartbeat_uses_control_body_limit_and_never_ordinary_gate() {
             observed: observed.clone(),
             forbidden: false,
             expected_gate: Some("control"),
+            expected_control_response_max_bytes: Some(CONTROL_RESPONSE_CAP),
         },
         limits,
         "Ignored",

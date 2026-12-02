@@ -3,11 +3,16 @@
 use super::result_delivery_support::await_idle;
 use crate::{
     actors::trino_protocol::TrinoClient,
-    scenario::{Scenario, ScenarioContext, ScenarioDeclaration},
+    scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig},
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
+};
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Instant;
 
 pub(super) struct ShowMetadataTypeSignatures;
@@ -23,6 +28,31 @@ impl Scenario for ShowMetadataTypeSignatures {
         super::declarations::for_module("trino_protocol", self.name(), false, false)
     }
 
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        let warehouse = root.join("paused-paimon");
+        let catalogs = [RoleCatalogFixture {
+            name: PAUSED_CATALOG.into(),
+            properties: BTreeMap::from([
+                ("connector.name".into(), "paimon".into()),
+                ("paimon.catalog.type".into(), "filesystem".into()),
+                (
+                    "warehouse".into(),
+                    format!("file://{}", warehouse.display()),
+                ),
+            ]),
+            extension: None,
+            trino_compatible: false,
+        }];
+        let fe = PreparedRoleCatalogDirectory::prepare(&root.join("show-fe"), &catalogs)?;
+        let be = PreparedRoleCatalogDirectory::prepare(&root.join("show-be"), &[])?;
+        let mut launch = ScenarioLaunchConfig::default();
+        launch.config_overlay.fe = Some(fe.overlay()?);
+        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        launch.config_overlay.be = Some(be.overlay()?);
+        launch.config_overlay.be_catalog_root = Some(be.root().to_owned());
+        Ok(launch)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
@@ -36,27 +66,14 @@ impl Scenario for ShowMetadataTypeSignatures {
             context.deadline(),
             &context.scenario_root().join("trino-http"),
         )?;
-        let warehouse = context.scenario_root().join("paused-paimon");
-        let warehouse = warehouse.to_string_lossy().replace('\'', "''");
-        let create = format!(
-            "CREATE CATALOG {PAUSED_CATALOG} USING paimon WITH (\
-             \"paimon.catalog.type\" = 'filesystem', \"warehouse\" = 'file://{warehouse}')"
-        );
-        let result = probe_show_signatures(&actor, &create);
-        let cleanup = query(&actor, &format!("DROP CATALOG IF EXISTS {PAUSED_CATALOG}"));
-        match (result, cleanup) {
-            (Err(probe), Err(cleanup)) => anyhow::bail!("{probe:#}; catalog cleanup: {cleanup:#}"),
-            (Err(error), _) | (_, Err(error)) => return Err(error),
-            (Ok(()), Ok(_)) => {}
-        }
+        probe_show_signatures(&actor)?;
         context.action("verified raw SHOW signatures, filtered empty results, paused provider and terminal pages");
         await_idle(context, "trino", "after", epoch)?;
         Ok(())
     }
 }
 
-fn probe_show_signatures(actor: &TrinoClient, create: &str) -> Result<()> {
-    query(actor, create)?;
+fn probe_show_signatures(actor: &TrinoClient) -> Result<()> {
     let (catalogs, catalog_rows) = query(actor, "SHOW CATALOGS")?;
     ensure!(catalogs[0]["name"] == "Catalog");
     ensure!(catalog_rows.iter().any(|row| row[0] == PAUSED_CATALOG));

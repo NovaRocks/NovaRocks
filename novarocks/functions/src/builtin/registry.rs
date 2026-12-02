@@ -189,9 +189,26 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         ("to_base64url", vec![TypeSpec::Binary], TypeSpec::Utf8),
         ("from_base64url", vec![varchar.clone()], TypeSpec::Binary),
         ("from_base64url", vec![TypeSpec::Binary], TypeSpec::Binary),
+        ("hmac_md5", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
+        ("hmac_sha1", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
+        ("hmac_sha256", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
+        ("hmac_sha512", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
         ("md5", vec![TypeSpec::Binary], TypeSpec::Binary),
+        ("sha1", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("sha256", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("sha512", vec![TypeSpec::Binary], TypeSpec::Binary),
+        ("murmur3", vec![TypeSpec::Binary], TypeSpec::Binary),
+        (
+            "spooky_hash_v2_32",
+            vec![TypeSpec::Binary],
+            TypeSpec::Binary,
+        ),
+        (
+            "spooky_hash_v2_64",
+            vec![TypeSpec::Binary],
+            TypeSpec::Binary,
+        ),
+        ("xxhash64", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("crc32", vec![TypeSpec::Binary], TypeSpec::Int64),
     ] {
         add(
