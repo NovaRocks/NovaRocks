@@ -29,7 +29,19 @@ pub fn preserves_value_domains_observed<E>(
     expected: &ValueTypeRef,
     mut observe: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
-    preserves(actual, expected, &mut observe)
+    preserves(actual, expected, false, &mut observe)
+}
+
+/// Validate the value domains of an implicit CAST. In addition to preserving
+/// nominal identities, a SQL coercion can promote signed integers or DECIMAL
+/// to NUMBER and lift unknown NULL to nullable NUMBER. These conversions can
+/// occur at the root or in an array, map, or row.
+pub fn implicit_cast_value_domains_valid_observed<E>(
+    actual: &ValueTypeRef,
+    expected: &ValueTypeRef,
+    mut observe: impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    preserves(actual, expected, true, &mut observe)
 }
 fn has_domain<E>(
     value: &ValueTypeRef,
@@ -52,6 +64,7 @@ fn has_domain<E>(
 fn preserves<E>(
     actual: &ValueTypeRef,
     expected: &ValueTypeRef,
+    allow_number_promotion: bool,
     observe: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
     observe(1)?;
@@ -59,7 +72,11 @@ fn preserves<E>(
         return Ok(actual.temporal() == expected.temporal());
     }
     if actual.domain().is_some() || expected.domain().is_some() {
-        return Ok(actual.domain() == expected.domain());
+        return Ok(actual.domain() == expected.domain()
+            || (allow_number_promotion
+                && expected.domain() == Some(ValueLogicalType::Number)
+                && matches!(actual.kind(), ValueKind::Scalar(ty) if *ty != DataType::Null || expected.nullable())
+                && crate::trino_can_coerce_scalar(actual.kind(), expected.kind())));
     }
     let paired = match (actual.kind(), expected.kind()) {
         (ValueKind::List(_), ValueKind::List(_))
@@ -78,12 +95,18 @@ fn preserves<E>(
         _ => false,
     };
     if paired {
+        let allow_number_promotion = allow_number_promotion
+            && matches!(
+                actual.kind(),
+                ValueKind::List(_) | ValueKind::Map { .. } | ValueKind::Struct(_)
+            );
         for index in 0..actual.child_count() {
             if !preserves(
                 actual.child_type_at(index).expect("checked child position"),
                 expected
                     .child_type_at(index)
                     .expect("matching child position"),
+                allow_number_promotion,
                 observe,
             )? {
                 return Ok(false);

@@ -29,6 +29,7 @@ pub enum NativeRenderType {
     LargeInt,
     Float32,
     Float64,
+    Number,
     Decimal {
         bits: u16,
         precision: u8,
@@ -134,6 +135,7 @@ pub struct TrinoJsonFacts {
     pub parametric_interval: bool,
     pub variant: bool,
     pub variant_binary: bool,
+    pub number: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RenderPresentation {
@@ -413,6 +415,7 @@ mod tests {
             parametric_interval: false,
             variant: true,
             variant_binary: true,
+            number: false,
         });
         let child = || RenderField {
             native_type: NativeRenderType::String,
@@ -424,6 +427,7 @@ mod tests {
             NativeRenderType::Boolean,
             NativeRenderType::Float32,
             NativeRenderType::Float64,
+            NativeRenderType::Number,
             NativeRenderType::String,
             NativeRenderType::Binary,
             NativeRenderType::Date,

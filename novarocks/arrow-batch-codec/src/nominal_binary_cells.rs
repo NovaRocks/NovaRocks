@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Read JSON cells by their admitted logical declaration and physical rows.
+//! Read nominal binary cells by their admitted declaration and physical rows.
 //! Carrier geometry has already been admitted by the caller.
 
 use arrow_array::{
@@ -28,17 +28,22 @@ use std::ops::Range;
 
 use crate::CodecError;
 
+pub enum NominalBinaryValue<'a> {
+    Json(&'a [u8]),
+    Number(&'a [u8]),
+}
+
 /// The role owns both the checkpoint and the trust-boundary policy for each
 /// borrowed value. Traversal never allocates or lends authority to the bytes.
-pub trait JsonCellObserver {
+pub trait NominalBinaryCellObserver {
     type Error;
     fn step(&mut self) -> Result<(), Self::Error>;
-    fn value(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
+    fn value(&mut self, value: NominalBinaryValue<'_>) -> Result<(), Self::Error>;
 }
 
 /// Only visit values reachable from actual rows, preserving parent NULLs and
 /// the original collection ranges. Physical bytes never supply a declaration.
-pub fn visit_json_cells<O: JsonCellObserver>(
+pub fn visit_nominal_binary_cells<O: NominalBinaryCellObserver>(
     array: &dyn Array,
     value: &ValueTypeRef,
     observer: &mut O,
@@ -46,16 +51,19 @@ pub fn visit_json_cells<O: JsonCellObserver>(
     visit_range(array, value, 0..array.len(), observer)
 }
 
-fn contains_json<O: JsonCellObserver>(
+fn contains_nominal_binary<O: NominalBinaryCellObserver>(
     value: &ValueTypeRef,
     observer: &mut O,
 ) -> Result<bool, CodecError<O::Error>> {
     observer.step().map_err(CodecError::Observer)?;
-    if value.domain() == Some(ValueLogicalType::Json) {
+    if matches!(
+        value.domain(),
+        Some(ValueLogicalType::Json | ValueLogicalType::Number)
+    ) {
         return Ok(true);
     }
     for index in 0..value.child_count() {
-        if contains_json(
+        if contains_nominal_binary(
             value.child_type_at(index).expect("admitted child"),
             observer,
         )? {
@@ -65,7 +73,7 @@ fn contains_json<O: JsonCellObserver>(
     Ok(false)
 }
 
-fn visit_range<O: JsonCellObserver>(
+fn visit_range<O: NominalBinaryCellObserver>(
     array: &dyn Array,
     value: &ValueTypeRef,
     rows: Range<usize>,
@@ -73,10 +81,10 @@ fn visit_range<O: JsonCellObserver>(
 ) -> Result<(), CodecError<O::Error>> {
     if rows.start > rows.end || rows.end > array.len() {
         return Err(CodecError::Invalid(
-            "JSON collection range exceeds the child carrier",
+            "nominal binary collection range exceeds the child carrier",
         ));
     }
-    if rows.is_empty() || !contains_json(value, observer)? {
+    if rows.is_empty() || !contains_nominal_binary(value, observer)? {
         return Ok(());
     }
     for row in rows {
@@ -85,7 +93,7 @@ fn visit_range<O: JsonCellObserver>(
     Ok(())
 }
 
-fn visit_row<O: JsonCellObserver>(
+fn visit_row<O: NominalBinaryCellObserver>(
     array: &dyn Array,
     value: &ValueTypeRef,
     row: usize,
@@ -93,7 +101,9 @@ fn visit_row<O: JsonCellObserver>(
 ) -> Result<(), CodecError<O::Error>> {
     observer.step().map_err(CodecError::Observer)?;
     if row >= array.len() {
-        return Err(CodecError::Invalid("JSON ordinal exceeds its carrier"));
+        return Err(CodecError::Invalid(
+            "nominal binary ordinal exceeds its carrier",
+        ));
     }
     if array.is_null(row) {
         return Ok(());
@@ -112,11 +122,15 @@ fn visit_row<O: JsonCellObserver>(
         } _ => wrong_carrier());
     }
     match value.kind() {
-        ValueKind::Nominal(ValueLogicalType::Json) => {
+        ValueKind::Nominal(ValueLogicalType::Json | ValueLogicalType::Number) => {
             let array = downcast::<LargeBinaryArray, _>(array)?;
-            observer
-                .value(array.value(row))
-                .map_err(CodecError::Observer)
+            let bytes = array.value(row);
+            let cell = if value.domain() == Some(ValueLogicalType::Number) {
+                NominalBinaryValue::Number(bytes)
+            } else {
+                NominalBinaryValue::Json(bytes)
+            };
+            observer.value(cell).map_err(CodecError::Observer)
         }
         ValueKind::Struct(fields) => {
             let array = downcast::<StructArray, _>(array)?;
@@ -217,5 +231,5 @@ fn wrong_carrier<T, E>() -> Result<T, CodecError<E>> {
 }
 
 fn carrier_error<E>() -> CodecError<E> {
-    CodecError::Invalid("JSON declaration differs from the admitted Arrow carrier")
+    CodecError::Invalid("nominal binary declaration differs from the admitted Arrow carrier")
 }

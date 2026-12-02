@@ -17,7 +17,7 @@
 //! Sort-key preparation owns its structural failures and retains type/Arrow causes.
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, SharedDomainFailure};
 use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection};
-use novarocks_type_contract::ExecutionValueTypeError;
+use novarocks_type_contract::{ExecutionValueTypeError, NumberError};
 use std::{error::Error, fmt};
 #[derive(Debug)]
 pub(crate) enum SortKeyFailure {
@@ -28,6 +28,7 @@ pub(crate) enum SortKeyFailure {
     MapWrapper,
     PhysicalWrapper(&'static str),
     LargeIntWidth { actual: i32 },
+    NumberValue(NumberError),
     Type(ExecutionValueTypeError),
     Value(novarocks_value_arrays::ValueError),
     Arrow(arrow::error::ArrowError),
@@ -59,6 +60,7 @@ impl fmt::Display for SortKeyFailure {
                 f,
                 "LARGEINT sort key width mismatch: expected 16, got {actual}"
             ),
+            Self::NumberValue(source) => source.fmt(f),
             Self::Type(source) => source.fmt(f),
             Self::Value(source) => source.fmt(f),
             Self::Arrow(source) => write!(f, "normalizing sort key failed: {source}"),
@@ -68,6 +70,7 @@ impl fmt::Display for SortKeyFailure {
 impl Error for SortKeyFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::NumberValue(source) => Some(source),
             Self::Type(source) => Some(source),
             Self::Value(source) => Some(source),
             Self::Arrow(source) => Some(source),
@@ -85,6 +88,7 @@ impl FailureProjection for SortKeyFailure {
             Self::MapWrapper => ExecutionReason::SortKeyMapWrapper,
             Self::PhysicalWrapper(_) => ExecutionReason::SortKeyPhysicalWrapper,
             Self::LargeIntWidth { .. } => ExecutionReason::SortKeyLargeIntWidth,
+            Self::NumberValue(_) => ExecutionReason::SortKeyNumberValue,
             Self::Type(source) => return source.failure_fact(),
             Self::Value(source) => return source.failure_fact(),
             Self::Arrow(arrow::error::ArrowError::MemoryError(_)) => {

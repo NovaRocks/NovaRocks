@@ -725,6 +725,14 @@ impl ValueTypeRef {
             })
     }
 
+    pub fn contains_number_leaf(&self) -> bool {
+        self.domain() == Some(ValueLogicalType::Number)
+            || (0..self.child_count()).any(|index| {
+                self.child_type_at(index)
+                    .is_some_and(Self::contains_number_leaf)
+            })
+    }
+
     pub fn child_count(&self) -> usize {
         match self.kind() {
             ValueKind::List(_) | ValueKind::FixedSizeList { .. } => 1,

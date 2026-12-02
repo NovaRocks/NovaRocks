@@ -62,6 +62,7 @@ fn programs(
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             },
         ),
     )

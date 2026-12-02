@@ -366,6 +366,12 @@ impl ConversionRecipe {
         }
         Ok(node)
     }
+    pub(super) fn uses_hosted_array_conversion(&self) -> bool {
+        self.array_common
+            .as_ref()
+            .is_some_and(crate::PreparedCastRecipe::uses_hosted_value_conversion)
+    }
+
     pub(super) fn evaluate<'a>(
         &self,
         input: ScalarCallInput<'_, 'a>,
@@ -413,8 +419,13 @@ impl ConversionRecipe {
                     ));
                 }
                 work.flush()?;
-                let output =
-                    recipe.evaluate_selected(*argument, input.selection(), inherited, control)?;
+                let output = recipe.evaluate_selected_scoped(
+                    *argument,
+                    input.selection(),
+                    inherited,
+                    control,
+                    host,
+                )?;
                 work.flush()?;
                 Ok(output)
             })();

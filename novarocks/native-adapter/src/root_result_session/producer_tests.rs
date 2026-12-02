@@ -95,6 +95,7 @@ fn client(columns: usize) -> FrozenRootOutput {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
             columns,

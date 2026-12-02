@@ -30,7 +30,8 @@ use novarocks_functions::{
 };
 use novarocks_parser::ast;
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, Number, NumberError,
+    ValueLogicalType,
 };
 
 use super::{CarrierConversion, LiteralValue, TypingError, admit_syntax_constant};
@@ -205,6 +206,9 @@ pub(super) fn type_literal(
                         error.control.expect("original type declaration control"),
                     ),
                 })?;
+            if target.logical_type() == ValueLogicalType::Number {
+                return number_constant(context, value, target, work);
+            }
             if target.logical_type() == ValueLogicalType::Uuid {
                 let bytes = novarocks_functions::parse_uuid(value)
                     .ok_or_else(|| TypingError::InvalidLiteral("Invalid UUID literal".into()))?;
@@ -312,6 +316,43 @@ pub(super) fn type_literal(
         work,
     )
     .map(LiteralEmission::Direct)
+}
+
+enum NumberLiteralFailure {
+    Invalid,
+    Control(CompileControlError),
+}
+
+impl From<NumberError> for NumberLiteralFailure {
+    fn from(_: NumberError) -> Self {
+        Self::Invalid
+    }
+}
+
+fn number_constant(
+    context: &super::TypingContext<'_>,
+    text: &str,
+    value_type: FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<LiteralEmission, TypingError> {
+    let number =
+        Number::parse_observed(text, || work.step().map_err(NumberLiteralFailure::Control))
+            .map_err(|error| match error {
+                NumberLiteralFailure::Invalid => {
+                    TypingError::InvalidLiteral(format!("'{text}' is not a valid NUMBER literal"))
+                }
+                NumberLiteralFailure::Control(error) => TypingError::Control(error),
+            })?;
+    work.flush()?;
+    let value = ConstantValue::from_binary(
+        Arc::new(Field::new("literal", DataType::LargeBinary, false)),
+        value_type.clone(),
+        number.as_bytes(),
+        context.constant_policy,
+        CompilePhase::FunctionSpecialization,
+        work.control(),
+    )?;
+    Ok(LiteralEmission::Constant { value_type, value })
 }
 
 fn temporal_constant(

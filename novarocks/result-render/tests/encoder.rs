@@ -66,6 +66,7 @@ fn encoder(batch: RecordBatch, fields: Vec<RenderField>) -> ArrowTrinoJsonEncode
                         parametric_interval: false,
                         variant: true,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
                 cols,
@@ -367,6 +368,7 @@ fn repeated_occurrences_and_dictionary() {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: false,
+                    number: false,
                 },
             ),
             cols,
@@ -554,7 +556,8 @@ fn native_and_dynamic_depth_boundaries() {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
-                    variant_binary: true
+                    variant_binary: true,
+                    number: false,
                 }
             ),
             vec![RenderColumn {
@@ -686,6 +689,7 @@ fn elements_reset_between_passes_and_sum_occurrences() {
                         parametric_interval: false,
                         variant: true,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
                 cols,
@@ -719,6 +723,7 @@ fn wide_columns_and_many_small_rows() {
                         parametric_interval: false,
                         variant: true,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
                 cols,

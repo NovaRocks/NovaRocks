@@ -22,8 +22,8 @@ use arrow_array::{types::*, *};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use novarocks_type_contract::{
     CharacterKind, CompileCheckpoints, CompileControlError, CompilePhase, ExpressionEffectContext,
-    ExpressionEffects, FunctionValueType, PureCompileControl, ValueKind, ValueLogicalType,
-    arrow_data_types_exact_observed,
+    ExpressionEffects, FunctionValueType, NumberRef, PureCompileControl, ValueKind,
+    ValueLogicalType, arrow_data_types_exact_observed,
 };
 use std::{cmp::Ordering, error::Error, fmt};
 
@@ -111,6 +111,7 @@ pub struct PreparedComparisonRecipe {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Algorithm {
     Flat(FlatLeaf),
+    Number,
     IntegerArray {
         left: IntegerItem,
         right: IntegerItem,
@@ -285,6 +286,10 @@ impl PreparedComparisonRecipe {
             }
             let allowed = match left.logical_type() {
                 ValueLogicalType::Physical => true,
+                ValueLogicalType::Number => {
+                    left.data_type() == &DataType::LargeBinary
+                        && right.data_type() == &DataType::LargeBinary
+                }
                 ValueLogicalType::LargeInt | ValueLogicalType::Uuid => {
                     left.data_type() == &DataType::FixedSizeBinary(16)
                         && right.data_type() == &DataType::FixedSizeBinary(16)
@@ -350,7 +355,11 @@ impl PreparedComparisonRecipe {
                 ieee_float_equality: false,
                 left: left.clone(),
                 right: right.clone(),
-                algorithm: Algorithm::Flat(leaf),
+                algorithm: if left.logical_type() == ValueLogicalType::Number {
+                    Algorithm::Number
+                } else {
+                    Algorithm::Flat(leaf)
+                },
             };
             work.step()?;
             Ok(prepared)
@@ -397,6 +406,7 @@ impl PreparedComparisonRecipe {
             || self.right.nullable()
             || match self.algorithm {
                 Algorithm::Flat(leaf) => leaf == FlatLeaf::Null,
+                Algorithm::Number => false,
                 Algorithm::IntegerArray { left, right } => left.nullable() || right.nullable(),
             }
     }
@@ -464,6 +474,9 @@ impl PreparedComparisonRecipe {
     ) -> Result<Option<bool>, KernelFailure> {
         let leaf = match self.algorithm {
             Algorithm::Flat(leaf) => leaf,
+            Algorithm::Number => {
+                return compare_number(self.operator, left, l, right, r, work);
+            }
             Algorithm::IntegerArray {
                 left: left_item,
                 right: right_item,
@@ -682,6 +695,32 @@ fn compare_flat(
             }
         }
     }
+}
+
+fn compare_number(
+    operator: ComparisonOperator,
+    left: &dyn Array,
+    l: usize,
+    right: &dyn Array,
+    r: usize,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Option<bool>, KernelFailure> {
+    let left = cast::<LargeBinaryArray>(left)?;
+    let right = cast::<LargeBinaryArray>(right)?;
+    if left.is_null(l) || right.is_null(r) {
+        return Ok(None);
+    }
+    let left = NumberRef::decode(left.value(l)).map_err(|cause| internal(&cause.to_string()))?;
+    let right = NumberRef::decode(right.value(r)).map_err(|cause| internal(&cause.to_string()))?;
+    work.step()?;
+    let success = match operator {
+        ComparisonOperator::Eq => left.sql_equal(right),
+        ComparisonOperator::Ne => !left.sql_equal(right),
+        ordering => left
+            .sql_compare(right)
+            .is_some_and(|actual| ordering.apply(actual)),
+    };
+    Ok(Some(success))
 }
 
 fn cast<T: Array + 'static>(array: &dyn Array) -> Result<&T, KernelFailure> {

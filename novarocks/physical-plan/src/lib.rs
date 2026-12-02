@@ -184,7 +184,8 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// Revision 56 adds definition-owned SQL/JSON paths and guarded defaults.
 /// Revision 57 adds fieldless complete join-build presence and required
 /// activation for every original scan in an exclusive probe subtree.
-pub const PLAN_CONTRACT_REVISION: u32 = 57;
+/// Revision 58 adds the nominal NUMBER declaration and its canonical carrier.
+pub const PLAN_CONTRACT_REVISION: u32 = 58;
 
 #[cfg(test)]
 mod tests;

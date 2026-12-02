@@ -64,6 +64,7 @@ pub struct ConstantWriteProjectionLimits {
 pub enum PhysicalConstantCodecError {
     InvalidShape(&'static str),
     JsonValue(novarocks_functions::json_value::JsonValueError),
+    NumberValue(novarocks_type_contract::NumberError),
     Control(CompileControlError),
     Type(TypeCodecError),
     Reader(FlatReaderError),
@@ -74,6 +75,7 @@ impl fmt::Display for PhysicalConstantCodecError {
         match self {
             Self::InvalidShape(message) => f.write_str(message),
             Self::JsonValue(error) => write!(f, "invalid JSON constant: {error}"),
+            Self::NumberValue(error) => write!(f, "invalid NUMBER constant: {error}"),
             Self::Control(error) => error.fmt(f),
             Self::Type(error) => error.fmt(f),
             Self::Reader(error) => error.fmt(f),
@@ -85,6 +87,7 @@ impl std::error::Error for PhysicalConstantCodecError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::JsonValue(source) => Some(source),
+            Self::NumberValue(source) => Some(source),
             Self::Control(source) => Some(source),
             Self::Type(source) => Some(source),
             Self::Reader(source) => Some(source),
@@ -354,24 +357,34 @@ pub fn decode_constant_record(
     finish(work, result)
 }
 
-/// Validate reachable nominal JSON cells with the same value owner on
+/// Validate reachable nominal binary cells with the same value owner on
 /// both the package's outgoing and incoming constant paths.
-pub(crate) fn validate_json_constant(
+pub(crate) fn validate_nominal_binary_constant(
     pool: &ConstantPool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), PhysicalConstantCodecError> {
-    use novarocks_arrow_batch_codec::{CodecError, JsonCellObserver, visit_json_cells};
+    use novarocks_arrow_batch_codec::{
+        CodecError, NominalBinaryCellObserver, NominalBinaryValue, visit_nominal_binary_cells,
+    };
     use novarocks_functions::json_value::{Node, ObservedError};
 
     struct Observer<'a, 'b>(&'a mut CompileCheckpoints<'b>);
-    impl JsonCellObserver for Observer<'_, '_> {
+    impl NominalBinaryCellObserver for Observer<'_, '_> {
         type Error = PhysicalConstantCodecError;
 
         fn step(&mut self) -> Result<(), Self::Error> {
             Ok(self.0.step()?)
         }
 
-        fn value(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+        fn value(&mut self, value: NominalBinaryValue<'_>) -> Result<(), Self::Error> {
+            let bytes = match value {
+                NominalBinaryValue::Json(bytes) => bytes,
+                NominalBinaryValue::Number(bytes) => {
+                    return novarocks_type_contract::NumberRef::decode(bytes)
+                        .map(|_| ())
+                        .map_err(PhysicalConstantCodecError::NumberValue);
+                }
+            };
             let node = Node::from_root(bytes).map_err(PhysicalConstantCodecError::JsonValue)?;
             node.validate(|| self.0.step())
                 .map_err(|error| match error {
@@ -382,7 +395,7 @@ pub(crate) fn validate_json_constant(
     }
 
     let mut observer = Observer(work);
-    visit_json_cells(
+    visit_nominal_binary_cells(
         pool.array().as_ref(),
         pool.value_type().value_type(),
         &mut observer,
@@ -390,7 +403,7 @@ pub(crate) fn validate_json_constant(
     .map_err(|error| match error {
         CodecError::Observer(error) => error,
         CodecError::Invalid(detail) => PhysicalConstantCodecError::InvalidShape(detail),
-        _ => PhysicalConstantCodecError::InvalidShape("invalid JSON constant carrier"),
+        _ => PhysicalConstantCodecError::InvalidShape("invalid nominal binary constant carrier"),
     })
 }
 
@@ -573,7 +586,7 @@ pub fn prepare_constant_record_write_pure_in<'pool, 'control>(
     pool: &'pool ConstantPool,
     work: &mut CompileCheckpoints<'control>,
 ) -> Result<PreparedPureConstantRecordWrite<'pool, 'control>, PhysicalConstantCodecError> {
-    validate_json_constant(pool, work)?;
+    validate_nominal_binary_constant(pool, work)?;
     let writer = if recursive(pool.field().data_type()) {
         PreparedWriter::PureRecursive(
             crate::ipc_recursive_pool_v2::prepare_recursive_pool_write_pure_in(pool, work)?,
@@ -678,7 +691,7 @@ fn prepare_record_core<'pool, 'control, H>(
         if admit.is_none() {
             work.flush()?;
         }
-        validate_json_constant(pool, work)?;
+        validate_nominal_binary_constant(pool, work)?;
         let writer = if recursive(pool.field().data_type()) {
             PreparedWriter::Recursive(match &mut admit {
                 Some(parent) => {

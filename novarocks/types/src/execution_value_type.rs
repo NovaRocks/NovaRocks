@@ -179,6 +179,7 @@ pub fn sql_type_from_execution_value_observed<E: From<ExecutionColumnTypeError>>
                 ValueLogicalType::Percentile => SqlType::Percentile,
                 ValueLogicalType::LargeInt => SqlType::LargeInt,
                 ValueLogicalType::Uuid => SqlType::Uuid,
+                ValueLogicalType::Number => SqlType::Number,
                 ValueLogicalType::Physical => {
                     return Err(ExecutionColumnTypeError::UnrepresentableValue(
                         "Physical is not an authored semantic domain",
@@ -263,6 +264,7 @@ fn nominal_domain(declaration: &SqlType) -> Option<ValueLogicalType> {
         SqlType::Percentile => Some(ValueLogicalType::Percentile),
         SqlType::LargeInt => Some(ValueLogicalType::LargeInt),
         SqlType::Uuid => Some(ValueLogicalType::Uuid),
+        SqlType::Number => Some(ValueLogicalType::Number),
         _ => None,
     }
 }
@@ -404,6 +406,11 @@ mod tests {
     fn declarations_author_root_domains_without_guessing_equal_carriers() {
         for (declaration, carrier, domain) in [
             (SqlType::Json, DataType::LargeBinary, ValueLogicalType::Json),
+            (
+                SqlType::Number,
+                DataType::LargeBinary,
+                ValueLogicalType::Number,
+            ),
             (
                 SqlType::Uuid,
                 DataType::FixedSizeBinary(16),

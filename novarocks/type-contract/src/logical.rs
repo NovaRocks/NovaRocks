@@ -30,6 +30,7 @@ pub enum ValueLogicalType {
     Percentile,
     LargeInt,
     Uuid,
+    Number,
 }
 
 pub const NR_LOGICAL_TYPE_KEY: &str = "nr_logical_type";
@@ -47,6 +48,7 @@ impl ValueLogicalType {
             Self::Percentile => Some("percentile"),
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
+            Self::Number => Some("number"),
         }
     }
 
@@ -60,6 +62,7 @@ impl ValueLogicalType {
             "percentile" => Ok(Self::Percentile),
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
+            "number" => Ok(Self::Number),
             _ => Err(ValueTypeError::UnknownLogicalMetadata),
         }
     }
@@ -92,8 +95,7 @@ impl ValueLogicalType {
     pub fn validate_carrier(self, data_type: &DataType) -> Result<(), ValueTypeError> {
         let valid = match self {
             Self::Physical => true,
-            Self::Json => matches!(data_type, DataType::LargeBinary),
-            Self::Variant => matches!(data_type, DataType::LargeBinary),
+            Self::Json | Self::Variant | Self::Number => matches!(data_type, DataType::LargeBinary),
             Self::Hll | Self::Bitmap | Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
@@ -628,6 +630,7 @@ mod tests {
             ValueLogicalType::Percentile,
             ValueLogicalType::LargeInt,
             ValueLogicalType::Uuid,
+            ValueLogicalType::Number,
         ] {
             let canonical = logical.metadata_value().unwrap();
             assert_eq!(
@@ -637,7 +640,10 @@ mod tests {
             let decorated = format!(" {} ", canonical.to_ascii_uppercase());
             let expected = if matches!(
                 logical,
-                ValueLogicalType::LargeInt | ValueLogicalType::Variant | ValueLogicalType::Uuid
+                ValueLogicalType::LargeInt
+                    | ValueLogicalType::Variant
+                    | ValueLogicalType::Uuid
+                    | ValueLogicalType::Number
             ) {
                 Err(ValueTypeError::UnknownLogicalMetadata)
             } else {
@@ -665,6 +671,7 @@ mod tests {
         for (logical, carrier) in [
             (ValueLogicalType::Json, DataType::LargeBinary),
             (ValueLogicalType::Variant, DataType::LargeBinary),
+            (ValueLogicalType::Number, DataType::LargeBinary),
             (ValueLogicalType::Hll, DataType::Binary),
             (ValueLogicalType::Bitmap, DataType::Binary),
             (ValueLogicalType::Object, DataType::LargeBinary),

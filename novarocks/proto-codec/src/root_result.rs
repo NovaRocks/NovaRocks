@@ -151,6 +151,7 @@ pub fn encode_client_schema(schema: &ClientRenderSchema) -> wire::ClientRenderSc
                     parametric_interval: facts.parametric_interval,
                     variant: facts.variant,
                     variant_binary: facts.variant_binary,
+                    number: facts.number,
                 })
             }
         }),
@@ -190,6 +191,7 @@ fn encode_type(
         NativeRenderType::LargeInt => K::LargeInt,
         NativeRenderType::Float32 => K::Float32,
         NativeRenderType::Float64 => K::Float64,
+        NativeRenderType::Number => K::Number,
         NativeRenderType::Decimal {
             bits,
             precision,
@@ -304,6 +306,7 @@ pub fn decode_client_schema(
                 parametric_interval: facts.parametric_interval,
                 variant: facts.variant,
                 variant_binary: facts.variant_binary,
+                number: facts.number,
             })
         }
         None => return Err(invalid(path, "client schema requires presentation family")),
@@ -534,6 +537,7 @@ fn decode_type(
         K::LargeInt => NativeRenderType::LargeInt,
         K::Float32 => NativeRenderType::Float32,
         K::Float64 => NativeRenderType::Float64,
+        K::Number => NativeRenderType::Number,
         K::Decimal => NativeRenderType::Decimal {
             bits: bits()?,
             precision: u8::try_from(src.precision)
@@ -666,13 +670,49 @@ mod schema_tests {
         assert!(decode_client_schema(&encoded, 1, path()).is_err());
     }
     #[test]
+    fn number_render_schema_is_frozen_in_both_client_capability_modes() {
+        let ty = NativeRenderType::List(Box::new(RenderField {
+            nullable: true,
+            native_type: NativeRenderType::Number,
+            presentation: RenderPresentation::TrinoValue,
+        }));
+        for number in [false, true] {
+            let schema = ClientRenderSchema::try_new(
+                ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
+                    number,
+                    ..TrinoJsonFacts::default()
+                }),
+                vec![col(0, ty.clone(), RenderPresentation::TrinoValue)],
+                1,
+            )
+            .unwrap();
+            let mut encoded = encode_client_schema(&schema);
+            let path = || FieldPath::root("schema");
+            assert_eq!(
+                encoded.field_nodes[1].native_type.as_ref().unwrap().kind,
+                wire::RenderTypeKind::Number as i32
+            );
+            let bytes = encoded.encode_to_vec();
+            let decoded = wire::ClientRenderSchema::decode(bytes.as_slice()).unwrap();
+            assert_eq!(decode_client_schema(&decoded, 1, path()).unwrap(), schema);
+            encoded.field_nodes[1]
+                .native_type
+                .as_mut()
+                .unwrap()
+                .precision = 38;
+            assert!(decode_client_schema(&encoded, 1, path()).is_err());
+        }
+    }
+
+    #[test]
     fn trino_facts_round_trip_and_missing_or_retired_wire_values_are_refused() {
-        for mask in 0..16 {
+        for mask in 0..32 {
             let facts = TrinoJsonFacts {
                 parametric_datetime: mask & 1 != 0,
                 parametric_interval: mask & 8 != 0,
                 variant: mask & 2 != 0,
                 variant_binary: mask & 4 != 0,
+                number: mask & 16 != 0,
             };
             let schema = ClientRenderSchema::try_new(
                 ClientPresentationFamily::TrinoJson(facts),
@@ -742,6 +782,7 @@ mod schema_tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
             columns,
             5,
@@ -770,6 +811,7 @@ mod schema_tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
             vec![col(
                 0,
@@ -810,7 +852,8 @@ mod schema_tests {
                 parametric_datetime: true,
                 parametric_interval: false,
                 variant: true,
-                variant_binary: true
+                variant_binary: true,
+                number: false,
             })
         );
     }

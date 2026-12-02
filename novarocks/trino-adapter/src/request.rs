@@ -250,6 +250,7 @@ impl ParsedStatementRequest {
                 "PARAMETRIC_INTERVAL" => facts.parametric_interval = true,
                 "VARIANT" => facts.variant = true,
                 "VARIANT_BINARY" => facts.variant_binary = true,
+                "NUMBER" => facts.number = true,
                 _ => {} // Other advertised capabilities do not change this presentation contract.
             }
         }
@@ -886,7 +887,8 @@ mod tests {
                 parametric_datetime: true,
                 parametric_interval: true,
                 variant: true,
-                variant_binary: true
+                variant_binary: true,
+                number: false,
             })
         );
         assert_eq!(request.observation().source.as_deref(), Some("cli"));
@@ -896,6 +898,31 @@ mod tests {
             Some("trace-1")
         );
     }
+    #[test]
+    fn number_capability_is_exact_and_frozen_in_the_session() {
+        for (advertised, number) in [
+            (None, false),
+            (Some("number,NUMBERS"), false),
+            (Some("OTHER, NUMBER, parametric_datetime"), true),
+        ] {
+            let mut input = headers();
+            if let Some(advertised) = advertised {
+                input.insert(
+                    "x-trino-client-capabilities",
+                    HeaderValue::from_static(advertised),
+                );
+            }
+            let mut request = parse(&input).unwrap();
+            assert_eq!(
+                request.session_value().unwrap().presentation(),
+                &ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
+                    number,
+                    ..TrinoJsonFacts::default()
+                })
+            );
+        }
+    }
+
     #[test]
     fn response_headers_are_explicit_effects_with_java_form_encoding() {
         assert!(

@@ -90,6 +90,7 @@ pub(super) fn freeze_root_purpose(
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             },
         ),
     )

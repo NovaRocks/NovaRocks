@@ -365,6 +365,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
                         parametric_interval: false,
                         variant: false,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
             ),
