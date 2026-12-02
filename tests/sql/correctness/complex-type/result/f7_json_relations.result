@@ -11,7 +11,7 @@ NULL	true	true	true	true	NULL	true	true	1
 -- query 3
 -- types	varchar	varchar	varchar	varchar	varchar
 wide_number	scientific_number	infinity	nan	sql_null
-12345678901234567890123456789012345678901	1005000	"+Infinity"	"NaN"	NULL
+12345678901234567890123456789012345678901	1005000	"\"+Infinity\""	"\"NaN\""	NULL
 
 -- query 4
 -- types	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean

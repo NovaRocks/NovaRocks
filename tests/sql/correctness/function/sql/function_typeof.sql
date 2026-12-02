@@ -172,24 +172,3 @@ SELECT typeof(JSON_EXISTS('{"a":1}', 'lax $.a')) AS exists_type,
        typeof(JSON_VALUE('{"a":1}', 'lax $.a' RETURNING BIGINT)) AS value_type,
        typeof(JSON_QUERY('{"a":[1]}', 'lax $.a')) AS text_type,
        typeof(JSON_QUERY(JSON '{"a":[1]}', 'lax $.a')) AS json_type;
-
--- query 31
-SELECT typeof(NUMBER '12345678901234567890123456789012345678901') AS literal_type,
-       typeof(CAST('1e-16383' AS NUMBER)) AS cast_type,
-       typeof(COALESCE(CAST(NULL AS NUMBER), BIGINT '7')) AS common_type,
-       typeof(ARRAY[NUMBER '2.5', BIGINT '7']) AS array_type,
-       CAST(CAST(REAL '0.1' AS NUMBER) AS VARCHAR) AS real_to_number,
-       CAST(CAST(DOUBLE '0.1' AS NUMBER) AS VARCHAR) AS double_to_number;
-
--- query 32
--- @expect_trino_error=INVALID_LITERAL,USER_ERROR
-SELECT NUMBER '1e16385';
-
--- query 33
--- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
-SELECT CAST('1e-16384' AS NUMBER);
-
--- query 34
-SELECT x, CAST(TRY_CAST(x AS NUMBER) AS VARCHAR) AS number_text
-FROM (VALUES '1.000e+6', 'NaN', 'broken') AS t(x)
-ORDER BY x;

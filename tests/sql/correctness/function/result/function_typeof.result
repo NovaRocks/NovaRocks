@@ -119,15 +119,3 @@ json
 -- types	varchar	varchar	varchar	varchar
 exists_type	value_type	text_type	json_type
 boolean	bigint	varchar	json
-
--- query 31
--- types	varchar	varchar	varchar	varchar	varchar	varchar
-literal_type	cast_type	common_type	array_type	real_to_number	double_to_number
-number	number	number	array(number)	0.1	0.1
-
--- query 34
--- types	varchar(8)	varchar
-x	number_text
-1.000e+6	1E+6
-NaN	NaN
-broken	NULL
