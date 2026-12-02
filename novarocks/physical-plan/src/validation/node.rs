@@ -1241,7 +1241,9 @@ fn validate_node_semantics<S: FragmentStructureScratch>(
         )),
         NodeKind::Sort { order_by, mode } => {
             require_passthrough_output(fragment, node, path, errors);
-            validate_ordering_expressions(fragment, node, indexes, order_by, path, errors);
+            validate_ordering_expressions(
+                fragment, node, indexes, order_by, path, errors, scratch,
+            )?;
             // A sort orders by its partition keys and then within them, so it
             // has keys as long as one of the two does: a window with
             // `PARTITION BY` and no `ORDER BY` still needs its partitions
@@ -1264,7 +1266,8 @@ fn validate_node_semantics<S: FragmentStructureScratch>(
                         partition_by,
                         path,
                         errors,
-                    );
+                        scratch,
+                    )?;
                 }
                 crate::SortMode::PartitionTopN {
                     partition_by,
@@ -1278,7 +1281,8 @@ fn validate_node_semantics<S: FragmentStructureScratch>(
                         partition_by,
                         path,
                         errors,
-                    );
+                        scratch,
+                    )?;
                     if *limit == 0 {
                         errors.push(ValidationError::new(
                             path,
@@ -1327,7 +1331,9 @@ fn validate_node_semantics<S: FragmentStructureScratch>(
                     );
                 }
             }
-            validate_ordering_expressions(fragment, node, indexes, order_by, path, errors);
+            validate_ordering_expressions(
+                fragment, node, indexes, order_by, path, errors, scratch,
+            )?;
             if order_by.is_empty() {
                 errors.push(ValidationError::new(path, "TopN order is empty"));
             }
@@ -2022,9 +2028,18 @@ fn validate_node_semantics<S: FragmentStructureScratch>(
                     &spec.partition_by,
                     path,
                     errors,
-                );
+                    scratch,
+                )?;
             }
-            validate_ordering_expressions(fragment, node, indexes, &spec.order_by, path, errors);
+            validate_ordering_expressions(
+                fragment,
+                node,
+                indexes,
+                &spec.order_by,
+                path,
+                errors,
+                scratch,
+            )?;
             if spec.calls.is_empty() {
                 errors.push(ValidationError::new(
                     path,
@@ -2423,16 +2438,18 @@ pub(crate) fn validate_aggregate_value_inputs(
 /// with every other expression this node owns. What such a node cannot do is
 /// claim an ordering, because there is no value to name it by; that is
 /// decided where its properties are.
-pub(crate) fn validate_ordering_expressions(
+fn validate_ordering_expressions<S: FragmentStructureScratch>(
     fragment: &Fragment,
     node: &PhysicalNode,
     indexes: &FragmentValidationIndexes,
     ordering: &[crate::SortExpr],
     path: &str,
     errors: &mut ValidationContext,
-) {
+    scratch: &mut S,
+) -> Result<(), S::Error> {
     let input_values = node.inputs.first().and_then(|input| indexes.output(*input));
     for key in ordering {
+        scratch.step()?;
         let Some(value) = crate::expression_value(fragment, node.id, key.expr) else {
             continue;
         };
@@ -2443,16 +2460,18 @@ pub(crate) fn validate_ordering_expressions(
             ));
         }
     }
+    Ok(())
 }
 
-pub(crate) fn validate_partition_ordering(
+fn validate_partition_ordering<S: FragmentStructureScratch>(
     fragment: &Fragment,
     node: &PhysicalNode,
     indexes: &FragmentValidationIndexes,
     partition_by: &[crate::SortExpr],
     path: &str,
     errors: &mut ValidationContext,
-) {
+    scratch: &mut S,
+) -> Result<(), S::Error> {
     if partition_by.is_empty() {
         errors.push(ValidationError::new(
             path,
@@ -2460,6 +2479,7 @@ pub(crate) fn validate_partition_ordering(
         ));
     }
     for (ordinal, key) in partition_by.iter().enumerate() {
+        scratch.step()?;
         if fragment
             .root_expression(node.id, key.expr)
             .is_some_and(|expression| expression.ty.value_type().contains_json_leaf())
@@ -2473,7 +2493,7 @@ pub(crate) fn validate_partition_ordering(
             ));
         }
     }
-    validate_ordering_expressions(fragment, node, indexes, partition_by, path, errors);
+    validate_ordering_expressions(fragment, node, indexes, partition_by, path, errors, scratch)
 }
 
 #[derive(Clone, Copy)]
