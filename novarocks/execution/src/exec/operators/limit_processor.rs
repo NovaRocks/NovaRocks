@@ -498,6 +498,8 @@ mod tests {
             .unwrap();
         op.set_construction_factory(construction.clone());
         op.prepare().unwrap();
+        let factory_charge = construction_tracker.current();
+        assert!(factory_charge > 0);
         let mut driver = TestDriver::new(op.as_mut(), &state);
         let mut result = driver.input_and_collect(chunk).unwrap();
         assert!(matches!(driver.next(), NextStep::Finished));
@@ -514,7 +516,7 @@ mod tests {
             &values_backing.upgrade().unwrap()
         ));
         assert_eq!(source.current(), source_charge);
-        assert!(construction_tracker.current() > 0);
+        assert!(construction_tracker.current() > factory_charge);
 
         let plain = hydrate_for_downstream_with_factory(
             &limited,
@@ -533,6 +535,11 @@ mod tests {
         drop(limited);
         assert!(values_backing.upgrade().is_none());
         assert_eq!(source.current(), 0);
+        // The output and hydration scopes have exited. The live factory still
+        // owns its own construction charge until its operator and handle exit.
+        assert_eq!(construction_tracker.current(), factory_charge);
+        drop(op);
+        drop(construction);
         assert_eq!(construction_tracker.current(), 0);
     }
 

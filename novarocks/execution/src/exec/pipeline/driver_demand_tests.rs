@@ -491,8 +491,6 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
     use novarocks_failure_contract::FailureProjection;
     use novarocks_local_program::ProgramNodeKind;
     use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
-    use novarocks_type_contract::FunctionValueType;
-
     let source = novarocks_sql_testkit::sql_source_with_columns(
         "SELECT raw FROM fixture.ndv_null_contract WHERE CAST(raw AS BIGINT) > 0",
         &[("raw", DataType::Utf8)],
@@ -521,19 +519,19 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
     let (program, node) = owner.expect("the SQL retains its compiled filter");
     let layout = program.graph().nodes()[node.index()].output_layout();
     assert_eq!(layout.slots().len(), 1);
-    let ty = FunctionValueType::try_from_typed_binding(layout.value_binding_at(0).unwrap().clone())
-        .unwrap();
 
     for sibling_exhausted in [false, true] {
         let state = Arc::new(RuntimeState::default().with_test_query_memory());
         let factory = LimitProcessorFactory::new(1, Some(1), 0);
-        let mut limit = factory.create(2, 1);
-        limit.set_construction_factory(
+        let construction =
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                MemTracker::new_root("cast filter limit"), state.error_state(),
-            ).unwrap(),
-        );
+                MemTracker::new_root("cast filter limit"),
+                state.error_state(),
+            )
+            .unwrap();
+        let mut limit = factory.create(2, 1);
+        limit.set_construction_factory(construction.clone());
         limit.prepare().unwrap();
         let mut filter =
             CompiledFilterProcessorFactory::try_new(program.clone(), node, state.error_state())
@@ -543,13 +541,20 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
         filter.set_mem_tracker(MemTracker::new_root("cast filter"));
         let source_owner = Arc::new(SourceOwner::default());
         source_owner.exited.store(true, Ordering::Release);
-        let chunk = crate::exec::chunk::typed_fixture::columns(
-            &["raw"],
-            layout.slots(),
-            std::slice::from_ref(&ty),
-            vec![Arc::new(StringArray::from(vec!["1", "bad"]))],
-            2,
-        );
+        // Preserve the frozen port fields, including their authored names
+        // and metadata, so the real filter evaluates the requested values.
+        let schema = construction.create_compiled_chunk_schema(layout).unwrap();
+        let chunk = {
+            let owner = construction.begin_typed_construction(&schema).unwrap();
+            Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+                schema,
+                vec![Arc::new(StringArray::from(vec!["1", "bad"]))],
+                2,
+                owner.storage_lifetime(),
+                |step| owner.observe(0, &[], step),
+            )
+            .unwrap()
+        };
         let pages = Pages::new(source_owner.clone(), [chunk]);
         let mut driver = PipelineDriver::new(
             1,
@@ -590,7 +595,8 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
             match driver.process(Duration::from_secs(1)) {
                 DriverState::Failed(failure) => assert_eq!(
                     failure.failure_fact().reason(),
-                    novarocks_failure_contract::kernel_reason::INVALID_CAST_ARGUMENT
+                    novarocks_failure_contract::kernel_reason::INVALID_CAST_ARGUMENT,
+                    "unexpected failure before evaluating the CAST: {failure}"
                 ),
                 other => panic!("requested batch must report its CAST error: {other:?}"),
             }
