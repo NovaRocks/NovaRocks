@@ -20,7 +20,7 @@ use crate::validation::{
     ValidationContext, bounded_count, validate_fragment_construction_observed,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, ControlResourceError, PureCompileControl,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,6 +31,14 @@ pub enum FragmentStructureError {
 impl From<CompileControlError> for FragmentStructureError {
     fn from(error: CompileControlError) -> Self {
         Self::Control(error)
+    }
+}
+impl From<ControlResourceError> for FragmentStructureError {
+    fn from(error: ControlResourceError) -> Self {
+        match error {
+            ControlResourceError::Control(cause) => Self::Control(cause),
+            source => Self::Control(CompileControlError::from_domain(source)),
+        }
     }
 }
 impl From<ValidationErrors> for FragmentStructureError {

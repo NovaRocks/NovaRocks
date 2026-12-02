@@ -1535,22 +1535,30 @@ fn decode_fragment_package_factory_core<
         })?;
     }
     // L7: the original structural constructor and request publication.
-    let fragment = p::Fragment::try_from_structure_in(
-        p::FragmentStructureInput {
-            id: envelope.id,
-            root: envelope.root,
-            values,
-            nodes,
-            sink: envelope.sink,
-            summaries: envelope.summaries,
-            dop_domain: envelope.dop_domain,
-            stage_placement: envelope.stage_placement,
-            input_completion: envelope.input_completion,
-            runtime_filters: envelope.runtime_filters,
-        },
-        plan_limits,
-        work,
-    )?;
+    let structure = p::FragmentStructureInput {
+        id: envelope.id,
+        root: envelope.root,
+        values,
+        nodes,
+        sink: envelope.sink,
+        summaries: envelope.summaries,
+        dop_domain: envelope.dop_domain,
+        stage_placement: envelope.stage_placement,
+        input_completion: envelope.input_completion,
+        runtime_filters: envelope.runtime_filters,
+    };
+    let fragment = if let Some(creator) = creation.as_deref_mut() {
+        observe_validator_scratch(Some(creator), |admit| {
+            Ok(p::Fragment::try_from_structure_with_admission_in(
+                structure,
+                plan_limits,
+                &mut |facts| admit(facts.allocation_request_bytes_upper_bound),
+                work,
+            )?)
+        })?
+    } else {
+        p::Fragment::try_from_structure_in(structure, plan_limits, work)?
+    };
     let fragment = if let Some(creator) = creation.as_deref_mut() {
         fragment.with_call_requests_created_in(requests, request_storage, creator, work)?
     } else {
@@ -1579,47 +1587,57 @@ fn decode_fragment_package_factory_core<
     )?;
 
     // L9: the original checked Package constructor on this same scope.
-    let mut original_host = None;
-    let mut admitted = 0;
-    let package = p::FragmentPackage::try_new_input_derived_in(
-        p::FragmentPackageInput {
-            constants: pools,
-            version: metadata.version,
-            required: metadata.required,
-            fragment,
-            pruning,
-            cuts,
-            result,
-            parameters,
-            scans,
-            writes,
-            annotations: metadata.annotations,
-            layouts,
-        },
-        plan_limits,
-        invoice,
-        &mut |facts| {
-            let requested = facts.allocation_request_bytes_upper_bound;
-            if let Some(creator) = creation.as_deref_mut()
-                && requested > admitted
-                && let Err(error) = creator.observe_opaque_upper_bound(requested - admitted)
-            {
-                original_host = Some(error);
-                return Err(CompileControlError::ResourceExhausted);
-            }
-            admitted = admitted.max(requested);
-            Ok(())
-        },
-        work,
-    );
-    if let Some(error) = original_host {
-        return Err(ProjectionFailure::Host(error));
-    }
-    let package = package?;
+    let package = observe_validator_scratch(creation, |admit| {
+        Ok(p::FragmentPackage::try_new_input_derived_in(
+            p::FragmentPackageInput {
+                constants: pools,
+                version: metadata.version,
+                required: metadata.required,
+                fragment,
+                pruning,
+                cuts,
+                result,
+                parameters,
+                scans,
+                writes,
+                annotations: metadata.annotations,
+                layouts,
+            },
+            plan_limits,
+            invoice,
+            &mut |facts| admit(facts.allocation_request_bytes_upper_bound),
+            work,
+        )?)
+    })?;
     Ok(match types.source_metadata_namespace() {
         Some(namespace) => package.with_original_metadata_namespace(namespace.clone()),
         None => package,
     })
+}
+
+fn observe_validator_scratch<T, H>(
+    mut creation: Option<&mut ValueSchemaCreation<'_, H>>,
+    validate: impl FnOnce(
+        &mut dyn FnMut(usize) -> Result<(), CompileControlError>,
+    ) -> Result<T, ProjectionFailure<PackageDecodeError, H>>,
+) -> Result<T, ProjectionFailure<PackageDecodeError, H>> {
+    let mut original_host = None;
+    let mut admitted = 0;
+    let result = validate(&mut |requested| {
+        if let Some(creator) = creation.as_deref_mut()
+            && requested > admitted
+            && let Err(error) = creator.observe_opaque_upper_bound(requested - admitted)
+        {
+            original_host = Some(error);
+            return Err(CompileControlError::ResourceExhausted);
+        }
+        admitted = admitted.max(requested);
+        Ok(())
+    });
+    match original_host {
+        Some(error) => Err(ProjectionFailure::Host(error)),
+        None => result,
+    }
 }
 
 #[cfg(test)]

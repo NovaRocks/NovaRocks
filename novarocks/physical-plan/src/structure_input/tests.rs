@@ -157,6 +157,48 @@ fn construct(
 ) -> Result<Fragment, FragmentStructureError> {
     Fragment::try_from_structure_observed(input, limits, control)
 }
+
+#[test]
+fn sparse_receiver_keeps_the_original_validator_scratch_refusal() {
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let source = input(384, &mut constants);
+    let run =
+        |admit: &mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>| {
+            let control = Control::default();
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+            let result = Fragment::try_from_structure_with_admission_in(
+                source.clone(),
+                PlanLimits::FROZEN,
+                admit,
+                &mut work,
+            );
+            work.finish_result(result, FragmentStructureError::from)
+        };
+    let mut first_request = None;
+    let cause = CompileControlError::from_domain(
+        novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+    );
+    assert_eq!(
+        run(&mut |facts| {
+            assert!(first_request.is_none());
+            assert!(facts.allocation_request_bytes_upper_bound > 0);
+            first_request = Some(*facts);
+            Err(cause.clone())
+        })
+        .unwrap_err(),
+        FragmentStructureError::Control(cause),
+    );
+    let mut replay = Vec::new();
+    let fragment = run(&mut |facts| {
+        replay.push(*facts);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(replay.first(), first_request.as_ref());
+    assert_eq!(fragment.values(), &source.values);
+    assert_eq!(fragment.nodes(), &source.nodes);
+}
+
 #[test]
 fn receiving_structure_preserves_zero_max_namespaces_and_original_ordered_fields() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();

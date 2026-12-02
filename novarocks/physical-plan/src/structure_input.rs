@@ -17,13 +17,19 @@
 
 //! Owned receiving input for the original unpublished structural stage.
 
-use crate::validation::{ValidationContext, validate_fragment_construction_after_admission};
+use crate::validation::{
+    ValidationContext, finish_fragment_construction, validate_fragment_construction_observed,
+    validate_fragment_structure_into_in,
+};
 use crate::{
     Fragment, FragmentId, FragmentParts, FragmentSink, FragmentStructureError, NodeId,
     PhysicalNode, PipelineDopDomain, PlanLimits, RuntimeFilterId, ValidationError,
     ValidationErrors, ValueDef, ValueId,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, CompilePhase, ControlOwnedResourceFacts,
+    ControlResourceCounter, PureCompileControl,
+};
 use std::collections::BTreeMap;
 
 /// Exact sparse owners produced by a receiving composition. This input is not
@@ -48,8 +54,8 @@ impl Fragment {
     /// No next-ID allocator or guessed definition is involved. As with a
     /// builder's structural finish, exact call requests must be installed and
     /// complete roots/calls/properties/cuts validated before Package publication.
-    /// Resource/graph validation remains the original bounded opaque author;
-    /// these boundaries do not attest its internal cooperative work or MEM grant.
+    /// The original resource and graph laws still apply. This entry observes
+    /// value origins and port indexing but grants no host allocation capacity.
     pub fn try_from_structure_observed(
         input: FragmentStructureInput,
         limits: PlanLimits,
@@ -65,13 +71,46 @@ impl Fragment {
     }
 
     /// Move the same sparse source through the original structural laws in the
-    /// caller's scope. The caller admits maps and opaque validator scratch;
-    /// this port creates no entry, completion, allocation grant or executable
-    /// request fallback. Full Package publication remains mandatory.
+    /// caller's scope. That scope owns the supplied maps and any existing
+    /// allocation obligations. Full Package publication remains mandatory.
     pub fn try_from_structure_in(
         input: FragmentStructureInput,
         limits: PlanLimits,
         work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, FragmentStructureError> {
+        Self::try_from_structure_core(input, limits, work, |fragment, work| {
+            validate_fragment_construction_observed(fragment, limits, work)
+        })
+    }
+
+    /// Move the same sparse source and admit actual structural scratch on the
+    /// caller's original creation scope before building the validator indexes.
+    pub fn try_from_structure_with_admission_in(
+        input: FragmentStructureInput,
+        limits: PlanLimits,
+        admit: &mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, FragmentStructureError> {
+        Self::try_from_structure_core(input, limits, work, |fragment, work| {
+            let mut errors = ValidationContext::for_construction(limits);
+            let mut resources = ControlResourceCounter::default();
+            validate_fragment_structure_into_in(
+                fragment,
+                &mut errors,
+                &mut resources,
+                admit,
+                work,
+            )?;
+            finish_fragment_construction(fragment, errors)?;
+            Ok(())
+        })
+    }
+
+    fn try_from_structure_core(
+        input: FragmentStructureInput,
+        limits: PlanLimits,
+        work: &mut CompileCheckpoints<'_>,
+        validate: impl FnOnce(&Self, &mut CompileCheckpoints<'_>) -> Result<(), FragmentStructureError>,
     ) -> Result<Self, FragmentStructureError> {
         let mut errors = ValidationContext::for_construction(limits);
         crate::builder::admit_structure_counts(
@@ -146,7 +185,10 @@ impl Fragment {
             ));
         }
         work.flush()?;
-        let validation = validate_fragment_construction_after_admission(&fragment, limits);
+        let validation = validate(&fragment, work);
+        if let Err(error @ FragmentStructureError::Control(_)) = validation {
+            return Err(error);
+        }
         work.step()?;
         work.flush()?;
         validation?;

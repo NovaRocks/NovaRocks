@@ -138,7 +138,7 @@ pub(crate) fn validate_fragment_construction_observed(
     Ok(())
 }
 
-fn finish_fragment_construction(
+pub(crate) fn finish_fragment_construction(
     fragment: &Fragment,
     mut errors: ValidationContext,
 ) -> Result<(), ValidationErrors> {
