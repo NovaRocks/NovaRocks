@@ -19,6 +19,7 @@
 
 use super::compiled_package::NativeCompiledMetadataLoan;
 use super::preparation_memory_control::WorkerPreparationMemoryControl;
+use crate::native_type_construction::NativeTypeConstructionError;
 #[cfg(test)]
 use novarocks_execution::exec::chunk::ChunkSchemaRef;
 use novarocks_execution::exec::chunk::original_compiled_schema_metadata_request;
@@ -41,6 +42,12 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticLayout};
 use novarocks_memory::{CapacityError, CoverageReceipt, ShortageReceipt};
 use novarocks_physical_plan::NodeId;
+use novarocks_physical_plan::PhysicalNode;
+use novarocks_plan_codec::{
+    host_projection_v2::ProjectionFailure,
+    physical_node_v2::NodeProjectionFacts,
+    physical_package_v2::{PackageDecodeError, PackageNodeFundingScope},
+};
 #[cfg(test)]
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
 use novarocks_type_contract::{
@@ -103,13 +110,26 @@ impl<'a> ProjectMetadataHost<'a> {
         requests: CompleteMetadataRequestFacts,
         body: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, SynchronousPreparationFailure<E>> {
+        self.materialize_preparation(
+            requests,
+            "Runtime-filter projection request bound exceeds funding width",
+            body,
+        )
+    }
+
+    fn materialize_preparation<T, E>(
+        &self,
+        requests: CompleteMetadataRequestFacts,
+        overflow_detail: &'static str,
+        body: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, SynchronousPreparationFailure<E>> {
         let control = WorkerPreparationMemoryControl {
             preparation: self.preparation,
         };
         let mut journal = ProjectMetadataJournal::default();
         SynchronousPreparationMemory::new(Some(self.binding), &control, journal.loan()).materialize(
             requests,
-            "Runtime-filter projection request bound exceeds funding width",
+            overflow_detail,
             body,
         )
     }
@@ -160,6 +180,31 @@ impl<'a> ProjectMetadataHost<'a> {
             })
     }
 }
+impl PackageNodeFundingScope<NativeTypeConstructionError> for ProjectMetadataHost<'_> {
+    fn materialize_node(
+        &self,
+        facts: &NodeProjectionFacts,
+        body: &mut dyn FnMut() -> Result<PhysicalNode, PackageDecodeError>,
+    ) -> Result<PhysicalNode, ProjectionFailure<PackageDecodeError, NativeTypeConstructionError>>
+    {
+        let requests = CompleteMetadataRequestFacts {
+            allocation_requests_upper_bound: facts.allocation_requests_upper_bound,
+            allocation_request_bytes_upper_bound: facts.allocation_request_bytes_upper_bound,
+        };
+        self.materialize_preparation(
+            requests,
+            "package node request bound exceeds funding width",
+            body,
+        )
+        .map_err(|failure| match failure {
+            SynchronousPreparationFailure::Body(cause) => ProjectionFailure::Codec(cause),
+            SynchronousPreparationFailure::Host(cause) => {
+                ProjectionFailure::Host(NativeTypeConstructionError::NodeFunding(Box::new(cause)))
+            }
+        })
+    }
+}
+
 impl ProjectMetadataScope for ProjectMetadataHost<'_> {
     type HostError = PreparationMemoryRefusal;
     fn materialize<C, B>(

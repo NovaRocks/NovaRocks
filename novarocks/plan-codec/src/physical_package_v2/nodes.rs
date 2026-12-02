@@ -188,7 +188,6 @@ pub(super) enum PreparedNodeDecode<'node, 'namespace, 'loan, 'wire, 'control> {
     TableWrite(PreparedTableWriteNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
 }
 impl PreparedNodeDecode<'_, '_, '_, '_, '_> {
-    #[cfg(test)]
     pub(super) fn facts(&self) -> &NodeProjectionFacts {
         match self {
             Self::Simple(token) => token.facts(),

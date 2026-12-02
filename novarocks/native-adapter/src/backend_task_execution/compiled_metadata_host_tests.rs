@@ -40,7 +40,7 @@ use novarocks_local_compiler::{
     FragmentCompileError, ProjectMetadataScope, ProjectOutputRequestFacts,
 };
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_memory::{Account, AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 use novarocks_plan_codec::physical_package_v2::decode_fragment_package_with_type_host;
 use novarocks_type_contract::{CompleteMetadataRequestFacts, MetadataRequestError};
 use novarocks_types::{
@@ -67,16 +67,24 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-fn binding(limit: u64) -> QueryMemoryBinding {
+fn test_authority() -> Arc<MemoryAuthority> {
     let mut cfg = AuthorityConfig::new(128 << 20, 64 << 20, 64 << 20);
     cfg.max_accounts = 8;
     cfg.max_active_owners = 16;
     cfg.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
+    Arc::new(MemoryAuthority::new(cfg).unwrap())
+}
+
+fn binding(limit: u64) -> QueryMemoryBinding {
+    let authority = test_authority();
     let account = authority
         .create_account(AccountKind::Work, ExternalRef::NONE)
         .unwrap();
     account.install_policy(limit, novarocks_memory::LimitDimension::Work);
+    query_binding(authority, account)
+}
+
+fn query_binding(authority: Arc<MemoryAuthority>, account: Account) -> QueryMemoryBinding {
     QueryMemoryBinding::try_new(
         QueryExecutionId::new(QueryId::new(37, 3), AttemptId::new(1).unwrap()).unwrap(),
         authority,
@@ -166,6 +174,169 @@ fn compiled_native_refuses_original_revision_57_before_funded_types_or_lowering(
     assert!(projects.phase.is_none());
     assert_eq!(binding.account().committed_bytes(), before);
     assert_eq!(tracker.current(), 0);
+}
+
+fn zero_column_values_package(rows: usize) -> Vec<u8> {
+    use novarocks_physical_plan::{
+        FragmentBuilder, FragmentId, FragmentSink, FrozenFragmentPruning, OutputPort,
+        PipelineDopDomain, PlanBuilder, PlanLimits, PlanVersionId, ResultPort,
+        StagePlacementPolicy, extract_fragment_packages_input_derived,
+    };
+    use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
+    use prost::Message;
+    use std::collections::BTreeMap;
+
+    let id = FragmentId::new(1);
+    let mut fragment = FragmentBuilder::new(id);
+    let node = fragment.reserve_node_id().unwrap();
+    fragment
+        .add_values(
+            node,
+            (0..rows).map(|_| Box::default()).collect(),
+            Box::default(),
+        )
+        .unwrap();
+    let fragment = fragment
+        .finish_structure(
+            node,
+            FragmentSink::Result,
+            PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
+            PlanLimits::FROZEN,
+            &Control,
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([7; 16]).unwrap());
+    plan.add_fragment(fragment).unwrap();
+    plan.set_result_port(ResultPort {
+        scalar_schema: None,
+        fragment: id,
+        output: OutputPort {
+            node,
+            columns: Box::default(),
+        },
+        fields: Box::default(),
+    })
+    .unwrap();
+    let plan = plan.finish_observed(&Control).unwrap();
+    let pruning = BTreeMap::from([(
+        id,
+        FrozenFragmentPruning::try_new(id, Vec::new(), &Control).unwrap(),
+    )]);
+    let packages = extract_fragment_packages_input_derived(
+        &plan,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &pruning,
+        PlanLimits::FROZEN,
+        &Control,
+    )
+    .unwrap();
+    encode_fragment_package(&packages[&id], &Control)
+        .unwrap()
+        .encode_to_vec()
+}
+
+#[test]
+fn original_work_funds_zero_column_values_before_native_node_emission() {
+    use novarocks_expression_contract::RootOrdinal;
+    use novarocks_memory::{CapacityError, LimitDimension, attribution::ATTRIBUTION_TOKEN_BYTES};
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Lowering(AtomicBool);
+    impl PureCompileControl for Lowering {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            if phase == CompilePhase::LowerProgram && units > 0 {
+                self.0.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+    }
+
+    const ROWS: usize = 32_768;
+    let bytes = zero_column_values_package(ROWS);
+    let compiler = interpreter();
+    // The empty node headers, cells, and singleton property request no backing.
+    // The original simple-node author allows two copies of the outer row roster.
+    let quoted = u64::try_from(
+        2 * (ROWS * std::mem::size_of::<Box<[RootOrdinal]>>() + ATTRIBUTION_TOKEN_BYTES),
+    )
+    .unwrap();
+    for (limit, accepted) in [(64 << 20, true), (quoted - 1, false)] {
+        let authority = test_authority();
+        let account = authority
+            .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(limit).unwrap())
+            .unwrap();
+        let binding = query_binding(authority, account);
+        let owner = NativeNodePreparation::new(preparation_identity(&binding));
+        let loan = owner.loan();
+        let tracker = MemTracker::new_root("native Values emission funding");
+        let control = Lowering(AtomicBool::new(false));
+        let mut types = super::super::TypeMaterializationJournal::default();
+        let mut projects = ProjectMetadataJournal::default();
+        let result = binding
+            .run_attributed(|| {
+                compile_native_package_with_funding_for_test(
+                    &compiler,
+                    &bytes,
+                    CompiledTaskOptions {
+                        pipeline_dop: NonZeroUsize::MIN,
+                    },
+                    Arc::clone(&tracker),
+                    &control,
+                    &mut TypeMaterializationHost::new(&binding, &loan, &mut types),
+                    &mut ProjectMetadataHost::new(&binding, &loan, &mut projects),
+                )
+            })
+            .unwrap();
+        if accepted {
+            let program = result.unwrap();
+            let [node] = program.program().graph().nodes() else {
+                panic!("expected the original Values as the only LocalProgram node");
+            };
+            let ProgramNodeKind::Values { values } = node.kind() else {
+                panic!("expected the original Values");
+            };
+            let batch = values.batch().unwrap();
+            assert_eq!((batch.num_rows(), batch.num_columns()), (ROWS, 0));
+            assert!(control.0.load(Ordering::Relaxed));
+            assert!(binding.account().work_peak_committed_bytes().unwrap() >= quoted);
+            binding.check_publication().unwrap();
+            drop(program);
+        } else {
+            let error = result.unwrap_err();
+            let CompiledPackageError::NodeMaterialization(PreparationMemoryRefusal::Capacity(
+                CapacityError::QueryLimit(refusal),
+            )) = error
+            else {
+                panic!("expected original node Work refusal, got {error:?}");
+            };
+            assert_eq!(refusal.dimension, Some(LimitDimension::Work));
+            assert_eq!(refusal.request_account, binding.account().id());
+            assert_eq!(refusal.limit, limit);
+            assert_eq!(refusal.requested, quoted);
+            assert!(!control.0.load(Ordering::Relaxed));
+        }
+        drop(loan);
+        drop(owner);
+        assert_eq!(tracker.current(), 0);
+        let work = binding.account();
+        let receipt = work.retire_after_owner_exit().unwrap();
+        assert_eq!(receipt.transferred_payload, 0);
+        assert!(work.is_retired());
+        assert_eq!(work.work_committed_bytes(), Some(0));
+        let authority = binding.authority();
+        assert!(
+            authority
+                .maintain(authority.maintenance_scan_bound().unwrap())
+                .complete
+        );
+    }
 }
 
 #[test]
@@ -1027,6 +1198,26 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
             result
         }
     }
+    struct DirectNode;
+    impl
+        novarocks_plan_codec::physical_package_v2::PackageNodeFundingScope<
+            NativeTypeConstructionError,
+        > for DirectNode
+    {
+        fn materialize_node(
+            &self,
+            _: &novarocks_plan_codec::physical_node_v2::NodeProjectionFacts,
+            body: &mut dyn FnMut() -> Result<
+                novarocks_physical_plan::PhysicalNode,
+                PackageDecodeError,
+            >,
+        ) -> Result<
+            novarocks_physical_plan::PhysicalNode,
+            ProjectionFailure<PackageDecodeError, NativeTypeConstructionError>,
+        > {
+            body().map_err(ProjectionFailure::Codec)
+        }
+    }
     let tracker = MemTracker::new_root("actual Native tail invoice diagnostic");
     let output = with_native_type_construction_for_test(Arc::clone(&tracker), &Control, |creation, scopes| {
         let counts = Counts::new((0, 0));
@@ -1048,7 +1239,7 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
             let mut observed = novarocks_type_contract::ValueSchemaCreation::new(storage, &mut request, &mut opaque);
             novarocks_plan_codec::physical_package_v2::decode_fragment_package_with_factory_and_funding(
                 &select_one_producer().0, &interpreter.model, &interpreter.decode_limits,
-                &mut observed, &factory, &Control, &mut invoices,
+                &mut observed, &factory, &Control, &mut invoices, &DirectNode,
                 None,
             )
         }).unwrap();

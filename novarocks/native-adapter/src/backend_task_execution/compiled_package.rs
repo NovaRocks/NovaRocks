@@ -79,6 +79,7 @@ pub enum CompiledPackageError {
     Decode(PackageDecodeError),
     RuntimeFilter(crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError),
     RuntimeFilterMemory(PreparationMemoryRefusal),
+    NodeMaterialization(PreparationMemoryRefusal),
     Provider(SharedFailureCause),
     Compile(novarocks_local_compiler::FragmentCompileError),
     TypeMaterialization(TypeMaterializationRefusal),
@@ -95,6 +96,7 @@ impl fmt::Display for CompiledPackageError {
             Self::Decode(cause) => cause.fmt(f),
             Self::RuntimeFilter(source) => source.fmt(f),
             Self::RuntimeFilterMemory(source) => source.fmt(f),
+            Self::NodeMaterialization(source) => source.fmt(f),
             Self::Provider(source) => source.fmt(f),
             Self::Compile(source) => source.fmt(f),
             Self::TypeMaterialization(cause) => cause.fmt(f),
@@ -113,6 +115,7 @@ impl Error for CompiledPackageError {
             Self::Decode(cause) => Some(cause),
             Self::RuntimeFilter(source) => Some(source),
             Self::RuntimeFilterMemory(source) => Some(source),
+            Self::NodeMaterialization(source) => Some(source),
             Self::Provider(source) => Some(source),
             Self::Compile(source) => Some(source),
             Self::TypeMaterialization(cause) => Some(cause),
@@ -131,6 +134,7 @@ impl FailureProjection for CompiledPackageError {
             Self::Decode(source) => source.failure_fact(),
             Self::RuntimeFilter(source) => source.failure_fact(),
             Self::RuntimeFilterMemory(source) => source.failure_fact(),
+            Self::NodeMaterialization(source) => source.failure_fact(),
             Self::Provider(source) => source.failure_fact(),
             Self::Compile(source) => source.failure_fact(),
             Self::TypeMaterialization(source) => source.failure_fact(),
@@ -430,7 +434,7 @@ where
         type_scopes: &CompiledTypeScopes<'_, '_>,
         control: &dyn PureCompileControl,
     ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-        self.compile_body(package, options, creation, type_scopes, control, None, None)
+        self.compile_body(package, options, creation, type_scopes, control, None)
     }
     fn compile_with_funding(
         &self,
@@ -448,8 +452,7 @@ where
             creation,
             type_scopes,
             control,
-            Some(type_host),
-            Some(project_host),
+            Some((type_host, project_host)),
         )
     }
 }
@@ -461,10 +464,12 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         creation: &mut ValueSchemaCreation<'_, NativeTypeConstructionError>,
         type_scopes: &CompiledTypeScopes<'_, '_>,
         control: &dyn PureCompileControl,
-        type_host: Option<&mut TypeMaterializationHost<'_>>,
-        project_host: Option<&mut ProjectMetadataHost<'_>>,
+        funding: Option<(
+            &mut TypeMaterializationHost<'_>,
+            &mut ProjectMetadataHost<'_>,
+        )>,
     ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-        let native = type_host.is_some() && project_host.is_some();
+        let native = funding.is_some();
         #[cfg(novarocks_dev_controls)]
         let mut records = Vec::new();
         #[cfg(novarocks_dev_controls)]
@@ -480,27 +485,34 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         });
         #[cfg(not(novarocks_dev_controls))]
         let record_observer = None;
-        let package = match type_host {
-            Some(type_host) => decode_fragment_package_with_factory_and_funding(
-                package,
-                &self.model,
-                &self.decode_limits,
-                creation,
-                type_scopes,
-                control,
-                &mut NativeTypeFunding(type_host),
-                record_observer,
+        let (package, project_host) = match funding {
+            Some((type_host, project_host)) => (
+                decode_fragment_package_with_factory_and_funding(
+                    package,
+                    &self.model,
+                    &self.decode_limits,
+                    creation,
+                    type_scopes,
+                    control,
+                    &mut NativeTypeFunding(type_host),
+                    project_host,
+                    record_observer,
+                ),
+                Some(project_host),
             ),
-            None => decode_fragment_package_with_factory(
-                package,
-                &self.model,
-                &self.decode_limits,
-                creation,
-                type_scopes,
-                control,
+            None => (
+                decode_fragment_package_with_factory(
+                    package,
+                    &self.model,
+                    &self.decode_limits,
+                    creation,
+                    type_scopes,
+                    control,
+                ),
+                None,
             ),
-        }
-        .map_err(package_decode_failure)?;
+        };
+        let package = package.map_err(package_decode_failure)?;
         let endpoint_requests = CompiledRuntimeFilterEndpoints::package_request(&package)
             .map_err(CompiledPackageError::Control)?;
         let project_endpoints =
@@ -722,6 +734,9 @@ fn package_decode_failure(
     match error {
         ProjectionFailure::Host(NativeTypeConstructionError::Funding(cause)) => {
             CompiledPackageError::TypeMaterialization(*cause)
+        }
+        ProjectionFailure::Host(NativeTypeConstructionError::NodeFunding(cause)) => {
+            CompiledPackageError::NodeMaterialization(*cause)
         }
         ProjectionFailure::Host(cause) => CompiledPackageError::Construction(cause),
         ProjectionFailure::Codec(PackageDecodeError::Control(cause)) => {

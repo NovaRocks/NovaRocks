@@ -44,6 +44,7 @@ pub enum NativeTypeConstructionError {
     Allocation(novarocks_execution_contract::failure::SharedFailureCause),
     Resource(LayoutResourceError),
     Funding(Box<crate::backend_task_execution::TypeMaterializationRefusal>),
+    NodeFunding(Box<novarocks_execution::runtime::preparation_memory::PreparationMemoryRefusal>),
 }
 impl From<LayoutResourceError> for NativeTypeConstructionError {
     fn from(error: LayoutResourceError) -> Self {
@@ -64,6 +65,7 @@ impl fmt::Display for NativeTypeConstructionError {
             Self::Allocation(error) => error.fmt(f),
             Self::Resource(error) => write!(f, "native type construction layout: {error:?}"),
             Self::Funding(error) => error.fmt(f),
+            Self::NodeFunding(error) => error.fmt(f),
         }
     }
 }
@@ -71,6 +73,7 @@ impl std::error::Error for NativeTypeConstructionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Funding(cause) => Some(cause.as_ref()),
+            Self::NodeFunding(cause) => Some(cause.as_ref()),
             Self::Capacity(source) => Some(source),
             Self::Control(source) => Some(source),
             Self::Resource(source) => Some(source),
@@ -89,6 +92,7 @@ impl novarocks_execution_contract::failure::FailureProjection for NativeTypeCons
             Self::Allocation(cause) => cause.failure_fact(),
             Self::Resource(cause) => cause.failure_fact(),
             Self::Funding(cause) => cause.failure_fact(),
+            Self::NodeFunding(cause) => cause.failure_fact(),
         }
     }
 }

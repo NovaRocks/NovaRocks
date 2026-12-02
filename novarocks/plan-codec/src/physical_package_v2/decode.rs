@@ -58,7 +58,7 @@ use crate::{
         prepare_expression_materialization_in,
     },
     physical_fragment_envelope_v2::prepare_fragment_envelope_decode_in,
-    physical_node_v2::NodeCodecError,
+    physical_node_v2::{NodeCodecError, NodeProjectionFacts},
     physical_package_metadata_v2::{PackageMetadataCodecError, decode_package_metadata_observed},
     physical_provider_binding_v2::{ProviderBindingCodecError, decode_joint_provider_bindings_in},
     physical_provider_read_v2::{ProviderReadCodecError, decode_provider_reads_in},
@@ -556,7 +556,7 @@ pub(crate) fn decode_fragment_package_core<H>(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<p::FragmentPackage, ProjectionFailure<PackageDecodeError, H>> {
     decode_fragment_package_factory_core::<H, crate::value_type_table::resources::NoFactory>(
-        raw, model, limits, creation, None, work, &mut None, None,
+        raw, model, limits, creation, None, work, &mut None, None, None,
     )
 }
 
@@ -583,6 +583,7 @@ pub fn decode_fragment_package_with_factory<
         &mut work,
         &mut None,
         None,
+        None,
     );
     if matches!(
         &result,
@@ -595,13 +596,23 @@ pub fn decode_fragment_package_with_factory<
     result
 }
 
-/// The existing receiver with the caller's actual creator and narrow original
-/// Arrow/source tail funding. Other namespaces retain their existing responsibility.
+/// Fund one original node emission from its prepared request envelope. The
+/// returned node retains its actual allocations. The caller invokes the body
+/// once on admission and leaves it untouched on refusal.
+pub trait PackageNodeFundingScope<H> {
+    fn materialize_node(
+        &self,
+        facts: &NodeProjectionFacts,
+        body: &mut dyn FnMut() -> Result<p::PhysicalNode, PackageDecodeError>,
+    ) -> Result<p::PhysicalNode, ProjectionFailure<PackageDecodeError, H>>;
+}
+
 /// Observation of a checked record's actual IPC body. The original bound
 /// constant pools still own their array backings and resource receipts.
 pub type ConstantRecordObserver<'a> =
     dyn FnMut(novarocks_constant_contract::ConstantPoolId, usize) + 'a;
 
+/// Decode with the original creator and separate funding for type and node emission.
 pub fn decode_fragment_package_with_factory_and_funding<
     H,
     F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
@@ -613,6 +624,7 @@ pub fn decode_fragment_package_with_factory_and_funding<
     factory: &F,
     control: &dyn PureCompileControl,
     funding: &mut dyn crate::physical_type_v2::PackageTypeFundingScope<H>,
+    node_funding: &dyn PackageNodeFundingScope<H>,
     constant_records: Option<&mut ConstantRecordObserver<'_>>,
 ) -> Result<p::FragmentPackage, ProjectionFailure<PackageDecodeError, H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
@@ -624,6 +636,7 @@ pub fn decode_fragment_package_with_factory_and_funding<
         Some(factory),
         &mut work,
         &mut Some(funding),
+        Some(node_funding),
         constant_records,
     );
     if matches!(
@@ -657,6 +670,7 @@ pub fn decode_fragment_package_with_type_host<
         None,
         &mut work,
         &mut Some(host),
+        None,
         None,
     );
     if matches!(
@@ -705,6 +719,7 @@ fn decode_fragment_package_factory_core<
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
     funding: &mut Option<&mut dyn crate::physical_type_v2::PackageTypeFundingScope<H>>,
+    node_funding: Option<&dyn PackageNodeFundingScope<H>>,
     constant_records: Option<&mut ConstantRecordObserver<'_>>,
 ) -> Result<p::FragmentPackage, ProjectionFailure<PackageDecodeError, H>> {
     let plan_limits = limits.plan_limits;
@@ -1275,9 +1290,22 @@ fn decode_fragment_package_factory_core<
                 functions: &functions,
                 aggregates: &aggregates,
             };
-            let (mut node, _) =
-                prepare_node_decode_in(input, &context, invoice, dispatch, &mut |_| Ok(()), work)?
-                    .emit_in(&mut |_| Ok(()), work)?;
+            let prepared =
+                prepare_node_decode_in(input, &context, invoice, dispatch, &mut |_| Ok(()), work)?;
+            let mut node = if let Some(funding) = node_funding {
+                let facts = *prepared.facts();
+                let mut prepared = Some(prepared);
+                work.flush()?;
+                funding.materialize_node(&facts, &mut || {
+                    let prepared = prepared.take().ok_or(PackageDecodeError::Invalid(
+                        "prepared node emission was already consumed",
+                    ))?;
+                    let (node, _) = prepared.emit_in(&mut |_| Ok(()), work)?;
+                    Ok(node)
+                })?
+            } else {
+                prepared.emit_in(&mut |_| Ok(()), work)?.0
+            };
             if let Some(raw_unit) = raw_unit {
                 let header_facts = super::unit_headers::decode(
                     raw_unit,
