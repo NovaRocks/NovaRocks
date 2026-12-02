@@ -383,6 +383,32 @@ impl DeleteCandidateIndex {
         self.for_data_with(&data, || Arc::clone(&data))
     }
 
+    pub(crate) fn scan_view_bytes(&self, data: &DataFileFact) -> Option<usize> {
+        let equality = self.global_equality.len().checked_add(
+            self.partition_equality
+                .get(data.partition())
+                .map_or(0, Vec::len),
+        )?;
+        let equality = if equality == 0 {
+            0
+        } else {
+            // Vec grows before publishing a new candidate view. Cover old
+            // and new storage as well as the separately produced load view.
+            equality
+                .max(4)
+                .checked_next_power_of_two()?
+                .checked_mul(2)?
+        };
+        let position = if self.deletion_vectors.contains_key(data.path()) {
+            0
+        } else {
+            2
+        };
+        std::alloc::Layout::array::<BucketView>(equality.checked_add(position)?)
+            .ok()
+            .map(|layout| layout.size())
+    }
+
     fn for_data_with(
         &self,
         data: &DataFileFact,

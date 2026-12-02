@@ -17,7 +17,9 @@
 
 //! The original read Source funds decoded entries and new observation backing.
 
-use crate::delete_semantics::{CanonicalScalar, FieldMetrics};
+use crate::delete_semantics::{
+    CanonicalScalar, DeleteKind, FieldMetrics, RawDeleteFile, TypedPartition,
+};
 use crate::iceberg::spec::{
     DataFile, Datum, Literal, ManifestEntry, ManifestEntryRef, PrimitiveLiteral, Struct,
 };
@@ -87,6 +89,21 @@ impl<'a> ScanBacking<'a> {
     pub(super) fn into_retention(self) -> Option<std::sync::Arc<ScanRetention>> {
         self.receipt
             .map(|receipt| std::sync::Arc::new(ScanRetention { _backing: receipt }))
+    }
+
+    pub(super) fn finish_entry<T>(
+        mut self,
+        retained: u64,
+    ) -> Result<Option<std::sync::Arc<ScanRetention>>, ReadFailure> {
+        let retained = add(retained, add(arc_bytes::<T>()?, shared_retention_bytes()?)?)?;
+        if retained > self.bytes {
+            return Err(original_scan_failure(ConnectorError::new(
+                ConnectorErrorKind::Internal,
+                "Retained Iceberg entry exceeded its admitted allocation layout",
+            )));
+        }
+        self.release_to(retained);
+        Ok(self.into_retention())
     }
 }
 
@@ -331,6 +348,71 @@ pub(super) fn observation_entry_bytes(file: &DataFile) -> Result<u64, ReadFailur
     Ok(bytes)
 }
 
+pub(super) fn retained_entry_bytes(
+    partition: &TypedPartition,
+    metrics: &crate::delete_semantics::FileMetrics,
+    path: &str,
+) -> Result<u64, ReadFailure> {
+    let mut bytes = add(
+        arc_array_bytes::<(i32, crate::iceberg::spec::PrimitiveType)>(partition.fields().len())?,
+        arc_array_bytes::<Option<CanonicalScalar>>(partition.values().len())?,
+    )?;
+    for value in partition.values().iter().flatten() {
+        let payload = match value {
+            CanonicalScalar::String(value) => path_bytes(value)?,
+            CanonicalScalar::Binary(value) => arc_array_bytes::<u8>(value.len())?,
+            _ => 0,
+        };
+        bytes = add(bytes, payload)?;
+    }
+    bytes = add(
+        bytes,
+        array_bytes::<(i32, FieldMetrics)>(metrics.slot_capacity())?,
+    )?;
+    for (_, field) in metrics.fields() {
+        for datum in [&field.lower_bound, &field.upper_bound]
+            .into_iter()
+            .flatten()
+        {
+            bytes = add(bytes, primitive_bytes(datum.literal()))?;
+        }
+    }
+    add(bytes, path_bytes(path)?)
+}
+
+pub(super) fn retained_delete_bytes(file: &RawDeleteFile) -> Result<u64, ReadFailure> {
+    let bytes = retained_entry_bytes(&file.partition, &file.metrics, file.address.path())?;
+    let key = arc_array_bytes::<u8>(file.read.key_metadata.len())?;
+    let kind = match &file.kind {
+        DeleteKind::DeletionVector { exact_target }
+        | DeleteKind::Position {
+            exact_target: Some(exact_target),
+        } => path_bytes(exact_target)?,
+        DeleteKind::Position { exact_target: None } => {
+            derived_position_target_bytes(&file.metrics)?
+        }
+        DeleteKind::Equality(fields) => {
+            arc_array_bytes::<(i32, crate::iceberg::spec::PrimitiveType)>(fields.fields().len())?
+        }
+    };
+    add(bytes, add(key, kind)?)
+}
+
+fn derived_position_target_bytes(
+    metrics: &crate::delete_semantics::FileMetrics,
+) -> Result<u64, ReadFailure> {
+    use crate::delete_semantics::POSITION_FILE_PATH_FIELD_ID;
+    if let Some(PrimitiveLiteral::String(path)) = metrics
+        .get(POSITION_FILE_PATH_FIELD_ID)
+        .and_then(|metrics| metrics.lower_bound.as_ref())
+        .map(Datum::literal)
+    {
+        path_bytes(path)
+    } else {
+        Ok(0)
+    }
+}
+
 pub(super) fn manifest_metric_slots(file: &DataFile) -> Option<usize> {
     [
         file.value_counts().len(),
@@ -347,6 +429,12 @@ pub(super) fn delete_entry_bytes(file: &DataFile) -> Result<u64, ReadFailure> {
     let mut bytes = arc_array_bytes::<u8>(file.key_metadata().map_or(0, <[u8]>::len))?;
     if let Some(path) = file.referenced_data_file() {
         bytes = add(bytes, path_bytes(&path)?)?;
+    } else if let Some(PrimitiveLiteral::String(path)) = file
+        .lower_bounds()
+        .get(&crate::delete_semantics::POSITION_FILE_PATH_FIELD_ID)
+        .map(Datum::literal)
+    {
+        bytes = add(bytes, path_bytes(path)?)?;
     }
     if let Some(ids) = file.equality_ids() {
         let len = ids.len();

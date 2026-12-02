@@ -1164,12 +1164,21 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                     .map_err(|e| e.to_string())?
             };
             let mut metrics = manifest_metrics_checked(df, &schema, capture)?;
-            metrics.retain_scan_storage(entry_backing.into_retention());
             match df.content_type() {
                 DataContentType::Data => {
                     i64::try_from(df.record_count())
                         .map_err(|_| format!("record_count too large for {}", df.file_path()))?;
                     let sequence = observed_data_sequence(&entry, format_version);
+                    if governed_scan.is_some() {
+                        let bytes = owned_backing::retained_entry_bytes(
+                            &typed_partition,
+                            &metrics,
+                            df.file_path(),
+                        )?;
+                        metrics.retain_scan_storage(
+                            entry_backing.finish_entry::<DataFileFact>(bytes)?,
+                        );
+                    }
                     let data = DataFileFact::try_new(
                         df.file_path(),
                         sequence.required_sequence().map_err(|e| e.to_string())?,
@@ -1209,13 +1218,20 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                     ))?;
                 }
                 DataContentType::PositionDeletes | DataContentType::EqualityDeletes => {
-                    let delete = observed_raw_delete_entry(
+                    let mut delete = observed_raw_delete_entry(
                         &entry,
                         format_version,
                         &schema,
                         typed_partition,
                         metrics,
                     )?;
+                    if governed_scan.is_some() {
+                        let bytes = owned_backing::retained_delete_bytes(&delete.file)?;
+                        delete.file.metrics.retain_scan_storage(
+                            entry_backing
+                                .finish_entry::<crate::delete_semantics::DeleteFact>(bytes)?,
+                        );
+                    }
                     if matches!(purpose, ReadPurpose::MvContentTarget)
                         && !matches!(delete.file.kind, DeleteKind::DeletionVector { .. })
                     {
@@ -1312,6 +1328,11 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
         if governed_scan.is_some() {
             output_backing.grow(output_bytes)?;
             output_backing.grow(owned_backing::shared_retention_bytes()?)?;
+            output_backing.grow(
+                index
+                    .scan_view_bytes(&data)
+                    .ok_or_else(owned_backing::overflow)? as u64,
+            )?;
         }
         let partition_spec_id = data.partition().spec_id();
         let data_sequence_number = data.sequence().get();
@@ -1329,6 +1350,18 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                 ReadFailure::Semantic(error.message)
             }
         })?;
+        if governed_scan.is_some() {
+            let stats_limit = if logical.data().metrics.fields().is_empty() {
+                0
+            } else {
+                MAX_STATS_DELETE_MEMBERS
+            };
+            output_backing.grow(
+                logical
+                    .load_view_backing_bytes(stats_limit)
+                    .ok_or_else(owned_backing::overflow)? as u64,
+            )?;
+        }
         let mut deletes = metadata_delete_load_view(&logical);
         deletes.retain_scan_storage(output_backing.into_retention(), index_retention.clone());
         files.push(df.into_file_with_nested_sizes(

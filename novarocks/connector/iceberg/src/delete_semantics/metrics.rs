@@ -214,6 +214,10 @@ impl FileMetrics {
         &self.fields
     }
 
+    pub(crate) fn slot_capacity(&self) -> usize {
+        self.fields.capacity()
+    }
+
     pub(crate) fn retain_scan_storage(
         &mut self,
         retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
