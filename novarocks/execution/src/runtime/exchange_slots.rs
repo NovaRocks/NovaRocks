@@ -57,12 +57,14 @@ use super::execution_runtime::ExchangeFlowLimits;
 use super::kernel_memory::{
     self, KernelBackingSettlement, KernelMemoryAdmission, KernelMemoryJournal,
 };
+use super::observable::Observable;
 use super::query_memory::QueryMemoryBinding;
 use super::runtime_state::RuntimeErrorState;
 use super::task::io::exchange_receiver::ExchangeReceiverKey;
 use super::task::io::exchange_unit::{
     ExchangeStreamObservation, ExchangeUnitReceipt, ExchangeUnitStateListener,
 };
+use super::work_backing_retirement::WorkBackingRetirementObligation;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeSlotError {
@@ -262,7 +264,37 @@ struct GrantCandidate {
 
 struct PreparedReplayStorage {
     storage: ExchangeReceiptStorage,
-    settlement: Option<KernelBackingSettlement>,
+    backing: Option<ReplayBacking>,
+}
+
+struct ReplayBacking {
+    _settlement: KernelBackingSettlement,
+    charged: bool,
+}
+
+impl PreparedReplayStorage {
+    fn has_charged_backing(&self) -> bool {
+        self.backing.as_ref().is_some_and(|backing| backing.charged)
+    }
+}
+
+impl SlotInstance {
+    fn begin_backing_retirement<'a>(
+        &'a self,
+        core: &'a RegistryCore,
+        charged: bool,
+    ) -> Option<WorkBackingRetirementObligation<'a>> {
+        if !charged {
+            return None;
+        }
+        Some(
+            self.grant_policy
+                .get()?
+                .binding
+                .backing_retirements()
+                .begin(core.registry_observation.as_ref()),
+        )
+    }
 }
 
 fn prepare_replay_storage(
@@ -283,7 +315,7 @@ fn prepare_replay_storage(
         let storage = request.try_allocate().map_err(|_| allocation_failure())?;
         return Ok(Some(PreparedReplayStorage {
             storage,
-            settlement: None,
+            backing: None,
         }));
     };
     let peak = request
@@ -321,14 +353,18 @@ fn prepare_replay_storage(
         .run(&mut journal, || request.try_allocate())
         .map_err(|error| GrantPreparation::Failed(ExchangeFundingUnavailable::Refused(error)))?
         .map_err(|_| allocation_failure())?;
-    journal
+    let receipt = journal
         .settlement
-        .expect("the replay storage producer exited")
+        .expect("the replay storage producer exited");
+    receipt
         .next_step
         .map_err(|error| GrantPreparation::Failed(ExchangeFundingUnavailable::Refused(error)))?;
     Ok(Some(PreparedReplayStorage {
         storage,
-        settlement: Some(settlement),
+        backing: Some(ReplayBacking {
+            _settlement: settlement,
+            charged: receipt.accepted_live != 0,
+        }),
     }))
 }
 
@@ -468,7 +504,7 @@ impl GrantPolicy {
 
 struct InstanceLedger {
     streams: BTreeMap<ExchangeStreamIdentity, ExchangeStreamReceiverState>,
-    replay_settlement: BTreeMap<ExchangeStreamIdentity, Option<KernelBackingSettlement>>,
+    replay_backing: BTreeMap<ExchangeStreamIdentity, Option<ReplayBacking>>,
     demand: VecDeque<ExchangeStreamIdentity>,
     queued: HashSet<ExchangeStreamIdentity>,
     waiting: HashMap<ExchangeStreamIdentity, GrantWait>,
@@ -515,7 +551,7 @@ impl InstanceLedger {
             .take_finished_replay_storage()?;
         Some(PreparedReplayStorage {
             storage,
-            settlement: self.replay_settlement.remove(&stream).flatten(),
+            backing: self.replay_backing.remove(&stream).flatten(),
         })
     }
 
@@ -526,7 +562,7 @@ impl InstanceLedger {
                 let storage = receipt.take_finished_replay_storage()?;
                 Some(PreparedReplayStorage {
                     storage,
-                    settlement: self.replay_settlement.remove(stream).flatten(),
+                    backing: self.replay_backing.remove(stream).flatten(),
                 })
             })
             .collect()
@@ -602,15 +638,15 @@ impl InstanceLedger {
             .get_mut(&stream)
             .expect("frozen replay stream")
             .install_grant_storage(prepared.storage);
-        let settlement = std::mem::replace(
-            self.replay_settlement
+        let backing = std::mem::replace(
+            self.replay_backing
                 .get_mut(&stream)
                 .expect("frozen replay stream"),
-            prepared.settlement,
+            prepared.backing,
         );
         PreparedReplayStorage {
             storage: previous,
-            settlement,
+            backing,
         }
     }
 
@@ -870,6 +906,7 @@ impl RegistryCore {
                 }
             };
         let mut displaced = None;
+        let mut retiring_backing = None;
         let mut new_grant = None;
         let mut publish = || {
             let mut state = instance.state.lock().expect("exchange slot instance lock");
@@ -922,6 +959,15 @@ impl RegistryCore {
                 state.enqueue_demand(candidate.stream);
             }
             self.queue_floating(instance, &state, &mut pool);
+            // The replaced or losing buffer cannot be reinstalled. Publish
+            // its independent disposal before another claim can start.
+            retiring_backing = instance.begin_backing_retirement(
+                self,
+                [&storage, &displaced]
+                    .into_iter()
+                    .flatten()
+                    .any(PreparedReplayStorage::has_charged_backing),
+            );
             failure
         };
         let failure = match policy {
@@ -942,6 +988,7 @@ impl RegistryCore {
         drop(preparation);
         drop(storage);
         drop(displaced);
+        drop(retiring_backing);
         if let Some(grant) = new_grant {
             changes.push(grant);
         }
@@ -1212,7 +1259,7 @@ impl ExchangeSlotRegistry {
                 })
                 .collect();
             let roster_size = streams.len();
-            let replay_settlement = streams.keys().map(|stream| (*stream, None)).collect();
+            let replay_backing = streams.keys().map(|stream| (*stream, None)).collect();
             let instance = Arc::new(SlotInstance {
                 identity,
                 grantable_unit_bytes: registration.grantable_unit_bytes,
@@ -1221,7 +1268,7 @@ impl ExchangeSlotRegistry {
                 active_decoders: AtomicU64::new(0),
                 state: Mutex::new(InstanceLedger {
                     streams,
-                    replay_settlement,
+                    replay_backing,
                     demand: VecDeque::with_capacity(roster_size),
                     queued: HashSet::with_capacity(roster_size),
                     waiting: HashMap::with_capacity(roster_size),
@@ -1495,6 +1542,26 @@ impl ExchangeSlotInstance {
         );
     }
 
+    pub(super) fn begin_backing_retirement(
+        &self,
+        charged: bool,
+    ) -> Option<WorkBackingRetirementObligation<'_>> {
+        self.instance.begin_backing_retirement(&self.core, charged)
+    }
+
+    pub(super) fn wait_for_backing_retirement(
+        &self,
+        observer: &Arc<Observable>,
+        construction_unfunded: impl FnOnce() -> bool,
+    ) -> bool {
+        self.instance.grant_policy.get().is_some_and(|policy| {
+            let retirements = policy.binding.backing_retirements();
+            retirements.is_active()
+                && construction_unfunded()
+                && self.core.with_registry_owner(|| retirements.wait(observer))
+        })
+    }
+
     pub fn register_demand(
         &self,
         stream: ExchangeStreamIdentity,
@@ -1656,11 +1723,11 @@ impl ExchangeSlotInstance {
 
     /// Claims an available prefix for one consumer, returning its structural
     /// slot while preserving the original replay declaration until handoff.
-    pub(super) fn claim_with_queue<Q, R>(
+    pub(super) fn claim_with_queue<Q, Selection, R>(
         &self,
         queue: impl FnOnce() -> Q,
-        inspect: impl FnOnce(&Q) -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
-        transfer: impl FnOnce(&mut Q) -> R,
+        inspect: impl FnOnce(&Q) -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence, Selection)>,
+        transfer: impl FnOnce(&mut Q, Selection) -> R,
     ) -> Result<Option<R>, ExchangeSlotError> {
         let mut changes = Vec::new();
         let result = {
@@ -1673,11 +1740,11 @@ impl ExchangeSlotInstance {
                 return Ok(None);
             }
             let mut queue = queue();
-            let Some((stream, sequence)) = inspect(&queue) else {
+            let Some((stream, sequence, selection)) = inspect(&queue) else {
                 return Ok(None);
             };
             state.receipt_mut(stream)?.claim_next(sequence)?;
-            let result = transfer(&mut queue);
+            let result = transfer(&mut queue, selection);
             drop(queue);
             state.in_use -= 1;
             self.core
@@ -1749,7 +1816,13 @@ impl ExchangeSlotInstance {
             state.receipt_mut(stream)?.complete_input_consumption()?;
             state.take_finished_replay_storage(stream)
         };
+        let release = self.begin_backing_retirement(
+            retired
+                .as_ref()
+                .is_some_and(PreparedReplayStorage::has_charged_backing),
+        );
         drop(retired);
+        drop(release);
         Ok(())
     }
 
@@ -1784,8 +1857,14 @@ impl ExchangeSlotInstance {
             receipt.complete_input_consumption()?;
         }
         let retired = state.take_finished_replay_storages();
+        let release = self.begin_backing_retirement(
+            retired
+                .iter()
+                .any(PreparedReplayStorage::has_charged_backing),
+        );
         drop(state);
         drop(retired);
+        drop(release);
         Ok(true)
     }
 
@@ -1826,26 +1905,31 @@ impl ExchangeSlotInstance {
     /// `close` is authored by the consuming input. This operation does not infer
     /// Consumed from queue deletion or Task status. It removes the directory
     /// entry only after closing every stream, while leases pin real decode work.
-    pub fn retire_with(
+    pub fn retire_with<Detached>(
         &self,
         closes: &[(ExchangeStreamIdentity, ExchangeUnitCloseDisposition)],
-        clear_queue: impl FnOnce(),
+        clear_queue: impl FnOnce() -> Detached,
     ) -> Result<(), ExchangeSlotError> {
         self.retire_receivers(Some(closes), clear_queue)
     }
 
-    pub fn retire_failed_with(&self, clear_queue: impl FnOnce()) -> Result<(), ExchangeSlotError> {
+    pub fn retire_failed_with<Detached>(
+        &self,
+        clear_queue: impl FnOnce() -> Detached,
+    ) -> Result<(), ExchangeSlotError> {
         self.retire_receivers(None, clear_queue)
     }
 
-    fn retire_receivers(
+    fn retire_receivers<Detached>(
         &self,
         closes: Option<&[(ExchangeStreamIdentity, ExchangeUnitCloseDisposition)]>,
-        clear_queue: impl FnOnce(),
+        clear_queue: impl FnOnce() -> Detached,
     ) -> Result<(), ExchangeSlotError> {
         let mut changes = Vec::new();
         let grants;
         let retired;
+        let detached;
+        let release;
         {
             let mut state = self
                 .instance
@@ -1909,13 +1993,21 @@ impl ExchangeSlotInstance {
             grants = std::mem::take(&mut state.grants);
             state.unfunded = None;
             state.outstanding = 0;
-            clear_queue();
+            detached = clear_queue();
             retired = state.take_finished_replay_storages();
+            release = self.begin_backing_retirement(
+                retired
+                    .iter()
+                    .any(PreparedReplayStorage::has_charged_backing),
+            );
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
+        // The detached owner exits before grant scheduling or callbacks.
+        drop(detached);
         drop(grants);
         drop(retired);
+        drop(release);
         // Hand off the final cumulative close facts before removing this
         // authoritative entry. The listener keeps values, never retired keys.
         self.core.finish_transition(&self.instance, changes);
@@ -2060,7 +2152,14 @@ impl ExchangeCustodySlotObligation {
                 .settle_instance(&self.instance, &mut state, &mut changes);
             result
         };
+        let release = self.instance.begin_backing_retirement(
+            &self.core,
+            retired
+                .as_ref()
+                .is_some_and(PreparedReplayStorage::has_charged_backing),
+        );
         drop(retired);
+        drop(release);
         self.core.finish_transition(&self.instance, changes);
         result
     }
@@ -2110,7 +2209,14 @@ impl Drop for ExchangeCustodySlotObligation {
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
+        let release = self.instance.begin_backing_retirement(
+            &self.core,
+            retired
+                .as_ref()
+                .is_some_and(PreparedReplayStorage::has_charged_backing),
+        );
         drop(retired);
+        drop(release);
         self.core.finish_transition(&self.instance, changes);
     }
 }

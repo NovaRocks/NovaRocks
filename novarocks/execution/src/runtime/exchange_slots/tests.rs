@@ -593,6 +593,13 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
     struct Listener {
         core: Weak<RegistryCore>,
         seen: Mutex<Vec<ExchangeStreamObservation>>,
+        backing_exited: AtomicBool,
+    }
+    struct Detached<'a>(&'a AtomicBool);
+    impl Drop for Detached<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
     }
     impl ExchangeUnitStateListener for Listener {
         fn changed(&self, observation: ExchangeStreamObservation) {
@@ -605,6 +612,7 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
                 node_id: observation.stream.destination_node().get(),
             });
             if observation.facts.receiver_closed.is_some() {
+                assert!(self.backing_exited.load(Ordering::Acquire));
                 assert!(
                     instance.is_some(),
                     "the final close is handed off before directory removal"
@@ -620,6 +628,7 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
     let listener = Arc::new(Listener {
         core: Arc::downgrade(&registry.core),
         seen: Mutex::new(Vec::new()),
+        backing_exited: AtomicBool::new(false),
     });
     registry.set_listener(listener.clone()).unwrap();
     let config = registration(1, 1, 1);
@@ -627,7 +636,11 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
     let instance = registry.register(config.clone()).unwrap();
     instance.register_demand(stream, demand(1)).unwrap();
     let lease = claim(&instance, stream, 1, false);
-    retire(&instance, &config.streams);
+    instance
+        .retire_with(&[(stream, ExchangeUnitCloseDisposition::Withdrawn)], || {
+            Detached(&listener.backing_exited)
+        })
+        .unwrap();
     lease.abandon();
     let seen = listener.seen.lock().unwrap();
     assert!(seen.iter().any(|state| state.facts.granted_through == 1));
@@ -682,8 +695,8 @@ fn an_invalid_close_set_cannot_close_a_prefix_of_streams() {
         .unwrap();
     {
         let state = instance.instance.state.lock().unwrap();
-        assert!(!state.replay_settlement.contains_key(&config.streams[0]));
-        assert!(state.replay_settlement.contains_key(&config.streams[1]));
+        assert!(!state.replay_backing.contains_key(&config.streams[0]));
+        assert!(state.replay_backing.contains_key(&config.streams[1]));
     }
     let closes: Vec<_> = config
         .streams
@@ -713,7 +726,7 @@ fn an_invalid_close_set_cannot_close_a_prefix_of_streams() {
             .state
             .lock()
             .unwrap()
-            .replay_settlement
+            .replay_backing
             .is_empty()
     );
 }

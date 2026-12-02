@@ -118,7 +118,7 @@ fn run<T>(
     phase_bytes: u64,
     retained_live_upper: Option<u64>,
     body: impl FnOnce() -> Result<T, ExchangeFailure>,
-) -> Result<T, ExchangeFailure> {
+) -> Result<(T, u64), ExchangeFailure> {
     let mut journal = KernelMemoryJournal::default();
     let value = ready
         .run_phase(
@@ -135,7 +135,7 @@ fn run<T>(
             "exchange construction exceeded its prepaid backing envelope",
         ));
     }
-    Ok(value)
+    Ok((value, receipt.accepted_live))
 }
 
 #[derive(Debug)]
@@ -227,6 +227,7 @@ pub(crate) struct RetainedExchangeUnit {
     // Field order returns actual bytes before this settles the original lane.
     _settlement: Option<KernelBackingSettlement>,
     decode_origin: Option<Weak<ReadyKernelMemory>>,
+    charged: bool,
 }
 impl RetainedExchangeUnit {
     pub(crate) fn copy_from(
@@ -246,6 +247,7 @@ impl RetainedExchangeUnit {
                 bytes: copy(bytes.len())?,
                 _settlement: None,
                 decode_origin: None,
+                charged: false,
             });
         };
         if bytes.len() != funding.wire_bytes {
@@ -254,7 +256,7 @@ impl RetainedExchangeUnit {
             ));
         }
         let settlement = funding.ready.backing_settlement();
-        let bytes = run(
+        let (bytes, charged) = run(
             &funding.ready,
             funding.wire_peak,
             funding.has_continuation.then_some(funding.wire_peak),
@@ -266,11 +268,16 @@ impl RetainedExchangeUnit {
             decode_origin: funding
                 .has_continuation
                 .then(|| Arc::downgrade(&funding.ready)),
+            charged: charged != 0,
         })
     }
 
     pub(crate) fn as_slice(&self) -> &[u8] {
         &self.bytes
+    }
+
+    pub(in crate::runtime::exchange) fn has_charged_backing(&self) -> bool {
+        self.charged
     }
 
     pub(super) fn accepts_decode_funding(
@@ -306,7 +313,7 @@ impl ExchangeConstructionFunding {
     ) -> Result<(T, Option<ExchangeSplitFunding>), ExchangeFailure> {
         let backing = self.ready.backing_storage();
         let split = self.split.windows != 0;
-        let value = run(
+        let (value, _) = run(
             &self.ready,
             self.decode_peak,
             split.then_some(self.decode_live_upper),
@@ -346,6 +353,7 @@ impl ExchangeSplitFunding {
         run(&self.ready, self.next_peak, Some(self.live_upper), || {
             body().map_err(ExchangeFailure::Execution)
         })
+        .map(|(value, _)| value)
         .map_err(ExchangeFailure::into_execution)
     }
 }

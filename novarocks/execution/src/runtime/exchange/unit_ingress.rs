@@ -199,6 +199,8 @@ impl UnitQueue {
         &self,
         consumer: u64,
         source: Option<ExchangeSource>,
+        slots: &ExchangeSlotInstance,
+        observable: &Arc<Observable>,
     ) -> Option<(usize, ExchangeStreamIdentity, ExchangeUnitSequence)> {
         self.ready.iter().enumerate().find_map(|(index, &stream)| {
             let progress = &self.streams[&stream];
@@ -209,8 +211,30 @@ impl UnitQueue {
             }
             let next = ExchangeUnitSequence::try_new(progress.claimed + 1)
                 .expect("a ready stream has a representable next sequence");
+            // Already-funded decoders can progress through independent
+            // retirements. A raw head has no construction credit yet.
+            if slots.wait_for_backing_retirement(observable, || {
+                let position = self
+                    .pending
+                    .binary_search_by_key(&(stream, next.get()), |(key, _)| *key)
+                    .expect("a ready stream owns an enqueued position");
+                self.entries[self.pending[position].1]
+                    .as_ref()
+                    .expect("that position has its original backing")
+                    .funding
+                    .is_none()
+            }) {
+                return None;
+            }
             Some((index, stream, next))
         })
+    }
+
+    fn has_charged_backing(&self) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .any(|unit| unit.payload.has_charged_backing())
     }
 
     fn claim(
@@ -378,21 +402,22 @@ impl Receiver {
         let Some(owner) = owner else {
             return Ok(());
         };
-        let mut discarded = None;
         let clear_queue = || {
             let mut st = self.mu.lock().expect("exchange receiver lock");
             st.canceled = true;
-            discarded = Some((
-                std::mem::take(&mut st.chunks),
-                std::mem::take(&mut st.units),
-            ));
+            let units = std::mem::take(&mut st.units);
+            let retiring = owner
+                .slots
+                .begin_backing_retirement(units.has_charged_backing());
+            // Fields destruct in tuple order, with their original settlement
+            // completed before the independent retirement notifies anyone.
+            (std::mem::take(&mut st.chunks), units, retiring)
         };
         if failed {
             owner
                 .slots
                 .retire_failed_with(clear_queue)
                 .map_err(ExchangeFailure::from)?;
-            drop(discarded);
             self.observable.defer_notify().arm();
             return Ok(());
         }
@@ -419,8 +444,6 @@ impl Receiver {
             .slots
             .retire_with(&closes, clear_queue)
             .map_err(ExchangeFailure::from)?;
-        drop(discarded);
-
         #[cfg(novarocks_dev_controls)]
         {
             let observer = self
@@ -1094,14 +1117,17 @@ impl ExchangeReceiverPin {
                 || self.receiver.mu.lock().expect("exchange receiver lock"),
                 |st| {
                     st.units
-                        .claimable(self.consumer, source)
-                        .map(|(_, stream, sequence)| (stream, sequence))
+                        .claimable(
+                            self.consumer,
+                            source,
+                            &owner.slots,
+                            &self.receiver.observable,
+                        )
+                        .map(|(index, stream, sequence)| {
+                            (stream, sequence, (index, stream, sequence))
+                        })
                 },
-                |st| {
-                    let (index, stream, sequence) = st
-                        .units
-                        .claimable(self.consumer, source)
-                        .expect("the same locked queue was just inspected");
+                |st, (index, stream, sequence)| {
                     st.units.claim(index, stream, sequence, self.consumer)
                 },
             )
@@ -1113,6 +1139,9 @@ impl ExchangeReceiverPin {
             funding,
         }) = claimed
         else {
+            control.checkpoint(0).map_err(|error| {
+                ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
+            })?;
             return self.poll_unit_eof(owner, expected_senders);
         };
 
@@ -1152,7 +1181,14 @@ impl ExchangeReceiverPin {
             Ok(unit)
         });
         let decode_ns = started.elapsed().as_nanos();
+        // A split continuation can still retain the original lane's stock
+        // after the wire allocation exits. It supplies no independent refund.
+        let retiring = owner.slots.begin_backing_retirement(
+            payload.has_charged_backing()
+                && checked.as_ref().is_ok_and(|unit| unit.split.is_none()),
+        );
         drop(payload);
+        drop(retiring);
         drop(actual_decode);
         #[cfg(novarocks_dev_controls)]
         self.receiver.observe_unit(
@@ -2171,6 +2207,96 @@ mod tests {
             Some(ExchangePopResult::Finished(_))
         ));
         receiver.complete_input_consumption(1).unwrap();
+        fixture.registry.remove_exchange_key(fixture.key);
+    }
+
+    #[test]
+    fn necessary_raw_unit_waits_for_an_independent_work_owner() {
+        use novarocks_memory::{AuthorityConfig, MemoryAuthority};
+        use std::sync::mpsc::sync_channel;
+
+        let limit = 12 << 20;
+        let authority =
+            Arc::new(MemoryAuthority::new(AuthorityConfig::new(24 << 20, limit, limit)).unwrap());
+        let (fixture, work) = governed_fixture_with(&authority, limit);
+        let receiver = fixture.receiver();
+        let owner = receiver.consumer_owner().unwrap();
+        let binding = QueryMemoryBinding::try_new(
+            fixture.stream.destination().query_execution_id(),
+            authority,
+            work.clone(),
+        )
+        .unwrap();
+        owner.slots.install_grant_policy(
+            binding.clone(),
+            owner.expected.recipe.clone(),
+            owner.control.clone(),
+        );
+        let values = vec![23; 1 << 20];
+        let frame = fixture.frame(1, &values, true);
+        assert_eq!(fixture.register(&frame).facts.granted_through, 1);
+        fixture
+            .registry
+            .receive_unit(fixture.key, frame.clone())
+            .unwrap();
+        assert!(receiver.has_output_or_finished(1));
+        let observer = receiver.observable();
+        let generation = observer.generation();
+
+        let initial_refund = work.work_refund_revision().unwrap();
+        let before_release = std::thread::scope(|scope| {
+            let (detached, witness) = sync_channel(0);
+            let (resume, release) = sync_channel(0);
+            let original_work = &work;
+            let retirements = binding.backing_retirements();
+            let retiring = scope.spawn(move || {
+                let backing = hold_work_until_only_1k_remains(original_work, limit);
+                let retirement = retirements.begin(None);
+                detached.send(()).unwrap();
+                let _ = release.recv();
+                drop(backing);
+                drop(retirement);
+            });
+            witness.recv().unwrap();
+            assert!(matches!(
+                work.reserve_already_funded(4 << 20),
+                Err(CapacityError::QueryLimit(_))
+            ));
+            assert!(!receiver.has_output_or_finished(1));
+            assert!(matches!(
+                receiver
+                    .poll_unit(1, None, &ReceiverControl(&owner.control))
+                    .unwrap(),
+                ExchangeUnitPoll::Pending
+            ));
+            assert_eq!(observer.generation(), generation);
+            assert_eq!(owner.slots.snapshot().in_use, 1);
+            assert_eq!(owner.slots.snapshot().decoding, 0);
+            assert!(work.work_terminal_failure().is_none());
+            assert!(owner.control.error().is_none());
+            assert_eq!(
+                fixture
+                    .registry
+                    .receive_unit(fixture.key, frame)
+                    .unwrap()
+                    .verdict,
+                ExchangeAdmissionVerdict::Idempotent,
+            );
+            let before_release = observer.generation();
+            resume.send(()).unwrap();
+            retiring.join().unwrap();
+            before_release
+        });
+        assert_eq!(observer.generation(), before_release + 1);
+        assert!(work.work_refund_revision().unwrap() > initial_refund);
+        assert_eq!(fixture.values(&receiver), values);
+        assert!(matches!(
+            receiver.consume_unit_for_fixture(1).unwrap(),
+            Some(ExchangePopResult::Finished(_))
+        ));
+        receiver.complete_input_consumption(1).unwrap();
+        assert_eq!(owner.slots.snapshot().in_use, 0);
+        assert!(work.work_terminal_failure().is_none());
         fixture.registry.remove_exchange_key(fixture.key);
     }
 

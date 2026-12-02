@@ -901,13 +901,17 @@ impl ExchangeReceiverPin {
     pub fn has_output_or_finished(&self, expected_senders: usize) -> bool {
         // Missing construction authority is an immediately runnable error,
         // never an empty receiver on which a driver can wait indefinitely.
-        if self.receiver.unit_owner().is_none() {
+        let Some(owner) = self.receiver.unit_owner() else {
             return true;
-        }
+        };
         let r = &self.receiver;
         let st = r.mu.lock().expect("exchange receiver lock");
         let canceled = st.canceled;
-        let has_chunks = !st.chunks.is_empty() || st.units.claimable(self.consumer, None).is_some();
+        let has_chunks = !st.chunks.is_empty()
+            || st
+                .units
+                .claimable(self.consumer, None, &owner.slots, &r.observable)
+                .is_some();
         let expected = st.expected_senders.max(expected_senders);
         let finished = st.units.finished_senders();
         let finished_ready = st.units.exhausted(expected);
