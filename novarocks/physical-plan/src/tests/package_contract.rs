@@ -2964,7 +2964,8 @@ fn extraction_reference_preallocation_uses_the_existing_fragment_profile_boundar
     let mut errors = crate::validation::ValidationContext::new();
     let mut usage = crate::resource::CutResourcePreflight::new();
     usage.add_fragment(&fragment, &mut errors);
-    let actual = usage.validate("fixture.resources", &mut errors);
+    let actual = usage.facts();
+    usage.validate("fixture.resources", &mut errors);
     assert!(errors.is_empty());
     let remaining = crate::MAX_FRAGMENT_DYNAMIC_ITEMS - actual.items;
     // Counts come from the allocation-free observed walk. Test the real

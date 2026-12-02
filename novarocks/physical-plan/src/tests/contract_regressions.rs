@@ -1676,7 +1676,8 @@ fn runtime_filter_long_lineage_checks_each_original_step_at_both_boundaries() {
         let mut errors = ValidationContext::new();
         let mut usage = crate::resource::CutResourcePreflight::new();
         usage.add_cuts(&fragment, cuts, &mut errors);
-        let facts = usage.validate("fragment.cuts.resources", &mut errors);
+        let facts = usage.facts();
+        usage.validate("fragment.cuts.resources", &mut errors);
         assert!(errors.is_empty());
         facts.items
     };
@@ -2284,7 +2285,8 @@ fn runtime_filter_coverage_accepts_deep_arena_and_rejects_shared_witness_paths()
         let mut errors = crate::validation::ValidationContext::new();
         let mut usage = crate::resource::CutResourcePreflight::new();
         usage.add_filter(filter, "runtime_filters", &mut errors);
-        let counted = usage.validate("runtime_filters", &mut errors);
+        let counted = usage.facts();
+        usage.validate("runtime_filters", &mut errors);
         assert!(errors.is_empty());
         counted.items
     };

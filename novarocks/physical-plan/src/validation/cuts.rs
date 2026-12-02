@@ -44,9 +44,7 @@ use novarocks_type_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::resource::{
-    CutResourcePreflight, CutResourceUsage, MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS,
-};
+use crate::resource::CutResourcePreflight;
 use crate::{
     CutImport, CutValue, Edge, EdgeId, Fragment, FragmentCuts, FragmentId, FragmentSink,
     InboundFragmentCut, NodeId, NodeKind, OutboundFragmentCut, PhysicalPlan,
@@ -106,18 +104,10 @@ fn derive_fragment_cuts_in(
 ) -> Result<BTreeMap<FragmentId, FragmentCuts>, CutDerivationError> {
     let mut errors = ValidationContext::new();
     let derivation = FragmentCutDerivation::new_in(plan, work)?;
-    let mut total_items = 0usize;
-    let mut total_bytes = 0usize;
     for fragment in plan.fragments().keys().copied() {
-        let usage =
-            preflight_fragment_cut_resources_in(plan, fragment, &derivation, &mut errors, work)?;
-        total_items = total_items.saturating_add(usage.items);
-        total_bytes = total_bytes.saturating_add(usage.bytes);
+        preflight_fragment_cut_resources_in(plan, fragment, &derivation, &mut errors, work)?;
     }
-    if !errors.is_empty()
-        || total_items > MAX_PLAN_DERIVED_CUT_ITEMS
-        || total_bytes > MAX_PLAN_DERIVED_CUT_BYTES
-    {
+    if !errors.is_empty() {
         return Err(CutDerivationError::Invalid);
     }
     let mut cuts = BTreeMap::new();
@@ -326,7 +316,7 @@ fn preflight_fragment_cut_resources(
     fragment_id: FragmentId,
     derivation: &FragmentCutDerivation,
     errors: &mut ValidationContext,
-) -> Option<CutResourceUsage> {
+) -> Option<()> {
     let mut work =
         CompileCheckpoints::try_new(&PlainValidationControl, CompilePhase::Validate).ok()?;
     let result =
@@ -340,7 +330,7 @@ pub(super) fn preflight_fragment_cut_resources_in(
     derivation: &FragmentCutDerivation,
     errors: &mut ValidationContext,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<CutResourceUsage, CutDerivationError> {
+) -> Result<(), CutDerivationError> {
     let fragment = plan
         .fragments()
         .get(&fragment_id)
@@ -424,7 +414,8 @@ pub(super) fn preflight_fragment_cut_resources_in(
         usage.add_filter_in(filter, &path, errors, 0, &mut resources, &mut admit, work)?;
     }
     usage.add_items(derivation.runtime_filter_bindings(fragment_id).len());
-    Ok(usage.validate(&format!("{path}.resources"), errors))
+    usage.validate(&format!("{path}.resources"), errors);
+    Ok(())
 }
 
 fn fragment_cuts_from_edges(

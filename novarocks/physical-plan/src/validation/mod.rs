@@ -63,8 +63,7 @@ use novarocks_type_contract::{
 };
 
 use crate::resource::{
-    MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS, validate_fragment_cut_resources,
-    validate_fragment_resources, validate_plan_resources,
+    validate_fragment_cut_resources, validate_fragment_resources, validate_plan_resources,
 };
 use crate::{
     AnnotationSubject, Fragment, FragmentCuts, FragmentId, NodeId, NodeKind,
@@ -457,10 +456,8 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
             ));
             return Err(ValidationErrors::from_collector(errors).into());
         };
-        let mut total_cut_items = 0usize;
-        let mut total_cut_bytes = 0usize;
         for fragment in plan.fragments().values() {
-            let Some(usage) = observe_cut(observation, |work| {
+            let Some(()) = observe_cut(observation, |work| {
                 cuts::preflight_fragment_cut_resources_in(
                     plan,
                     fragment.id(),
@@ -476,16 +473,6 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
                 ));
                 return Err(ValidationErrors::from_collector(errors).into());
             };
-            total_cut_items = total_cut_items.saturating_add(usage.items);
-            total_cut_bytes = total_cut_bytes.saturating_add(usage.bytes);
-            if total_cut_items > MAX_PLAN_DERIVED_CUT_ITEMS
-                || total_cut_bytes > MAX_PLAN_DERIVED_CUT_BYTES
-            {
-                errors.push(ValidationError::resource_limit(
-                    "fragments.cuts.resources",
-                    "aggregate derived fragment cuts exceed the plan publication budget",
-                ));
-            }
             if !errors.is_empty() {
                 return Err(ValidationErrors::from_collector(errors).into());
             }

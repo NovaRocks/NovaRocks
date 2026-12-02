@@ -57,6 +57,7 @@ pub(crate) struct CutResourcePreflight {
     usage: ResourceUsage,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct CutResourceUsage {
     pub(crate) items: usize,
@@ -245,11 +246,7 @@ impl CutResourcePreflight {
         )
     }
 
-    pub(crate) fn validate(self, path: &str, errors: &mut ValidationContext) -> CutResourceUsage {
-        let result = CutResourceUsage {
-            items: self.usage.items,
-            bytes: self.usage.bytes,
-        };
+    pub(crate) fn validate(self, path: &str, errors: &mut ValidationContext) {
         validate_usage(
             path,
             self.usage,
@@ -257,7 +254,14 @@ impl CutResourcePreflight {
             MAX_FRAGMENT_DYNAMIC_BYTES,
             errors,
         );
-        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn facts(&self) -> CutResourceUsage {
+        CutResourceUsage {
+            items: self.usage.items,
+            bytes: self.usage.bytes,
+        }
     }
 }
 
@@ -2370,7 +2374,8 @@ mod constant_resource_tests {
                 }
                 usage.add_constants_observed(&pools, &mut work).unwrap();
                 let mut errors = ValidationContext::new();
-                let counted = usage.validate("package.resources", &mut errors);
+                let counted = usage.facts();
+                usage.validate("package.resources", &mut errors);
                 work.finish().unwrap();
                 if item_axis {
                     assert_eq!(counted.items, MAX_FRAGMENT_DYNAMIC_ITEMS + extra);

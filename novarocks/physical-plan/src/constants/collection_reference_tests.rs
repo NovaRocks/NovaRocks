@@ -469,7 +469,8 @@ fn resources(
             resource.add_unpivot_sources_observed(fragment, pools, work)?;
         }
         let mut errors = crate::validation::ValidationContext::new();
-        let usage = resource.validate("collection.resources", &mut errors);
+        let usage = resource.facts();
+        resource.validate("collection.resources", &mut errors);
         assert!(errors.is_empty());
         Ok(usage)
     })
@@ -513,7 +514,8 @@ fn each_collection_reference_charges_selected_items_bytes_and_backing_once_at_ex
                 resource.add_constants_observed(&aliases, work)?;
                 resource.add_unpivot_sources_observed(&fragment, &aliases, work)?;
                 let mut errors = crate::validation::ValidationContext::new();
-                let actual = resource.validate("collection.resources", &mut errors);
+                let actual = resource.facts();
+                resource.validate("collection.resources", &mut errors);
                 assert!(errors.is_empty());
                 if item_axis {
                     assert_eq!(actual.items, crate::resource::MAX_FRAGMENT_DYNAMIC_ITEMS);
