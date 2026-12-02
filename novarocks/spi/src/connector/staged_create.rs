@@ -181,6 +181,10 @@ impl std::fmt::Debug for ConnectorPreparedCreateDocumentTarget {
 }
 
 impl ConnectorPreparedCreateDocumentTarget {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The prepared target validates the exact table, physical layout, and provider token together."
+    )]
     pub fn try_new(
         owner: ConnectorProviderBindingKey,
         catalog_handle: CatalogHandle,
