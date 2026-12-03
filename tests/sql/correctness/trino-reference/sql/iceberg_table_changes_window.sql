@@ -51,9 +51,9 @@ CREATE MATERIALIZED VIEW trc10_mv_${uuid0} AS SELECT count(*) AS total FROM trc1
 REFRESH MATERIALIZED VIEW trc10_mv_${uuid0};
 
 -- query 6
--- @result_contains=trc10_mv_${uuid0}
--- @result_contains=table-function
-EXPLAIN
+-- @result_contains=rewritten with mv: trc10_mv_${uuid0}
+-- @result_contains=relation-kind=table-function
+EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
 SELECT 'current' AS source_kind, count(*) AS rows_seen FROM trc10_${uuid0}
 UNION ALL
 SELECT 'events', count(*) FROM TABLE(system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '101', BIGINT '104'));
