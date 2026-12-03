@@ -1876,7 +1876,7 @@ impl EffectSource for AttemptTransportSource {
             if units < budget
                 && let Some(ports) = &mut self.ports
             {
-                let (changed, more) = ports.close_recipient_inputs(runtime);
+                let (changed, more) = ports.close_recipient_inputs(runtime, failed);
                 units += 1;
                 progressed |= changed;
                 port_more |= more;

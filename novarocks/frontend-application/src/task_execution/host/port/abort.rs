@@ -251,14 +251,15 @@ impl AttemptAbortIngress {
     pub(crate) fn participation_count(&self) -> usize {
         self.slots.len()
     }
-    /// Visit one member of the SAME immutable roster. Return only this original
-    /// submitted occurrence after actual Core/effect/reservation retirement;
-    /// keep its standing role and Abort intake alive for a later original call.
-    pub(crate) fn retire_ready_occurrence_after(
+    /// Visit one member of the same immutable roster. After receiver failure,
+    /// this owner can dispose its actual FIFO head even when intake has closed.
+    /// The original occurrence still owes its normal retirement checks.
+    pub(crate) fn progress_occurrence_after(
         &self,
         after: Option<ParticipationRef>,
+        failed: bool,
     ) -> Result<Option<(ParticipationRef, bool)>, ActorTurnError> {
-        if self.closed.load(Ordering::Acquire) {
+        if !failed && self.closed.load(Ordering::Acquire) {
             return Ok(None);
         }
         let next = after
@@ -276,6 +277,13 @@ impl AttemptAbortIngress {
         let Some(original) = position.as_ref() else {
             return Ok(Some((participation, false)));
         };
+        if failed
+            && let Some(payload) = super::failed_role_head(original.take_failed_role_payload())?
+        {
+            drop(position);
+            payload.dispose()?;
+            return Ok(Some((participation, true)));
+        }
         let retired = original.in_flight()?.is_some() && original.retire_ready_after_exit()?;
         Ok(Some((participation, retired)))
     }
