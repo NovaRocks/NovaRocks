@@ -1052,8 +1052,8 @@ impl TaskWirePeer {
                 }
                 D::CreateTask(create) => {
                     script.require_participation(create.request().participation())?;
-                    if !script.declares_task(create.request().identity())
-                        || !script.established
+                    let task = create.request().identity();
+                    if !script.declares_task(task)
                         || script.quiesce.is_some()
                         || script.released
                         || script.abort_cause.is_some()
@@ -1062,32 +1062,39 @@ impl TaskWirePeer {
                             "single-root Create is not admitted",
                         ));
                     }
-                    let task = create.request().identity();
-                    script.bind_exchange_descriptor(create.request().descriptor())?;
-                    if task != script.root {
-                        let (status, frames) = script.create_other_task(task)?;
-                        for frame in frames {
-                            Self::queue_single_root_frame(held, frame)?;
-                        }
-                        Some(Self::create_ack(task, status))
+                    if !script.established {
+                        // Create may reach the Worker once the Establish RPC
+                        // starts. Before ownership exists, refuse it without
+                        // applying the original operation or its descriptor.
+                        outcome = OperationOutcome::NotReady;
+                        None
                     } else {
-                        let status = if script.created {
-                            script.current_status()
-                        } else {
-                            TaskStatus::created(script.root).with_installed()
-                        };
-                        finish = !script.created;
-                        if finish {
-                            // Each actual modeled publication owns its revision.
-                            // Running is published even when a later catch-up
-                            // retains only the latest Finished snapshot.
-                            script.running_revision = Some(script.next_revision());
-                            if script.terminal.is_some() {
-                                script.assign_terminal_revisions();
+                        script.bind_exchange_descriptor(create.request().descriptor())?;
+                        if task != script.root {
+                            let (status, frames) = script.create_other_task(task)?;
+                            for frame in frames {
+                                Self::queue_single_root_frame(held, frame)?;
                             }
+                            Some(Self::create_ack(task, status))
+                        } else {
+                            let status = if script.created {
+                                script.current_status()
+                            } else {
+                                TaskStatus::created(script.root).with_installed()
+                            };
+                            finish = !script.created;
+                            if finish {
+                                // Each actual modeled publication owns its revision.
+                                // Running is published even when a later catch-up
+                                // retains only the latest Finished snapshot.
+                                script.running_revision = Some(script.next_revision());
+                                if script.terminal.is_some() {
+                                    script.assign_terminal_revisions();
+                                }
+                            }
+                            script.created = true;
+                            Some(Self::create_ack(script.root, status))
                         }
-                        script.created = true;
-                        Some(Self::create_ack(script.root, status))
                     }
                 }
                 D::UpdateTask(update) => {

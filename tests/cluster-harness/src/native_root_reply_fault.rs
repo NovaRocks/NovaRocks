@@ -5510,6 +5510,7 @@ mod tests {
             let mut actor = None;
             let mut control = None;
             let mut held_downstream_body = None;
+            let mut held_downstream_request = None;
             // All setup/verification errors pass through the original handle
             // cleanup below. JoinSet completion is awaited, not just aborted.
             let outcome = async {
@@ -5785,6 +5786,7 @@ mod tests {
                         ensure!(c.release_exact_original(&held.identity).is_err()
                             && c.observation().claimed == 0 && c.observation().emitted_messages == 0,
                             "expired hold minted an original release");
+                        held_downstream_request = Some((sender, send, reply));
                     }
                     OriginalHoldCase::SendDeadline => {
                         c.release_exact_original(&held.identity)?;
@@ -5807,6 +5809,7 @@ mod tests {
                         c.disarm();
                         ensure!(c.release_exact_original(&held.identity).is_err()
                             && c.observation().claimed == 0, "disarm became original release");
+                        held_downstream_request = Some((sender, send, reply));
                     }
                     OriginalHoldCase::Cancel | OriginalHoldCase::OtherReset | OriginalHoldCase::DeclaredCancelThenConnectionClose
                     | OriginalHoldCase::DeclaredCancelThenGracefulConnectionClose
@@ -5997,7 +6000,11 @@ mod tests {
                     Err(error) => { cleanup.get_or_insert(error.into()); },
                 }
             }
+            // Until the fixture owns the client driver's stop, retain the
+            // expired or disarmed request so its drop cannot send a competing
+            // reset and GOAWAY on the proxy's closing connection.
             tasks.abort_all();
+            drop(held_downstream_request.take());
             while let Some(joined) = tasks.join_next().await {
                 match joined {
                     Ok(Ok(())) => {},
