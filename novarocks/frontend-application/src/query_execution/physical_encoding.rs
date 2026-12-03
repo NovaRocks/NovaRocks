@@ -417,6 +417,60 @@ fn encode_completed_packages(
     parts.bind_capabilities(capabilities)
 }
 
+/// Render the original frozen plan for one authenticated development statement.
+#[cfg(novarocks_dev_controls)]
+pub(super) fn observe_frozen_limits(plan: &PhysicalPlan, token: &str) {
+    use novarocks_physical_plan::LimitPhase;
+
+    let plan_version = u128::from_be_bytes(*plan.version().as_bytes());
+    for fragment in plan.fragments().values() {
+        for node in fragment.nodes().values() {
+            let NodeKind::Limit {
+                limit,
+                offset,
+                phase,
+            } = node.kind
+            else {
+                continue;
+            };
+            let (phase, sequence) = match phase {
+                LimitPhase::Single => ("single", None),
+                LimitPhase::Partial { sequence } => ("partial", Some(sequence.get())),
+                LimitPhase::Final { sequence } => ("final", Some(sequence.get())),
+            };
+            let edge = node
+                .inputs
+                .first()
+                .and_then(|input| fragment.nodes().get(input))
+                .and_then(|input| match input.kind {
+                    NodeKind::ExchangeSource { edge, .. } => Some(edge),
+                    _ => None,
+                })
+                .filter(|_| phase != "partial")
+                .or_else(|| match fragment.sink() {
+                    novarocks_physical_plan::FragmentSink::Stream { edge }
+                        if phase == "partial" =>
+                    {
+                        Some(*edge)
+                    }
+                    _ => None,
+                })
+                .and_then(|edge| plan.edges().get(&edge));
+            eprintln!(
+                "{} token={token} plan_version={plan_version:032x} fragment={} node_id={} root={} phase={phase} sequence={sequence:?} row_limit={limit:?} offset={offset} edge={:?} destination_fragment={:?} destination_node={:?} delivery={:?}",
+                novarocks_failpoint::observation_marker::FE_FROZEN_LIMIT,
+                fragment.id().get(),
+                node.id.get(),
+                fragment.root() == node.id,
+                edge.map(|e| e.id.get()),
+                edge.map(|e| e.destination.fragment.get()),
+                edge.map(|e| e.destination.node.get()),
+                edge.map(|e| e.delivery),
+            );
+        }
+    }
+}
+
 /// Static output only. The original linear Provider access stays in its
 /// caller's stable Source throughout the closed worker call and its unwind.
 pub(crate) struct EncodedStaticPlan {

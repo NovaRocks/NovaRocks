@@ -1224,3 +1224,272 @@ fn finish_table_function_with_sink(
     crate::validate_fragment_definition(&fragment)?;
     Ok(fragment)
 }
+
+fn limit_pair_fixture(
+    bound: u64,
+    final_count: u64,
+    final_offset: u64,
+    final_sequence: Option<LimitSequenceId>,
+    filter_between: bool,
+    delivery: DeliveryRequirement,
+) -> (
+    Fragment,
+    Fragment,
+    Edge,
+    crate::tests::constant_fixture::ConstantFixture,
+) {
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut producer = FragmentBuilder::new(FragmentId::new(1));
+    let values = producer.reserve_node_id().unwrap();
+    let ty = ty(DataType::Boolean, false);
+    let value = producer
+        .add_value(
+            ty.clone(),
+            ValueOrigin::NodeOutput {
+                node: values,
+                output_ordinal: 0,
+            },
+        )
+        .unwrap();
+    let rows = [false, true].map(|row| -> Box<[crate::RootOrdinal]> {
+        let expression = producer
+            .define(values, ty.clone(), constants.boolean(row, &ty))
+            .unwrap();
+        Box::from([producer.root_definition(
+            values,
+            expression,
+            novarocks_type_contract::EvaluationDemand::Value,
+            crate::RootScope::AllPorts,
+        )])
+    });
+    producer
+        .add_values(values, Box::new(rows), Box::from([value]))
+        .unwrap();
+    crate::tests::unit_fixture::seal_pure_unit(&mut producer, values);
+    let partial = producer.reserve_node_id().unwrap();
+    let edge = EdgeId::new(1);
+    producer
+        .add_limit(
+            partial,
+            values,
+            Some(bound),
+            0,
+            LimitPhase::Partial {
+                sequence: LimitSequenceId::new(0),
+            },
+        )
+        .unwrap();
+    let producer = producer
+        .finish_fixture_definition(
+            partial,
+            FragmentSink::Stream { edge },
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+
+    let mut consumer = FragmentBuilder::new(FragmentId::new(2));
+    let receiver = consumer.reserve_node_id().unwrap();
+    let import = consumer
+        .add_value(
+            ty.clone(),
+            ValueOrigin::ExchangeImport {
+                edge,
+                source_value: value,
+            },
+        )
+        .unwrap();
+    consumer
+        .add_exchange_source(
+            receiver,
+            edge,
+            Box::from([(value, import)]),
+            Box::from([import]),
+            Distribution::Singleton,
+            RowMultiplicity::SingleCopy,
+        )
+        .unwrap();
+    // WHERE v over [false,true] must still see the second row. Moving it to
+    // the receiving side of a partial that admits only the first row is invalid.
+    let input = if filter_between {
+        let filter = consumer.reserve_node_id().unwrap();
+        let expression = consumer
+            .define(filter, ty, ExprKind::input(import))
+            .unwrap();
+        let predicate = consumer.root_definition(
+            filter,
+            expression,
+            novarocks_type_contract::EvaluationDemand::TruthOnly,
+            crate::RootScope::Port(0),
+        );
+        consumer
+            .add_filter(filter, receiver, Box::from([predicate]))
+            .unwrap();
+        crate::tests::unit_fixture::seal_pure_unit(&mut consumer, filter);
+        filter
+    } else {
+        receiver
+    };
+    let final_node = consumer.reserve_node_id().unwrap();
+    consumer
+        .add_limit(
+            final_node,
+            input,
+            Some(final_count),
+            final_offset,
+            final_sequence.map_or(LimitPhase::Single, |sequence| LimitPhase::Final {
+                sequence,
+            }),
+        )
+        .unwrap();
+    let consumer = consumer
+        .finish_fixture_definition(
+            final_node,
+            FragmentSink::Noop,
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let gather = Edge {
+        id: edge,
+        role: OutputRole::Relational,
+        delivery,
+        kind: EdgeKind::Stream,
+        source: EdgeSource {
+            fragment: producer.id(),
+            port: FragmentOutputPort::Root,
+            projection: Box::from([value]),
+        },
+        destination: EdgeDestination {
+            fragment: consumer.id(),
+            node: receiver,
+            receive_mapping: Box::from([(value, import)]),
+        },
+        partitioning: EdgePartitioning {
+            source: Distribution::Singleton,
+            destination: Distribution::Singleton,
+            source_multiplicity: RowMultiplicity::SingleCopy,
+            destination_multiplicity: RowMultiplicity::SingleCopy,
+            routing_only: Box::default(),
+        },
+    };
+    (producer, consumer, gather, constants)
+}
+
+fn publish_limit_fixture(
+    producer: Fragment,
+    consumer: Fragment,
+    gather: Edge,
+    constants: &mut crate::tests::constant_fixture::ConstantFixture,
+) -> Result<PhysicalPlan, String> {
+    let mut plan = PlanBuilder::new(version());
+    plan.add_fragment(producer).unwrap();
+    plan.add_fragment(consumer).unwrap();
+    plan.add_edge(gather).unwrap();
+    crate::tests::constant_fixture::publish_plan(plan, constants).map_err(|error| error.to_string())
+}
+
+#[test]
+fn limit_pair_checks_exact_gather_in_both_the_complete_plan_and_local_cuts() {
+    let sequence = Some(LimitSequenceId::new(0));
+    let (producer, consumer, gather, mut constants) = limit_pair_fixture(
+        15,
+        10,
+        5,
+        sequence,
+        false,
+        DeliveryRequirement::DemandDriven,
+    );
+    let plan =
+        publish_limit_fixture(producer.clone(), consumer.clone(), gather, &mut constants).unwrap();
+    let mut producer_cuts = fragment_cuts(&plan, producer.id()).unwrap();
+    let mut consumer_cuts = fragment_cuts(&plan, consumer.id()).unwrap();
+    validate_fragment(&producer, &producer_cuts).unwrap();
+    validate_fragment(&consumer, &consumer_cuts).unwrap();
+
+    producer_cuts.outbound[0].delivery = DeliveryRequirement::MustDrain;
+    consumer_cuts.inbound[0].delivery = DeliveryRequirement::MustDrain;
+    assert!(
+        validate_fragment(&producer, &producer_cuts)
+            .unwrap_err()
+            .to_string()
+            .contains("partial limit")
+    );
+    assert!(
+        validate_fragment(&consumer, &consumer_cuts)
+            .unwrap_err()
+            .to_string()
+            .contains("final limit")
+    );
+    producer_cuts.outbound[0].delivery = DeliveryRequirement::DemandDriven;
+    consumer_cuts.inbound[0].delivery = DeliveryRequirement::DemandDriven;
+    producer_cuts.outbound[0].kind = EdgeKind::CteMulticast(CteDeliveryMode::Coupled);
+    assert!(
+        validate_fragment(&producer, &producer_cuts)
+            .unwrap_err()
+            .to_string()
+            .contains("partial limit")
+    );
+
+    let (_, filtered, _, _) =
+        limit_pair_fixture(1, 1, 0, sequence, true, DeliveryRequirement::DemandDriven);
+    assert!(
+        validate_fragment(&filtered, &consumer_cuts)
+            .unwrap_err()
+            .to_string()
+            .contains("final limit must directly")
+    );
+
+    for (bound, count, offset, sequence, filter, delivery, expected) in [
+        (
+            1,
+            1,
+            0,
+            sequence,
+            true,
+            DeliveryRequirement::DemandDriven,
+            "directly paired",
+        ),
+        (
+            15,
+            10,
+            5,
+            sequence,
+            false,
+            DeliveryRequirement::MustDrain,
+            "demand-driven gather",
+        ),
+        (
+            14,
+            10,
+            5,
+            sequence,
+            false,
+            DeliveryRequirement::DemandDriven,
+            "matching bounds",
+        ),
+        (
+            15,
+            10,
+            5,
+            None,
+            false,
+            DeliveryRequirement::DemandDriven,
+            "one partial and one final",
+        ),
+        (
+            15,
+            10,
+            5,
+            Some(LimitSequenceId::new(1)),
+            false,
+            DeliveryRequirement::DemandDriven,
+            "one partial and one final",
+        ),
+    ] {
+        let (source, receiver, edge, mut constants) =
+            limit_pair_fixture(bound, count, offset, sequence, filter, delivery);
+        let error = publish_limit_fixture(source, receiver, edge, &mut constants).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}

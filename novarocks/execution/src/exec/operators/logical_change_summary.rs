@@ -1323,7 +1323,6 @@ pub(crate) mod tests {
             DataStreamPartitionType::Unpartitioned,
             vec![],
             layout.slots().to_vec(),
-            None,
             StaticStreamContract {
                 role: ProgramOutputRole::Summary(kind),
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain,

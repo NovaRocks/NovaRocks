@@ -101,7 +101,6 @@ mod tests {
             DataStreamPartitionType::Unpartitioned,
             vec![],
             vec![SlotId::new(7), SlotId::new(7)],
-            None,
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
@@ -116,7 +115,6 @@ mod tests {
             DataStreamPartitionType::Unpartitioned,
             vec![],
             vec![SlotId::new(7); crate::sink::MAX_STATIC_SINK_COLUMNS + 1],
-            None,
             crate::StaticStreamContract {
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,

@@ -58,3 +58,17 @@ SELECT COUNT(*) FROM (
 LEFT JOIN (
   SELECT 1 AS marker FROM ${case_db}.t_limit_global LIMIT 1
 ) m ON true;
+
+-- query 8
+-- @skip_result_check=true
+-- @result_contains=LOCAL LIMIT (limit=15)
+-- @result_contains=GATHER
+-- @result_contains=LIMIT (limit=10, offset=5)
+EXPLAIN SELECT k1 FROM ${case_db}.t_limit_global OFFSET 5 LIMIT 10;
+
+-- query 9
+-- @skip_result_check=true
+-- @result_contains=LOCAL LIMIT (limit=15)
+-- @result_contains=limit=10, offset=5
+EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+  SELECT k1 FROM ${case_db}.t_limit_global OFFSET 5 LIMIT 10;

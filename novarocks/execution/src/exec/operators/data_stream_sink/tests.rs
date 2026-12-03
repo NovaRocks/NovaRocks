@@ -213,6 +213,10 @@ fn prepare_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOperator) {
 }
 
 fn typed_int64_chunk(rows: usize) -> Chunk {
+    typed_int64_chunk_from(0, rows)
+}
+
+fn typed_int64_chunk_from(start: i64, rows: usize) -> Chunk {
     use novarocks_type_contract::{
         TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
@@ -238,7 +242,7 @@ fn typed_int64_chunk(rows: usize) -> Chunk {
     Chunk::try_new_typed_with_columns_observed::<ExecutionFailure, _>(
         schema,
         vec![Arc::new(arrow::array::Int64Array::from_iter_values(
-            0..rows as i64,
+            start..start + rows as i64,
         ))],
         rows,
         |_| Ok(()),
@@ -1359,6 +1363,138 @@ fn a_driver_still_holding_rows_is_not_counted_against_the_driver_set() {
         !state.force_eos_sent.load(Ordering::SeqCst),
         "the one-shot guard is for a genuine accounting error, not for this"
     );
+}
+
+#[test]
+fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdrawal() {
+    use crate::exec::operators::LimitProcessorFactory;
+    use crate::exec::pipeline::operator_factory::OperatorFactory;
+    use crate::exec::pipeline::test_driver::TestDriver;
+    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitItem;
+
+    for withdrawn in [false, true] {
+        let fixture = Fixture::new();
+        let transport = fixture.transport();
+        let runtime = fixture.state();
+        let mut holding = make_test_operator(&fixture);
+        let mut last_claim = make_test_operator(&fixture);
+        last_claim.driver_id = 1;
+        gate_destinations(&mut holding, vec![make_test_destination(&fixture)]);
+        share_factory_binding(&holding, &mut last_claim);
+        prepare_test_operator(&fixture, &mut holding);
+        prepare_test_operator(&fixture, &mut last_claim);
+        let memory = MemTracker::new_root("shared limit stream");
+        holding.set_mem_tracker(memory.clone());
+        last_claim.set_mem_tracker(memory.clone());
+
+        let limit = LimitProcessorFactory::new(1, Some(3), 0);
+        let mut first = limit.create(2, 0);
+        let mut second = limit.create(2, 1);
+        first.set_construction_factory(holding.construction_factory.as_ref().unwrap().clone());
+        first.prepare().unwrap();
+        second.set_construction_factory(last_claim.construction_factory.as_ref().unwrap().clone());
+        second.prepare().unwrap();
+        let mut first = TestDriver::new(first.as_mut(), &runtime);
+        let mut second = TestDriver::new(second.as_mut(), &runtime);
+
+        let output = first
+            .input_and_collect(typed_int64_chunk(2))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(output.len(), 2);
+        assert!(matches!(first.next(), NextStep::NeedInput));
+        assert_eq!(
+            SinkKernel::consume_for_test(&mut holding, &runtime, output)
+                .unwrap()
+                .committed_rows,
+            2
+        );
+        assert!(holding.has_pending_data());
+        assert_eq!(transport.call_count(), 0);
+        assert!(
+            memory.current() > 0,
+            "the backpressured driver owns the rows"
+        );
+
+        let output = second
+            .input_and_collect(typed_int64_chunk_from(2, 2))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(output.len(), 1);
+        assert!(matches!(second.next(), NextStep::Finished));
+        open_edges(&last_claim, &[edge_id(1)]);
+        assert_eq!(
+            SinkKernel::consume_for_test(&mut last_claim, &runtime, output)
+                .unwrap()
+                .committed_rows,
+            1
+        );
+        assert!(matches!(
+            SinkKernel::finish_for_test(&mut last_claim, &runtime)
+                .unwrap()
+                .next,
+            NextStep::Finished
+        ));
+        assert!(holding.has_pending_data());
+        let frames = transport.frames();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            decoded_int64_rows(&holding, &frames[0].receiver.payload),
+            vec![2]
+        );
+        drop(frames);
+
+        if withdrawn {
+            // The receiver independently filled its demand and withdrew this
+            // exact stream while B still owned two untransmitted rows.
+            cancel_edge(&holding, edge_id(1));
+        }
+        assert!(matches!(
+            SinkKernel::finish_for_test(&mut holding, &runtime)
+                .unwrap()
+                .next,
+            NextStep::Finished
+        ));
+        assert!(!holding.has_pending_data());
+        assert!(matches!(
+            SinkKernel::poll_for_test(&mut holding, &runtime)
+                .unwrap()
+                .next,
+            NextStep::Finished
+        ));
+        let frames = transport.take_frames();
+        if withdrawn {
+            assert_eq!(frames.len(), 1);
+            assert!(matches!(
+                frames[0].receiver.item,
+                ExchangeUnitItem::Unit { .. }
+            ));
+        } else {
+            let mut rows = Vec::new();
+            let mut ends = 0;
+            for frame in &frames {
+                match frame.receiver.item {
+                    ExchangeUnitItem::Unit { .. } => {
+                        assert_eq!(ends, 0, "End must follow every claimed row");
+                        rows.extend(decoded_int64_rows(&holding, &frame.receiver.payload));
+                    }
+                    ExchangeUnitItem::End(_) => ends += 1,
+                }
+            }
+            rows.sort_unstable();
+            assert_eq!(rows, vec![0, 1, 2]);
+            assert_eq!(ends, 1);
+        }
+        for sink in [&mut holding, &mut last_claim] {
+            sink.begin_exit().unwrap();
+            assert!(matches!(sink.observe_exit().progress, ExitProgress::Exited));
+        }
+        drop(frames);
+        assert_eq!(transport.call_count(), 0, "exit cannot send more frames");
+        assert_eq!(memory.current(), 0);
+    }
 }
 
 #[test]

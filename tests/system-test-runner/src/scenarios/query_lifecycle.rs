@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::scenarios::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
+mod distributed_limit;
 mod fe_crash;
 mod limit_zero;
 
@@ -71,6 +72,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(NoEffectReadAfterBackendExit::default()),
         Box::new(LiveBackendPartition::default()),
         Box::new(limit_zero::LimitZeroUnknownSender::default()),
+        Box::new(distributed_limit::DistributedLimitStages::default()),
         Box::new(Nid2CreateRejected::default()),
         Box::new(Nid2CreateReceiptForeignTask::default()),
         Box::new(Nid2ForeignStatusProcess::default()),

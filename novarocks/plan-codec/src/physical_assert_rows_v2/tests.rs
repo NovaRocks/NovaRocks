@@ -595,6 +595,7 @@ fn wire_presence_unknown_comparison_and_exact_value_namespace_refuse() {
             kind: p::NodeKind::Limit {
                 limit: Some(0),
                 offset: 0,
+                phase: p::LimitPhase::Single,
             },
             ..keyed()
         };

@@ -185,7 +185,8 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// Revision 57 adds fieldless complete join-build presence and required
 /// activation for every original scan in an exclusive probe subtree.
 /// Revision 58 adds the nominal NUMBER declaration and its canonical carrier.
-pub const PLAN_CONTRACT_REVISION: u32 = 58;
+/// Revision 59 freezes single and directly paired partial/final LIMIT phases.
+pub const PLAN_CONTRACT_REVISION: u32 = 59;
 
 #[cfg(test)]
 mod tests;

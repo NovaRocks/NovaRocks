@@ -135,6 +135,7 @@ fn input(
         kind: NodeKind::Limit {
             limit: Some(2),
             offset: 0,
+            phase: crate::LimitPhase::Single,
         },
     };
     FragmentStructureInput {

@@ -291,46 +291,43 @@ impl FragmentBuilder {
         })
     }
 
-    /// Adds a global limit over `input`.
-    ///
-    /// A global limit is only meaningful over a single stream of single-copy
-    /// rows, so the requirement is checked here instead of being restated by
-    /// the caller and then re-derived by the contract. Row order survives;
-    /// nothing else about the input can.
+    /// Adds a limit with its explicitly authored counting phase.
     pub fn add_limit(
         &mut self,
         node: NodeId,
         input: NodeId,
         limit: Option<u64>,
         offset: u64,
+        phase: crate::LimitPhase,
     ) -> Result<(), BuildError> {
         let source = self
             .nodes
             .get(&input)
             .ok_or(BuildError::UndefinedInput { node, input })?;
-        if source.output_properties.distribution != crate::Distribution::Singleton
-            || source.output_properties.row_multiplicity != crate::RowMultiplicity::SingleCopy
+        if !phase.admits_counts(limit, offset) {
+            return Err(BuildError::InvalidLimitCounts(node));
+        }
+        let requirement = phase.input_requirement();
+        if source.output_properties.row_multiplicity != requirement.row_multiplicity
+            || (requirement.distribution == crate::Distribution::Singleton
+                && source.output_properties.distribution != crate::Distribution::Singleton)
         {
-            return Err(BuildError::LimitInputIsNotGlobal(node));
+            return Err(BuildError::InvalidLimitInput(node));
         }
         let columns = source.output.columns.clone();
-        let output_properties = crate::PhysicalProperties {
-            distribution: crate::Distribution::Singleton,
-            row_multiplicity: crate::RowMultiplicity::SingleCopy,
-            ordering: source.output_properties.ordering.clone(),
-        };
+        let output_properties = phase.output_properties(&source.output_properties);
         self.insert_node_unchecked(PhysicalNode {
             expressions: None,
             id: node,
             inputs: Box::from([input]),
-            required_inputs: Box::from([crate::PhysicalProperties {
-                distribution: crate::Distribution::Singleton,
-                row_multiplicity: crate::RowMultiplicity::SingleCopy,
-                ordering: Box::default(),
-            }]),
+            required_inputs: Box::from([requirement]),
             output_properties,
             output: OutputPort { node, columns },
-            kind: NodeKind::Limit { limit, offset },
+            kind: NodeKind::Limit {
+                limit,
+                offset,
+                phase,
+            },
         })
     }
 
@@ -1508,7 +1505,8 @@ pub enum BuildError {
     FilterWithoutPredicate(NodeId),
     /// A global limit was built over rows that are not one single-copy stream,
     /// where "the first N rows" has no single meaning.
-    LimitInputIsNotGlobal(NodeId),
+    InvalidLimitInput(NodeId),
+    InvalidLimitCounts(NodeId),
     /// A cardinality assertion was built over replicated rows, where counting
     /// them counts execution copies rather than logical rows.
     AssertionOverReplicatedRows(NodeId),
@@ -1615,9 +1613,14 @@ impl fmt::Display for BuildError {
             Self::FilterWithoutPredicate(id) => {
                 write!(formatter, "filter node {} has no predicate", id.get())
             }
-            Self::LimitInputIsNotGlobal(id) => write!(
+            Self::InvalidLimitInput(id) => write!(
                 formatter,
-                "limit node {} requires one single-copy singleton input",
+                "limit node {} input does not satisfy its phase requirements",
+                id.get()
+            ),
+            Self::InvalidLimitCounts(id) => write!(
+                formatter,
+                "limit node {} has invalid row counts for its phase",
                 id.get()
             ),
             Self::AssertionOverReplicatedRows(id) => write!(

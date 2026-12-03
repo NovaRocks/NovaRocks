@@ -16,7 +16,7 @@
 // under the License.
 use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{
-    CteDeliveryMode, Distribution, Edge, EdgeKind, NodeKind, StagePlacementPolicy,
+    CteDeliveryMode, Distribution, Edge, EdgeKind, LimitPhase, NodeKind, StagePlacementPolicy,
 };
 use novarocks_sql_testkit::sql_source_with_declared_fields;
 
@@ -55,7 +55,16 @@ fn a_retained_projection_keeps_the_limit_gather_after_the_cte_receiver() {
         consumer.stage_placement(),
         StagePlacementPolicy::FollowSources { sources } if sources.as_ref() == [producer]
     ));
-    let projection = &consumer.nodes()[&consumer.root()];
+    let partial = &consumer.nodes()[&consumer.root()];
+    let NodeKind::Limit {
+        limit: Some(1),
+        offset: 0,
+        phase: LimitPhase::Partial { sequence },
+    } = partial.kind
+    else {
+        panic!("the dedicated consumer fragment can limit its own output");
+    };
+    let projection = &consumer.nodes()[&partial.inputs[0]];
     assert!(matches!(&projection.kind, NodeKind::Project { .. }));
     assert_eq!(projection.inputs.as_ref(), &[limited.destination.node]);
     let gather = plan
@@ -73,8 +82,11 @@ fn a_retained_projection_keeps_the_limit_gather_after_the_cte_receiver() {
         &StagePlacementPolicy::Singleton
     );
     assert!(limit_stage.nodes().values().any(|node| {
-        matches!(&node.kind, NodeKind::Limit { .. })
-            && node.inputs.as_ref() == [gather.destination.node]
+        matches!(
+            node.kind,
+            NodeKind::Limit { limit: Some(1), offset: 0, phase: LimitPhase::Final { sequence: final_sequence } }
+                if final_sequence == sequence
+        ) && node.inputs.as_ref() == [gather.destination.node]
     }));
 }
 

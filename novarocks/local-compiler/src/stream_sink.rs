@@ -816,7 +816,6 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
             partition_type,
             partition_exprs,
             columns,
-            None,
             StaticStreamContract {
                 role,
                 delivery,
@@ -1087,7 +1086,6 @@ pub(crate) fn lower_summary_outputs_with_creation<H>(
                 DataStreamPartitionType::Unpartitioned,
                 Vec::new(),
                 slots.to_vec(),
-                None,
                 StaticStreamContract {
                     role,
                     delivery,

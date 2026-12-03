@@ -24,6 +24,7 @@ mod graph;
 mod guarantee;
 mod index;
 mod io_cuts;
+mod limit;
 mod limits;
 mod node;
 mod node_units;
@@ -354,6 +355,7 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
             ));
             return Err(ValidationErrors::from_collector(errors).into());
         };
+        run_validation_stage!(limit::validate_limit_pairs(plan, &derivation, &mut errors));
         let mut total_cut_items = 0usize;
         let mut total_cut_bytes = 0usize;
         for fragment in plan.fragments().values() {

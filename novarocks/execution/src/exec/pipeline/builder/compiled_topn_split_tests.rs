@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A two-phase row-count TopN split run end to end through compiled programs
+//! Row-count TopN and unordered LIMIT splits run end to end through compiled programs
 //! only. A Values fragment hashes its rows to two Partial TopN instances, each
 //! running two drivers; each instance keeps its own top `limit + offset` rows
 //! and a gather stream carries both prefixes to one Final TopN, which
@@ -43,15 +43,15 @@ use novarocks_expression_contract::{ExprKind, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
 };
-use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeKind};
+use novarocks_local_program::{KernelAbiVersion, LimitScope, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
     FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-    HashDefinition, HashPartitionScheme, NodeId, NullOrdering, PartitionCountDomain,
-    PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalPlan,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
-    ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, TopNSequenceId, ValueId,
-    ValueOrigin, extract_fragment_packages,
+    HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering,
+    PartitionCountDomain, PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId,
+    PhysicalPlan, PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, TopNSequenceId,
+    ValueId, ValueOrigin, extract_fragment_packages,
 };
 use novarocks_type_contract::EvaluationDemand;
 use novarocks_types::UniqueId;
@@ -81,7 +81,7 @@ const FINAL: FragmentId = FragmentId::new(3);
 const HASH_EDGE: EdgeId = EdgeId::new(5);
 const GATHER_EDGE: EdgeId = EdgeId::new(6);
 const SEQUENCE: TopNSequenceId = TopNSequenceId::new(9);
-/// Drivers of each partial instance: the TopN gathers them to one.
+/// Drivers of each partial instance before its local reduction.
 const PARTIAL_DOP: usize = 2;
 
 const SOURCE_FINST: UniqueId = UniqueId::new(0x81, 0x01);
@@ -344,9 +344,9 @@ fn edge(
     }
 }
 
-/// `Values(a, b) -> Stream(Hash[b])` | `ExchangeSource -> Partial TopN ->
-/// Stream(Gather)` | `ExchangeSource -> Final TopN -> Result`.
-fn plan(keys: &[Key], limit: u64, offset: u64) -> PhysicalPlan {
+/// `Values(a, b) -> Stream(Hash[b])` | `ExchangeSource -> Partial ->
+/// Stream(Gather)` | `ExchangeSource -> Final -> Result`.
+fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let mut source = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
@@ -384,23 +384,38 @@ fn plan(keys: &[Key], limit: u64, offset: u64) -> PhysicalPlan {
     let partial_columns = receive(&mut partial, partial_receiver, HASH_EDGE, columns, |c| {
         hash(c[1])
     });
-    let partial_topn = partial.reserve_node_id().unwrap();
-    let order = sort_exprs(&mut partial, partial_topn, partial_columns, keys);
+    let partial_root = partial.reserve_node_id().unwrap();
     // A partial carries the whole final window as its row budget, no offset.
-    partial
-        .add_top_n(
-            partial_topn,
-            partial_receiver,
-            order,
-            limit + offset,
-            0,
-            TopNPhase::Partial { sequence: SEQUENCE },
-        )
-        .unwrap();
+    match keys {
+        Some(keys) => {
+            let order = sort_exprs(&mut partial, partial_root, partial_columns, keys);
+            partial
+                .add_top_n(
+                    partial_root,
+                    partial_receiver,
+                    order,
+                    limit + offset,
+                    0,
+                    TopNPhase::Partial { sequence: SEQUENCE },
+                )
+                .unwrap();
+        }
+        None => partial
+            .add_limit(
+                partial_root,
+                partial_receiver,
+                Some(limit + offset),
+                0,
+                LimitPhase::Partial {
+                    sequence: LimitSequenceId::new(9),
+                },
+            )
+            .unwrap(),
+    }
     super::family_fixture::seal_no_call_units(&mut partial);
     let partial = partial
         .finish_definition(
-            partial_topn,
+            partial_root,
             FragmentSink::Stream { edge: GATHER_EDGE },
             dop(u32::try_from(PARTIAL_DOP).unwrap()),
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
@@ -419,27 +434,46 @@ fn plan(keys: &[Key], limit: u64, offset: u64) -> PhysicalPlan {
         partial_columns,
         |_| Distribution::Singleton,
     );
-    let final_topn = last.reserve_node_id().unwrap();
-    let order = sort_exprs(&mut last, final_topn, final_columns, keys);
-    last.add_top_n(
-        final_topn,
-        final_receiver,
-        order,
-        limit,
-        offset,
-        TopNPhase::Final { sequence: SEQUENCE },
-    )
-    .unwrap();
+    let final_root = last.reserve_node_id().unwrap();
+    match keys {
+        Some(keys) => {
+            let order = sort_exprs(&mut last, final_root, final_columns, keys);
+            last.add_top_n(
+                final_root,
+                final_receiver,
+                order,
+                limit,
+                offset,
+                TopNPhase::Final { sequence: SEQUENCE },
+            )
+            .unwrap();
+        }
+        None => last
+            .add_limit(
+                final_root,
+                final_receiver,
+                Some(limit),
+                offset,
+                LimitPhase::Final {
+                    sequence: LimitSequenceId::new(9),
+                },
+            )
+            .unwrap(),
+    }
     super::family_fixture::seal_no_call_units(&mut last);
     let last = last
         .finish_definition(
-            final_topn,
+            final_root,
             FragmentSink::Result,
-            dop(1),
+            dop(if keys.is_some() {
+                1
+            } else {
+                PARTIAL_DOP as u32
+            }),
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let output = last.nodes()[&final_topn].output.clone();
+    let output = last.nodes()[&final_root].output.clone();
 
     let mut plan = crate::exec::operators::family_fixture::constant_sources::PlanBuilder::new(
         PlanVersionId::try_new([83; 16]).unwrap(),
@@ -488,7 +522,7 @@ fn plan(keys: &[Key], limit: u64, offset: u64) -> PhysicalPlan {
     })
     .unwrap();
     plan.finish_observed(&crate::exec::operators::family_fixture::constant_sources::control())
-        .unwrap_or_else(|error| panic!("the split TopN plan validates: {error:?}"))
+        .unwrap_or_else(|error| panic!("the split plan validates: {error:?}"))
 }
 
 // Explicit small-fixture admission; these are test inputs, not defaults.
@@ -770,34 +804,48 @@ struct SplitRun {
     result: Vec<Row>,
 }
 
-fn run_split(keys: &[Key], limit: u64, offset: u64) -> SplitRun {
+fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
     let plan = plan(keys, limit, offset);
     let mut packages = packages(&plan);
     let source = compile(packages.remove(&SOURCE).unwrap(), 1, false);
     let partial = compile(packages.remove(&PARTIAL).unwrap(), PARTIAL_DOP, false);
-    let last = compile(packages.remove(&FINAL).unwrap(), 1, true);
+    let final_dop = if keys.is_some() { 1 } else { PARTIAL_DOP };
+    let last = compile(packages.remove(&FINAL).unwrap(), final_dop, true);
 
-    // Both phases lower to the ordinary local TopN: the partial with its
-    // whole-window budget and no offset, the final with the frozen window.
-    let topn = |program: &LocalProgram| {
-        let root = program.graph().root();
-        match program.graph().nodes()[root.index()].kind() {
-            ProgramNodeKind::Sort {
-                mode: novarocks_local_program::LocalSortMode::RowsTopN { limit, offset },
-                ..
-            } => (Some(*limit), *offset),
-            other => panic!("the split root is a local TopN, got {other:?}"),
-        }
-    };
     let window = usize::try_from(limit + offset).unwrap();
-    assert_eq!(topn(&partial), (Some(window), 0));
-    assert_eq!(
-        topn(&last),
-        (
-            Some(usize::try_from(limit).unwrap()),
-            usize::try_from(offset).unwrap()
-        )
-    );
+    let limit = usize::try_from(limit).unwrap();
+    let offset = usize::try_from(offset).unwrap();
+    for (program, bound, skipped, scope) in [
+        (&partial, window, 0, LimitScope::PerInstance),
+        (&last, limit, offset, LimitScope::WholeInput),
+    ] {
+        let graph = program.graph();
+        let actual = graph.nodes()[graph.root().index()].kind();
+        match (keys, actual) {
+            (
+                Some(_),
+                ProgramNodeKind::Sort {
+                    mode: novarocks_local_program::LocalSortMode::RowsTopN { limit, offset },
+                    ..
+                },
+            ) => assert_eq!((*limit, *offset), (bound, skipped)),
+            (
+                None,
+                ProgramNodeKind::Limit {
+                    limit,
+                    offset,
+                    scope: actual_scope,
+                    ..
+                },
+            ) => {
+                assert_eq!(
+                    (*limit, *offset, *actual_scope),
+                    (Some(bound), skipped, scope)
+                );
+            }
+            (_, other) => panic!("unexpected split root {other:?}"),
+        }
+    }
     assert_eq!(partial.graph().profile().pipeline_dop().get(), PARTIAL_DOP);
 
     let fixture = Fixture::new();
@@ -811,6 +859,16 @@ fn run_split(keys: &[Key], limit: u64, offset: u64) -> SplitRun {
         .map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST], &port));
     // Both partial instances send to the one Final.
     let final_bindings = register(&fixture, &last, FINAL_FINST, &PARTIAL_FINSTS, &port);
+
+    if keys.is_none() {
+        assert_limit_pipeline_dop(
+            &partial,
+            partial_bindings[0].clone(),
+            PARTIAL_DOP as i32,
+            None,
+        );
+        assert_limit_pipeline_dop(&last, final_bindings.clone(), 1, Some(1));
+    }
 
     let sink = stream_sink(
         &fixture,
@@ -869,7 +927,7 @@ fn run_split(keys: &[Key], limit: u64, offset: u64) -> SplitRun {
 
 /// Runs the split and checks every observed stage against the oracle.
 fn assert_split(keys: &[Key], limit: usize, offset: usize) -> SplitRun {
-    let run = run_split(keys, limit as u64, offset as u64);
+    let run = run_split(Some(keys), limit as u64, offset as u64);
     // The hash stream placed every row on exactly one partial instance, and
     // both instances hold rows, so the Final really merges two prefixes.
     let mut placed = run.partial_inputs.concat();
@@ -888,6 +946,56 @@ fn assert_split(keys: &[Key], limit: usize, offset: usize) -> SplitRun {
     // The Final publishes the frozen window of the whole relation.
     assert_window(&run.result, &ROWS, keys, limit, offset);
     run
+}
+
+fn assert_limit_pipeline_dop(
+    program: &Arc<LocalProgram>,
+    bindings: ExchangeBindings,
+    limit_dop: i32,
+    root_sink_dop: Option<i32>,
+) {
+    let pipeline_dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
+    let graph = super::build_compiled_pipeline_graph_for_test(
+        program,
+        bindings,
+        crate::exec::pipeline::binding::ScanBindings::default(),
+        crate::runtime::task::CompiledWriterBindings::default(),
+        None,
+        crate::exec::pipeline::dependency::DependencyManager::new(),
+        pipeline_dop,
+        root_sink_dop,
+        crate::runtime::execution_runtime::test_execution_function_set(),
+        Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
+    )
+    .unwrap();
+    let counting_pipelines: Vec<_> = graph
+        .pipelines
+        .iter()
+        .filter(|pipeline| {
+            pipeline
+                .factories
+                .iter()
+                .any(|factory| factory.name().starts_with("LIMIT"))
+        })
+        .map(|pipeline| pipeline.dop)
+        .collect();
+    assert_eq!(counting_pipelines, [limit_dop]);
+}
+
+#[test]
+fn split_limit_retains_input_drivers_and_counts_each_instance_independently() {
+    let run = run_split(None, 2, 1);
+    for (input, output) in run.partial_inputs.iter().zip(&run.partial_outputs) {
+        // Both instances have enough input to spend their entire task-local budget.
+        assert!(input.len() > 3);
+        assert_eq!(output.len(), 3);
+        assert!(output.iter().all(|row| input.contains(row)));
+        assert_eq!(output.iter().collect::<BTreeSet<_>>().len(), output.len());
+    }
+    let sent = run.partial_outputs.concat();
+    assert_eq!(run.result.len(), 2);
+    assert!(run.result.iter().all(|row| sent.contains(row)));
+    assert_ne!(run.result[0], run.result[1]);
 }
 
 #[test]

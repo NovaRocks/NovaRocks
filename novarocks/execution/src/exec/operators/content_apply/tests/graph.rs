@@ -227,7 +227,6 @@ fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> S
         DataStreamPartitionType::Unpartitioned,
         vec![],
         layout.slots().to_vec(),
-        None,
         StaticStreamContract {
             role,
             delivery: ExchangeDeliveryRequirement::MustDrain,

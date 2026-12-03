@@ -266,6 +266,8 @@ impl FrontendQueryCompiler {
                     control: encoding_control,
                     #[cfg(novarocks_dev_controls)]
                     rewrite,
+                    #[cfg(novarocks_dev_controls)]
+                    statement_observation: execution.test_statement_nomination().cloned(),
                 },
             ))),
         ) {

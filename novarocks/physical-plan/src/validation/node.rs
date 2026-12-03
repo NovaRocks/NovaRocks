@@ -1208,13 +1208,6 @@ pub(crate) fn validate_node_semantics(
                 ));
             }
         }
-        NodeKind::Limit {
-            limit: None,
-            offset: 0,
-        } => errors.push(ValidationError::new(
-            path,
-            "limit node has neither a limit nor an offset",
-        )),
         NodeKind::Sort { order_by, mode } => {
             require_passthrough_output(fragment, node, path, errors);
             validate_ordering_expressions(fragment, node, indexes, order_by, path, errors);
@@ -1320,23 +1313,22 @@ pub(crate) fn validate_node_semantics(
                 ));
             }
         }
-        NodeKind::Limit { .. } => {
+        NodeKind::Limit {
+            limit,
+            offset,
+            phase,
+        } => {
             require_passthrough_output(fragment, node, path, errors);
-            let singleton = node
-                .required_inputs
-                .first()
-                .is_some_and(|required| required.distribution == Distribution::Singleton)
-                && node
-                    .inputs
-                    .first()
-                    .and_then(|input| fragment.nodes().get(input))
-                    .is_some_and(|input| {
-                        input.output_properties.distribution == Distribution::Singleton
-                    });
-            if !singleton {
+            if !phase.admits_counts(*limit, *offset) {
                 errors.push(ValidationError::new(
                     path,
-                    "global limit requires a singleton input",
+                    "invalid row counts for limit phase",
+                ));
+            }
+            if node.required_inputs.as_ref() != [phase.input_requirement()] {
+                errors.push(ValidationError::new(
+                    path,
+                    "invalid input requirement for limit phase",
                 ));
             }
         }

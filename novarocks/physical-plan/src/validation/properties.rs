@@ -1476,7 +1476,7 @@ fn derive_node_output_properties_from(
             }
             return Ok(Some(expected));
         }
-        NodeKind::Limit { .. } => {
+        NodeKind::Limit { phase, .. } => {
             let Some(input) = node
                 .inputs
                 .first()
@@ -1484,17 +1484,13 @@ fn derive_node_output_properties_from(
             else {
                 return Ok(None);
             };
-            let expected = crate::PhysicalProperties {
-                distribution: Distribution::Singleton,
-                row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: input.ordering.clone(),
-            };
+            let expected = phase.output_properties(input);
             if input.row_multiplicity != RowMultiplicity::SingleCopy
                 || target.actual(node, &expected) != &expected
             {
                 errors.push(ValidationError::new(
                     path,
-                    "limit output properties exceed its replica-equivalence proof",
+                    "limit output properties do not match its phase and input",
                 ));
             }
             return Ok(Some(expected));

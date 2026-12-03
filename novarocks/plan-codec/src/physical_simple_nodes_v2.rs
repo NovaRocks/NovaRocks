@@ -33,7 +33,7 @@ use novarocks_connector_contract::{
     ConnectorMutationContributionGroupId, ConnectorWriteRouteId, WriteTargetOrdinal,
 };
 use novarocks_physical_plan as p;
-use novarocks_proto_models::physical_package_v2 as wire;
+use novarocks_proto_models::{physical_control_v2::Empty, physical_package_v2 as wire};
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
 type Error = SimpleNodeCodecError;
 
@@ -738,10 +738,23 @@ fn emit_encode(
                     .map_err(|_| invalid("system relation row count overflow"))?,
             })
         }
-        p::NodeKind::Limit { limit, offset } => wire::physical_node::Kind::Limit(wire::LimitNode {
-            limit: *limit,
-            offset: *offset,
-        }),
+        p::NodeKind::Limit {
+            limit,
+            offset,
+            phase,
+        } => {
+            use wire::limit_phase::Kind;
+            let kind = match phase {
+                p::LimitPhase::Single => Kind::Single(Empty {}),
+                p::LimitPhase::Partial { sequence } => Kind::PartialSequenceId(sequence.get()),
+                p::LimitPhase::Final { sequence } => Kind::FinalSequenceId(sequence.get()),
+            };
+            wire::physical_node::Kind::Limit(wire::LimitNode {
+                limit: *limit,
+                offset: *offset,
+                phase: Some(wire::LimitPhase { kind: Some(kind) }),
+            })
+        }
         p::NodeKind::GenerateSeries { start, stop, step } => {
             wire::physical_node::Kind::GenerateSeries(wire::GenerateSeriesNode {
                 start_root: Some(start.get()),
@@ -866,10 +879,24 @@ fn emit_decode(
             output_fields: std::sync::Arc::default(),
             data: p::SystemRelationData::Deferred,
         },
-        Some(wire::physical_node::Kind::Limit(v)) => p::NodeKind::Limit {
-            limit: v.limit,
-            offset: v.offset,
-        },
+        Some(wire::physical_node::Kind::Limit(v)) => {
+            use wire::limit_phase::Kind;
+            let phase = match v.phase.as_ref().and_then(|phase| phase.kind.as_ref()) {
+                Some(Kind::Single(_)) => p::LimitPhase::Single,
+                Some(Kind::PartialSequenceId(id)) => p::LimitPhase::Partial {
+                    sequence: p::LimitSequenceId::new(*id),
+                },
+                Some(Kind::FinalSequenceId(id)) => p::LimitPhase::Final {
+                    sequence: p::LimitSequenceId::new(*id),
+                },
+                None => return Err(invalid("limit phase or phase kind is absent")),
+            };
+            p::NodeKind::Limit {
+                limit: v.limit,
+                offset: v.offset,
+                phase,
+            }
+        }
         Some(wire::physical_node::Kind::GenerateSeries(v)) => p::NodeKind::GenerateSeries {
             start: novarocks_expression_contract::RootOrdinal::new(required(v.start_root, w)?),
             stop: novarocks_expression_contract::RootOrdinal::new(required(v.stop_root, w)?),
