@@ -35,7 +35,7 @@ use std::{alloc::Layout, marker::PhantomData};
 use std::{any::Any, panic::RefUnwindSafe, sync::Arc};
 
 use crate::source_custody_resources::{
-    SourceCustodyRequestFacts, SourceRequestPricing, model_failure,
+    self, SourceCustodyRequestFacts, SourceRequestPricing, model_failure,
 };
 
 /// Construction failure destroys the original loan before its admitted
@@ -1097,6 +1097,22 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
         SourceCustodyRequestFacts::owned(
             HostShared::<C>::allocation_layout(),
             HostAggregateAllocator::metadata_allocation_bytes(),
+        )
+    }
+
+    /// Upper bounds for rewrapping a built-in IPC Utf8View or Int32/Utf8
+    /// dictionary. The caller supplies a proved upper bound on external
+    /// view buffers, or zero for a dictionary. Either carrier may have
+    /// validity buffers. The original payload, preparation prefix and typed
+    /// source owner initialization are separate.
+    pub fn flat_ipc_request_upper(
+        data_type: &DataType,
+        max_variadic_buffers: usize,
+    ) -> Result<SourceCustodyRequestFacts, KernelFailure> {
+        source_custody_resources::flat_ipc_request_upper(
+            data_type,
+            max_variadic_buffers,
+            &source_request_pricing::<C>(),
         )
     }
 

@@ -20,19 +20,25 @@
 use std::{alloc::Layout, collections::VecDeque, ops::Range, sync::Arc};
 
 use arrow::{
-    array::{Array, ArrayRef, UInt64Array},
+    array::{Array, ArrayRef, StringViewArray, UInt64Array},
+    datatypes::DataType,
     record_batch::RecordBatch,
 };
 use novarocks_failure_contract::{FailureClass, FailureProjection};
 use novarocks_functions::{
-    KernelEvaluationControl,
+    KernelEvaluationControl, ScalarResourceError, SourceBackingOwner,
+    custody_type_metadata_upper_bound,
     selected_copy::{self, ConcatStructureFailure, CopyConstructionError},
+    source_custody_prefix_facts,
 };
 use novarocks_memory::CapacityError;
 use novarocks_spi::connector::ScanOutputPolicy;
 use novarocks_type_contract::{
-    ValueSchemaCreation, ValueTypeStorageLifetime,
-    owned_resources::layout::{LayoutResourceError, arc_layout},
+    ControlResourceError, ValueSchemaCreation, ValueTypeStorageLifetime,
+    owned_resources::{
+        layout::{LayoutResourceError, arc_layout},
+        vec::original_resize_growth,
+    },
 };
 
 use super::{
@@ -134,6 +140,7 @@ pub(crate) struct OutputBatchBuilder {
     policy: ScanOutputPolicy,
     head: Option<Window>,
     tail: VecDeque<Window>,
+    tail_storage: Option<ValueTypeStorageLifetime>,
     rows: usize,
     size: BatchSize,
     boundary: bool,
@@ -149,6 +156,7 @@ impl OutputBatchBuilder {
             policy,
             head: None,
             tail: VecDeque::new(),
+            tail_storage: None,
             rows: 0,
             size: BatchSize::default(),
             boundary: false,
@@ -204,6 +212,20 @@ impl OutputBatchBuilder {
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<usize> {
+        self.append_with_sizing(input, selection, factory, control, None, |size| size())
+    }
+
+    /// The exchange consumer may already own funding for row-sizing scratch.
+    /// Retained output and the optional tail are prepared after this call.
+    pub(crate) fn append_with_sizing(
+        &mut self,
+        input: &mut Option<Chunk>,
+        selection: OutputBatchRows<'_>,
+        factory: &dyn InputConstructionFactory,
+        control: &dyn KernelEvaluationControl,
+        memory: Option<&QueryMemoryBinding>,
+        size_input: impl FnOnce(&mut dyn FnMut() -> ExecutionResult<()>) -> ExecutionResult<()>,
+    ) -> ExecutionResult<usize> {
         control.checkpoint(0)?;
         let chunk = input.as_ref().ok_or_else(invalid_selection)?;
         let count = selection.len()?;
@@ -225,34 +247,41 @@ impl OutputBatchBuilder {
         {
             return Ok(0);
         }
-        let mut sizing = RowSizer::new(chunk.columns(), control);
-        let (take, accepted) = if selection.contiguous().is_some()
-            && let Some(width) = sizing.fixed_width()?
-        {
-            self.size
-                .fixed_prefix(width, cap, self.is_empty(), self.policy)
-        } else {
-            let mut accepted = BatchSize::default();
-            let mut take = 0;
-            for ordinal in 0..cap {
-                let row = selection.row(ordinal);
-                if row >= chunk.len() {
-                    return Err(invalid_selection());
+        let mut measured = (0, BatchSize::default());
+        size_input(&mut || {
+            let mut sizing = RowSizer::new(chunk.columns(), control);
+            let (take, accepted) = if selection.contiguous().is_some()
+                && let Some(width) = sizing.fixed_width()?
+            {
+                self.size
+                    .fixed_prefix(width, cap, self.is_empty(), self.policy)
+            } else {
+                let mut accepted = BatchSize::default();
+                let mut take = 0;
+                for ordinal in 0..cap {
+                    let row = selection.row(ordinal);
+                    if row >= chunk.len() {
+                        return Err(invalid_selection());
+                    }
+                    let next = match sizing.row(row) {
+                        Ok(bytes) => accepted.add(bytes),
+                        Err(cause) if !self.is_empty() && is_resource(&cause) => return Ok(()),
+                        Err(cause) => return Err(cause),
+                    };
+                    if (self.rows != 0 || take != 0) && self.size.add(next).over_target(self.policy)
+                    {
+                        break;
+                    }
+                    accepted = next;
+                    take += 1;
                 }
-                let next = match sizing.row(row) {
-                    Ok(bytes) => accepted.add(bytes),
-                    Err(cause) if !self.is_empty() && is_resource(&cause) => return Ok(0),
-                    Err(cause) => return Err(cause),
-                };
-                if (self.rows != 0 || take != 0) && self.size.add(next).over_target(self.policy) {
-                    break;
-                }
-                accepted = next;
-                take += 1;
-            }
-            (take, accepted)
-        };
-        sizing.finish()?;
+                (take, accepted)
+            };
+            sizing.finish()?;
+            measured = (take, accepted);
+            Ok(())
+        })?;
+        let (take, accepted) = measured;
         if take == 0 {
             return Ok(0);
         }
@@ -265,15 +294,8 @@ impl OutputBatchBuilder {
         }
         // Reserve room before moving the original. The first input needs no
         // heap-backed queue, even when it is one very wide representable row.
-        if !self.is_empty() {
-            let reserving = if self.tail.capacity() == 0 {
-                self.tail.try_reserve_exact(1)
-            } else {
-                self.tail.try_reserve(1)
-            };
-            if reserving.is_err() {
-                return Ok(0);
-            }
+        if !self.is_empty() && !self.reserve_one_tail_window(memory)? {
+            return Ok(0);
         }
         let window = if entire {
             input.take().expect("validated whole input")
@@ -300,6 +322,57 @@ impl OutputBatchBuilder {
         self.size = self.size.add(accepted);
         self.boundary = take < count;
         Ok(take)
+    }
+
+    fn reserve_one_tail_window(
+        &mut self,
+        memory: Option<&QueryMemoryBinding>,
+    ) -> ExecutionResult<bool> {
+        let capacity = self.tail.capacity();
+        if self.tail.len() < capacity {
+            return Ok(true);
+        }
+        let Some(memory) = memory.filter(|binding| binding.delivery_account().is_some()) else {
+            return Ok(if capacity == 0 {
+                self.tail.try_reserve_exact(1).is_ok()
+            } else {
+                self.tail.try_reserve(1).is_ok()
+            });
+        };
+        let next = if capacity == 0 {
+            1
+        } else {
+            original_resize_growth::<Window>(capacity, capacity, add(capacity, 1)?)
+                .map_err(|cause| match cause {
+                    ControlResourceError::Control(cause) => ConstructionFailure::Control(cause),
+                    ControlResourceError::SourceModel(detail) => {
+                        ConstructionFailure::InvalidSource(detail.into())
+                    }
+                })?
+                .requested_capacity
+        };
+        let layout = array_layout::<Window>(next)?;
+        if layout.size() < novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES {
+            return Ok(self.tail.try_reserve_exact(1).is_ok());
+        }
+        // Reallocation keeps the old allocator origin. Pay for an independent
+        // ring before moving any windows; old and new remain charged together
+        // until the original ring actually exits.
+        let Some((Some(mut ring), storage)) =
+            optionally_funded(Some(memory), layout.size(), || {
+                let mut ring = VecDeque::new();
+                if ring.try_reserve_exact(next).is_err() {
+                    return Ok(None);
+                }
+                Ok(Some(ring))
+            })?
+        else {
+            return Ok(false);
+        };
+        ring.append(&mut self.tail);
+        self.tail = ring;
+        self.tail_storage = storage;
+        Ok(true)
     }
 
     /// Flush an actual prefix. Where funding for optional concatenation is
@@ -391,6 +464,7 @@ impl OutputBatchBuilder {
     fn clear(&mut self) {
         self.head = None;
         self.tail = VecDeque::new();
+        self.tail_storage = None;
         self.rows = 0;
         self.size = BatchSize::default();
         self.boundary = false;
@@ -412,56 +486,79 @@ impl OutputBatchBuilder {
         let count = 1 + self.tail.len();
         let channels = source.columns().len();
         let windows = || std::iter::once(head).chain(self.tail.iter());
-        let mut peak = arc_layout(Layout::new::<arrow::record_batch::RecordBatch>())
-            .map_err(ConstructionFailure::from)?
-            .size();
-        if channels != 0 {
-            // The original concat kernel allocates a reference table, an
-            // output column table, and its own per-column buffer workspace.
-            peak = add(
-                peak,
-                array_layout::<&arrow::record_batch::RecordBatch>(count)?.size(),
-            )?;
-            peak = add(peak, array_layout::<ArrayRef>(channels)?.size())?;
-            let arrow_refs = array_layout::<&dyn Array>(count)?;
-            scratch.request(arrow_refs)?;
-            peak = add(peak, arrow_refs.size())?;
-            retained.request(array_layout::<ArrayRef>(channels)?)?;
-            let mut refs = funded_vec(scratch.as_ref(), count)?;
-            for column in 0..channels {
-                refs.clear();
-                refs.extend(windows().map(|window| &window.chunk.columns()[column]));
-                let mut temporary_request = |layout| scratch.request(layout);
-                let mut temporary_opaque = |bytes| scratch.observe_opaque_upper_bound(bytes);
-                let mut result_request = |layout| retained.request(layout);
-                let mut result_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-                let mut temporary = ValueSchemaCreation::new(
-                    scratch.storage_lifetime(),
-                    &mut temporary_request,
-                    &mut temporary_opaque,
-                );
-                let mut result = ValueSchemaCreation::new(
-                    retained.storage_lifetime(),
-                    &mut result_request,
-                    &mut result_opaque,
-                );
-                let facts = selected_copy::preflight_concat_structure_construction(
-                    &refs,
-                    &mut temporary,
-                    &mut result,
-                    &mut |_| -> Result<(), ConstructionFailure> {
-                        control.checkpoint(0).map_err(ExecutionFailure::from)?;
-                        factory.observe_input_work(1)
-                    },
-                )
-                .map_err(concat_failure)?;
-                peak = add(peak, facts.operation_peak_bytes())?;
-                #[cfg(novarocks_dev_controls)]
-                if let Some(bytes) = &mut materialized_backing_upper_bytes {
-                    *bytes = bytes.saturating_add(facts.retained_new_backing_upper());
+        let mut calculate_peak = || -> ExecutionResult<usize> {
+            let mut peak = arc_layout(Layout::new::<arrow::record_batch::RecordBatch>())
+                .map_err(ConstructionFailure::from)?
+                .size();
+            if channels != 0 {
+                // The original concat kernel allocates a reference table, an
+                // output column table, and its own per-column buffer workspace.
+                peak = add(
+                    peak,
+                    array_layout::<&arrow::record_batch::RecordBatch>(count)?.size(),
+                )?;
+                peak = add(peak, array_layout::<ArrayRef>(channels)?.size())?;
+                let arrow_refs = array_layout::<&dyn Array>(count)?;
+                scratch.request(arrow_refs)?;
+                peak = add(peak, arrow_refs.size())?;
+                retained.request(array_layout::<ArrayRef>(channels)?)?;
+                let mut refs = funded_vec(scratch.as_ref(), count)?;
+                for column in 0..channels {
+                    refs.clear();
+                    refs.extend(windows().map(|window| &window.chunk.columns()[column]));
+                    let mut temporary_request = |layout| scratch.request(layout);
+                    let mut temporary_opaque = |bytes| scratch.observe_opaque_upper_bound(bytes);
+                    let mut result_request = |layout| retained.request(layout);
+                    let mut result_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
+                    let mut temporary = ValueSchemaCreation::new(
+                        scratch.storage_lifetime(),
+                        &mut temporary_request,
+                        &mut temporary_opaque,
+                    );
+                    let mut result = ValueSchemaCreation::new(
+                        retained.storage_lifetime(),
+                        &mut result_request,
+                        &mut result_opaque,
+                    );
+                    let facts = selected_copy::preflight_concat_structure_construction(
+                        &refs,
+                        &mut temporary,
+                        &mut result,
+                        &mut |_| -> Result<(), ConstructionFailure> {
+                            control.checkpoint(0).map_err(ExecutionFailure::from)?;
+                            factory.observe_input_work(1)
+                        },
+                    )
+                    .map_err(concat_failure)?;
+                    peak = add(peak, facts.operation_peak_bytes())?;
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some(bytes) = &mut materialized_backing_upper_bytes {
+                        *bytes = bytes.saturating_add(facts.retained_new_backing_upper());
+                    }
                 }
             }
+            Ok(peak)
+        };
+        let mut preflight = Some(array_layout::<&ArrayRef>(count)?.size());
+        for column in source.columns() {
+            let scratch =
+                selected_copy::flat_concat_preflight_scratch_upper(column.data_type(), count, 0)
+                    .map_err(|cause| ExecutionFailure::from(cause.into_kernel()))?;
+            preflight = match (preflight, scratch) {
+                (Some(current), Some(scratch)) => {
+                    Some(current.max(add(array_layout::<&ArrayRef>(count)?.size(), scratch)?))
+                }
+                _ => None,
+            };
         }
+        let peak = if let Some(scratch) = preflight {
+            let Some((peak, _)) = optionally_funded(memory, scratch, calculate_peak)? else {
+                return Ok(None);
+            };
+            peak
+        } else {
+            calculate_peak()?
+        };
 
         let construct = || -> ExecutionResult<RecordBatch> {
             control.checkpoint(0)?;
@@ -473,23 +570,37 @@ impl OutputBatchBuilder {
             control.checkpoint(0)?;
             Ok(batch)
         };
-        let Some((batch, backing)) = optionally_funded(memory, peak, construct)? else {
-            return Ok(None);
-        };
-        let (_, mut columns, rows) = batch.into_parts();
-        if let Some(backing) = backing {
-            // A later Arrow alias can outlive the output Chunk. Mount the
-            // original funding settlement on the actual backing first.
-            for column in &mut columns {
-                control.checkpoint(0)?;
-                *column = factory.retain_decoded_source(
-                    Arc::clone(column),
-                    backing.clone(),
-                    retained.as_ref(),
-                )?;
+        let publish = |batch: RecordBatch, backing: Option<ValueTypeStorageLifetime>| {
+            let (_, mut columns, rows) = batch.into_parts();
+            if let Some(backing) = backing {
+                // A later Arrow alias can outlive the output Chunk.
+                for column in &mut columns {
+                    control.checkpoint(0)?;
+                    *column = factory.retain_decoded_source(
+                        Arc::clone(column),
+                        backing.clone(),
+                        retained.as_ref(),
+                    )?;
+                }
             }
-        }
-        let output = wrap_output(source, columns, rows, retained.as_ref(), control)?;
+            wrap_output(source, columns, rows, retained.as_ref(), control)
+        };
+        let output = if preflight.is_some() {
+            let adoption = flat_concat_adoption_peak(windows, source)?;
+            let Some(output) =
+                optionally_funded_with_backing(memory, add(peak, adoption)?, |backing| {
+                    publish(construct()?, backing)
+                })?
+            else {
+                return Ok(None);
+            };
+            output
+        } else {
+            let Some((batch, backing)) = optionally_funded(memory, peak, construct)? else {
+                return Ok(None);
+            };
+            publish(batch, backing)?
+        };
         #[cfg(novarocks_dev_controls)]
         if let Some(observe) = observe {
             *observe = OutputBatchObservation {
@@ -561,13 +672,72 @@ fn wrap_output(
     Ok(output)
 }
 
-fn optionally_funded<T>(
+fn flat_concat_adoption_peak<'a, I>(
+    windows: impl Fn() -> I,
+    source: &Chunk,
+) -> ExecutionResult<usize>
+where
+    I: Iterator<Item = &'a Window>,
+{
+    let owner =
+        SourceBackingOwner::<ValueTypeStorageLifetime>::owned_request_facts().map_err(|cause| {
+            match cause {
+                ScalarResourceError::Arithmetic => LayoutResourceError::Arithmetic.into(),
+                ScalarResourceError::SourceModel(detail)
+                | ScalarResourceError::Invariant(detail) => {
+                    ConstructionFailure::InvalidSource(detail.into())
+                }
+            }
+        })?;
+    let prefix = source_custody_prefix_facts().requests().bytes();
+    let mut total = add(owner.typed_peak_upper(), owner.global_peak_upper())?;
+    total = add(total, prefix)?;
+    let mut peak = arc_layout(Layout::new::<RecordBatch>())
+        .map_err(ConstructionFailure::from)?
+        .size();
+    for (ordinal, column) in source.columns().iter().enumerate() {
+        let custody = match column.data_type() {
+            DataType::Utf8View | DataType::Dictionary(..) => {
+                // Arrow's view concat appends the existing buffer tables.
+                // Dictionary keys and Utf8 offsets have no variadic table.
+                let mut variadic = 0usize;
+                if column.data_type() == &DataType::Utf8View {
+                    for window in windows() {
+                        let array = window.chunk.columns()[ordinal]
+                            .as_any()
+                            .downcast_ref::<StringViewArray>()
+                            .ok_or_else(invalid_selection)?;
+                        variadic = add(variadic, array.data_buffers().len())?;
+                    }
+                }
+                let facts = SourceBackingOwner::<ValueTypeStorageLifetime>::flat_ipc_request_upper(
+                    column.data_type(),
+                    variadic,
+                )?;
+                add(facts.typed_peak_upper(), facts.global_peak_upper())?
+            }
+            _ => custody_type_metadata_upper_bound(1)?,
+        };
+        peak = add(peak, add(total, custody)?)?;
+    }
+    Ok(peak)
+}
+
+pub(crate) fn optionally_funded<T>(
     memory: Option<&QueryMemoryBinding>,
     peak: usize,
     construct: impl FnOnce() -> ExecutionResult<T>,
 ) -> ExecutionResult<Option<(T, Option<ValueTypeStorageLifetime>)>> {
+    optionally_funded_with_backing(memory, peak, |backing| Ok((construct()?, backing)))
+}
+
+fn optionally_funded_with_backing<T>(
+    memory: Option<&QueryMemoryBinding>,
+    peak: usize,
+    construct: impl FnOnce(Option<ValueTypeStorageLifetime>) -> ExecutionResult<T>,
+) -> ExecutionResult<Option<T>> {
     let Some(memory) = memory.filter(|binding| binding.delivery_account().is_some()) else {
-        return Ok(Some((construct()?, None)));
+        return construct(None).map(Some);
     };
     let peak = attributed_peak(peak)?;
     let grant = match kernel_memory::request_complete_operation(Some(memory), peak) {
@@ -581,14 +751,14 @@ fn optionally_funded<T>(
     };
     let mut journal = KernelMemoryJournal::default();
     let value = grant
-        .run(&mut journal, construct)
+        .run(&mut journal, || construct(Some(grant.backing_storage())))
         .map_err(memory_failure)??;
     journal
         .settlement
         .expect("completed funded output has a settlement")
         .next_step
         .map_err(memory_failure)?;
-    Ok(Some((value, Some(grant.backing_storage()))))
+    Ok(Some(value))
 }
 
 fn array_layout<T>(count: usize) -> Result<Layout, ConstructionFailure> {

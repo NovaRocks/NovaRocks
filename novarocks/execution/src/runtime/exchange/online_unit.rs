@@ -34,12 +34,12 @@ use std::alloc::Layout;
 
 use crate::runtime::work_backing_retirement::WorkBackingRetirementPublisher;
 
-#[path = "fixed_decode_bound.rs"]
-mod fixed_bound;
 #[path = "unit_funding.rs"]
 mod funding;
 #[path = "ipc_body_retirement.rs"]
 mod ipc_body_retirement;
+#[path = "fixed_decode_bound.rs"]
+mod read_ahead_bound;
 #[path = "online_window.rs"]
 mod window;
 
@@ -58,25 +58,26 @@ pub(crate) struct ExchangeRecipe {
     pub(super) value: BatchRecipe,
     storage: ValueTypeStorageLifetime,
     declarations: Vec<FunctionValueType>,
-    fixed_decode: Option<fixed_bound::FixedDecodeBound>,
+    read_ahead: Option<read_ahead_bound::ReadAheadBound>,
 }
 
 impl ExchangeRecipe {
-    /// Decode funding before optional read-ahead, derived without reading
+    /// Optional decode funding derived without reading
     /// wire contents. Unknown layouts keep the ordinary first-unit path.
     #[cfg(test)]
-    pub(crate) fn fixed_decode_bound(&self, wire_bytes: u64) -> Option<usize> {
-        self.fixed_decode?.for_wire_bytes(wire_bytes)
+    pub(crate) fn decode_bound_for_test(&self, wire_bytes: u64) -> Option<usize> {
+        self.read_ahead?
+            .for_wire_bytes(self.value.schema(), wire_bytes)
     }
 
-    pub(crate) fn fixed_read_ahead(
+    pub(crate) fn read_ahead(
         &self,
         wire_bytes: u64,
         policy: novarocks_spi::connector::ScanOutputPolicy,
     ) -> Option<(usize, ExchangeSplitBudget)> {
-        let bound = self.fixed_decode?;
+        let bound = self.read_ahead?;
         Some((
-            bound.for_wire_bytes(wire_bytes)?,
+            bound.for_wire_bytes(self.value.schema(), wire_bytes)?,
             bound.split_budget(wire_bytes, policy)?,
         ))
     }
@@ -87,7 +88,7 @@ impl ExchangeRecipe {
         wire_bytes: u64,
         policy: novarocks_spi::connector::ScanOutputPolicy,
     ) -> bool {
-        self.fixed_read_ahead(wire_bytes, policy)
+        self.read_ahead(wire_bytes, policy)
             .is_some_and(|(_, split)| split.windows == 0)
     }
 }
@@ -537,6 +538,23 @@ pub(crate) fn prepare_recipe(
     output_columns: &[SlotId],
     factory: &dyn InputConstructionFactory,
 ) -> Result<Arc<ExchangeRecipe>, ExchangeFailure> {
+    prepare_recipe_with_local_layout(schema, output_columns, schema, factory)
+}
+
+pub(super) fn prepare_receiver_recipe(
+    wire: &ChunkSchemaRef,
+    local: &ChunkSchemaRef,
+    factory: &dyn InputConstructionFactory,
+) -> Result<Arc<ExchangeRecipe>, ExchangeFailure> {
+    prepare_recipe_with_local_layout(wire, &[], local, factory)
+}
+
+fn prepare_recipe_with_local_layout(
+    schema: &ChunkSchemaRef,
+    output_columns: &[SlotId],
+    local: &ChunkSchemaRef,
+    factory: &dyn InputConstructionFactory,
+) -> Result<Arc<ExchangeRecipe>, ExchangeFailure> {
     if !schema.is_typed() {
         return Err(failure::contract(
             "exchange recipe requires the complete frozen value declaration",
@@ -610,7 +628,7 @@ pub(crate) fn prepare_recipe(
     }
     let value = BatchRecipe::try_new(&fields, &mut observer)
         .map_err(|error| codec_error(error, failure::ArrowOperation::Construct))?;
-    let fixed_decode = fixed_bound::FixedDecodeBound::prepare(&value);
+    let read_ahead = read_ahead_bound::ReadAheadBound::prepare(&value, local);
     let storage = owner
         .storage_lifetime()
         .retaining_observed(&schema.storage_lifetime(), |layout| owner.request(layout))?;
@@ -623,7 +641,7 @@ pub(crate) fn prepare_recipe(
         value,
         storage,
         declarations: values,
-        fixed_decode,
+        read_ahead,
     }))
 }
 

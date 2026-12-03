@@ -435,7 +435,7 @@ impl GrantPolicy {
         let wire_bytes = candidate.demand.wire_bytes;
         let bound = self
             .recipe
-            .fixed_read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY);
+            .read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY);
         if let Some((decode, split)) = bound {
             match ExchangeWireFunding::request_with_decode(&self.binding, wire_bytes, decode, split)
             {
@@ -1571,7 +1571,7 @@ impl ExchangeSlotInstance {
         let policy = self.instance.grant_policy.get()?;
         let (decode, split) = policy
             .recipe
-            .fixed_read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY)?;
+            .read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY)?;
         ExchangeConstructionFunding::request_for_retained_wire(&policy.binding, decode, split).ok()
     }
 

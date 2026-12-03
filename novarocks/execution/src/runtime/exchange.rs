@@ -721,8 +721,11 @@ impl ExecutionExchangeRegistry {
         }
         // Finish every fallible recipe construction before publishing a new
         // registry entry: the caller only owns rollback after registration.
-        let recipe =
-            online_unit::prepare_recipe(&wire_chunk_schema, &[], creation_factory.as_ref())?;
+        let recipe = online_unit::prepare_receiver_recipe(
+            &wire_chunk_schema,
+            &chunk_schema,
+            creation_factory.as_ref(),
+        )?;
         if is_key_canceled(registry, &key) {
             return Err(exchange_stopped());
         }

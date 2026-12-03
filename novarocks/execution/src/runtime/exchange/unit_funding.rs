@@ -296,6 +296,8 @@ impl RetainedExchangeUnit {
 pub(crate) struct ExchangeSplitBudget {
     pub(super) peak_bytes: usize,
     pub(super) windows: usize,
+    /// One reusable allowance for the original row-sizing scratch.
+    pub(super) sizing_bytes: usize,
 }
 
 impl ExchangeSplitBudget {
@@ -304,6 +306,7 @@ impl ExchangeSplitBudget {
     ) -> Result<usize, ExchangeFundingUnavailable> {
         self.peak_bytes
             .checked_mul(self.windows)
+            .and_then(|retained| retained.checked_add(self.sizing_bytes))
             .ok_or_else(invalid_wire_size)
     }
 }
@@ -361,7 +364,8 @@ impl ExchangeConstructionFunding {
         )?;
         let continuation = split.then(|| ExchangeSplitFunding {
             ready: self.ready,
-            next_peak: self.split.peak_bytes as u64,
+            retained_per_window: self.split.peak_bytes as u64,
+            sizing_bytes: self.split.sizing_bytes as u64,
             live_upper: self.decode_live_upper,
             remaining: self.split.windows,
         });
@@ -374,7 +378,8 @@ impl ExchangeConstructionFunding {
 #[derive(Debug)]
 pub(crate) struct ExchangeSplitFunding {
     ready: Arc<ReadyKernelMemory>,
-    next_peak: u64,
+    retained_per_window: u64,
+    sizing_bytes: u64,
     live_upper: u64,
     remaining: usize,
 }
@@ -389,8 +394,28 @@ impl ExchangeSplitFunding {
         })?;
         // The preceding phases can all retain backing into this one. This
         // cumulative envelope fits the checked grant made before custody.
-        self.live_upper += self.next_peak;
-        run(&self.ready, self.next_peak, Some(self.live_upper), || {
+        self.live_upper += self.retained_per_window;
+        self.run_phase(self.retained_per_window + self.sizing_bytes, body)
+    }
+
+    /// A nonempty builder only sizes a whole input before accepting it.
+    /// The sizing table is gone before the builder can grow its own tail.
+    pub(crate) fn run_buffered_sizing(
+        &self,
+        body: &mut dyn FnMut() -> Result<(), ExecutionFailure>,
+    ) -> Result<(), ExecutionFailure> {
+        if self.sizing_bytes == 0 {
+            return body();
+        }
+        self.run_phase(self.sizing_bytes, body)
+    }
+
+    fn run_phase<T>(
+        &self,
+        bytes: u64,
+        body: impl FnOnce() -> Result<T, ExecutionFailure>,
+    ) -> Result<T, ExecutionFailure> {
+        run(&self.ready, bytes, Some(self.live_upper), || {
             body().map_err(ExchangeFailure::Execution)
         })
         .map(|(value, _)| value)

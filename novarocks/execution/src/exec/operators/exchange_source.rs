@@ -26,10 +26,11 @@ use std::sync::{Arc, Mutex};
 use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
 use novarocks_execution_contract::{ExchangeSource, ExchangeStreamIdentity};
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_type_contract::ValueTypeStorageLifetime;
 
 use crate::exec::chunk::{
     Chunk,
-    output_batch::{OutputBatchBuilder, OutputBatchRows},
+    output_batch::{OutputBatchBuilder, OutputBatchRows, optionally_funded},
 };
 use crate::exec::node::table_writer::PositionShardWriterSources;
 use crate::exec::pipeline::binding::ExchangeBinding;
@@ -195,6 +196,9 @@ impl ExchangeSourceFactory {
             builder: OutputBatchBuilder::new(self.output_policy),
             pending: None,
             contributions: VecDeque::with_capacity(1),
+            contribution_backing: None,
+            handoff_buffer: Vec::new(),
+            handoff_backing: None,
             position_source: None,
             receiver_progress: Arc::clone(&self.receiver_progress),
             source_observable: Arc::clone(&source_observable),
@@ -245,6 +249,9 @@ struct ExchangeSourceOperator {
     builder: OutputBatchBuilder,
     pending: Option<PendingUnit>,
     contributions: VecDeque<Contribution>,
+    contribution_backing: Option<ValueTypeStorageLifetime>,
+    handoff_buffer: Vec<StreamHandoff>,
+    handoff_backing: Option<ValueTypeStorageLifetime>,
     position_source: Option<ExchangeSource>,
     source_observable: Arc<Observable>,
     receiver_progress: Arc<ExchangeReceiverProgress>,
@@ -416,26 +423,64 @@ impl SourceKernel for ExchangeSourceOperator {
                     return Ok(StepResult::new(None, NextStep::Runnable, 0)
                         .with_exchange_handoff(obligation));
                 }
-                let empty = self.builder.is_empty();
-                let mut append = || {
-                    self.builder.append(
-                        &mut pending.chunk,
-                        OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows),
-                        factory.as_ref(),
-                        &ctx.kernel_control(),
-                    )
+                let metadata = if self.builder.is_empty() {
+                    PreparedPublicationMetadata::default()
+                } else {
+                    let Some(metadata) = PreparedPublicationMetadata::request(
+                        &self.contributions,
+                        &self.handoff_buffer,
+                        self.memory.as_ref(),
+                    )?
+                    else {
+                        return self.flush_candidate(ctx, factory.as_ref());
+                    };
+                    metadata
                 };
-                // A buffered predecessor can only take this Unit whole or
-                // flush. Mandatory split windows start in an empty builder.
+                let selection = OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows);
+                let control = ctx.kernel_control();
+                // A buffered predecessor can only take a whole input. Its
+                // sizing scratch may be funded without spending a window.
                 let accepted = match &mut pending.split {
-                    Some(funding) if empty => funding.run(append),
-                    _ => append(),
+                    Some(funding) if self.builder.is_empty() => funding.run(|| {
+                        self.builder.append(
+                            &mut pending.chunk,
+                            selection,
+                            factory.as_ref(),
+                            &control,
+                        )
+                    }),
+                    Some(funding) => self.builder.append_with_sizing(
+                        &mut pending.chunk,
+                        selection,
+                        factory.as_ref(),
+                        &control,
+                        self.memory.as_ref(),
+                        |sizing| funding.run_buffered_sizing(sizing),
+                    ),
+                    None => self.builder.append_with_sizing(
+                        &mut pending.chunk,
+                        selection,
+                        factory.as_ref(),
+                        &control,
+                        self.memory.as_ref(),
+                        |sizing| sizing(),
+                    ),
                 }?;
                 if accepted == 0 {
+                    drop(metadata);
                     return self.flush_candidate(ctx, factory.as_ref());
                 }
                 pending.next_row += accepted;
                 let completes = pending.next_row == pending.rows;
+                if let Some(mut contributions) = metadata.contributions {
+                    contributions.append(&mut self.contributions);
+                    self.contributions = contributions;
+                    self.contribution_backing = metadata.backing.clone();
+                }
+                if let Some(handoff) = metadata.handoff {
+                    self.handoff_buffer = handoff;
+                    self.handoff_backing = metadata.backing;
+                }
                 self.contributions.push_back(Contribution {
                     stream: pending.stream,
                     sequence: pending.sequence,
@@ -487,6 +532,78 @@ impl SourceKernel for ExchangeSourceOperator {
     }
 }
 
+type StreamHandoff = (ExchangeStreamIdentity, ExchangeUnitSequence);
+
+/// New optional metadata stays private until the whole Unit is accepted.
+#[derive(Default)]
+struct PreparedPublicationMetadata {
+    contributions: Option<VecDeque<Contribution>>,
+    handoff: Option<Vec<StreamHandoff>>,
+    backing: Option<ValueTypeStorageLifetime>,
+}
+
+impl PreparedPublicationMetadata {
+    fn request(
+        contributions: &VecDeque<Contribution>,
+        handoff: &Vec<StreamHandoff>,
+        memory: Option<&QueryMemoryBinding>,
+    ) -> ExecutionResult<Option<Self>> {
+        use crate::exec::pipeline::operator::ConstructionFailure;
+        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use std::alloc::Layout;
+        let arithmetic = || ConstructionFailure::from(LayoutResourceError::Arithmetic);
+        let count = contributions.len().checked_add(1).ok_or_else(arithmetic)?;
+        let grow = |capacity: usize| {
+            if capacity < count {
+                capacity
+                    .checked_mul(2)
+                    .map(|target| Some(target.max(count)))
+            } else {
+                Some(None)
+            }
+        };
+        let contribution_capacity = grow(contributions.capacity()).ok_or_else(arithmetic)?;
+        let handoff_capacity = grow(handoff.capacity()).ok_or_else(arithmetic)?;
+        if contribution_capacity.is_none() && handoff_capacity.is_none() {
+            return Ok(Some(Self::default()));
+        }
+        let contribution_peak = Layout::array::<Contribution>(contribution_capacity.unwrap_or(0))
+            .map_err(|_| arithmetic())?
+            .size();
+        let handoff_peak = Layout::array::<StreamHandoff>(handoff_capacity.unwrap_or(0))
+            .map_err(|_| arithmetic())?
+            .size();
+        let peak = contribution_peak
+            .checked_add(handoff_peak)
+            .ok_or_else(arithmetic)?;
+        // Replace original buffers only after both allocations have succeeded.
+        // Reallocating either old buffer would charge its original owner.
+        let create = || {
+            let mut prepared = Self::default();
+            if let Some(capacity) = contribution_capacity {
+                let mut ring = VecDeque::new();
+                if ring.try_reserve_exact(capacity).is_err() {
+                    return Ok(None);
+                }
+                prepared.contributions = Some(ring);
+            }
+            if let Some(capacity) = handoff_capacity {
+                let mut through = Vec::new();
+                if through.try_reserve_exact(capacity).is_err() {
+                    return Ok(None);
+                }
+                prepared.handoff = Some(through);
+            }
+            Ok(Some(prepared))
+        };
+        let Some((Some(mut prepared), backing)) = optionally_funded(memory, peak, create)? else {
+            return Ok(None);
+        };
+        prepared.backing = backing;
+        Ok(Some(prepared))
+    }
+}
+
 impl ExchangeSourceOperator {
     fn flush_candidate(
         &mut self,
@@ -510,7 +627,15 @@ impl ExchangeSourceOperator {
             self.position_source = None;
         }
 
-        let mut through = Vec::<(ExchangeStreamIdentity, ExchangeUnitSequence)>::with_capacity(1);
+        let (mut through, through_backing) =
+            if self.builder.is_empty() && self.contributions.len() > 1 {
+                (
+                    std::mem::take(&mut self.handoff_buffer),
+                    self.handoff_backing.take(),
+                )
+            } else {
+                (Vec::with_capacity(1), None)
+            };
         #[cfg(novarocks_dev_controls)]
         let mut sources = Vec::<(ExchangeSource, usize)>::new();
         let mut remaining = chunk.len();
@@ -555,7 +680,7 @@ impl ExchangeSourceOperator {
             .receiver
             .as_ref()
             .expect("prepared receiver")
-            .handoff(through)?;
+            .handoff_with_backing(through, through_backing)?;
         #[cfg(novarocks_dev_controls)]
         let obligation = {
             let details = self.builder.take_flush_observation();

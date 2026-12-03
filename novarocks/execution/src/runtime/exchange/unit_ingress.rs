@@ -1059,6 +1059,7 @@ pub(crate) struct ExchangeHandoffObligation {
     slots: ExchangeSlotInstance,
     consumer: u64,
     through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
+    _through_backing: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
     #[cfg(novarocks_dev_controls)]
     observe: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -1161,11 +1162,20 @@ impl ExchangeReceiverPin {
         &self,
         through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
     ) -> Result<ExchangeHandoffObligation, ExchangeFailure> {
+        self.handoff_with_backing(through, None)
+    }
+
+    pub(crate) fn handoff_with_backing(
+        &self,
+        through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
+        backing: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
+    ) -> Result<ExchangeHandoffObligation, ExchangeFailure> {
         Ok(ExchangeHandoffObligation {
             receiver: Arc::clone(&self.receiver),
             slots: self.consumer_owner()?.slots,
             consumer: self.consumer,
             through,
+            _through_backing: backing,
             #[cfg(novarocks_dev_controls)]
             observe: None,
         })
@@ -2348,7 +2358,7 @@ mod tests {
         let (decode, split) = owner
             .expected
             .recipe
-            .fixed_read_ahead(wire, ENGINE_OUTPUT_POLICY)
+            .read_ahead(wire, ENGINE_OUTPUT_POLICY)
             .unwrap();
         let quoted = ExchangeWireFunding::request_with_decode(&binding, wire, decode, split);
         assert!(
@@ -2517,7 +2527,7 @@ mod tests {
         let (decode, split) = owner
             .expected
             .recipe
-            .fixed_read_ahead(wire_bytes, ENGINE_OUTPUT_POLICY)
+            .read_ahead(wire_bytes, ENGINE_OUTPUT_POLICY)
             .unwrap();
         let construction = decode + split.stock_bytes().unwrap();
         assert!(construction > 256 << 10);
