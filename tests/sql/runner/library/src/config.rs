@@ -173,6 +173,7 @@ pub(crate) struct FixtureEndpoints {
     generation: String,
     env_file: PathBuf,
     isolated_hadoop_roots: Option<[String; 2]>,
+    stock_rest: Option<[String; 2]>,
 }
 
 pub(crate) struct FixtureCatalogAccess {
@@ -379,6 +380,7 @@ impl FixtureEndpoints {
             generation,
             env_file,
             isolated_hadoop_roots: None,
+            stock_rest: None,
         })
     }
 
@@ -485,6 +487,21 @@ impl FixtureEndpoints {
         Ok(())
     }
 
+    /// Keep the named ice_rest role on the same physical catalog as the
+    /// isolated server hook and the fixture's default Spark catalog.
+    pub(crate) fn with_primary_rest_mv(mut self) -> Self {
+        if self.stock_rest.is_none() {
+            self.stock_rest = Some([self.values[0].clone(), self.values[1].clone()]);
+            self.values[0] = self.values[2].clone();
+            self.values[1] = self.values[3].clone();
+        }
+        self
+    }
+
+    pub(crate) fn primary_rest_supports_mv(&self) -> bool {
+        self.stock_rest.is_some()
+    }
+
     /// Replaces every supported spelling, including aliases left by TOML flattening.
     pub(crate) fn project(&self, config: &mut RunnerConfig) -> BTreeMap<String, String> {
         if let Some([catalog, test]) = &self.isolated_hadoop_roots {
@@ -525,10 +542,23 @@ impl FixtureEndpoints {
         }
         project_fixture_value(config, "fixture_env_file", &self.env_file.to_string_lossy());
         let [rest, warehouse, rest_mv, rest_mv_warehouse, endpoint] = &self.values;
+        let (stock, stock_warehouse) = self
+            .stock_rest
+            .as_ref()
+            .map_or((rest, warehouse), |[stock, stock_warehouse]| {
+                (stock, stock_warehouse)
+            });
+        project_fixture_value(config, "iceberg_rest_stock_uri", stock);
+        project_fixture_value(config, "iceberg_rest_stock_warehouse", stock_warehouse);
         let mut child: BTreeMap<String, String> = [
             ("AWS_S3_ENDPOINT", endpoint.clone()),
             ("AWS_S3_REGION", self.region.clone()),
             ("NOVAROCKS_ICEBERG_REST_URI", rest.clone()),
+            ("NOVAROCKS_ICEBERG_REST_STOCK_URI", stock.clone()),
+            (
+                "NOVAROCKS_ICEBERG_REST_STOCK_WAREHOUSE",
+                stock_warehouse.clone(),
+            ),
             ("NOVAROCKS_ICEBERG_REST_WAREHOUSE", warehouse.clone()),
             ("NOVAROCKS_ICEBERG_REST_MV_URI", rest_mv.clone()),
             (

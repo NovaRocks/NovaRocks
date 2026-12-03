@@ -691,6 +691,10 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     /// need an authoritative enumeration must surface the refusal.
     async fn view_exists(&self, view: CatalogTableName) -> Result<bool, ConnectorError>;
 
+    fn rest_view_endpoints(&self) -> Option<&crate::rest_protocol::endpoints::RestEndpoints> {
+        None
+    }
+
     #[cfg(not(test))]
     async fn view_exists_for_request(
         &self,

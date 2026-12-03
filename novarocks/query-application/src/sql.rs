@@ -127,6 +127,19 @@ impl ProductCommandRouter {
             .acquire_table_property_binding(name, request_context)
     }
 
+    pub fn prepare_catalog_drop_action(
+        &self,
+        command: &CatalogSqlCommand,
+        request_context: &RequestContext,
+        command_context: &CommandContext,
+    ) -> Result<
+        Option<Box<dyn crate::session_control::GovernedStatementAction>>,
+        crate::api::CommandError,
+    > {
+        self.catalog
+            .prepare_catalog_drop_action(command, request_context, command_context)
+    }
+
     pub fn prepare_catalog_statement_action(
         &self,
         command: CatalogSqlCommand,

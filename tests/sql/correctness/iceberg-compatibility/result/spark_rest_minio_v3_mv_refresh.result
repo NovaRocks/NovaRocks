@@ -1,10 +1,10 @@
--- query 4
+-- query 5
 -- types	bigint	integer
 id	metric
 2	20
 3	30
 
--- query 7
+-- query 8
 -- types	bigint	integer
 id	metric
 2	20

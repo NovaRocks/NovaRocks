@@ -476,11 +476,14 @@ impl ConnectorDocumentPublicationDeclaration {
     }
 
     pub(super) fn validate_aggregate_state_layout_preparation(&self) -> Result<(), ConnectorError> {
-        if self.aggregate_state_head().flatten().is_none()
-            || !matches!(
-                self.expected_root(),
+        let original = matches!(
+            (self.aggregate_state_head(), self.expected_root()),
+            (
+                Some(Some(_)),
                 Some((super::AGGREGATE_STATE_DOCUMENT_OWNER, _))
-            )
+            ) | (Some(None), None)
+        );
+        if !original
             || self.technique != crate::connector::ConnectorManagedPublicationTechnique::Full
             || self.partition_spec_replacement.is_some()
             || self.aggregate_state_layout.is_some()
@@ -734,16 +737,7 @@ impl ConnectorDocumentStorage {
         context: &ConnectorRequestContext,
     ) -> Result<super::ConnectorPreparedAggregateStateLayout, ConnectorError> {
         declaration.validate_aggregate_state_layout_preparation()?;
-        let admission = declaration.admission();
-        if admission.owner() != self.owner()
-            || admission.catalog_handle() != self.catalog_handle()
-            || admission.target() != &table.identity
-            || table.table.owner() != &self.owner().instance_id
-        {
-            return Err(invalid(
-                "aggregate state layout preparation differs from its admitted table or generation",
-            ));
-        }
+        self.validate_preparation_target(declaration.admission(), table)?;
         if let Some(partitioning) = partitioning {
             partitioning.validate_for_operation(declaration.publication_id().into())?;
             if partitioning.storage_properties().is_some() {
@@ -762,6 +756,80 @@ impl ConnectorDocumentStorage {
         preview.validate_for(declaration)?;
         Ok(preview)
     }
+
+    pub fn prepare_aggregate_state_replacement_layout(
+        &self,
+        declaration: &ConnectorDocumentPublicationDeclaration,
+        table: &crate::connector::ConnectorTableMetadata,
+        definition: &super::ConnectorAggregateStateLayoutDefinition,
+        context: &ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedAggregateStateLayout, ConnectorError> {
+        declaration.validate_aggregate_state_layout_preparation()?;
+        self.validate_preparation_target(declaration.admission(), table)?;
+        let preview = self
+            .observation()?
+            .prepare_aggregate_state_replacement_layout(declaration, table, definition, context)?;
+        preview.validate_for(declaration)?;
+        Ok(preview)
+    }
+
+    pub fn prepare_mv_storage_reset(
+        &self,
+        base: &super::ConnectorMvStorageResetBase,
+        table: &crate::connector::ConnectorTableMetadata,
+        definition: &super::ConnectorMvStorageResetDefinition,
+        context: &ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedMvStorageReset, ConnectorError> {
+        base.validate()?;
+        self.validate_preparation_target(&base.admission, table)?;
+        let preview = self
+            .observation()?
+            .prepare_mv_storage_reset(base, table, definition, context)?;
+        if preview.base() != base {
+            return Err(invalid(
+                "MV storage reset preview changed its original base",
+            ));
+        }
+        Ok(preview)
+    }
+
+    fn validate_preparation_target(
+        &self,
+        admission: &ConnectorDocumentManagementAdmission,
+        table: &crate::connector::ConnectorTableMetadata,
+    ) -> Result<(), ConnectorError> {
+        if admission.owner() != self.owner()
+            || admission.catalog_handle() != self.catalog_handle()
+            || admission.target() != &table.identity
+            || table.table.owner() != &self.owner().instance_id
+        {
+            return Err(invalid(
+                "document layout preparation differs from its admitted table or generation",
+            ));
+        }
+        Ok(())
+    }
+    pub fn prepare_mv_table_purge(
+        &self,
+        table: ConnectorTableIdentity,
+        expected_object_id: ConnectorTableObjectId,
+        condition: super::ConnectorMvTablePurgeCondition,
+    ) -> Result<crate::connector::ConnectorCatalogMutationOperation, ConnectorError> {
+        if table.instance_id != self.owner().instance_id {
+            return Err(invalid(
+                "MV storage purge target belongs to another catalog generation",
+            ));
+        }
+        let property = self.observation()?.mv_purge_ownership_property(condition)?;
+        Ok(
+            crate::connector::ConnectorCatalogMutationOperation::PurgeTable {
+                table,
+                expected_object_id,
+                expected_properties: vec![property],
+            },
+        )
+    }
+
     pub fn project_keyed_documents_from_observed(
         &self,
         table: &crate::connector::ConnectorTableMetadata,
@@ -889,6 +957,23 @@ impl ConnectorDocumentStorage {
         }
         self.observation()?
             .decode_keyed_retirement_evidence(request, evidence)
+    }
+
+    pub fn decode_mv_storage_reset_evidence(
+        &self,
+        request: super::KeyedDocumentObservationRequest,
+        evidence: crate::connector::ExternalMutationEvidence,
+    ) -> Result<super::UnknownCommitEvidence, ConnectorError> {
+        self.validate_keyed_request(&request)?;
+        if evidence.descriptor() != self.binding.descriptor()
+            || evidence.incarnation() != self.owner.incarnation
+        {
+            return Err(invalid(
+                "MV storage reset evidence does not match its retained control generation",
+            ));
+        }
+        self.observation()?
+            .decode_mv_storage_reset_evidence(request, evidence)
     }
 
     pub fn resolve_keyed_commit(

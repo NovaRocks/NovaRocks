@@ -31,8 +31,7 @@ use novarocks_spi::connector::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub(crate) const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
-const RETIRED_MV_MANAGEMENT_KEY: &str = "novarocks.doc.v2.slot.novarocks.storage~management";
+pub(crate) use novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER as MV_DOCUMENT_OWNER;
 
 /// Resolve semantic links without observing any historical snapshot. All IDs in
 /// the returned set have an available version; missing links and cycles fail.
@@ -109,9 +108,6 @@ pub(crate) fn parse_properties(
     let mut entries: Vec<_> = properties.iter().collect();
     entries.sort_by_key(|(key, _)| *key);
     for (key, value) in entries {
-        if key == RETIRED_MV_MANAGEMENT_KEY {
-            continue;
-        }
         match parse_key(key, false)? {
             Some(DocumentKey::Version(id)) => {
                 versions.insert(id, decode_version(key, value)?);
@@ -195,6 +191,19 @@ pub(crate) fn mv_binding_root(
             .copied()
             .ok_or_else(|| corrupt(&key, format!("missing MV {name} reference")))
     };
+    if binding.format().version() == 4 {
+        let interpretation = document(reference("interpretation")?, "interpretation")?;
+        let mapping = document(reference("mapping")?, "mapping")?;
+        let has_aggregate_layout = binding.references().contains_key("aggregate-layout");
+        if !interpretation.references().is_empty()
+            || !mapping.references().is_empty()
+            || binding.references().len() != 2 + usize::from(has_aggregate_layout)
+        {
+            return Err(corrupt(&key, "invalid view-based MV binding references").into());
+        }
+        reference_closure(&properties.versions, [binding_identity])?;
+        return Ok(Some(binding_identity));
+    }
     let definition = reference("definition")?;
     document(definition, "definition")?;
     let interpretation = document(reference("interpretation")?, "interpretation")?;
@@ -202,12 +211,6 @@ pub(crate) fn mv_binding_root(
         return Err(corrupt(&key, "MV interpretation binds a different definition").into());
     }
     Ok(Some(binding_identity))
-}
-
-pub(crate) fn has_retired_mv_management_slot(metadata: &TableMetadata) -> bool {
-    metadata
-        .properties()
-        .contains_key(RETIRED_MV_MANAGEMENT_KEY)
 }
 
 pub(crate) fn project_view(
@@ -288,7 +291,6 @@ pub(crate) fn project_view(
         versions,
         roots,
         current_records,
-        retired_mv_management_slot: has_retired_mv_management_slot(metadata),
     })
 }
 

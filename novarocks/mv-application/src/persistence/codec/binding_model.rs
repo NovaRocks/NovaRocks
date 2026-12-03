@@ -6,6 +6,7 @@
 use bytes::Bytes;
 use novarocks_spi::connector::ProviderSourceType;
 use novarocks_type_contract::CanonicalFactWriter;
+use prost::Message;
 
 use super::keyed::DataVersionFormat;
 use super::{QueryDialect, SourceFieldReference};
@@ -22,6 +23,65 @@ pub struct BindingDocument {
     pub outputs: Vec<BoundOutput>,
     pub dependencies: Vec<BindingDependency>,
     pub aggregate_state: Option<AggregateStateBinding>,
+    pub view: Option<ViewBindingFacts>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewBindingFacts {
+    pub definition_digest: [u8; 32],
+    pub view_uuid: Option<[u8; 16]>,
+    pub reset_operation_id: Option<[u8; 16]>,
+    pub uses: Vec<BoundFieldUse>,
+    pub source_nodes: Vec<BoundSourceTreeNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundFieldUse {
+    pub query_path: Vec<BoundQueryPathStep>,
+    pub location: BoundUseLocation,
+    pub source_node: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoundQueryPathStep {
+    UnionLeft,
+    UnionRight,
+    From,
+    JoinLeft,
+    JoinRight,
+    ScalarSubquery(u32),
+    PredicateSubquery(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoundUseLocation {
+    Output(u32),
+    Filter,
+    GroupKey(u32),
+    Having,
+    OrderBy(u32),
+    JoinCondition,
+    ScalarProbe(u32),
+    RelationMarkProjection(u32, u32),
+    RelationMarkPredicate(u32),
+    PredicateProbe(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoundSourceTreeNode {
+    Empty,
+    Field {
+        occurrence_id: u32,
+        field_id_path: Vec<FieldIdentity>,
+    },
+    Arguments(Vec<u32>),
+    UnionAll([u32; 2]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceEndpointVisibility {
+    /// The binding makes no positive claim about deletes at the exact endpoint in P.
+    Unproven,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +96,8 @@ pub struct BindingOccurrence {
     pub data_version: DataVersionFormat,
     pub facts: SourceBindingFacts,
     pub paths: Vec<BoundSourcePath>,
+    pub complete_name_mapping: Option<Bytes>,
+    pub endpoint_visibility: Option<SourceEndpointVisibility>,
 }
 
 /// Exact bytes from SQL (B1) and the provider (A1 through A4).
@@ -61,6 +123,7 @@ pub struct BoundSourcePath {
     pub nodes: Vec<BoundSourceNode>,
     pub leaf_type: ProviderSourceType,
     pub whole_subtree: bool,
+    pub read_declaration: Option<Bytes>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,12 +194,21 @@ pub enum BindingDependency {
         dialect: QueryDialect,
         canonical: Bytes,
     },
+    NestedMvView {
+        object_id: ObjectIdentity,
+        view_uuid: [u8; 16],
+        version_id: i32,
+        dialect: QueryDialect,
+        canonical: Bytes,
+    },
 }
 
 impl BindingDependency {
     pub fn canonical_bytes(&self) -> &[u8] {
         match self {
-            Self::View { canonical, .. } | Self::NestedMv { canonical, .. } => canonical,
+            Self::View { canonical, .. }
+            | Self::NestedMv { canonical, .. }
+            | Self::NestedMvView { canonical, .. } => canonical,
         }
     }
 }
@@ -150,7 +222,10 @@ pub struct BindingDigests {
 
 impl BindingDocument {
     pub fn digests(&self) -> BindingDigests {
-        let mut resolution = CanonicalFactWriter::new("novarocks.mv.binding-resolution", 1);
+        let mut resolution = CanonicalFactWriter::new(
+            "novarocks.mv.binding-resolution",
+            if self.view.is_some() { 2 } else { 1 },
+        );
         resolution.sequence(self.occurrences.len());
         for item in &self.occurrences {
             for fact in [
@@ -158,10 +233,30 @@ impl BindingDocument {
                 &item.facts.object,
                 &item.facts.field_paths,
                 &item.facts.field_types,
-                &item.facts.read_declarations,
             ] {
                 resolution.bytes(fact);
             }
+            if self.view.is_some() {
+                resolution.sequence(item.paths.len());
+                for path in &item.paths {
+                    resolution.boolean(path.read_declaration.is_some());
+                    if let Some(declaration) = &path.read_declaration {
+                        resolution.bytes(declaration);
+                    }
+                }
+            } else {
+                resolution.bytes(&item.facts.read_declarations);
+            }
+        }
+        if let Some(view) = &self.view {
+            // The root, full mapping and endpoint evidence participate in the
+            // document revision. Changing a source snapshot alone does not
+            // change the resolution of expressions.
+            let mut sources = super::binding_v4::encode_view(view);
+            sources.definition_digest = None;
+            sources.view_uuid = None;
+            sources.reset_operation_id = None;
+            resolution.bytes(&sources.encode_to_vec());
         }
 
         let mut dependencies = CanonicalFactWriter::new("novarocks.mv.binding-dependencies", 1);

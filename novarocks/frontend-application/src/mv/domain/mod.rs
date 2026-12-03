@@ -45,6 +45,7 @@ pub(crate) mod stateless_rebuild;
 pub mod storage_observation;
 #[cfg(test)]
 pub(crate) mod test_admission;
+pub(crate) mod view_read;
 #[cfg(novarocks_dev_controls)]
 pub use stateless_rebuild::execute_typed_novarocks_imv_stateless_rebuild;
 

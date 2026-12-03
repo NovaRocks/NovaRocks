@@ -280,6 +280,24 @@ impl CatalogCommandConsumer for FrontendCatalogCommandConsumer {
             .acquire_table_property_binding(name, request_context)
     }
 
+    fn prepare_catalog_drop_action(
+        &self,
+        command: &novarocks_sql::semantic::CatalogSqlCommand,
+        request_context: &RequestContext,
+        command_context: &CommandContext,
+    ) -> Result<
+        Option<Box<dyn novarocks_query_application::session_control::GovernedStatementAction>>,
+        CommandError,
+    > {
+        crate::catalog_application::drop_action::prepare(
+            &self.catalog,
+            self.state_store.clone(),
+            command,
+            request_context,
+            command_context,
+        )
+    }
+
     fn prepare_statement_action(
         &self,
         command: novarocks_sql::semantic::CatalogSqlCommand,

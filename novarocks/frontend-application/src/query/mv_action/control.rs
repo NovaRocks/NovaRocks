@@ -18,6 +18,9 @@
 //! Original DROP/ALTER control steps. The enclosing command owns Root and Store.
 mod requests;
 mod source;
+pub(crate) use source::{
+    observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
+};
 #[cfg(test)]
 mod tests;
 
@@ -27,13 +30,7 @@ use crate::{
     query_execution::maintenance::io_admission::MetadataIoAdmission,
     state_store::execution::StateStoreOriginalOwner,
 };
-use novarocks_mv_application::{
-    activity::MvActivityOwner,
-    ports::{MvDropProgressPort, MvProviderFailure, MvProviderFailureKind},
-    product::{MvOperationContext, MvTarget},
-    readiness::{MvDropReadiness, MvKeyedProjectionDeleteGuard},
-    service::MvDropTransition,
-};
+use novarocks_mv_application::{activity::MvActivityOwner, ports::MvProviderFailure};
 use novarocks_query_application::{
     api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
     cancellation::QueryCancellationView,
@@ -49,7 +46,26 @@ use std::{
 };
 
 #[derive(Clone)]
+pub(crate) enum PublicMvDdl {
+    Rename {
+        destination: SqlMvTarget,
+        if_exists: bool,
+    },
+    Comment {
+        value: Option<Arc<str>>,
+    },
+    CommentColumn {
+        column: Arc<str>,
+        value: Option<Arc<str>>,
+    },
+}
+
+#[derive(Clone)]
 pub(crate) enum MvControlRequest {
+    PublicView {
+        target: SqlMvTarget,
+        action: PublicMvDdl,
+    },
     Drop {
         target: SqlMvTarget,
         statement: MvDropStatement,
@@ -62,13 +78,15 @@ pub(crate) enum MvControlRequest {
 impl MvControlRequest {
     pub(super) fn target(&self) -> &SqlMvTarget {
         match self {
-            Self::Drop { target, .. } | Self::Alter { target, .. } => target,
+            Self::Drop { target, .. }
+            | Self::Alter { target, .. }
+            | Self::PublicView { target, .. } => target,
         }
     }
     pub(super) fn owner(&self) -> MvActivityOwner {
         match self {
             Self::Drop { .. } => MvActivityOwner::Drop,
-            Self::Alter { .. } => MvActivityOwner::Alter,
+            Self::Alter { .. } | Self::PublicView { .. } => MvActivityOwner::Alter,
         }
     }
 }
@@ -85,8 +103,8 @@ pub(super) struct MvControlStepOriginal {
     source: Option<Arc<ControlSource>>,
     phase: Option<PhaseObligation>,
     prepared: bool,
+    published: bool,
     projected: bool,
-    transition: Option<MvDropTransition<MvKeyedProjectionDeleteGuard>>,
     selected: Option<Result<(), MvPhaseFailure>>,
     health: Option<StatementNativeHealthFailure>,
     progress_refusal: Option<novarocks_workload_control::WorkError>,
@@ -124,8 +142,8 @@ impl MvControlStepOriginal {
             source: None,
             phase: None,
             prepared: false,
+            published: false,
             projected: false,
-            transition: None,
             selected: None,
             health: None,
             progress_refusal: None,
@@ -232,42 +250,6 @@ impl MvControlStepOriginal {
         if source.local_health_failure().is_some() {
             return Poll::Pending;
         }
-        if let MvControlRequest::Drop { statement, .. } = &self.request {
-            if self.transition.is_none() {
-                self.transition = Some(MvDropTransition::new(
-                    MvOperationContext {
-                        operation_id: source.operation_id(),
-                    },
-                    source.product_target().clone(),
-                    statement.if_exists,
-                ));
-            }
-            let mut port = DropPort {
-                source: &source,
-                obligation: &mut self.phase,
-                store,
-                duration: self.input.state_store.transaction_deadline,
-            };
-            if self
-                .input
-                .product
-                .poll_drop(cx, self.transition.as_mut().unwrap(), &mut port)
-                .is_pending()
-            {
-                source.poll_progress(cx);
-                return Poll::Pending;
-            }
-            let result = self
-                .transition
-                .as_ref()
-                .unwrap()
-                .result()
-                .expect("original DROP terminal")
-                .as_ref()
-                .map(|_| ())
-                .map_err(|error| super::step::product_failure(error.clone()));
-            return self.select(result);
-        }
         if !self.prepared {
             let result =
                 std::task::ready!(poll_phase(&source, &mut self.phase, Phase::Prepare, cx));
@@ -277,20 +259,44 @@ impl MvControlStepOriginal {
                 )));
             }
             self.prepared = true;
+            if source.public_noop() {
+                return self.select(Ok(()));
+            }
         }
-        let result = std::task::ready!(source.poll_publication(cx));
-        if let Err(error) = result {
-            return self.select(Err(super::step::product_failure(
-                error.into_product_error(),
-            )));
+        if !self.published {
+            let result = std::task::ready!(source.poll_publication(cx));
+            if let Err(error) = result {
+                return self.select(Err(super::step::product_failure(
+                    error.into_product_error(),
+                )));
+            }
+            self.published = true;
         }
         // NoOp has no necessary Current authority and no false committed marker.
-        if !source.applied() {
+        if matches!(self.request, MvControlRequest::PublicView { .. }) || !source.applied() {
             return self.select(Ok(()));
         }
+        if matches!(self.request, MvControlRequest::Drop { .. }) {
+            if self.phase.is_none()
+                && let Err(error) = source
+                    .select_existing_requests(store, self.input.state_store.transaction_deadline)
+            {
+                tracing::warn!(detail = %error.message(), "MV DROP could not prepare projection retirement");
+            }
+            let result = std::task::ready!(poll_phase(
+                &source,
+                &mut self.phase,
+                Phase::RetirePublicStorage,
+                cx
+            ));
+            return self.select(
+                result.map_err(|error| super::step::product_failure(error.into_product_error())),
+            );
+        }
         if !self.projected {
-            if let Err(error) =
-                source.select_existing_requests(store, self.input.state_store.transaction_deadline)
+            if self.phase.is_none()
+                && let Err(error) = source
+                    .select_existing_requests(store, self.input.state_store.transaction_deadline)
             {
                 return self.select(Err(super::step::product_failure(
                     error.into_product_error(),
@@ -341,59 +347,4 @@ fn poll_phase(
     // PhaseObligation has already received raw and dropped its real F normally.
     obligation.take();
     Poll::Ready(result)
-}
-struct DropPort<'a> {
-    source: &'a Arc<ControlSource>,
-    obligation: &'a mut Option<PhaseObligation>,
-    store: &'a StateStoreOriginalOwner,
-    duration: std::time::Duration,
-}
-impl MvDropProgressPort<MvKeyedProjectionDeleteGuard> for DropPort<'_> {
-    fn poll_prepare_drop(
-        &mut self,
-        cx: &mut Context<'_>,
-        _: MvOperationContext,
-        _: &MvTarget,
-        _: bool,
-    ) -> Poll<Result<MvDropReadiness<MvKeyedProjectionDeleteGuard>, MvProviderFailure>> {
-        std::task::ready!(poll_phase(self.source, self.obligation, Phase::Prepare, cx))?;
-        Poll::Ready(self.source.take_drop_readiness())
-    }
-    fn poll_drop_target(
-        &mut self,
-        cx: &mut Context<'_>,
-        _: MvOperationContext,
-        _: &MvTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        std::task::ready!(self.source.poll_publication(cx))?;
-        if !self.source.applied() {
-            return Poll::Ready(Err(MvProviderFailure::new(
-                MvProviderFailureKind::KnownUncommitted,
-                "MV DROP returned NoOp; the original projection was not deleted",
-            )));
-        }
-        Poll::Ready(
-            self.source
-                .select_existing_requests(self.store, self.duration),
-        )
-    }
-    fn poll_delete_after_provider_drop(
-        &mut self,
-        cx: &mut Context<'_>,
-        _: MvOperationContext,
-        guard: &mut Option<MvKeyedProjectionDeleteGuard>,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        if self.obligation.is_none() {
-            self.source.receive_delete_guard(guard)?;
-        }
-        poll_phase(self.source, self.obligation, Phase::DeleteProjection, cx)
-    }
-    fn poll_unregister_target(
-        &mut self,
-        cx: &mut Context<'_>,
-        _: MvOperationContext,
-        _: &MvTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        poll_phase(self.source, self.obligation, Phase::Unregister, cx)
-    }
 }

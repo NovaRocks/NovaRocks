@@ -59,6 +59,8 @@ impl TrinoMvPropertyPreparation<'_> {
         let select_sql = create_query_source(self.source, &statement)?.to_owned();
         Ok(MvCreateStatement {
             if_not_exists: statement.not_exists,
+            replace: statement.replace,
+            comment: statement.comment,
             refresh: prepared.refresh,
             primary_key: prepared.primary_key,
             select_sql,

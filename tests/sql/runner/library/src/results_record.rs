@@ -117,6 +117,11 @@ impl ResultsWriter {
             batch: AtomicU64::new(0),
         }))
     }
+    pub(crate) fn publication_request_log(&self, batch: usize) -> PathBuf {
+        self.path
+            .with_extension(format!("batch-{batch}.publication-rest.jsonl"))
+    }
+
     pub fn capture_configuration(
         &self,
         cli: &crate::Cli,

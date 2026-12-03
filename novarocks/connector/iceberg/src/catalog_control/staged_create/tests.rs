@@ -342,6 +342,9 @@ fn document_managed_target_cannot_publish_without_application_documents() {
         crate::storage_inspector::exact_partition_spec_version(
             prepared.staged.table.metadata().default_partition_spec_id(),
         ),
+        crate::storage_inspector::exact_sort_order_version(
+            prepared.staged.table.metadata().default_sort_order_id(),
+        ),
         prepared_document_field_bindings(prepared.staged.table.metadata(), &context()).unwrap(),
         crate::storage_inspector::prepared_create_partition_fields(
             prepared.staged.table.metadata(),
@@ -542,9 +545,9 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
         visible.field_by_id(3).unwrap().field_type.as_ref(),
         &Type::Primitive(PrimitiveType::Binary)
     );
-    let order = bind_aggregate_state_sort(&state, &[Some("sum_state".into())], &context()).unwrap();
+    let order = bind_identity_sort(&state, &[Some("sum_state".into())], &context()).unwrap();
     assert_eq!(order.fields[0].source_id, 1);
-    assert!(bind_aggregate_state_sort(&state, &[Some("group_items".into())], &context()).is_err());
+    assert!(bind_identity_sort(&state, &[Some("group_items".into())], &context()).is_err());
 }
 
 #[test]

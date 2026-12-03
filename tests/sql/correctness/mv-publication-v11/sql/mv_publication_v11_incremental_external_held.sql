@@ -53,7 +53,7 @@ shell: set -eu
 rest_uri='${iceberg_rest_uri}'
 request_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.json"
 curl --silent --show-error --fail \
-  "$rest_uri/v1/namespaces/ns_${uuid0}/tables/target_mv" \
+  "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "$rest_uri" 'ns_${uuid0}' 'target_mv')" \
   | python3 -c '
 import json
 import sys
@@ -63,7 +63,10 @@ snapshot = metadata["current-snapshot-id"]
 if not isinstance(snapshot, int) or snapshot <= 0:
     sys.exit(f"expected a published main snapshot, got {snapshot!r}")
 request = {
-    "requirements": [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": snapshot}],
+    "requirements": [
+        {"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": snapshot},
+        {"type": "assert-table-uuid", "uuid": metadata["table-uuid"]},
+    ],
     "updates": [{"action": "set-properties", "updates": {"uea7.frozen-external-main": "stale"}}],
 }
 with open(sys.argv[1], "w", encoding="utf-8") as output:
@@ -74,9 +77,9 @@ print("MV_EXTERNAL_REQUEST_FROZEN", snapshot)
 
 -- query 4
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,append-last=true,failed-table-commits=1,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,append-last=true,failed-table-commits=1,full-refreshes=1,view=true
 -- @publication_service_hold=ns_${uuid0}.target_mv,actor=shell
--- @publication_catalog_concurrent_shell=request_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.json"; response_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.response.json"; status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data-binary "@$request_file" '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/target_mv')"; if [ "$status" != 409 ]; then printf 'frozen external status=%s\n' "$status" >&2; python3 -c 'import json,sys; body=json.load(open(sys.argv[1])); print(str(body.get("error", {}).get("message", "unexpected success"))[:400], file=sys.stderr)' "$response_file"; exit 1; fi
+-- @publication_catalog_concurrent_shell=request_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.json"; response_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.response.json"; status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data-binary "@$request_file" "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'target_mv')")"; if [ "$status" != 409 ]; then printf 'frozen external status=%s\n' "$status" >&2; python3 -c 'import json,sys; body=json.load(open(sys.argv[1])); print(str(body.get("error", {}).get("message", "unexpected success"))[:400], file=sys.stderr)' "$response_file"; exit 1; fi
 USE ice_rest.ns_${uuid0};
 REFRESH MATERIALIZED VIEW target_mv;
 
@@ -87,7 +90,7 @@ rest_uri='${iceberg_rest_uri}'
 request_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.json"
 response_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.response.json"
 curl --silent --show-error --fail \
-  "$rest_uri/v1/namespaces/ns_${uuid0}/tables/target_mv" \
+  "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "$rest_uri" 'ns_${uuid0}' 'target_mv')" \
   | python3 -c '
 import json
 import sys
@@ -97,6 +100,7 @@ with open(sys.argv[1], encoding="utf-8") as source:
 with open(sys.argv[2], encoding="utf-8") as source:
     response = json.load(source)
 metadata = json.load(sys.stdin)["metadata"]
+assert metadata["table-uuid"] == request["requirements"][1]["uuid"], "MV storage UUID changed"
 expected = request["requirements"][0]["snapshot-id"]
 actual = metadata["current-snapshot-id"]
 message = response["error"]["message"]

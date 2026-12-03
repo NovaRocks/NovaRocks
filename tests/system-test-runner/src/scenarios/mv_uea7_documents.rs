@@ -30,7 +30,7 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use wire::{Graph, Marker, RECORD, ROOT, Record, Reference, Version};
+use wire::{Graph, Marker, RECORD, ROOT, Record, Version};
 
 const NS: &str = "ns";
 #[derive(Clone, Copy)]
@@ -221,6 +221,69 @@ pub(super) fn load_metadata(
         .get("metadata")
         .context("REST load lacks metadata")?
         .clone())
+}
+/// Follow the catalog's exact current V pointer. Base tables and independently
+/// captured storage names use the explicit raw table reader.
+pub(super) fn current_mv_storage_name(
+    context: &ScenarioContext,
+    rest: &str,
+    namespace: &str,
+    view: &str,
+) -> Result<String> {
+    let url = format!(
+        "{}/v1/namespaces/{namespace}/views/{view}",
+        rest.trim_end_matches('/')
+    );
+    let loaded: Value = client(context)?
+        .get(url)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let metadata = loaded.get("metadata").context("REST V has no metadata")?;
+    let current = metadata["current-version-id"]
+        .as_i64()
+        .context("V has no current version id")?;
+    let mut current_versions = metadata["versions"]
+        .as_array()
+        .context("V has no version list")?
+        .iter()
+        .filter(|version| version["version-id"].as_i64() == Some(current));
+    let version = current_versions
+        .next()
+        .context("Current V version is missing")?;
+    ensure!(
+        current_versions.next().is_none(),
+        "Current V version repeats"
+    );
+    let storage = version["storage-table"]
+        .as_object()
+        .context("V has no storage pointer")?;
+    ensure!(
+        storage.get("catalog").is_none_or(Value::is_null)
+            && storage.get("namespace") == Some(&json!([namespace])),
+        "V storage pointer leaves its test namespace"
+    );
+    let name = storage
+        .get("name")
+        .and_then(Value::as_str)
+        .context("V storage pointer has no name")?;
+    ensure!(
+        name.strip_prefix("__novarocks_mv_storage_").is_some_and(
+            |suffix| suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        ),
+        "expected an original private result table"
+    );
+    Ok(name.to_owned())
+}
+
+pub(super) fn load_mv_storage_metadata(
+    context: &ScenarioContext,
+    rest: &str,
+    namespace: &str,
+    view: &str,
+) -> Result<Value> {
+    let exact = current_mv_storage_name(context, rest, namespace, view)?;
+    load_metadata(context, rest, namespace, &exact)
 }
 fn connect(context: &mut ScenarioContext) -> Result<SqlSession> {
     SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())
@@ -585,24 +648,17 @@ fn publish_reordered_schema(
         &content,
     )?;
     let binding = &graph.versions[&graph.binding];
+    let mut refs = binding.refs.clone();
+    let interpretation_ref = refs
+        .iter_mut()
+        .find(|reference| reference.rel == "interpretation")
+        .context("B is missing the interpretation relationship")?;
+    interpretation_ref.id = new_l.id.clone();
     let new_b = Version::new(
         &binding.owner,
         &binding.name,
         binding.format.clone(),
-        vec![
-            Reference {
-                rel: "definition".into(),
-                id: graph.definition.clone(),
-            },
-            Reference {
-                rel: "interpretation".into(),
-                id: new_l.id.clone(),
-            },
-            Reference {
-                rel: "mapping".into(),
-                id: graph.mapping.clone(),
-            },
-        ],
+        refs,
         &binding.bytes()?,
     )?;
     let p = current_record(base)?;
@@ -868,16 +924,17 @@ fn require_uncommitted(
 
 fn run_keyed(context: &mut ScenarioContext, conn: &mut SqlSession, rest: &str) -> Result<()> {
     create_mv(context, conn, "keyed")?;
+    let keyed_storage = current_mv_storage_name(context, rest, NS, "keyed")?;
     refresh(context, conn, "keyed")?;
     repartition(context, conn, "keyed", 2)?;
-    let before = load_metadata(context, rest, NS, "keyed")?;
+    let before = load_metadata(context, rest, NS, &keyed_storage)?;
     let graph = save_graph(context, "before-late-marker", &before)?;
     let marker = Marker::late()?;
     let after = commit_updates(
         context,
         rest,
         NS,
-        "keyed",
+        &keyed_storage,
         &before,
         vec![json!({"action":"set-properties","updates":{(marker.key()):marker.encoded()?}})],
         "late-third-party-marker",
@@ -908,7 +965,7 @@ fn run_keyed(context: &mut ScenarioContext, conn: &mut SqlSession, rest: &str) -
     let refreshed = save_graph(
         context,
         "late-marker-after-refresh",
-        &load_metadata(context, rest, NS, "keyed")?,
+        &load_metadata(context, rest, NS, &keyed_storage)?,
     )?;
     ensure!(
         refreshed.properties.get(&marker.key()) == Some(&marker.encoded()?),
@@ -934,13 +991,14 @@ fn run_expiry(
 ) -> Result<()> {
     // a: channel pruning, outside snapshot removal, and exact reintroduction.
     create_mv(context, conn, "a")?;
+    let a_storage = current_mv_storage_name(context, rest, NS, "a")?;
     refresh(context, conn, "a")?;
-    let a1 = load_metadata(context, rest, NS, "a")?;
+    let a1 = load_metadata(context, rest, NS, &a_storage)?;
     repartition(context, conn, "a", 2)?;
-    let a2 = load_metadata(context, rest, NS, "a")?;
+    let a2 = load_metadata(context, rest, NS, &a_storage)?;
     // An external schema reorder preserves field identities and independently
     // publishes a third distinct L/B closure for the expiry check.
-    let a3 = publish_reordered_schema(context, rest, "a", &a2)?;
+    let a3 = publish_reordered_schema(context, rest, &a_storage, &a2)?;
     assert_rows(
         context,
         conn,
@@ -951,7 +1009,7 @@ fn run_expiry(
     let before = save_graph(context, "a-before-expiry", &a3)?;
     let first_graph = Graph::from_metadata(&a1)?;
     expire(context, conn, catalog, "a", "a-initial", 2)?;
-    let pruned = load_metadata(context, rest, NS, "a")?;
+    let pruned = load_metadata(context, rest, NS, &a_storage)?;
     let after = save_graph(context, "a-after-expiry", &pruned)?;
     ensure!(
         snapshot_ids(&pruned)?
@@ -972,12 +1030,12 @@ fn run_expiry(
         "expiry retained unreferenced old binding"
     );
     let binding_closure = |graph: &Graph| {
-        [
-            graph.definition.clone(),
-            graph.interpretation.clone(),
-            graph.mapping.clone(),
-            graph.binding.clone(),
-        ]
+        graph.versions[&graph.binding]
+            .refs
+            .iter()
+            .map(|reference| reference.id.clone())
+            .chain(std::iter::once(graph.binding.clone()))
+            .collect::<Vec<_>>()
     };
     let second_graph = Graph::from_metadata(&a2)?;
     let expected: BTreeSet<_> = binding_closure(&before)
@@ -986,7 +1044,7 @@ fn run_expiry(
         .collect();
     ensure!(
         after.versions.keys().cloned().collect::<BTreeSet<_>>() == expected,
-        "expiry did not collect exactly the old unreferenced D/L/M/B closure"
+        "expiry did not collect exactly the old unreferenced B/L/M closure"
     );
     exact_private_after_prune(&before, &after)?;
     let old = a2["current-snapshot-id"]
@@ -996,7 +1054,7 @@ fn run_expiry(
         context,
         rest,
         NS,
-        "a",
+        &a_storage,
         &pruned,
         vec![json!({"action":"remove-snapshots","snapshot-ids":[old]})],
         "external-snapshot-only-removal",
@@ -1006,7 +1064,7 @@ fn run_expiry(
         "external snapshot removal touched properties"
     );
     expire(context, conn, catalog, "a", "a-orphans", 1)?;
-    let orphan_pruned = load_metadata(context, rest, NS, "a")?;
+    let orphan_pruned = load_metadata(context, rest, NS, &a_storage)?;
     let orphan_graph = save_graph(context, "a-orphan-versions-collected", &orphan_pruned)?;
     let expected: BTreeSet<_> = binding_closure(&before).into_iter().collect();
     ensure!(
@@ -1016,14 +1074,14 @@ fn run_expiry(
             .cloned()
             .collect::<BTreeSet<_>>()
             == expected,
-        "orphan pass did not retain exactly the current D/L/M/B closure"
+        "orphan pass did not retain exactly the current B/L/M closure"
     );
     let a2_graph = Graph::from_metadata(&a2)?;
     ensure!(
         !orphan_graph.versions.contains_key(&a2_graph.binding),
         "next expiry retained externally orphaned binding"
     );
-    let restored = simulate_old_layout(context, rest, "a", &orphan_pruned, &a1, true)?;
+    let restored = simulate_old_layout(context, rest, &a_storage, &orphan_pruned, &a1, true)?;
     let restored_graph = save_graph(context, "a-old-layout-reintroduced", &restored)?;
     ensure!(
         restored["current-schema-id"] == a1["current-schema-id"]
@@ -1050,17 +1108,18 @@ fn run_expiry(
         ("b_delete", "b-delete", "delete"),
     ] {
         create_mv(context, conn, table)?;
+        let storage = current_mv_storage_name(context, rest, NS, table)?;
         refresh(context, conn, table)?;
-        let first = load_metadata(context, rest, NS, table)?;
+        let first = load_metadata(context, rest, NS, &storage)?;
         repartition(context, conn, table, 2)?;
-        let middle = load_metadata(context, rest, NS, table)?;
+        let middle = load_metadata(context, rest, NS, &storage)?;
         let middle_head = middle["current-snapshot-id"]
             .as_i64()
             .context("ref-race middle snapshot missing")?;
         let mut before = append_zero(
             context,
             rest,
-            table,
+            &storage,
             &middle,
             Some(&current_record(&middle)?.frame),
             BTreeMap::new(),
@@ -1092,7 +1151,7 @@ fn run_expiry(
                 context,
                 rest,
                 NS,
-                table,
+                &storage,
                 &before,
                 vec![
                     json!({"action":"set-snapshot-ref","ref-name":"observed","type":"tag","snapshot-id":first["current-snapshot-id"]}),
@@ -1113,7 +1172,7 @@ fn run_expiry(
             "main" => append_zero(
                 context,
                 rest,
-                table,
+                &storage,
                 &before,
                 Some(&current_record(&before)?.frame),
                 BTreeMap::new(),
@@ -1123,7 +1182,7 @@ fn run_expiry(
                 context,
                 rest,
                 NS,
-                table,
+                &storage,
                 &before,
                 vec![
                     json!({"action":"set-snapshot-ref","ref-name":"observed","type":"tag","snapshot-id":before["current-snapshot-id"]}),
@@ -1134,7 +1193,7 @@ fn run_expiry(
                 context,
                 rest,
                 NS,
-                table,
+                &storage,
                 &before,
                 vec![json!({"action":"remove-snapshot-ref","ref-name":"observed"})],
                 "delete-observed-tag",
@@ -1142,7 +1201,7 @@ fn run_expiry(
         };
         let result = held.release()?;
         require_uncommitted(result, &format!("changed observed {action}"))?;
-        let final_table = load_metadata(context, rest, NS, table)?;
+        let final_table = load_metadata(context, rest, NS, &storage)?;
         ensure!(
             snapshot_ids(&final_table)? == snapshot_ids(&raced)?
                 && final_table["properties"] == raced["properties"],
@@ -1152,13 +1211,14 @@ fn run_expiry(
     }
     // c: Spark removes every record-bearing snapshot after one unrecorded append.
     create_mv(context, conn, "c")?;
+    let c_storage = current_mv_storage_name(context, rest, NS, "c")?;
     refresh(context, conn, "c")?;
     repartition(context, conn, "c", 2)?;
-    let c = load_metadata(context, rest, NS, "c")?;
+    let c = load_metadata(context, rest, NS, &c_storage)?;
     let graph = Graph::from_metadata(&c)?;
-    let bare = append_zero(context, rest, "c", &c, None, BTreeMap::new(), vec![])?;
-    spark_expire(context, workspace, env, "c")?;
-    let c_after = load_metadata(context, rest, NS, "c")?;
+    let bare = append_zero(context, rest, &c_storage, &c, None, BTreeMap::new(), vec![])?;
+    spark_expire(context, workspace, env, &c_storage)?;
+    let c_after = load_metadata(context, rest, NS, &c_storage)?;
     ensure!(
         snapshot_ids(&c_after)?.len() == 1
             && c_after["current-snapshot-id"] == bare["current-snapshot-id"],
@@ -1167,7 +1227,6 @@ fn run_expiry(
     for key in [
         ROOT.to_owned(),
         format!("novarocks.doc.v2.rev.{}", graph.binding),
-        format!("novarocks.doc.v2.rev.{}", graph.definition),
         format!("novarocks.doc.v2.rev.{}", graph.interpretation),
         format!("novarocks.doc.v2.rev.{}", graph.mapping),
     ] {
@@ -1182,14 +1241,15 @@ fn run_expiry(
     )?;
     // d: a new publication restores the old binding while expiry is held.
     create_mv(context, conn, "d")?;
+    let d_storage = current_mv_storage_name(context, rest, NS, "d")?;
     refresh(context, conn, "d")?;
-    let d1 = load_metadata(context, rest, NS, "d")?;
+    let d1 = load_metadata(context, rest, NS, &d_storage)?;
     repartition(context, conn, "d", 2)?;
-    let d2 = load_metadata(context, rest, NS, "d")?;
+    let d2 = load_metadata(context, rest, NS, &d_storage)?;
     let mut held = HeldExpiry::start(context, catalog, "d", "d-layout")?;
-    let restored = simulate_old_layout(context, rest, "d", &d2, &d1, false)?;
+    let restored = simulate_old_layout(context, rest, &d_storage, &d2, &d1, false)?;
     require_uncommitted(held.release()?, "changed-main old-binding publication")?;
-    let d_after = load_metadata(context, rest, NS, "d")?;
+    let d_after = load_metadata(context, rest, NS, &d_storage)?;
     ensure!(
         d_after["properties"] == restored["properties"]
             && snapshot_ids(&d_after)? == snapshot_ids(&restored)?,
@@ -1198,17 +1258,18 @@ fn run_expiry(
     save_graph(context, "old-layout-race-rejected", &d_after)?;
     // e / D15: re-reference, then external rollback to the frozen main.
     create_mv(context, conn, "e")?;
+    let e_storage = current_mv_storage_name(context, rest, NS, "e")?;
     refresh(context, conn, "e")?;
-    let e1 = load_metadata(context, rest, NS, "e")?;
+    let e1 = load_metadata(context, rest, NS, &e_storage)?;
     repartition(context, conn, "e", 2)?;
-    let e2 = load_metadata(context, rest, NS, "e")?;
+    let e2 = load_metadata(context, rest, NS, &e_storage)?;
     let mut held = HeldExpiry::start(context, catalog, "e", "e-rollback")?;
-    let reintroduced = simulate_old_layout(context, rest, "e", &e2, &e1, false)?;
+    let reintroduced = simulate_old_layout(context, rest, &e_storage, &e2, &e1, false)?;
     commit_updates(
         context,
         rest,
         NS,
-        "e",
+        &e_storage,
         &reintroduced,
         vec![
             json!({"action":"set-snapshot-ref","ref-name":"main","type":"branch","snapshot-id":e2["current-snapshot-id"]}),
@@ -1218,7 +1279,7 @@ fn run_expiry(
     held.release()?
         .map_err(anyhow::Error::from)
         .context("D15 expiry unexpectedly rejected restored observed main")?;
-    let e_after = load_metadata(context, rest, NS, "e")?;
+    let e_after = load_metadata(context, rest, NS, &e_storage)?;
     let e_graph = save_graph(context, "rollback-history-diagnostic", &e_after)?;
     ensure!(
         !snapshot_ids(&e_after)?.contains(
@@ -1253,7 +1314,7 @@ fn run_expiry(
     let repaired = save_graph(
         context,
         "rollback-root-repaired",
-        &load_metadata(context, rest, NS, "e")?,
+        &load_metadata(context, rest, NS, &e_storage)?,
     )?;
     ensure!(
         repaired.properties.get(ROOT) == Some(&repaired.binding),
@@ -1276,7 +1337,7 @@ fn spark_expire(
     fs::write(
         &sql,
         format!(
-            "CALL ice_rest.system.expire_snapshots(table => '{NS}.{table}', older_than => TIMESTAMP '2999-01-01 00:00:00', retain_last => 1);\n"
+            "CALL ice_rest_mv.system.expire_snapshots(table => '{NS}.{table}', older_than => TIMESTAMP '2999-01-01 00:00:00', retain_last => 1);\n"
         ),
     )?;
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1370,14 +1431,15 @@ impl Documents {
         catalog: &str,
         rest: &str,
     ) -> Result<()> {
-        for case in ["tamper", "missing_d", "missing_b", "unknown", "bad_record"] {
+        for case in ["tamper", "missing_m", "missing_b", "unknown", "bad_record"] {
             create_mv(context, conn, case)?;
+            let storage = current_mv_storage_name(context, rest, NS, case)?;
             refresh(context, conn, case)?;
-            let before = load_metadata(context, rest, NS, case)?;
+            let before = load_metadata(context, rest, NS, &storage)?;
             let graph = Graph::from_metadata(&before)?;
             let (key, updates) = match case {
                 "tamper" => {
-                    let v = &graph.versions[&graph.definition];
+                    let v = &graph.versions[&graph.interpretation];
                     let mut value = v.encoded()?;
                     value.push(' ');
                     (
@@ -1385,9 +1447,9 @@ impl Documents {
                         vec![json!({"action":"set-properties","updates":{(v.key()):value}})],
                     )
                 }
-                "missing_d" | "missing_b" => {
-                    let id = if case == "missing_d" {
-                        &graph.definition
+                "missing_m" | "missing_b" => {
+                    let id = if case == "missing_m" {
+                        &graph.mapping
                     } else {
                         &graph.binding
                     };
@@ -1405,8 +1467,15 @@ impl Documents {
                     )
                 }
                 _ => {
-                    let bad =
-                        append_zero(context, rest, case, &before, None, BTreeMap::new(), vec![])?;
+                    let bad = append_zero(
+                        context,
+                        rest,
+                        &storage,
+                        &before,
+                        None,
+                        BTreeMap::new(),
+                        vec![],
+                    )?;
                     let id = bad["current-snapshot-id"]
                         .as_i64()
                         .context("bare snapshot missing")?;
@@ -1426,7 +1495,7 @@ impl Documents {
                         context,
                         rest,
                         NS,
-                        case,
+                        &storage,
                         &bad,
                         vec![
                             json!({"action":"add-snapshot","snapshot":snapshot}),
@@ -1443,13 +1512,13 @@ impl Documents {
                     context,
                     rest,
                     NS,
-                    case,
+                    &storage,
                     &before,
                     updates,
                     "corrupt-current-closure",
                 )?;
             }
-            let frozen = load_metadata(context, rest, NS, case)?;
+            let frozen = load_metadata(context, rest, NS, &storage)?;
             let diagnostic_path = context
                 .scenario_root()
                 .join("provider-diagnostics/mv-document-consistent.log");
@@ -1496,7 +1565,7 @@ impl Documents {
                 "current corruption lost its exact original document key or typed Connector corruption fact in {}",
                 diagnostic_path.display()
             );
-            let after = load_metadata(context, rest, NS, case)?;
+            let after = load_metadata(context, rest, NS, &storage)?;
             ensure!(
                 snapshot_ids(&after)? == snapshot_ids(&frozen)?
                     && after["current-snapshot-id"] == frozen["current-snapshot-id"],
@@ -1504,17 +1573,18 @@ impl Documents {
             );
         }
         create_mv(context, conn, "history")?;
+        let history_storage = current_mv_storage_name(context, rest, NS, "history")?;
         refresh(context, conn, "history")?;
-        let old = load_metadata(context, rest, NS, "history")?;
+        let old = load_metadata(context, rest, NS, &history_storage)?;
         let old_graph = Graph::from_metadata(&old)?;
         repartition(context, conn, "history", 2)?;
-        let current = load_metadata(context, rest, NS, "history")?;
+        let current = load_metadata(context, rest, NS, &history_storage)?;
         let missing = format!("novarocks.doc.v2.rev.{}", old_graph.interpretation);
         let broken = commit_updates(
             context,
             rest,
             NS,
-            "history",
+            &history_storage,
             &current,
             vec![json!({"action":"remove-properties","removals":[missing]})],
             "historical-only-version-missing",
@@ -1534,7 +1604,7 @@ impl Documents {
         let start = self.audit()?.len();
         expire(context, conn, catalog, "history", "history-diagnostic", 1)?;
         let audit = self.audit()?;
-        let table_path = "/v1/namespaces/ns/tables/history";
+        let table_path = format!("/v1/namespaces/{NS}/tables/{history_storage}");
         ensure!(
             audit[start..]
                 .iter()
@@ -1542,6 +1612,7 @@ impl Documents {
             "expiry never used a Full table load"
         );
         create_mv(context, conn, "stable")?;
+        let stable_storage = current_mv_storage_name(context, rest, NS, "stable")?;
         let mut first_ordinary = None;
         for n in 0..300 {
             execute(
@@ -1553,7 +1624,7 @@ impl Documents {
             let start = self.audit()?.len();
             refresh(context, conn, "stable")?;
             if n == 0 || n == 299 {
-                self.assert_refs_since(start, "stable")?;
+                self.assert_refs_since(start, &stable_storage)?;
             }
             if n % 25 == 0 {
                 let observed = save_graph(
@@ -1563,14 +1634,14 @@ impl Documents {
                     } else {
                         "continuous-refresh-progress"
                     },
-                    &load_metadata(context, rest, NS, "stable")?,
+                    &load_metadata(context, rest, NS, &stable_storage)?,
                 )?;
                 if n == 0 {
                     first_ordinary = Some((observed.private_bytes, observed.binding));
                 }
             }
         }
-        let stable = load_metadata(context, rest, NS, "stable")?;
+        let stable = load_metadata(context, rest, NS, &stable_storage)?;
         let graph = save_graph(context, "continuous-refresh-300", &stable)?;
         let counted = conn.execute("SELECT COUNT(*) FROM stable")?;
         ensure!(
@@ -1584,7 +1655,8 @@ impl Documents {
             count == Some(302),
             "300-refresh output lost source rows: {count:?}"
         );
-        let logical_rows = graph.record_logical_rows(&current_record(&stable)?)?;
+        let current = current_record(&stable)?;
+        let logical_rows = graph.record_logical_rows(&current)?;
         ensure!(
             logical_rows == count,
             "publication logical rows differ from the complete MV: P={logical_rows:?} actual={count:?}"
@@ -1606,11 +1678,59 @@ impl Documents {
             graph.record_bytes.len() == 300 && snapshots.len() == graph.snapshots.len(),
             "300 refreshes must retain exactly one original publication per refresh"
         );
+        let source = load_metadata(context, rest, NS, "orders")?;
+        let source_uuid = source["table-uuid"]
+            .as_str()
+            .context("continuous refresh source has no table UUID")?;
+        ensure!(
+            graph.record_iceberg_source_uuids(&current)? == [source_uuid],
+            "the ordinary binding names another source table"
+        );
+        let mut source_by_id = BTreeMap::new();
+        for snapshot in source["snapshots"]
+            .as_array()
+            .context("continuous refresh source has no snapshot history")?
+        {
+            let id = snapshot["snapshot-id"]
+                .as_i64()
+                .context("source history contains a snapshot without its ID")?;
+            ensure!(
+                source_by_id.insert(id, snapshot).is_none(),
+                "source history repeats snapshot {id}"
+            );
+        }
+        let mut source_id = source["current-snapshot-id"]
+            .as_i64()
+            .context("continuous refresh source has no Current")?;
+        ensure!(
+            source["refs"]["main"]["snapshot-id"].as_i64() == Some(source_id),
+            "source Current differs from its main ref"
+        );
+        let mut source_endpoints = Vec::with_capacity(300);
+        for _ in 0..300 {
+            let snapshot = source_by_id
+                .get(&source_id)
+                .with_context(|| format!("source main history lacks snapshot {source_id}"))?;
+            ensure!(
+                snapshot["summary"]["operation"] == "append"
+                    && snapshot["summary"]["added-records"].as_str() == Some("1"),
+                "source snapshot {source_id} is not one original insertion"
+            );
+            source_endpoints.push(source_id);
+            source_id = snapshot["parent-snapshot-id"]
+                .as_i64()
+                .context("source snapshot has no original parent")?;
+        }
+        source_endpoints.reverse();
+        fs::write(
+            artifact(context, "continuous-refresh-source")?.join("metadata.json"),
+            serde_json::to_vec_pretty(&source)?,
+        )?;
         let mut previous = None;
         let mut publications = BTreeSet::new();
         let mut sessions = BTreeSet::new();
         let mut history = snapshots.iter().zip(&graph.snapshots);
-        for index in 0..300 {
+        for (index, source_to) in source_endpoints.into_iter().enumerate() {
             let (snapshot, (id, record)) = history
                 .next()
                 .with_context(|| format!("continuous refresh {index} has no snapshot"))?;
@@ -1647,6 +1767,11 @@ impl Documents {
                         == Some(rows),
                 "refresh {index} must publish a newly written record of the first binding with the exact row total"
             );
+            let watermark = graph.record_snapshot_watermarks(record)?;
+            ensure!(
+                watermark == [Some(source_to)],
+                "refresh {index} preserved {watermark:?} instead of original source To {source_to}"
+            );
             previous = Some(*id);
         }
         ensure!(
@@ -1661,8 +1786,8 @@ impl Documents {
                 "alter Iceberg storage property on the exact MV",
                 "ALTER MATERIALIZED VIEW stable SET PROPERTIES gc_enabled = false",
             )?;
-            self.assert_refs_since(start, "stable")?;
-            let final_meta = load_metadata(context, rest, NS, "stable")?;
+            self.assert_refs_since(start, &stable_storage)?;
+            let final_meta = load_metadata(context, rest, NS, &stable_storage)?;
             let changed = save_graph(context, label, &final_meta)?;
             ensure!(
                 final_meta["properties"]["gc.enabled"] == "false"

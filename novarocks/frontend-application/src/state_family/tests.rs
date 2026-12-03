@@ -314,7 +314,7 @@ async fn durable_records_written_by_real_owners_match_their_product_descriptor()
         .expect("open MV Accelerator");
     let target = MvTarget::from_parts(Some("ice"), "sales", "conformance_mv");
     let projection = KeyedProjectionFixture::new(target, Some(9))
-        .build()
+        .build_view_backed()
         .unwrap();
     accelerator
         .install_keyed_projection(Uuid::now_v7(), projection, None)

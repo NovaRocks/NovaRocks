@@ -774,10 +774,9 @@ async fn marked_table_guard_denies_without_repository_or_second_provider_observa
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ordinary_table_is_allowed_and_legacy_mv_requires_typed_drop_without_store() {
+async fn ordinary_table_is_allowed_without_store() {
     for asynchronous in [false, true] {
         let (binding, mut view) = observed_guard_fixture();
-        view.retired_mv_management_slot = false;
         view.slots.clear();
         view.versions.clear();
         view.roots.clear();
@@ -795,41 +794,6 @@ async fn ordinary_table_is_allowed_and_legacy_mv_requires_typed_drop_without_sto
         assert_eq!(
             documents.observed.load(std::sync::atomic::Ordering::SeqCst),
             1
-        );
-        let (binding, _) = observed_guard_fixture();
-        let (legacy, legacy_documents) = guard_documents_lease(
-            binding,
-            Err(KeyedDocumentReadError::LegacyFormat {
-                key: "legacy-mv".into(),
-            }),
-        );
-        assert!(
-            guard_with_observed_documents(
-                asynchronous,
-                &legacy,
-                &readiness,
-                IcebergMvUserMutation::DropTable,
-            )
-            .await
-            .unwrap_err()
-            .contains("DROP MATERIALIZED VIEW")
-        );
-        assert!(
-            guard_with_observed_documents(
-                asynchronous,
-                &legacy,
-                &readiness,
-                IcebergMvUserMutation::Maintenance
-            )
-            .await
-            .unwrap_err()
-            .contains("LegacyFormat")
-        );
-        assert_eq!(
-            legacy_documents
-                .observed
-                .load(std::sync::atomic::Ordering::SeqCst),
-            2
         );
         assert_eq!(
             store.transactions.load(std::sync::atomic::Ordering::SeqCst),
@@ -855,7 +819,7 @@ async fn drop_column_dependency_readiness(
     if let Some(source) = stored_source {
         fixture.definition.query.effective_sql = source.into();
     }
-    let facts = fixture.build().unwrap();
+    let facts = fixture.build_view_backed().unwrap();
     service
         .seed_projection(uuid::Uuid::now_v7(), facts)
         .await

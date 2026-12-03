@@ -678,6 +678,12 @@ fn execute_target_session_sql_with<S>(
 // Parallel execution types
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
+struct PublicationServiceFixture {
+    control: publication_service::Control,
+    rest_uri: String,
+}
+
 /// Shared, read-only context for running cases within a suite.
 struct SuiteRunContext {
     fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget,
@@ -710,7 +716,7 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
-    publication_service_control: Option<publication_service::Control>,
+    publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
 }
 
@@ -2913,13 +2919,13 @@ fn run_successful_step_domain_oracles(
             evidence.record(step, "mv_rest_document_graph", false, serde_json::json!({}));
         }
         match graph_result {
-            Ok(summary) => {
-                let _ = writeln!(log, "    @mv_rest_document_graph PASS {summary}");
+            Ok(report) => {
+                let _ = writeln!(log, "    @mv_rest_document_graph PASS {}", report.summary);
                 let mutations = (|| -> anyhow::Result<String> {
                     let expectation = mv_rest_document_graph::parse_expectation(directive)?;
                     let (namespace, table, publications) = (
-                        expectation.namespace,
-                        expectation.table,
+                        &report.storage_namespace,
+                        &report.storage_table,
                         expectation.publications,
                     );
                     let control = ctx.publication_catalog_control.as_ref()
@@ -2927,9 +2933,9 @@ fn run_successful_step_domain_oracles(
                             "MV REST mutation oracle requires the runner-owned publication catalog proxy"
                         ))?;
                     let counts = control.mutation_counts(namespace, table);
-                    let expected_commits = expectation
-                        .table_commits
-                        .unwrap_or(publications + expectation.slot_changes + 1);
+                    let expected_commits = expectation.table_commits.unwrap_or(
+                        publications + expectation.slot_changes + expectation.storage_resets + 1,
+                    );
                     anyhow::ensure!(
                         counts.stage_create_forwarded == 1
                             && counts.stage_create_succeeded == 1
@@ -3090,6 +3096,8 @@ fn preserve_suite_failure_snapshot(ctx: &SuiteRunContext, phase: &str, stdout_lo
 fn arm_publication_catalog_fault(
     step: &SqlStep,
     ctx: &SuiteRunContext,
+    step_deadline: Instant,
+    guard: Option<&namespace_guard::NamespaceGuard>,
 ) -> Result<publication_catalog::FixtureFaultGuard> {
     let directive = step
         .meta
@@ -3100,12 +3108,27 @@ fn arm_publication_catalog_fault(
         .as_ref()
         .context("publication fault arm requires its original fixture")?;
     match &step.meta.publication_catalog_fault_target {
-        Some(target) => control.arm_next_for_table(
-            directive.action.as_str(),
-            directive.fault.as_str(),
-            &target.namespace,
-            &target.table,
-        ),
+        Some(PublicationCatalogFaultTarget::Table { namespace, table }) => control
+            .arm_next_for_table(
+                directive.action.as_str(),
+                directive.fault.as_str(),
+                namespace,
+                table,
+            ),
+        Some(PublicationCatalogFaultTarget::MaterializedViewStorage(view)) => {
+            let storage = iceberg_view_fixture::publication_fault_storage(
+                view,
+                guard.context("publication MV storage fault requires the original case guard")?,
+                control.uri(),
+                step_deadline,
+            )?;
+            control.arm_next_for_table(
+                directive.action.as_str(),
+                directive.fault.as_str(),
+                &view.namespace,
+                &storage,
+            )
+        }
         None => control.arm_next(directive.action.as_str(), directive.fault.as_str()),
     }
 }
@@ -3962,7 +3985,12 @@ fn run_case_observed(
             && step.meta.publication_catalog_fault_timing
                 != Some(PublicationCatalogFaultTiming::AfterFrontendExit)
         {
-            match arm_publication_catalog_fault(step, ctx) {
+            match arm_publication_catalog_fault(
+                step,
+                ctx,
+                step_deadline,
+                target_session.namespace_guard(),
+            ) {
                 Ok(guard) => {
                     let _ = writeln!(
                         log,
@@ -3985,7 +4013,19 @@ fn run_case_observed(
         }
         let mut publication_service_hold = match step.meta.publication_service_hold.as_ref() {
             Some(directive) => match ctx.publication_service_control.as_ref() {
-                Some(control) => match control.arm(&directive.table) {
+                Some(fixture) => match directive
+                    .table
+                    .split_once('.')
+                    .context("MV publication hold requires namespace.view")
+                    .and_then(|(namespace, view_name)| {
+                        let storage = mv_rest_document_graph::publication_storage_target(
+                            &fixture.rest_uri,
+                            namespace,
+                            view_name,
+                            step_deadline,
+                        )?;
+                        fixture.control.arm(&format!("{namespace}.{storage}"))
+                    }) {
                     Ok(hold) => Some(hold),
                     Err(error) => {
                         case_failed = true;
@@ -4315,6 +4355,7 @@ fn run_case_observed(
                     if let Err(error) = run_post_step_server_actions(
                         step,
                         ctx,
+                        step_deadline,
                         &mut target_session,
                         &mut publication_catalog_fault_guard,
                         &mut log,
@@ -4870,6 +4911,7 @@ fn run_case_observed(
                     if let Err(error) = run_post_step_server_actions(
                         step,
                         ctx,
+                        step_deadline,
                         &mut target_session,
                         &mut publication_catalog_fault_guard,
                         &mut log,
@@ -5156,6 +5198,7 @@ fn run_case_observed(
                 if let Err(error) = run_post_step_server_actions(
                     step,
                     ctx,
+                    step_deadline,
                     &mut target_session,
                     &mut publication_catalog_fault_guard,
                     &mut log,
@@ -5952,6 +5995,7 @@ fn validate_dml_cluster_jobs(cases: &[SqlCase], jobs: usize, mode: ClusterMode) 
 fn run_post_step_server_actions(
     step: &SqlStep,
     ctx: &SuiteRunContext,
+    step_deadline: Instant,
     session: &mut TrinoCaseSession,
     publication_fault: &mut Option<publication_catalog::FixtureFaultGuard>,
     log: &mut String,
@@ -5964,6 +6008,7 @@ fn run_post_step_server_actions(
             "after-frontend-exit timing requires the original explicit frontend restart"
         );
         let mut called = false;
+        let namespace_guard = session.namespace_guard().cloned();
         let result = {
             let mut after_exit = || {
                 ensure!(
@@ -5975,7 +6020,12 @@ fn run_post_step_server_actions(
                     publication_fault.is_none(),
                     "publication fault is already armed"
                 );
-                *publication_fault = Some(arm_publication_catalog_fault(step, ctx)?);
+                *publication_fault = Some(arm_publication_catalog_fault(
+                    step,
+                    ctx,
+                    step_deadline,
+                    namespace_guard.as_ref(),
+                )?);
                 Ok(())
             };
             restart_frontend_after_step(
@@ -6261,6 +6311,17 @@ fn validate_lnp_3d_mv_accelerator_preflight(
     Ok(())
 }
 
+fn is_physical_occ_hold(suite_name: &str, fault: Option<PublicationCatalogFaultDirective>) -> bool {
+    suite_name == "mv-storage-physical-occ"
+        && matches!(
+            fault,
+            Some(PublicationCatalogFaultDirective {
+                action: PublicationCatalogAction::TableCommit,
+                fault: PublicationCatalogFault::BeforeRequirementCheckHoldForConcurrentShell,
+            })
+        )
+}
+
 fn validate_publication_catalog_directives(
     suite_name: &str,
     cases: &[SqlCase],
@@ -6317,8 +6378,19 @@ fn validate_publication_catalog_directives(
                     "after-commit-before-response-hide-table-load requires an exact table target and one primary query attempt"
                 );
             }
+            let physical_occ_hold =
+                is_physical_occ_hold(suite_name, step.meta.publication_catalog_fault);
+            if physical_occ_hold
+                && !matches!(
+                    &step.meta.publication_catalog_fault_target,
+                    Some(PublicationCatalogFaultTarget::MaterializedViewStorage(_))
+                )
+            {
+                bail!("the MV physical OCC hold requires an exact public view target");
+            }
             if step.meta.publication_catalog_fault_target.is_some()
                 && !scoped_lost_response
+                && !physical_occ_hold
                 && !matches!(
                     step.meta.publication_catalog_fault,
                     Some(PublicationCatalogFaultDirective {
@@ -6328,7 +6400,7 @@ fn validate_publication_catalog_directives(
                 )
             {
                 bail!(
-                    "publication_catalog_fault_target requires table-load,corrupt-package or table-commit,after-commit-before-response-hide-table-load"
+                    "publication_catalog_fault_target requires an exact table fault or the MV physical OCC hold"
                 );
             }
             if !publication_catalog_fixture_suite(suite_name) {
@@ -7013,11 +7085,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     namespace_catalogs.bind_fixture_storage(&fixture.rest_storage_binding())?;
                 }
                 let fixture_endpoints = if let Some(fixture) = isolated_rest_catalog.as_ref() {
-                    FixtureEndpoints::from_isolated(
+                    let endpoints = FixtureEndpoints::from_isolated(
                         fixture.endpoints(),
                         &fixture.static_s3_identity(),
                         fixture.runtime_env_file()?,
-                    )?
+                    )?;
+                    if selected_suites
+                        .iter()
+                        .any(|suite| isolated_rest_catalog_suite(suite))
+                    {
+                        endpoints.with_primary_rest_mv()
+                    } else {
+                        endpoints
+                    }
                 } else {
                     FixtureEndpoints::from_runner_config(&runner_config)?
                 };
@@ -7083,15 +7163,21 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         .as_ref()
                         .context("MV V11 requires a private REST Catalog")?;
                     let identity = fixture.runtime_identity()?;
+                    let service = fixture
+                        .publication_hook_service()
+                        .context("publication fixture has no hooked service")?;
                     let image = identity
                         .images
-                        .get("rest")
+                        .get(service)
                         .context("publication hook image identity is absent")?;
                     println!(
                         "  V11 post-requirements REST hook image={} id={}",
                         image.image_reference, image.image_id
                     );
-                    Some(publication_service::Control::new(control_uri)?)
+                    Some(PublicationServiceFixture {
+                        control: publication_service::Control::new(control_uri)?,
+                        rest_uri: fixture.endpoints().rest_mv_uri.clone(),
+                    })
                 } else {
                     None
                 };
@@ -7112,6 +7198,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
+                if let Some(control) = &publication_catalog_control {
+                    let path = results_writer.publication_request_log(index + 1);
+                    control.begin_request_recording(&path)?;
+                    results_writer.write(serde_json::json!({
+                        "kind": "publication_rest_observations",
+                        "path": path,
+                    }))?;
+                }
                 let fixture_catalogs = (!selected_suites.is_empty())
                     .then(|| {
                         preconfigured_catalogs::FixtureCatalogs::prepare(
@@ -8312,7 +8406,7 @@ fn fixture_launch_batches(
 ) -> Result<Vec<FixtureLaunchBatch>> {
     #[derive(PartialEq, Eq)]
     enum DiscoveryDomain {
-        Shared { private: bool },
+        Shared { private: bool, mv_primary: bool },
         Publication(String),
     }
     let mut batches: Vec<(DiscoveryDomain, FixtureLaunchBatch)> = Vec::new();
@@ -8328,6 +8422,7 @@ fn fixture_launch_batches(
         } else {
             DiscoveryDomain::Shared {
                 private: private_rest,
+                mv_primary: isolated_rest_catalog_suite(suite),
             }
         };
         if let Some((_, batch)) = batches.iter_mut().find(|(key, _)| *key == domain) {
@@ -8405,16 +8500,36 @@ fn start_isolated_rest_catalog(
         )
     })?;
     println!("→ starting an isolated Iceberg REST catalog for this run");
-    let (fixture, control_uri) = IsolatedIcebergRestFixture::start_private_with_budget(
-        &scenario_root,
-        budget,
-        selected_suites
-            .iter()
-            .any(|suite| suite == "mv-publication-v11"),
-    )?;
+    let (fixture, control_uri) = if selected_suites
+        .iter()
+        .any(|suite| suite == "mv-publication-v11")
+    {
+        let (fixture, uri) = IsolatedIcebergRestFixture::start_with_mv_publication_hook(
+            &scenario_root,
+            Some(budget),
+        )?;
+        (fixture, Some(uri))
+    } else if selected_suites
+        .iter()
+        .any(|suite| isolated_rest_catalog_suite(suite))
+    {
+        (
+            IsolatedIcebergRestFixture::start_private_mv_with_budget(&scenario_root, budget)?,
+            None,
+        )
+    } else {
+        IsolatedIcebergRestFixture::start_private_with_budget(&scenario_root, budget, false)?
+    };
     println!(
         "  isolated REST catalog {} (compose project {})",
-        fixture.endpoints().rest_uri,
+        if selected_suites
+            .iter()
+            .any(|suite| isolated_rest_catalog_suite(suite))
+        {
+            &fixture.endpoints().rest_mv_uri
+        } else {
+            &fixture.endpoints().rest_uri
+        },
         fixture.endpoints().compose_project
     );
     Ok((Some(fixture), control_uri))
@@ -8532,10 +8647,11 @@ mod tests {
             action: PublicationCatalogAction::TableLoad,
             fault: PublicationCatalogFault::CorruptPackage,
         });
-        case.steps[0].meta.publication_catalog_fault_target = Some(PublicationCatalogFaultTarget {
-            namespace: "owned_ns".into(),
-            table: "a_mv".into(),
-        });
+        case.steps[0].meta.publication_catalog_fault_target =
+            Some(PublicationCatalogFaultTarget::Table {
+                namespace: "owned_ns".into(),
+                table: "a_mv".into(),
+            });
         assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_err());
         case.steps[0].meta.restart_fe_after_step = true;
         assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_ok());
@@ -8577,10 +8693,11 @@ mod tests {
             )
         };
         assert!(valid(&case).is_err());
-        case.steps[0].meta.publication_catalog_fault_target = Some(PublicationCatalogFaultTarget {
-            namespace: "owned_ns".into(),
-            table: "t".into(),
-        });
+        case.steps[0].meta.publication_catalog_fault_target =
+            Some(PublicationCatalogFaultTarget::Table {
+                namespace: "owned_ns".into(),
+                table: "t".into(),
+            });
         assert!(valid(&case).is_ok());
         case.steps[0].meta.retry_count = Some(2);
         assert!(valid(&case).is_err());
@@ -8764,7 +8881,7 @@ mod tests {
     #[test]
     fn exact_publication_target_requires_the_original_table_load_fault() {
         let mut case = test_case_with_meta(QueryMeta {
-            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget {
+            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget::Table {
                 namespace: "owned_ns".into(),
                 table: "a_mv".into(),
             }),
@@ -11004,6 +11121,33 @@ oss_sk = "private-secret"
     }
 
     #[test]
+    fn mv_positive_and_stock_rest_suites_use_distinct_fixture_batches() {
+        let config = crate::types::RunnerConfig::default();
+        let suites = [
+            "materialized-view",
+            "iceberg-rest",
+            "mv-rewrite",
+            "mv-publication-v11",
+            "lake-publication",
+        ]
+        .map(str::to_owned);
+        let batches = super::fixture_launch_batches(&config, &suites, &suites).unwrap();
+        let observed = batches
+            .iter()
+            .map(|batch| batch.suites.as_slice())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            [
+                &["materialized-view", "mv-rewrite"][..],
+                &["iceberg-rest"][..],
+                &["mv-publication-v11"][..],
+                &["lake-publication"][..],
+            ]
+        );
+    }
+
+    #[test]
     fn suites_that_want_the_shared_environment_start_no_container() {
         let mut config = crate::types::RunnerConfig::default();
         config.values.insert(
@@ -11107,7 +11251,7 @@ oss_sk = "private-secret"
                 action: PublicationCatalogAction::TableLoad,
                 fault: PublicationCatalogFault::CorruptPackage,
             }),
-            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget {
+            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget::Table {
                 namespace: "owned_ns".into(),
                 table: "a_mv".into(),
             }),

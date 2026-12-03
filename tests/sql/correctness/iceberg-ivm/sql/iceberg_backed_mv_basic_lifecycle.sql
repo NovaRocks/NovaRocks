@@ -20,8 +20,8 @@
 -- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg
 -- Test Objective:
 -- 1. Validate CREATE / REFRESH / SELECT / DROP MATERIALIZED VIEW through the native SQL entrypoint.
--- 2. Confirm MV contents stay stale until the next manual REFRESH.
--- 3. MV is Iceberg-target (PROPERTIES('storage_engine'='iceberg')).
+-- 2. Verify that named reads expand before the first publication and when stale.
+-- 3. Verify the Iceberg-backed materialized view lifecycle.
 -- 4. FULL publications report the independently known logical result rows.
 
 -- query 1
@@ -39,6 +39,7 @@ USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders;
 
 -- query 2
+-- No P exists yet, so the named read evaluates the view definition.
 SELECT k1, v2 FROM orders_mv ORDER BY k1;
 
 -- query 3
@@ -63,6 +64,7 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(4, 70);
 
 -- query 7
+-- The changed source makes the three-row publication stale.
 SELECT k1, v2 FROM orders_mv ORDER BY k1;
 
 -- query 8

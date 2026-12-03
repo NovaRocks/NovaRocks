@@ -25,75 +25,80 @@
 
 -- query 1
 -- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
+
+-- query 2
+-- @skip_result_check=true
 -- @result_contains=VISIBLE_CONTENT_ENCODINGS_READY
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible initialize "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
+  visible initialize "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
--- query 2
+-- query 3
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW encoded_mv AS
 SELECT label, items, attrs, rec FROM encoded_source;
 REFRESH MATERIALIZED VIEW encoded_mv;
 
--- query 3
+-- query 4
 -- @skip_result_check=true
 -- @result_contains=VISIBLE_CONTENT_ENCODINGS_OBSERVED
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible initial "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
+  visible initial "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
--- query 4
+-- query 5
 -- @skip_result_check=true
 -- @result_contains=VISIBLE_CONTENT_ENCODINGS_CHANGED
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible mutate "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
+  visible mutate "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
--- query 5
+-- query 6
 -- @skip_result_check=true
 -- @result_contains=MV refresh: ContentLocate
 EXPLAIN REFRESH MATERIALIZED VIEW encoded_mv;
 REFRESH MATERIALIZED VIEW encoded_mv;
 
--- query 6
+-- query 7
 -- @skip_result_check=true
 -- @result_contains=VISIBLE_CONTENT_ENCODINGS_OBSERVED
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible incremental "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
+  visible incremental "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
--- query 7
+-- query 8
 -- @result_contains=MV_SOURCE_ENDPOINT_ADVANCED
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible advance-source "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
-
--- query 8
--- @skip_result_check=true
--- @result_contains=MV refresh: FullReplace
-SET SESSION "ice_rest_add_files".incremental_refresh_enabled = false;
-EXPLAIN REFRESH MATERIALIZED VIEW encoded_mv;
-REFRESH MATERIALIZED VIEW encoded_mv;
-RESET SESSION "ice_rest_add_files".incremental_refresh_enabled;
+  visible advance-source "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
 -- query 9
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+SET SESSION "ice_rest_mv".incremental_refresh_enabled = false;
+EXPLAIN REFRESH MATERIALIZED VIEW encoded_mv;
+REFRESH MATERIALIZED VIEW encoded_mv;
+RESET SESSION "ice_rest_mv".incremental_refresh_enabled;
+
+-- query 10
 -- @skip_result_check=true
 -- @result_contains=VISIBLE_CONTENT_ENCODINGS_OBSERVED
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible full "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
+  visible full "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
--- query 10
+-- query 11
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.encoded_mv;
-DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.encoded_source;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.encoded_mv;
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.encoded_source;
+DROP SCHEMA IF EXISTS ice_rest_mv.${case_db};

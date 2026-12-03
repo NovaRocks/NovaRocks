@@ -200,7 +200,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         .unwrap();
     let target = MvTarget::from_parts(Some("ice"), "sales", "orders_mv");
     let projection = KeyedProjectionFixture::new(target.clone(), Some(9))
-        .build()
+        .build_view_backed()
         .unwrap();
     let original_repository = repository.in_execution(&context);
     let written = with_original_progress(

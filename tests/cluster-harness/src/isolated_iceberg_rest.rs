@@ -147,6 +147,13 @@ impl RestStorageBinding {
     }
 }
 
+/// Direct read from the fixture's object store.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FixtureObjectRead {
+    pub bytes: u64,
+    pub sha256: String,
+}
+
 /// Safe, immutable identity of one image actually running in the fixture.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct IsolatedIcebergRestImageIdentity {
@@ -278,7 +285,9 @@ struct RuntimeEntry {
 #[derive(Debug)]
 enum FixtureProfile {
     Stock,
+    RestMv,
     PublicationHook { image: String, control_port: u16 },
+    PublicationMvHook { control_port: u16 },
 }
 
 #[derive(Clone, Copy)]
@@ -306,21 +315,30 @@ impl FixtureProfile {
     fn name(&self) -> &'static str {
         match self {
             Self::Stock => "stock",
+            Self::RestMv => "rest-mv",
             Self::PublicationHook { .. } => "publication-hook",
+            Self::PublicationMvHook { .. } => "publication-mv-hook",
+        }
+    }
+
+    fn hook(&self) -> Option<(&'static str, u16)> {
+        match self {
+            Self::Stock | Self::RestMv => None,
+            Self::PublicationHook { control_port, .. } => Some(("rest", *control_port)),
+            Self::PublicationMvHook { control_port } => Some(("rest-mv", *control_port)),
         }
     }
 
     fn apply(&self, command: &mut Command) {
         command.args(["--profile", self.name()]);
-        if let Self::PublicationHook {
-            image,
-            control_port,
-        } = self
-        {
-            command.args(["--hook-image", image]).env(
+        if let Some((_, control_port)) = self.hook() {
+            command.env(
                 "NOVA_ENV_PUBLICATION_HOOK_CONTROL_PORT",
                 control_port.to_string(),
             );
+        }
+        if let Self::PublicationHook { image, .. } = self {
+            command.args(["--hook-image", image]);
         }
     }
 }
@@ -383,6 +401,41 @@ impl IsolatedIcebergRestFixture {
         };
         fixture.publication_control_uri = control.clone();
         Ok((fixture, control))
+    }
+
+    pub fn start_private_mv_with_budget(
+        scenario_root: impl AsRef<Path>,
+        budget: &RunBudget,
+    ) -> Result<Self> {
+        Self::start_profile_with_budget(
+            repository_root()?,
+            scenario_root.as_ref(),
+            FixtureProfile::RestMv,
+            None,
+            Some(budget.clone()),
+        )
+    }
+
+    /// The original requirements/CAS hook on the storage-table capable service.
+    /// The stock REST contrast remains available in the same private fixture.
+    pub fn start_with_mv_publication_hook(
+        scenario_root: impl AsRef<Path>,
+        budget: Option<&RunBudget>,
+    ) -> Result<(Self, String)> {
+        let reservation = TcpListener::bind("127.0.0.1:0")
+            .context("reserve isolated MV publication control port")?;
+        let control_port = reservation.local_addr()?.port();
+        drop(reservation);
+        let mut fixture = Self::start_profile_with_budget(
+            repository_root()?,
+            scenario_root.as_ref(),
+            FixtureProfile::PublicationMvHook { control_port },
+            None,
+            budget.cloned(),
+        )?;
+        let control_uri = fixture.observe_publication_hook()?;
+        fixture.publication_control_uri = Some(control_uri.clone());
+        Ok((fixture, control_uri))
     }
 
     /// Creates the REST service with its publication hook already installed.
@@ -585,8 +638,12 @@ impl IsolatedIcebergRestFixture {
             .map(RunBudget::work_deadline)
     }
 
+    pub fn publication_hook_service(&self) -> Option<&'static str> {
+        self.profile.hook().map(|(service, _)| service)
+    }
+
     fn observe_publication_hook(&self) -> Result<String> {
-        let FixtureProfile::PublicationHook { control_port, .. } = &self.profile else {
+        let Some((service, control_port)) = self.profile.hook() else {
             bail!("isolated fixture does not have a publication hook profile");
         };
         let manifest = read_manifest(&self.find_manifest()?)?;
@@ -594,7 +651,7 @@ impl IsolatedIcebergRestFixture {
         let container = live_service_container_until(
             &self.repo_root,
             &self.compose_project,
-            "rest",
+            service,
             self.work_limit(),
         )?;
         let port_output = run_docker_until(
@@ -615,7 +672,7 @@ impl IsolatedIcebergRestFixture {
             .and_then(|(_, port)| port.parse::<u16>().ok())
             .context("publication hook control port has no valid host binding")?;
         ensure!(
-            port == *control_port,
+            port == control_port,
             "publication hook control port differs from its creation request"
         );
         let control_uri = format!("http://127.0.0.1:{port}");
@@ -636,7 +693,14 @@ impl IsolatedIcebergRestFixture {
                 .send()
                 .is_ok_and(|response| response.status().is_success())
                 && client
-                    .get(format!("{}/v1/config", self.endpoints.rest_uri))
+                    .get(format!(
+                        "{}/v1/config",
+                        if service == "rest-mv" {
+                            &self.endpoints.rest_mv_uri
+                        } else {
+                            &self.endpoints.rest_uri
+                        }
+                    ))
                     .timeout(self.http_timeout()?)
                     .send()
                     .is_ok_and(|response| response.status().is_success())
@@ -783,6 +847,39 @@ impl IsolatedIcebergRestFixture {
     }
 
     pub fn object_exists(&self, location: &str) -> Result<bool> {
+        Ok(self
+            .request_exact_object(reqwest::Method::HEAD, location)?
+            .is_some())
+    }
+
+    pub fn read_object_digest(&self, location: &str) -> Result<Option<FixtureObjectRead>> {
+        let Some(mut object) = self.request_exact_object(reqwest::Method::GET, location)? else {
+            return Ok(None);
+        };
+        let mut digest = Sha256::new();
+        let mut bytes = 0_u64;
+        let mut buffer = [0_u8; 65536];
+        loop {
+            let count = object.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            digest.update(&buffer[..count]);
+            bytes = bytes
+                .checked_add(count as u64)
+                .context("fixture object is too large")?;
+        }
+        Ok(Some(FixtureObjectRead {
+            bytes,
+            sha256: hex_encode(&digest.finalize()),
+        }))
+    }
+
+    fn request_exact_object(
+        &self,
+        method: reqwest::Method,
+        location: &str,
+    ) -> Result<Option<reqwest::blocking::Response>> {
         if let Some(budget) = &self.fixture_budget {
             let location = crate::fixture_run::canonical_s3(location)?;
             let root = &budget.identity().scope_root;
@@ -830,7 +927,7 @@ impl IsolatedIcebergRestFixture {
             format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n");
         let signed = "host;x-amz-content-sha256;x-amz-date";
         let canonical = format!(
-            "HEAD\n{}\n\n{headers}\n{signed}\n{payload_hash}",
+            "{method}\n{}\n\n{headers}\n{signed}\n{payload_hash}",
             endpoint.path()
         );
         let scope = format!("{date}/us-east-1/s3/aws4_request");
@@ -849,23 +946,23 @@ impl IsolatedIcebergRestFixture {
             "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
             self.minio_root_identity.access_key_id
         );
-        let status = fixture_http_client()?
-            .head(endpoint)
+        let response = fixture_http_client()?
+            .request(method, endpoint)
             .timeout(self.http_timeout()?)
             .header("host", host)
             .header("x-amz-date", timestamp)
             .header("x-amz-content-sha256", payload_hash)
             .header("authorization", authorization)
-            .send()?
-            .status();
+            .send()?;
+        let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(false);
+            return Ok(None);
         }
         ensure!(
             status.is_success(),
             "fixture object oracle returned HTTP {status}"
         );
-        Ok(true)
+        Ok(Some(response))
     }
 
     /// Creates two distinct, valid MinIO STS identities. The fixture first
@@ -1423,19 +1520,14 @@ impl IsolatedIcebergRestFixture {
             manifest.runtime.profile == self.profile.name(),
             "isolated fixture manifest profile differs from its creation request"
         );
-        match &self.profile {
-            FixtureProfile::Stock => ensure!(
-                manifest.runtime.control_uri.is_none(),
-                "stock fixture unexpectedly publishes a hook control URI"
-            ),
-            FixtureProfile::PublicationHook { control_port, .. } => {
-                let expected = format!("http://127.0.0.1:{control_port}");
-                ensure!(
-                    manifest.runtime.control_uri.as_deref() == Some(expected.as_str()),
-                    "publication hook manifest control URI differs from its creation request"
-                );
-            }
-        }
+        let expected_control = self
+            .profile
+            .hook()
+            .map(|(_, port)| format!("http://127.0.0.1:{port}"));
+        ensure!(
+            manifest.runtime.control_uri == expected_control,
+            "publication hook manifest control URI differs from its creation request"
+        );
         Ok(())
     }
 
@@ -1601,7 +1693,7 @@ impl IsolatedIcebergRestFixture {
     }
 }
 
-/// A private, unauthenticated stock REST catalog whose FileIO and the native
+/// A private, unauthenticated REST catalog whose FileIO and the native
 /// test roles use the same absolute local warehouse.
 pub struct LocalWarehouseRestFixture {
     repository: PathBuf,
@@ -1618,26 +1710,35 @@ pub struct LocalWarehouseRestFixture {
 }
 
 impl LocalWarehouseRestFixture {
-    pub fn start(root: &Path, budget: &RunBudget) -> Result<Self> {
+    /// Use the prepared storage-table-capable image with the same local FileIO.
+    pub fn start_mv(root: &Path, budget: &RunBudget) -> Result<Self> {
         let repository = repository_root()?;
-        let deadline = budget.work_deadline();
-        let tag = "apache/iceberg-rest-fixture:1.10.1";
-        let image = run_docker_until(
-            &repository,
-            &["image", "inspect", "--format", "{{.Id}}", tag],
-            Some(deadline),
-        )?;
+        let mut command = controlled_command(repository.join("docker/fixture-inputs/provision.sh"));
+        command
+            .current_dir(&repository)
+            .args(["--consumer", "derived:rest-mv"]);
+        let output = run_managed_command_until(command, budget.work_deadline())?;
         ensure!(
-            image.status.success(),
-            "the stock local-warehouse REST fixture image is unavailable"
+            output.status.success(),
+            "prepare W6 rest-mv fixture image: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        let image = String::from_utf8(image.stdout)?.trim().to_owned();
+        let prepared: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .context("decode prepared W6 rest-mv fixture image")?;
+        let image = prepared["derived_images"]["rest-mv"]["image_id"]
+            .as_str()
+            .context("prepared W6 rest-mv fixture has no image ID")?;
+        let deadline = budget.work_deadline();
         ensure!(
             image.strip_prefix("sha256:").is_some_and(
                 |hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
             ),
-            "stock REST fixture did not resolve an immutable image"
+            "W6 REST fixture did not resolve an immutable image"
         );
+        fs::write(
+            root.join("w6-local-rest-image.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({"image_id": image}))?,
+        )?;
 
         let warehouse = root.canonicalize()?.join("w6-local-warehouse");
         let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
@@ -1660,7 +1761,7 @@ impl LocalWarehouseRestFixture {
             registration,
             closed: false,
         };
-        let start = fixture.open(&image, deadline);
+        let start = fixture.open(image, deadline);
         if let Err(error) = start {
             return match fixture.shutdown() {
                 Ok(()) => Err(error),

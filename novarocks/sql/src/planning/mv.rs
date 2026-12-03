@@ -45,10 +45,11 @@ pub use super::mv_aggregate_layout::{
 };
 pub use super::mv_persistence::{
     SqlMvAggregatePartitionField, SqlMvAggregatePartitionIsolation, SqlMvCreatePersistenceFacts,
-    SqlMvFieldCoordinate, SqlMvFieldPath, SqlMvPersistenceAggregateFacts,
-    SqlMvPersistenceOutputFacts, SqlMvPersistenceRelationOccurrenceFacts,
-    SqlMvPersistenceSourceFieldFacts, SqlMvPersistenceSourceFieldReference,
-    SqlMvPersistenceUnionBranchFacts,
+    SqlMvFieldCoordinate, SqlMvFieldPath, SqlMvFieldSources, SqlMvFieldUse,
+    SqlMvPersistenceAggregateFacts, SqlMvPersistenceOutputFacts,
+    SqlMvPersistenceRelationOccurrenceFacts, SqlMvPersistenceSourceFieldFacts,
+    SqlMvPersistenceSourceFieldReference, SqlMvPersistenceUnionBranchFacts, SqlMvQueryPathStep,
+    SqlMvUseLocation,
 };
 pub use crate::compiler::SqlMvRelationOccurrenceId;
 pub use crate::planner::table::SqlMvReadSelection;

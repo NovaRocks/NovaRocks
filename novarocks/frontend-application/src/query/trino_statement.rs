@@ -452,6 +452,8 @@ fn preparation_plan(
         }
         Prep::CreateMaterializedView(_) => management(CreateMaterializedView),
         Prep::DropMaterializedView(_) => management(DropMaterializedView),
+        Prep::RenameMaterializedView(_) => management(RenameMaterializedView),
+        Prep::CommentMaterializedView(_) => management(CommentMaterializedView),
         Prep::MaterializedViewExecute(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: AlterMaterializedViewExecute,
@@ -553,6 +555,28 @@ impl FrontendQuerySession {
                         .prepare_catalog_statement_action(command, input.request, input.command)
                         .map_err(product_command_service_error);
                     return self.run_trino_action(statement, action).await;
+                }
+                command @ (CatalogSqlCommand::DropDatabase { force: true, .. }
+                | CatalogSqlCommand::DropTable { .. }) => {
+                    match router.prepare_catalog_drop_action(
+                        &command,
+                        &input.request,
+                        &input.command,
+                    ) {
+                        Ok(Some(action)) => {
+                            return self.run_trino_action(statement, Ok(action)).await;
+                        }
+                        Err(error) => {
+                            return self
+                                .run_trino_action(
+                                    statement,
+                                    Err(product_command_service_error(error)),
+                                )
+                                .await;
+                        }
+                        Ok(None) => {}
+                    }
+                    ProductSqlCommand::Catalog(Box::new(command))
                 }
                 CatalogSqlCommand::TruncateTable {
                     table,
@@ -813,7 +837,7 @@ impl FrontendQuerySession {
             Prep::DropNotNullConstraint(node) => {
                 table::lower_trino_drop_not_null(&source, &node).map(catalog)
             }
-            Prep::CommentTable(node) | Prep::CommentColumn(node) => {
+            Prep::CommentTable(node) => {
                 table::lower_trino_table_comment(&source, &node).map(catalog)
             }
             Prep::TableExecute(node) => {
@@ -991,6 +1015,24 @@ impl FrontendQuerySession {
                         statement,
                     )
                     .await;
+            }
+            Prep::RenameMaterializedView(node) => {
+                let action = self
+                    .service
+                    .command_executor
+                    .mv_call
+                    .prepare_trino_mv_rename(node, &input.request, &input.command)
+                    .map_err(product_command_service_error);
+                return self.run_trino_action(statement, action).await;
+            }
+            Prep::CommentMaterializedView(node) | Prep::CommentColumn(node) => {
+                let action = self
+                    .service
+                    .command_executor
+                    .mv_call
+                    .prepare_trino_mv_comment(node, &input.request, &input.command)
+                    .map_err(product_command_service_error);
+                return self.run_trino_action(statement, action).await;
             }
             Prep::DropMaterializedView(node) => {
                 let action = self

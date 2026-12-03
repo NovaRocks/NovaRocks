@@ -41,7 +41,7 @@ shell: set -eu
 rest_uri='${iceberg_rest_uri}'
 request_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.json"
 curl --silent --show-error --fail \
-  "$rest_uri/v1/namespaces/ns_${uuid0}/tables/target_mv" \
+  "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "$rest_uri" 'ns_${uuid0}' 'target_mv')" \
   | python3 -c '
 import json
 import sys
@@ -62,7 +62,7 @@ print("MV_EXTERNAL_REQUEST_FROZEN", snapshot)
 
 -- query 4
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,slot-changes=0,full-refreshes=2,full-refresh-last=true
 SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW target_mv;
 RESET SESSION "ice_rest".incremental_refresh_enabled;
@@ -76,10 +76,10 @@ response_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.response.json"
 status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' \
   --request POST --header 'Content-Type: application/json' \
   --data-binary "@$request_file" \
-  "$rest_uri/v1/namespaces/ns_${uuid0}/tables/target_mv")"
+  "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "$rest_uri" 'ns_${uuid0}' 'target_mv')")"
 test "$status" = 409
 curl --silent --show-error --fail \
-  "$rest_uri/v1/namespaces/ns_${uuid0}/tables/target_mv" \
+  "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "$rest_uri" 'ns_${uuid0}' 'target_mv')" \
   | python3 -c '
 import json
 import sys

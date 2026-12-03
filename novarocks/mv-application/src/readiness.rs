@@ -230,27 +230,6 @@ struct ReadinessRepository {
     execution: ReadinessExecution,
 }
 impl MvKeyedReadinessService {
-    pub fn remember_retired_mv(
-        &self,
-        status: crate::persistence::keyed_documents::RetiredMvStatus,
-    ) {
-        let identity = status.target.table();
-        let target = MvTarget::from_parts(
-            Some(identity.instance_id.as_str()),
-            &identity.namespace,
-            &identity.table,
-        );
-        self.runtime.set_retired(target, status);
-    }
-
-    pub fn retired_mv_statuses(&self) -> Vec<crate::persistence::keyed_documents::RetiredMvStatus> {
-        self.runtime.retired_mv_statuses()
-    }
-
-    pub fn is_retired_mv(&self, target: &MvTarget) -> bool {
-        self.runtime
-            .with_readiness(target, |state| matches!(state, TargetReadiness::Retired(_)))
-    }
     pub fn new(
         repository: Arc<crate::state_store_repository::StateStoreMvRepository>,
         runtime: Arc<ProcessRuntime<MvTarget, LakePublicationId>>,
@@ -642,7 +621,7 @@ impl MvKeyedProjectionInventory {
                     TargetReadiness::Unavailable(reason) => {
                         Some(MvListedManageability::Unavailable(reason.clone()))
                     }
-                    TargetReadiness::Unobserved | TargetReadiness::Retired(_) => None,
+                    TargetReadiness::Unobserved => None,
                 });
             let Some(manageability) = state else {
                 continue;
@@ -675,21 +654,11 @@ pub struct MvKeyedProjectionDeleteGuard {
     target: MvTarget,
     generation: u64,
     expected: Option<crate::state_store_repository::keyed::LoadedKeyedMvProjection>,
-    retired: Option<crate::state_store_repository::keyed::LoadedRetiredMvProjection>,
-    retired_object: Option<novarocks_spi::connector::ConnectorTableObjectId>,
     order: Arc<tokio::sync::Mutex<ProjectionOrder>>,
 }
 impl MvKeyedProjectionDeleteGuard {
     pub fn has_projection(&self) -> bool {
-        self.expected.is_some() || self.retired.is_some()
-    }
-    pub fn expected_target_object_id(
-        &self,
-    ) -> Option<&novarocks_spi::connector::ConnectorTableObjectId> {
-        self.expected
-            .as_ref()
-            .map(|e| &e.projection.facts.source_revision().target_object_id)
-            .or(self.retired_object.as_ref())
+        self.expected.is_some()
     }
 }
 pub type MvKeyedDropReadiness = MvDropReadiness<MvKeyedProjectionDeleteGuard>;
@@ -765,11 +734,6 @@ impl MvKeyedReadinessExecution {
         target: &MvTarget,
     ) -> Result<MvQueryAdmission, MvRepositoryError> {
         let readiness = self.runtime.readiness(target);
-        if matches!(readiness, TargetReadiness::Retired(_)) {
-            return Ok(MvQueryAdmission::Quarantined(
-                "Retired MV persistence format supports DROP only".into(),
-            ));
-        }
         if self
             .repository
             .find_keyed_by_target(target)
@@ -781,11 +745,9 @@ impl MvKeyedReadinessExecution {
         Ok(match readiness {
             TargetReadiness::Ready | TargetReadiness::ReadOnly(_) => MvQueryAdmission::Admitted,
             TargetReadiness::Unavailable(r) => MvQueryAdmission::Quarantined(r),
-            TargetReadiness::Unobserved | TargetReadiness::Retired(_) => {
-                MvQueryAdmission::Quarantined(
-                    "MV target has not been observed in this process".into(),
-                )
-            }
+            TargetReadiness::Unobserved => MvQueryAdmission::Quarantined(
+                "MV target has not been observed in this process".into(),
+            ),
         })
     }
     pub async fn load_ready_settled(
@@ -916,64 +878,55 @@ impl MvKeyedReadinessExecution {
             target,
             generation,
             expected,
-            retired: None,
-            retired_object: None,
             order,
         })
     }
 
-    pub async fn prepare_named_drop(
+    /// Retire the exact storage projection and any earlier physical names.
+    /// An applied public DROP also supplies the captured public view UUID.
+    pub async fn retire_storage_projection(
         &self,
-        target: &MvTarget,
-        observation: &crate::management::MvDropManagementObservation,
-    ) -> Result<MvKeyedDropReadiness, MvProjectionError> {
-        let physical = observation.target();
-        let identity = physical.table();
-        let object = physical.object_id();
-        if target.catalog() != Some(identity.instance_id.as_str())
-            || target.namespace() != identity.namespace.as_ref()
-            || target.name() != identity.table.as_ref()
-        {
-            return Err(MvProjectionError::new(
-                MvProjectionErrorKind::SourceConflict,
-                "MV DROP observation differs from the requested target",
-            ));
+        operation: Uuid,
+        catalog: &novarocks_spi::connector::ConnectorInstanceId,
+        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        public_view_uuid: Option<[u8; 16]>,
+    ) -> Result<(), MvProjectionError> {
+        let matches_identity =
+            |row: &crate::state_store_repository::keyed::LoadedKeyedMvProjection| {
+                let facts = &row.projection.facts;
+                facts.source_revision().target.instance_id == *catalog
+                    && facts.source_revision().target_object_id == *object
+                    && public_view_uuid.is_none_or(|uuid| {
+                        facts
+                            .public_view()
+                            .is_some_and(|view| view.version.uuid == uuid)
+                    })
+            };
+        for expected in self.repository.list_keyed_projections().await? {
+            if !matches_identity(&expected) {
+                continue;
+            }
+            let target = expected.projection.facts.target();
+            let order = self.runtime.projection_order(target.clone());
+            let mut cell = order.lock().await;
+            let Some(current) = self.repository.find_keyed_by_target(&target).await? else {
+                continue;
+            };
+            if current.version != expected.version || !matches_identity(&current) {
+                continue;
+            }
+            cell.advance()?;
+            cell.supersede();
+            cell.installed = None;
+            self.runtime
+                .set_unavailable(target, "MV target was removed".into());
+            self.repository
+                .delete_keyed_projection(operation, current)
+                .await?;
         }
-        let order = self.runtime.projection_order(target.clone());
-        let mut cell = order.lock().await;
-        let expected = self
-            .repository
-            .find_keyed_by_target(target)
-            .await?
-            .filter(|projection| {
-                &projection
-                    .projection
-                    .facts
-                    .source_revision()
-                    .target_object_id
-                    == object
-            });
-        let retired = self
-            .repository
-            .find_retired_projection(target)
-            .await?
-            .filter(|projection| &projection.entry.object_id == object);
-        let generation = cell.advance()?;
-        cell.installed = None;
-        cell.pending = Some(generation);
-        drop(cell);
-        Ok(MvKeyedDropReadiness::ReadyToDrop(
-            MvKeyedProjectionDeleteGuard {
-                request: self.clone(),
-                target: target.clone(),
-                generation,
-                expected,
-                retired,
-                retired_object: Some(object.clone()),
-                order,
-            },
-        ))
+        Ok(())
     }
+
     pub async fn delete_after_provider_drop(
         &self,
         operation: Uuid,
@@ -991,33 +944,6 @@ impl MvKeyedReadinessExecution {
             .repository
             .find_keyed_by_target(&guard.target)
             .await?;
-        if guard.retired.is_some() && guard.expected.is_none() {
-            request
-                .runtime
-                .set_unavailable(guard.target.clone(), "Retired MV target was removed".into());
-            if current.is_some() {
-                return Ok(MvKeyedProjectionInstallOutcome::Superseded);
-            }
-            let current_retired = request
-                .repository
-                .find_retired_projection(&guard.target)
-                .await?;
-            match (guard.retired, current_retired) {
-                (_, None) => return Ok(MvKeyedProjectionInstallOutcome::AlreadyAbsent),
-                (Some(expected), Some(current)) if expected.entry == current.entry => {
-                    let removed = request
-                        .repository
-                        .delete_retired_projection(expected)
-                        .await?;
-                    return Ok(if removed {
-                        MvKeyedProjectionInstallOutcome::Removed
-                    } else {
-                        MvKeyedProjectionInstallOutcome::AlreadyAbsent
-                    });
-                }
-                _ => return Ok(MvKeyedProjectionInstallOutcome::Superseded),
-            }
-        }
         if current.as_ref().map(|v| &v.version) != guard.expected.as_ref().map(|v| &v.version) {
             return Ok(MvKeyedProjectionInstallOutcome::Superseded);
         }
@@ -1209,7 +1135,10 @@ impl MvKeyedReadinessExecution {
 #[cfg(test)]
 mod keyed_tests {
     use super::*;
-    use crate::persistence::keyed_documents::*;
+    use crate::persistence::{
+        keyed_documents::MvKeyedObservedCurrentDocuments,
+        test_support::{KeyedProjectionFixture, observed_current_keyed},
+    };
     struct Source(MvKeyedObservedCurrentDocuments);
     #[async_trait::async_trait]
     impl MvKeyedCurrentProjectionSource for Source {
@@ -1254,8 +1183,15 @@ mod keyed_tests {
         MvKeyedReadinessService::new(repository, Arc::new(ProcessRuntime::default()))
     }
     fn input(published: bool) -> (MvCurrentProjectionRequest, Source) {
-        let (catalog, view) = keyed_view_fixture(Some(17), published);
-        let decoded = decode_current_keyed_documents(view, catalog.clone()).unwrap();
+        let target = MvTarget::from_parts(Some("ice"), "sales", "mv");
+        let facts = KeyedProjectionFixture::new(target.clone(), published.then_some(17))
+            .build_view_backed()
+            .unwrap();
+        let catalog = CatalogHandle::new(
+            facts.source_revision().target.instance_id.clone(),
+            novarocks_spi::connector::CatalogVersion::from_bytes([1; 32]),
+        );
+        let decoded = observed_current_keyed(&facts, catalog.clone());
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
@@ -1265,12 +1201,7 @@ mod keyed_tests {
         )
         .unwrap();
         (
-            MvCurrentProjectionRequest::try_new(
-                catalog,
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                context,
-            )
-            .unwrap(),
+            MvCurrentProjectionRequest::try_new(catalog, target, context).unwrap(),
             Source(decoded),
         )
     }
@@ -1510,37 +1441,6 @@ impl ReadinessRepository {
                 self.repository
                     .in_requests(execution.as_ref())
                     .delete_keyed_projection(operation_id, expected)
-                    .await
-            }
-        }
-    }
-    async fn find_retired_projection(
-        &self,
-        target: &MvTarget,
-    ) -> Result<
-        Option<crate::state_store_repository::keyed::LoadedRetiredMvProjection>,
-        MvRepositoryError,
-    > {
-        match &self.execution {
-            ReadinessExecution::Legacy => self.repository.find_retired_projection(target).await,
-            ReadinessExecution::Original(execution) => {
-                self.repository
-                    .in_requests(execution.as_ref())
-                    .find_retired_projection(target)
-                    .await
-            }
-        }
-    }
-    async fn delete_retired_projection(
-        &self,
-        expected: crate::state_store_repository::keyed::LoadedRetiredMvProjection,
-    ) -> Result<bool, MvRepositoryError> {
-        match &self.execution {
-            ReadinessExecution::Legacy => self.repository.delete_retired_projection(expected).await,
-            ReadinessExecution::Original(execution) => {
-                self.repository
-                    .in_requests(execution.as_ref())
-                    .delete_retired_projection(expected)
                     .await
             }
         }

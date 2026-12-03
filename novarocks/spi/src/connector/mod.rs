@@ -245,11 +245,12 @@ pub use mutation::{
     ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorColumnDefinition,
     ConnectorColumnPath, ConnectorColumnPosition, ConnectorCommittedVersion, ConnectorDataType,
     ConnectorDefaultValue, ConnectorDropTableDataDisposition, ConnectorManagedDropFence,
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorMutationOperationId,
-    ConnectorPartitionTransform, ConnectorPropertyAuthority, ConnectorPropertyChange,
-    ConnectorRefAction, ConnectorRefKind, ConnectorRefreshPublicationGuard, ConnectorSchemaChange,
-    ConnectorStructField, ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
-    ConnectorViewIdentity, CreateOrReplacePolicy, CreatePolicy, DropPolicy, ExternalMutationEffect,
+    ConnectorMaterializedViewMutation, ConnectorMutationFailure, ConnectorMutationFailureKind,
+    ConnectorMutationOperationId, ConnectorPartitionTransform, ConnectorPropertyAuthority,
+    ConnectorPropertyChange, ConnectorRefAction, ConnectorRefKind,
+    ConnectorRefreshPublicationGuard, ConnectorSchemaChange, ConnectorStructField,
+    ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
+    CreateOrReplacePolicy, CreatePolicy, DropPolicy, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
     MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
 };
@@ -262,9 +263,9 @@ pub use mv_storage_observation::{
     MvObservedPartitionTransform, MvObservedRefreshMarker, MvObservedSnapshot,
     MvObservedSourceField, MvRefreshBaseObservation, MvRefreshTargetObservation,
     MvSchemaValidationObservation, MvSourceBindingFact, MvSourceBindingObservation,
-    MvSourceFieldBinding, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath,
-    MvSourceFormatVersion, MvSourceObjectKind, MvSourcePathBinding, MvSourceSchemaObservation,
-    MvStorageObservationPort, UnavailableMvStorageObservationPort,
+    MvSourceEndpointVisibility, MvSourceFieldBinding, MvSourceFieldCoordinate, MvSourceFieldKind,
+    MvSourceFieldPath, MvSourceFormatVersion, MvSourceObjectKind, MvSourcePathBinding,
+    MvSourceSchemaObservation, MvStorageObservationPort, UnavailableMvStorageObservationPort,
 };
 pub use original_result_scope::{
     ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, OriginalResultCheckClass,
@@ -373,9 +374,13 @@ pub use statistics::{
     TableStatisticsSummary,
 };
 pub use view_metadata::{
-    ConnectorIcebergViewVersion, ConnectorListViewsRequest, ConnectorObjectKind,
-    ConnectorStorageTableIdentifier, ConnectorViewMetadata, ConnectorViewMetadataValue,
-    ConnectorViewPreparation, ConnectorViewPreparationFuture, ConnectorViewRequest,
+    ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
+    ConnectorIcebergViewVersion, ConnectorListViewsRequest, ConnectorMvInventoryTablePage,
+    ConnectorMvInventoryTablePageRequest, ConnectorMvStorageReferenceRequest,
+    ConnectorMvStorageReferenceSearch, ConnectorObjectKind, ConnectorStorageTableIdentifier,
+    ConnectorViewCapabilities, ConnectorViewListPage, ConnectorViewMetadata,
+    ConnectorViewMetadataValue, ConnectorViewPageRequest, ConnectorViewPreparation,
+    ConnectorViewPreparationFuture, ConnectorViewRequest,
 };
 pub use write::{
     ConnectorCommittedPartitionField, ConnectorCommittedPartitioning,

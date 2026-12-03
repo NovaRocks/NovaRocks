@@ -577,9 +577,9 @@ pub struct PublicationCatalogFaultDirective {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicationCatalogFaultTarget {
-    pub namespace: String,
-    pub table: String,
+pub enum PublicationCatalogFaultTarget {
+    Table { namespace: String, table: String },
+    MaterializedViewStorage(IcebergViewFixtureTarget),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

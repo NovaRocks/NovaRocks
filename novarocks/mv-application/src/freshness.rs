@@ -17,9 +17,18 @@
 
 //! Pure publication freshness. Observation does not grant scheduling legality.
 
-use crate::persistence::codec::{BindingOccurrence, PublicationInput};
+use crate::persistence::codec::{
+    BindingDocument, BindingOccurrence, PublicationInput, SourceEndpointVisibility,
+    keyed::DataVersionFormat,
+};
+use crate::persistence::exact_revision::{
+    persist_exact_connector_revision, restore_exact_query_revision,
+};
 use crate::persistence::identity::{NativeDataVersion, ObjectIdentity};
 use novarocks_failure_contract::SharedFailureCause;
+use novarocks_spi::connector::{
+    ConnectorCanonicalReadPoint, ConnectorError, ConnectorExactSemanticRevision,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug)]
@@ -58,6 +67,107 @@ impl std::fmt::Display for MvObservationCoverageError {
     }
 }
 impl std::error::Error for MvObservationCoverageError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MvRowVisibility {
+    Equivalent,
+    Unproven,
+}
+
+/// Compare the provider's complete name mapping from an applicable publication's
+/// own B with an authenticated current binding. A consumed-field check alone
+/// misses the fields used to apply equality deletes, including for COUNT(*).
+/// The authenticated observations may name different source snapshots. The
+/// caller remains responsible for proving their data equivalence or difference.
+pub fn mv_row_visibility(
+    published: &[BindingOccurrence],
+    current: &[BindingOccurrence],
+) -> Result<MvRowVisibility, MvObservationCoverageError> {
+    let observed = current
+        .iter()
+        .map(|entry| (entry.occurrence_id, entry))
+        .collect::<BTreeMap<_, _>>();
+    let expected = published
+        .iter()
+        .map(|entry| entry.occurrence_id)
+        .collect::<BTreeSet<_>>();
+    if expected.len() != published.len()
+        || observed.len() != current.len()
+        || !expected.iter().copied().eq(observed.keys().copied())
+    {
+        return Err(MvObservationCoverageError);
+    }
+    let equivalent = published.iter().all(|previous| {
+        let current = observed[&previous.occurrence_id];
+        previous.object_id == current.object_id
+            && previous.selection == current.selection
+            && previous.data_version == current.data_version
+            && previous.facts.object == current.facts.object
+            && previous.endpoint_visibility.is_some()
+            && current.endpoint_visibility.is_some()
+            && previous.complete_name_mapping == current.complete_name_mapping
+    });
+    Ok(if equivalent {
+        MvRowVisibility::Equivalent
+    } else {
+        MvRowVisibility::Unproven
+    })
+}
+
+/// Check that the source revision belongs to this binding. Its snapshot is
+/// carried by the publication or the live provider observation.
+pub fn binding_covers_source_revision(
+    occurrence: &BindingOccurrence,
+    revision: &ConnectorExactSemanticRevision,
+) -> Result<bool, ConnectorError> {
+    let (object, _) = persist_exact_connector_revision(revision)?;
+    Ok(object == occurrence.object_id
+        && occurrence.endpoint_visibility == Some(SourceEndpointVisibility::Unproven)
+        && DataVersionFormat::from_issued_fact(revision.data_version())
+            .is_ok_and(|format| format == occurrence.data_version)
+        && matches!(
+            revision.canonical_read_point(),
+            Some(ConnectorCanonicalReadPoint::Snapshot(_))
+        ))
+}
+
+/// Compare the exact consumed read declarations, resolved SQL field uses,
+/// output contract, ordinary views, and actual nested MV publications. The
+/// original publication authenticates `published`, and a statement's own
+/// catalog observations authenticate `current`.
+pub fn mv_read_binding_matches(published: &BindingDocument, current: &BindingDocument) -> bool {
+    let (Some(previous), Some(next)) = (&published.view, &current.view) else {
+        return false;
+    };
+    previous.view_uuid == next.view_uuid
+        && previous.definition_digest == next.definition_digest
+        && published.digests() == current.digests()
+        && mv_row_visibility(&published.occurrences, &current.occurrences)
+            == Ok(MvRowVisibility::Equivalent)
+}
+
+/// Check one exact P input and the current observation against their B declarations.
+/// The caller may use the returned From revision for a Provider change window.
+pub fn mv_read_source_from_revision(
+    published: &BindingOccurrence,
+    input: &PublicationInput,
+    current: &BindingOccurrence,
+    to: &ConnectorExactSemanticRevision,
+) -> Result<Option<ConnectorExactSemanticRevision>, ConnectorError> {
+    if published.occurrence_id != input.relation_occurrence_id
+        || current.occurrence_id != published.occurrence_id
+        || !binding_covers_source_revision(current, to)?
+    {
+        return Ok(None);
+    }
+    let from = restore_exact_query_revision(&input.object_id, &input.native_data_version)?;
+    if from.object_identity() != to.object_identity()
+        || !binding_covers_source_revision(published, &from)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(from))
+}
 
 pub fn exact_inputs_match(published: &[PublicationInput], current: &[PublicationInput]) -> bool {
     let by_occurrence = current
@@ -142,6 +252,75 @@ mod tests {
                 native_data_version: input.native_data_version,
             },
         }
+    }
+
+    #[test]
+    fn row_visibility_uses_full_mapping_even_for_count_star() {
+        let mut published = occurrence(1);
+        published.paths.clear();
+        published.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
+        published.complete_name_mapping = Some(bytes::Bytes::from_static(b"mapping"));
+        let mut current = published.clone();
+        assert_eq!(
+            mv_row_visibility(&[published.clone()], &[current.clone()]),
+            Ok(MvRowVisibility::Equivalent)
+        );
+        current.complete_name_mapping = Some(bytes::Bytes::from_static(b"mapping changed"));
+        assert_eq!(
+            mv_row_visibility(&[published.clone()], &[current]),
+            Ok(MvRowVisibility::Unproven)
+        );
+        assert_eq!(
+            mv_row_visibility(
+                &[published.clone(), published.clone()],
+                &[published.clone(), published]
+            ),
+            Err(MvObservationCoverageError)
+        );
+    }
+
+    #[test]
+    fn binding_checks_the_object_and_each_publication_carries_its_own_snapshot() {
+        use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
+        let object =
+            ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"iceberg object")).unwrap();
+        let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+            ConnectorProviderId::parse("iceberg").unwrap(),
+            &object,
+            Some(17),
+        )
+        .unwrap();
+        let (object_id, native_data_version) = persist_exact_connector_revision(&revision).unwrap();
+        let mut published = occurrence(1);
+        published.object_id = object_id.clone();
+        published.data_version =
+            DataVersionFormat::from_issued_fact(revision.data_version()).unwrap();
+        published.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
+        let input = PublicationInput {
+            relation_occurrence_id: 1,
+            object_id,
+            native_data_version,
+        };
+        assert_eq!(
+            mv_read_source_from_revision(&published, &input, &published, &revision).unwrap(),
+            Some(revision.clone())
+        );
+        let advanced = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+            ConnectorProviderId::parse("iceberg").unwrap(),
+            &object,
+            Some(18),
+        )
+        .unwrap();
+        assert_eq!(
+            mv_read_source_from_revision(&published, &input, &published, &advanced).unwrap(),
+            Some(revision)
+        );
+        let mut current = published.clone();
+        current.endpoint_visibility = None;
+        assert_eq!(
+            mv_read_source_from_revision(&published, &input, &current, &advanced).unwrap(),
+            None
+        );
     }
     #[test]
     fn freshness_compares_exact_publication_facts_and_requires_complete_coverage() {

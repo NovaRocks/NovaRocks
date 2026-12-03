@@ -20,16 +20,18 @@
 -- Validate Iceberg MV refresh sees Spark-written base-table snapshots.
 
 -- query 1
+-- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
+
+-- query 2
 -- @result_contains=SPARK_SQL_OK
 shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-CREATE NAMESPACE IF NOT EXISTS ice_rest.${case_db};
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0};
 
-DROP TABLE IF EXISTS ice_rest.${case_db}.spark_v3_mv_base_${uuid0};
-
-CREATE TABLE ice_rest.${case_db}.spark_v3_mv_base_${uuid0} (
+CREATE TABLE ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} (
   id BIGINT,
   metric INT
 ) USING iceberg
@@ -39,7 +41,7 @@ TBLPROPERTIES (
   'write.format.default' = 'parquet'
 );
 
-INSERT INTO ice_rest.${case_db}.spark_v3_mv_base_${uuid0} VALUES
+INSERT INTO ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} VALUES
   (1, 10),
   (2, 20),
   (3, 30);
@@ -47,29 +49,29 @@ SPARK_SQL
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 printf 'SPARK_SQL_OK\n'
 
--- query 2
+-- query 3
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 CREATE MATERIALIZED VIEW mv_spark_refresh_${uuid0} AS SELECT id, metric
 FROM spark_v3_mv_base_${uuid0}
 WHERE metric >= 20;
 
--- query 3
+-- query 4
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW mv_spark_refresh_${uuid0};
 
--- query 4
+-- query 5
 SELECT id, metric
 FROM mv_spark_refresh_${uuid0}
 ORDER BY id;
 
--- query 5
+-- query 6
 -- @result_contains=SPARK_SQL_OK
 shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-append-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-INSERT INTO ice_rest.${case_db}.spark_v3_mv_base_${uuid0} VALUES
+INSERT INTO ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} VALUES
   (4, 40),
   (5, 5),
   (6, 60);
@@ -77,18 +79,19 @@ SPARK_SQL
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 printf 'SPARK_SQL_OK\n'
 
--- query 6
+-- query 7
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW mv_spark_refresh_${uuid0};
 
--- query 7
+-- query 8
 SELECT id, metric
 FROM mv_spark_refresh_${uuid0}
 ORDER BY id;
 
--- query 8
+-- query 9
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.mv_spark_refresh_${uuid0};
-DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.spark_v3_mv_base_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} ;
+DROP SCHEMA IF EXISTS ice_rest_mv.${case_db};

@@ -1,16 +1,16 @@
--- query 2
+-- query 3
 -- types	bigint	boolean	boolean
 id	missing_row_id	missing_sequence
 1	true	true
 2	true	true
 
--- query 6
+-- query 7
 -- types	bigint	integer	boolean	boolean
 id	v	assigned_row_id	assigned_sequence
 1	11	true	true
 2	20	true	true
 
--- query 9
+-- query 10
 -- types	bigint	integer
 id	v
 1	11

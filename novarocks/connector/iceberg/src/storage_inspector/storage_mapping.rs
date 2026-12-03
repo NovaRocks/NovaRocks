@@ -30,12 +30,29 @@ impl IcebergStorageInspector {
         columns: &[MvStorageColumnRequest],
         context: ConnectorRequestContext,
     ) -> Result<Vec<MvObservedStorageMapping>, ConnectorError> {
+        self.map_prepared_storage_fields(target.fields(), columns, &context)
+    }
+
+    pub fn map_reset_storage(
+        &self,
+        target: &novarocks_spi::connector::ConnectorPreparedMvStorageReset,
+        columns: &[MvStorageColumnRequest],
+        context: ConnectorRequestContext,
+    ) -> Result<Vec<MvObservedStorageMapping>, ConnectorError> {
+        self.map_prepared_storage_fields(target.fields(), columns, &context)
+    }
+
+    fn map_prepared_storage_fields(
+        &self,
+        fields: &[novarocks_spi::connector::ConnectorPreparedCreateFieldBinding],
+        columns: &[MvStorageColumnRequest],
+        context: &ConnectorRequestContext,
+    ) -> Result<Vec<MvObservedStorageMapping>, ConnectorError> {
         columns
             .iter()
             .map(|column| {
-                super::validate_context(&context)?;
-                let field = target
-                    .fields()
+                super::validate_context(context)?;
+                let field = fields
                     .iter()
                     .find(|field| field.provider_field_id() == &column.field_id)
                     .ok_or_else(|| invalid("MV output has no exact prepared Iceberg field"))?;

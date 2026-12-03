@@ -27,10 +27,11 @@ use novarocks_mv_application::readiness::{
     MvCurrentProjectionRequest, MvKeyedReadOnlyCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorRequestContext, ConnectorTableIdentity,
-};
+#[cfg(test)]
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_spi::connector::{ConnectorRequestContext, ConnectorTableIdentity};
 
+#[cfg(test)]
 pub(crate) fn current_from_named_table(
     planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
     metadata: &novarocks_spi::connector::ConnectorTableMetadata,
@@ -54,6 +55,39 @@ pub(crate) fn current_from_named_table(
     };
     let catalog = planning.binding().catalog_handle()?.clone();
     resolve_current_keyed_documents(view, catalog)
+}
+
+pub(crate) fn current_for_observed_storage(
+    planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
+    context: ConnectorRequestContext,
+) -> Result<
+    novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    MvDocumentError,
+> {
+    let view = named_document_view(planning, metadata, context)?.ok_or_else(|| {
+        MvDocumentError::Contract("Materialized view storage has no managed binding".into())
+    })?;
+    let catalog = planning.binding().catalog_handle()?.clone();
+    novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents(
+        view, catalog, public,
+    )
+}
+
+pub(crate) async fn reread_view_storage(
+    storage: &novarocks_spi::connector::ConnectorDocumentStorage,
+    request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
+) -> Result<
+    novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    MvDocumentError,
+> {
+    let catalog = request.catalog_handle.clone();
+    let view = storage.observe_keyed_documents_async(request).await?;
+    novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents(
+        view, catalog, public,
+    )
 }
 
 pub(crate) fn named_document_view(

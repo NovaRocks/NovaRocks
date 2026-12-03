@@ -252,6 +252,8 @@ impl KeyedSnapshotSelection {
             };
             if has_write_session
                 || (name == "retirement" && selected.summary().operation == Operation::Append)
+                || (name == novarocks_spi::connector::MV_STORAGE_RESET_RECORD_NAME
+                    && selected.summary().operation == Operation::Delete)
             {
                 records.insert(key.clone(), Sha256::digest(value).into());
             }

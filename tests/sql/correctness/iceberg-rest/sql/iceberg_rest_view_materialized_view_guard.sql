@@ -95,9 +95,9 @@ SELECT id FROM ice_rest_mv.mv_guard_${uuid0}.mv_storage;
 
 -- query 15
 -- @expect_error_tier=drift
--- @expect_error=materialized views exist: mv
+-- @expect_error=REST catalog rejected the request with HTTP 409
 -- @iceberg_view_fixture_unchanged=ice_rest_mv.mv_guard_${uuid0}.mv
-DROP SCHEMA ice_rest_mv.mv_guard_${uuid0} CASCADE;
+DROP SCHEMA ice_rest_mv.mv_guard_${uuid0} RESTRICT;
 
 -- query 16
 SELECT id FROM ice_rest_mv.mv_guard_${uuid0}.mv ORDER BY id;

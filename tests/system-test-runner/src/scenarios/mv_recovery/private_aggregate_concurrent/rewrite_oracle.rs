@@ -74,7 +74,7 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
   import org.apache.iceberg.util.BucketUtil
   import scala.collection.JavaConverters._
 
-  val stateName = "ice_rest.ns.{state}"
+  val stateName = "ice_rest_mv.ns.{state}"
   val table = Spark3Util.loadIcebergTable(spark, stateName)
   require(table.currentSnapshot().snapshotId() == {applied_state}L, "the oracle did not open B's exact T")
   require(table.currentSnapshot().parentId() == {compacted_state}L, "B used the wrong physical T parent")
@@ -121,7 +121,7 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
   }}
 
   val result = spark.read.format("iceberg").option("snapshot-id", "{result_snapshot}")
-    .load("ice_rest.ns.{result}").select("region", "{count_column}", "total").orderBy("region").collect()
+    .load("ice_rest_mv.ns.{result}").select("region", "{count_column}", "total").orderBy("region").collect()
   require(result.length == 2 && result(0).getString(0) == "east" && result(0).getLong(1) == {east_count}L && result(0).getLong(2) == {east_total}L &&
     result(1).getString(0) == "{cold_key}" && result(1).getLong(1) == {west_count}L && result(1).getLong(2) == {west_total}L,
     "Spark's independent pinned S bag differs")

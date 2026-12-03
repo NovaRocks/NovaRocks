@@ -33,6 +33,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct ConnectorQueryViewMaterialization {
     pub(crate) definition: Arc<SqlViewDefinition>,
+    pub(crate) current: Option<Arc<ConnectorCurrentView>>,
     // Retains the actual observation generation without granting a scan token.
     pub(crate) planning_pin: ConnectorControlPlanningPin,
 }
@@ -101,23 +102,12 @@ impl StatementRelationObservations {
         }
     }
 
-    pub(crate) fn view_definitions(&self) -> Vec<Arc<SqlViewDefinition>> {
-        self.names
-            .values()
-            .filter_map(|observation| match observation {
-                Ok(StatementRelationObservation::View(view)) => Some(view.definition.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
     fn remember_table(
         &mut self,
         original: ConnectorTableMetadata,
         planning_pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> CatalogResolutionResult<StatementRelationObservation> {
-        validate_current_mv_format(&original, &planning_pin, &context)?;
         let control = planning_pin.binding();
         let identity = match control
             .metadata()
@@ -233,6 +223,137 @@ pub(in crate::catalog_application) async fn load_statement_relation(
     }
 }
 
+/// Capture the public object under the original catalog planning pin. A
+/// metadata-only operation need not read its storage pointer.
+pub(crate) async fn observe_public_view(
+    planning: &ConnectorControlPlanningPin,
+    identity: ConnectorViewIdentity,
+    context: ConnectorRequestContext,
+    io: Option<&MvRefreshPreparationIo>,
+) -> Result<Option<ConnectorCurrentView>, ConnectorError> {
+    let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
+    context.original_operation_control().check_active()?;
+    if identity.instance_id != planning.binding().descriptor().instance_id {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "view observation uses another catalog planning pin",
+        ));
+    }
+    let capability = planning.binding().view_metadata().ok_or_else(|| {
+        ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "catalog has no view metadata",
+        )
+    })?;
+    let request = ConnectorViewRequest {
+        view: identity.clone(),
+        context,
+    };
+    let observed = match io {
+        Some(io) => io.current_view(planning, request).await?,
+        None => capability.current_view(request).await?,
+    };
+    if observed.as_ref().is_some_and(|view| {
+        view.identity != identity || matches!(view.kind, ConnectorObjectKind::Table)
+    }) {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::CorruptData,
+            "view observation returned a different object name or kind",
+        ));
+    }
+    Ok(observed)
+}
+
+pub(crate) enum NamedViewStorage {
+    OrdinaryView,
+    CannotResolve,
+    Foreign(Box<ConnectorTableMetadata>),
+    Managed {
+        original: Box<ConnectorTableMetadata>,
+        documents: Box<KeyedDocumentView>,
+    },
+}
+
+/// Follow only the exact, same-catalog storage pointer from this observation.
+/// Preserve the Provider metadata used to establish UUID, main and layout.
+pub(crate) async fn observe_public_view_storage(
+    planning: &ConnectorControlPlanningPin,
+    view: &ConnectorCurrentView,
+    context: ConnectorRequestContext,
+    io: Option<&MvRefreshPreparationIo>,
+) -> Result<NamedViewStorage, novarocks_mv_application::persistence::documents::MvDocumentError> {
+    use crate::connector::schema_creation::load_frontend_table_async;
+    use crate::mv::domain::lake_rebuild::named_document_view;
+
+    let ConnectorObjectKind::MaterializedView { storage_table } = &view.kind else {
+        return Ok(NamedViewStorage::OrdinaryView);
+    };
+    let [namespace] = storage_table.namespace.as_ref() else {
+        return Ok(NamedViewStorage::CannotResolve);
+    };
+    if storage_table.catalog.is_some() {
+        return Ok(NamedViewStorage::CannotResolve);
+    }
+    if view.identity.instance_id != planning.binding().descriptor().instance_id {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "view storage observation uses another catalog planning pin",
+        )
+        .into());
+    }
+    let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
+    context.original_operation_control().check_active()?;
+    let table = ConnectorTableIdentity {
+        instance_id: view.identity.instance_id.clone(),
+        namespace: namespace.clone(),
+        table: storage_table.name.clone(),
+    };
+    let loaded = match io {
+        Some(io) => {
+            io.metadata(
+                planning,
+                context.clone(),
+                &table.namespace,
+                &table.table,
+                ConnectorTableResolution::StrictBaseTable,
+            )
+            .await
+        }
+        None => {
+            load_frontend_table_async(
+                planning.binding().metadata().as_ref(),
+                ConnectorTableRequest {
+                    table: table.clone(),
+                    context: context.clone(),
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                },
+            )
+            .await
+        }
+    };
+    let original = match loaded {
+        Ok(original) if original.identity == table => original,
+        Ok(_) => {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "storage pointer resolved to another table name",
+            )
+            .into());
+        }
+        Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
+            return Ok(NamedViewStorage::CannotResolve);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    match named_document_view(planning, &original, context)? {
+        Some(documents) => Ok(NamedViewStorage::Managed {
+            original: Box::new(original),
+            documents: Box::new(documents),
+        }),
+        None => Ok(NamedViewStorage::Foreign(Box::new(original))),
+    }
+}
+
 async fn capture_statement_relation(
     state: &mut StatementRelationObservations,
     controls: &dyn ConnectorControlResolver,
@@ -293,6 +414,39 @@ async fn capture_statement_relation(
                 .binding()
                 .view_metadata()
                 .ok_or_else(no_view_capability)?;
+            if !matches!(io, StatementCatalogIo::Synchronous) {
+                let request = ConnectorViewIdentity {
+                    instance_id: identity.instance_id.clone(),
+                    namespace: identity.namespace.clone(),
+                    view: identity.table.clone(),
+                };
+                let gate = match io {
+                    StatementCatalogIo::Governed(io) => Some(io),
+                    _ => None,
+                };
+                match observe_public_view(&planning_pin, request, context.clone(), gate).await {
+                    Ok(Some(current)) => {
+                        return project_current_view(current, planning_pin, &identity)
+                            .map(StatementRelationObservation::View);
+                    }
+                    Ok(None) => {
+                        return Err(super::connector_table_resolution_error(
+                            error,
+                            &identity.namespace,
+                            &identity.table,
+                        ));
+                    }
+                    // Connectors with only the ordinary view preparation capability keep it.
+                    Err(error) if error.kind() == ConnectorErrorKind::Unsupported => {}
+                    Err(error) => {
+                        return Err(super::connector_table_resolution_error(
+                            error,
+                            &identity.namespace,
+                            &identity.table,
+                        ));
+                    }
+                }
+            }
             let value = match io {
                 StatementCatalogIo::Governed(io) => {
                     io.view_metadata(&planning_pin, identity.clone(), context)
@@ -421,38 +575,6 @@ impl HeldTableObservation {
     }
 }
 
-pub(in crate::catalog_application) fn validate_current_mv_format(
-    metadata: &ConnectorTableMetadata,
-    planning_pin: &ConnectorControlPlanningPin,
-    context: &ConnectorRequestContext,
-) -> CatalogResolutionResult<()> {
-    let binding = planning_pin.binding();
-    let documents = binding
-        .metadata()
-        .project_current_keyed_documents(metadata, planning_pin, context)
-        .map_err(CatalogResolutionError::from_connector)?;
-    if let Some(view) = documents {
-        novarocks_mv_application::persistence::keyed_documents::require_readable_keyed_format(
-            &view,
-        )
-        .map_err(|error| {
-            use novarocks_mv_application::persistence::documents::MvDocumentError;
-            let failure = match error {
-                MvDocumentError::KeyedStorage(
-                    legacy @ KeyedDocumentReadError::LegacyFormat { .. },
-                ) => ConnectorError::from_domain_static(
-                    ConnectorErrorKind::Unsupported,
-                    legacy,
-                    "Retired MV persistence format supports DROP only",
-                ),
-                error => ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()),
-            };
-            CatalogResolutionError::from_connector(failure)
-        })?;
-    }
-    Ok(())
-}
-
 fn create_prepared_table(
     metadata: &dyn ConnectorMetadata,
     prepared: ConnectorTablePreparation,
@@ -508,6 +630,63 @@ pub(crate) fn project_reference(
             .map_err(CatalogResolutionError::failed)?;
     need.resolve_time_travel(&facts)
         .map_err(|error| CatalogResolutionError::failed(error.to_string()))
+}
+
+fn project_current_view(
+    current: ConnectorCurrentView,
+    planning_pin: ConnectorControlPlanningPin,
+    expected: &ConnectorTableIdentity,
+) -> CatalogResolutionResult<ConnectorQueryViewMaterialization> {
+    let value = current
+        .metadata
+        .clone()
+        .map_err(CatalogResolutionError::from_connector)?;
+    let mut projected = project_view(value, planning_pin, expected)?;
+    projected.current = Some(Arc::new(current));
+    Ok(projected)
+}
+
+/// Observe an indexed public name through the same memo used by named relations.
+pub(crate) async fn load_statement_public_view(
+    bindings: &super::super::query_bindings::QueryTableBindingStore,
+    planning: &ConnectorControlPlanningPin,
+    identity: &ConnectorViewIdentity,
+    context: ConnectorRequestContext,
+) -> CatalogResolutionResult<Option<ConnectorQueryViewMaterialization>> {
+    use super::super::query_bindings::QueryTableBindingKey;
+    let key = QueryTableBindingKey::strict_base(
+        identity.instance_id.as_str(),
+        &identity.namespace,
+        &identity.view,
+    );
+    let mut state = bindings.observed_relations.lock().await;
+    if let Some(original) = state.names.get(&key) {
+        return match original.clone() {
+            Ok(StatementRelationObservation::View(view)) => Ok(Some(view)),
+            Ok(StatementRelationObservation::Table(_)) => Ok(None),
+            Err(error) => Err(error),
+        };
+    }
+    bindings
+        .require_catalog_observation_allowed()
+        .map_err(CatalogResolutionError::failed)?;
+    let Some(view) = observe_public_view(planning, identity.clone(), context, None)
+        .await
+        .map_err(CatalogResolutionError::from_connector)?
+    else {
+        return Ok(None);
+    };
+    let expected = ConnectorTableIdentity {
+        instance_id: identity.instance_id.clone(),
+        namespace: identity.namespace.clone(),
+        table: identity.view.clone(),
+    };
+    let observed = project_current_view(view, planning.clone(), &expected)?;
+    state.names.insert(
+        key,
+        Ok(StatementRelationObservation::View(observed.clone())),
+    );
+    Ok(Some(observed))
 }
 
 pub(crate) fn project_view(
@@ -568,6 +747,7 @@ pub(crate) fn project_view(
     })?;
     Ok(ConnectorQueryViewMaterialization {
         definition,
+        current: None,
         planning_pin,
     })
 }

@@ -36,18 +36,18 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=0,slot-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=0,view=true,slot-changes=0
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW mv_config AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,view=true,slot-changes=0,full-refreshes=1
 REFRESH MATERIALIZED VIEW mv_config;
 
 -- query 7
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,slot-changes=0,full-refreshes=1,table-commits=3
+-- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,view=true,slot-changes=0,full-refreshes=1,table-commits=3
 ALTER MATERIALIZED VIEW mv_config SET PROPERTIES gc_enabled = false;
 
 -- query 8
@@ -58,7 +58,7 @@ SHOW CREATE MATERIALIZED VIEW mv_config;
 -- query 9
 -- @expect_update_count=0
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,slot-changes=0,full-refreshes=1,table-commits=3
+-- @mv_rest_document_graph=ns_${uuid0}.mv_config,publications=1,view=true,slot-changes=0,full-refreshes=1,table-commits=3
 REFRESH MATERIALIZED VIEW mv_config;
 
 -- query 10

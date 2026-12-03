@@ -398,6 +398,10 @@ impl SessionBinding {
         ])
     }
 
+    pub(crate) fn rename_view_url(&self) -> String {
+        self.url(&["views", "rename"])
+    }
+
     /// Headers of a NovaRocks request before the auth owner adds
     /// `Authorization`: the protocol headers, the bound `header.*`, and the
     /// access delegation header when this call site sends it (L23).

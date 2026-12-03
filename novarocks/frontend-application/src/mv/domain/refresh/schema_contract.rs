@@ -211,6 +211,7 @@ mod tests {
                 metadata_version,
                 Bytes::copy_from_slice(target.schema_version.as_bytes()),
                 Bytes::copy_from_slice(target.partition_spec_version.as_bytes()),
+                Bytes::copy_from_slice(target.sort_order_version.as_bytes()),
                 true,
                 fields,
                 vec![],

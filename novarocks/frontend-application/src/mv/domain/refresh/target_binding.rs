@@ -60,6 +60,7 @@ pub struct MvTargetBinding {
     metadata: ConnectorTableMetadata,
     planning_pin: ConnectorControlPlanningPin,
     observation: MvRefreshTargetObservation,
+    public_view: Option<Arc<novarocks_spi::connector::ConnectorCurrentView>>,
 }
 
 impl MvTargetBinding {
@@ -72,7 +73,33 @@ impl MvTargetBinding {
             metadata,
             planning_pin,
             observation,
+            public_view: None,
         }
+    }
+
+    pub(crate) fn with_public_view(
+        mut self,
+        view: Arc<novarocks_spi::connector::ConnectorCurrentView>,
+    ) -> Self {
+        self.public_view = Some(view);
+        self
+    }
+
+    pub(crate) fn public_view(
+        &self,
+    ) -> Option<&Arc<novarocks_spi::connector::ConnectorCurrentView>> {
+        self.public_view.as_ref()
+    }
+
+    pub(crate) fn require_public_view(
+        &self,
+    ) -> Result<&Arc<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError> {
+        self.public_view().ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "MV storage binding is missing its original public view",
+            )
+        })
     }
 
     /// The exact generation that produced every fact in this binding.

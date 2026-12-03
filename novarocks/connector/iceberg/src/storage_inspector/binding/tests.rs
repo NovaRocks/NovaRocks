@@ -80,6 +80,7 @@ fn observe(
         ConnectorInstanceId::parse("catalog").expect("instance"),
         metadata,
         metadata.current_schema(),
+        metadata.current_snapshot_id(),
         paths,
         &context,
     )
@@ -205,6 +206,99 @@ fn path_set_canonicalization_keeps_request_response_coordinates() {
     );
     assert_eq!(forward.paths[0], reversed.paths[1]);
     assert_eq!(forward.paths[1], reversed.paths[0]);
+}
+
+#[test]
+fn read_declarations_scope_same_named_leaves_and_subtree_to_their_physical_aliases() {
+    let fields = || {
+        let parent = |id, name, first| {
+            Arc::new(NestedField::optional(
+                id,
+                name,
+                Type::Struct(StructType::new(vec![
+                    Arc::new(NestedField::required(
+                        first,
+                        "id",
+                        Type::Primitive(PrimitiveType::Long),
+                    )),
+                    Arc::new(NestedField::optional(
+                        first + 1,
+                        "sibling",
+                        Type::Primitive(PrimitiveType::Int),
+                    )),
+                ])),
+            ))
+        };
+        vec![parent(1, "left", 2), parent(4, "right", 5)]
+    };
+    let observe_alias = |sibling: &str| {
+        // Create assigns IDs to both roots before visiting their children.
+        let raw = format!(
+            r#"[
+            {{"field-id":1,"names":["old_left","left"],"fields":[
+              {{"field-id":3,"names":["id"]}},{{"field-id":4,"names":["{sibling}"]}}
+            ]}},
+            {{"field-id":2,"names":["old_right","right"],"fields":[
+              {{"field-id":5,"names":["id"]}},{{"field-id":6,"names":["sibling"]}}
+            ]}}
+        ]"#
+        );
+        let source = metadata(
+            fields(),
+            HashMap::from([(TableProperties::PROPERTY_DEFAULT_NAME_MAPPING.into(), raw)]),
+        );
+        observe(
+            &source,
+            &[
+                path(&[(0, "left"), (0, "id")], false),
+                path(&[(1, "right"), (0, "id")], false),
+                path(&[(0, "left")], true),
+            ],
+        )
+        .unwrap()
+    };
+    let before = observe_alias("sibling");
+    let after = observe_alias("legacy_sibling");
+    for (index, ids, physical) in [(0, [1, 3], "old_left"), (1, [2, 5], "old_right")] {
+        let mut expected = writer("novarocks.iceberg.mv-source-path-read");
+        expected.sequence(0); // no silent value reinterpretation/defaults
+        expected.sequence(0); // no projected defaults on ancestors
+        write_ids(&mut expected, &ids);
+        expected.boolean(false);
+        expected.sequence(2);
+        expected.i32(ids[0]);
+        expected.boolean(false);
+        expected.sequence(2);
+        for alias in if index == 0 {
+            ["left", physical]
+        } else {
+            [physical, "right"]
+        } {
+            expected.text(alias);
+        }
+        expected.i32(ids[1]);
+        expected.boolean(true);
+        expected.i32(ids[0]);
+        expected.sequence(1);
+        expected.text("id");
+        assert_eq!(
+            before.paths[index]
+                .read_declaration
+                .canonical_bytes()
+                .as_ref(),
+            expected.finish()
+        );
+        assert_eq!(before.paths[index], after.paths[index]);
+    }
+    assert_ne!(
+        before.paths[2].read_declaration,
+        after.paths[2].read_declaration
+    );
+    assert_ne!(before.complete_name_mapping, after.complete_name_mapping);
+    assert_eq!(
+        before.endpoint_visibility,
+        MvSourceEndpointVisibility::NoSnapshot
+    );
 }
 
 #[test]

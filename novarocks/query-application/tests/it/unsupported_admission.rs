@@ -9,7 +9,7 @@ use novarocks_query_application::{
         property_evaluation::table,
         trino_admission::{
             TrinoQueryAction, TrinoStatementAction, TrinoStatementPreparation,
-            admit_trino_statement,
+            admit_trino_statement, admit_trino_statement_in_namespace,
         },
         trino_table_command,
     },
@@ -117,7 +117,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "10" => "CREATE OR REPLACE TABLE",
         "15" => "COMMENT ON TABLE",
         "16" => "COMMENT ON VIEW",
-        "17" => "COMMENT ON MATERIALIZED VIEW",
         "18" => "COMMENT ON COLUMN",
         "19" => "ALTER TABLE RENAME TO",
         "20" => "ADD COLUMN",
@@ -130,7 +129,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "29" => "SET AUTHORIZATION",
         "31" => "MATERIALIZED VIEW",
         "32" => "CREATE VIEW",
-        "35" => "ALTER MATERIALIZED VIEW RENAME",
         "37" => "ALTER MATERIALIZED VIEW EXECUTE",
         "39" => "ALTER VIEW RENAME",
         "40" => "REFRESH VIEW",
@@ -287,9 +285,55 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 227,
+        exercised, 217,
         "reconcile the statement gate with the grammar ledger"
     );
+}
+
+#[test]
+fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
+    use TrinoStatementAction::Prepare;
+    use TrinoStatementPreparation as Prep;
+
+    let (mut comments, mut creates, mut renames) = (0, 0, 0);
+    for line in COVERAGE.lines() {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        if fields.len() != 10
+            || fields[1] != "statement"
+            || fields[6] != "supported"
+            || !matches!(fields[2], "17" | "31" | "35")
+        {
+            continue;
+        }
+        let sql = fields[5];
+        let statement = parse_statement(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let action = admit_trino_statement_in_namespace(sql, statement, Some("lake"), Some("ns"));
+        match (fields[2], action) {
+            ("17", Ok(Prepare(Prep::CommentMaterializedView(node)))) => {
+                let expected = (!sql.ends_with("IS NULL")).then_some("note");
+                assert_eq!(node.comment.as_deref(), expected, "{sql}");
+                comments += 1;
+            }
+            ("31", Ok(Prepare(Prep::CreateMaterializedView(node)))) => {
+                assert_eq!(node.replace, sql.starts_with("CREATE OR REPLACE "), "{sql}");
+                assert_eq!(node.not_exists, sql.contains(" IF NOT EXISTS "), "{sql}");
+                assert_eq!(
+                    node.comment.as_deref(),
+                    sql.contains(" COMMENT ").then_some("note"),
+                    "{sql}"
+                );
+                creates += 1;
+            }
+            ("35", Ok(Prepare(Prep::RenameMaterializedView(node)))) => {
+                assert!(node.exists, "{sql}");
+                assert_eq!(node.source.parts[0].value, "m", "{sql}");
+                assert_eq!(node.target.parts[0].value, "n", "{sql}");
+                renames += 1;
+            }
+            (_, actual) => panic!("{sql}: {actual:?}"),
+        }
+    }
+    assert_eq!((comments, creates, renames), (3, 9, 3));
 }
 
 #[test]

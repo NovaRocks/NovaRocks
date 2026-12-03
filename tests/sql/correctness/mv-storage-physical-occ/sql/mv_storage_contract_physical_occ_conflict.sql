@@ -40,7 +40,7 @@ CREATE MATERIALIZED VIEW mv_conflict AS SELECT k, v FROM fact;
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_conflict,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.mv_conflict,publications=1,slot-changes=0,full-refreshes=1,view=true
 REFRESH MATERIALIZED VIEW mv_conflict;
 
 -- query 6
@@ -52,7 +52,8 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('west', 20);
 -- exact parent and publishes all rows from the original source.
 -- @skip_result_check=true
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.mv_conflict WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_fault_target=namespace=ns_${uuid0},view=mv_conflict
+-- @publication_catalog_concurrent_shell=set -eu; s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'mv_conflict' --name); tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.$s_name WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 USE ice_rest.ns_${uuid0};
 SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW mv_conflict;
@@ -63,9 +64,10 @@ shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.scala")"
 trap 'rm -f "$tmp_scala"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
-cat >> "$tmp_scala" <<'SPARK_SCALA'
+s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'mv_conflict' --name)
+sed "s/__NR_PRIVATE_RESULT__/$s_name/" >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("MV_FULL_REBASED") {
-  val qualified = "ice_rest.ns_${uuid0}.mv_conflict"
+  val qualified = "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__"
   val table = Iru5SparkCommitInterop.table(spark, qualified)
   val current = table.currentSnapshot()
   val rebuiltDelete = table.snapshot(current.parentId())

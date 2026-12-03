@@ -10,8 +10,7 @@ use crate::persistence::codec::{
 };
 use crate::persistence::identity::NativeDataVersion;
 use crate::persistence::keyed_documents::{
-    keyed_recovery_publication_document_set, keyed_view_fixture, require_readable_keyed_format,
-    resolve_current_keyed_documents,
+    keyed_recovery_publication_document_set, keyed_view_fixture, resolve_current_keyed_documents,
 };
 use novarocks_spi::connector::{ConnectorMutationOperationId, SnapshotFileTotals};
 use uuid::Uuid;
@@ -118,7 +117,6 @@ fn retirement_is_manageable_with_the_exact_invalid_record_and_blocks_serving() {
     };
 
     // Direct reading still checks the exact binding envelope.
-    require_readable_keyed_format(&view).unwrap();
     assert!(resolve_current_keyed_documents(view.clone(), catalog.clone()).is_err());
     add_marker(
         &mut view,

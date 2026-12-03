@@ -254,6 +254,11 @@ impl PreparedIcebergDeclaration {
                 REST_SERVER_ROUTING_HEADERS_PROPERTY if kind == IcebergCatalogKind::Rest => {
                     frontend
                 }
+                REST_VIEW_ENDPOINTS_ENABLED_PROPERTY | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY
+                    if kind == IcebergCatalogKind::Rest =>
+                {
+                    true
+                }
                 "s3.session-token" | "s3.credential-source" | "s3.role-name" if s3_enabled => true,
                 "iceberg.add-files-procedure.enabled"
                 | "iceberg.max-partitions-per-writer"

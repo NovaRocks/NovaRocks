@@ -25,8 +25,7 @@ use apache_avro::schema_compatibility::SchemaCompatibility;
 static CATALOG: LazyLock<Result<MvSchemaCatalog, String>> =
     LazyLock::new(|| MvSchemaCatalog::from_sources(schema_sources()));
 
-pub(super) const FIRST_SLOTLESS_PROJECTION_SCHEMA: i32 = 8;
-pub(super) const AGGREGATE_LAYOUT_PROJECTION_SCHEMA: i32 = 9;
+pub(super) const PUBLIC_VIEW_PROJECTION_SCHEMA: i32 = 10;
 
 #[derive(Debug)]
 pub struct MvSchemaEntry {
@@ -136,15 +135,6 @@ impl MvSchemaCatalog {
         for (subject, entries) in &self.by_subject {
             for writer in entries.values() {
                 for reader in entries.values() {
-                    // The owner-bearing Accelerator generation is retired.
-                    // Current readers still decode its exact row identity for
-                    // cleanup. Retired readers cannot use slotless projections.
-                    if subject == crate::persistence::definition::MV_ACCELERATOR_PROJECTION_SUBJECT
-                        && writer.id() >= FIRST_SLOTLESS_PROJECTION_SCHEMA
-                        && reader.id() < FIRST_SLOTLESS_PROJECTION_SCHEMA
-                    {
-                        continue;
-                    }
                     SchemaCompatibility::can_read(writer.schema(), reader.schema()).map_err(
                         |error| {
                             format!(
@@ -176,38 +166,8 @@ fn schema_sources() -> &'static [SchemaSource] {
     &[
         SchemaSource {
             subject: "mv.accelerator_projection",
-            id: 3,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0003.avsc"),
-        },
-        SchemaSource {
-            subject: "mv.accelerator_projection",
-            id: 4,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0004.avsc"),
-        },
-        SchemaSource {
-            subject: "mv.accelerator_projection",
-            id: 5,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0005.avsc"),
-        },
-        SchemaSource {
-            subject: "mv.accelerator_projection",
-            id: 6,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0006.avsc"),
-        },
-        SchemaSource {
-            subject: "mv.accelerator_projection",
-            id: 7,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0007.avsc"),
-        },
-        SchemaSource {
-            subject: "mv.accelerator_projection",
-            id: FIRST_SLOTLESS_PROJECTION_SCHEMA,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0008.avsc"),
-        },
-        SchemaSource {
-            subject: "mv.accelerator_projection",
-            id: AGGREGATE_LAYOUT_PROJECTION_SCHEMA,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0009.avsc"),
+            id: PUBLIC_VIEW_PROJECTION_SCHEMA,
+            raw_schema: include_str!("schemas/mv.accelerator_projection/0010.avsc"),
         },
         SchemaSource {
             subject: "mv.accelerator_target_lookup",

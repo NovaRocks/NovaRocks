@@ -124,7 +124,7 @@ fn remaining(deadline: Instant) -> Result<Duration> {
 
 fn projected_endpoint(endpoint: IcebergViewFixtureEndpoint) -> Result<String> {
     let (env_key, publication_key) = match endpoint {
-        IcebergViewFixtureEndpoint::Rest => ("NOVAROCKS_ICEBERG_REST_URI", "iceberg_rest"),
+        IcebergViewFixtureEndpoint::Rest => ("NOVAROCKS_ICEBERG_REST_STOCK_URI", "iceberg_rest"),
         IcebergViewFixtureEndpoint::RestMv => ("NOVAROCKS_ICEBERG_REST_MV_URI", "iceberg_rest_mv"),
     };
     let uri = std::env::var(env_key)
@@ -141,6 +141,51 @@ fn projected_endpoint(endpoint: IcebergViewFixtureEndpoint) -> Result<String> {
         "Iceberg view fixture endpoint differs from its original publication"
     );
     Ok(uri)
+}
+
+/// Resolve the named public view before arming the original proxy fault. The
+/// returned name remains an exact physical table target for the fault owner.
+pub(crate) fn publication_fault_storage(
+    target: &IcebergViewFixtureTarget,
+    guard: &NamespaceGuard,
+    proxy_endpoint: &str,
+    deadline: Instant,
+) -> Result<String> {
+    ensure!(
+        guard.has_case_scope(),
+        "publication MV storage fault requires a case-owned namespace"
+    );
+    // The mandatory original scope also restricts the declared view namespace.
+    let url = guard.view_fixture_url(target, proxy_endpoint, |_| true)?;
+    let response = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .get(url)
+        .timeout(remaining(deadline)?)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let observed = ViewObservation::read(response)?;
+    let storage = observed.storage_table;
+    let name = storage["name"]
+        .as_str()
+        .context("publication MV storage fault requires a result table")?;
+    ensure!(
+        storage["catalog"].is_null() && storage["namespace"].as_array().is_some_and(|parts| {
+            matches!(parts.as_slice(), [only] if only.as_str() == Some(target.namespace.as_str()))
+        })
+            && name
+                .strip_prefix("__novarocks_mv_storage_")
+                .is_some_and(|suffix| {
+                    suffix.len() == 32
+                        && suffix
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                }),
+        "publication MV storage fault must target private storage in the original case namespace"
+    );
+    Ok(name.to_owned())
 }
 
 struct PendingViewFixture {

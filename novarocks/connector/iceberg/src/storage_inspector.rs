@@ -112,6 +112,7 @@ pub struct IcebergStorageExactSchemaObservation {
     pub metadata_version: ConnectorCommittedVersion,
     pub schema_version: Bytes,
     pub partition_spec_version: Bytes,
+    pub sort_order_version: Bytes,
     pub format_v3: bool,
     pub fields: Vec<(u32, IcebergStorageSourceField)>,
     pub partition_fields: Vec<MvExactPartitionField>,
@@ -798,8 +799,10 @@ fn exact_schema_observation(
     // bytes remain provider-owned; consumers only compare them for equality.
     let schema_version = exact_schema_version(target.schema_id);
     let partition_spec_version = exact_partition_spec_version(target.partition.target_spec_id);
+    let sort_order_version = exact_sort_order_version(table.default_sort_order_id());
     reserve_bytes(context, &mut budget, schema_version.len())?;
     reserve_bytes(context, &mut budget, partition_spec_version.len())?;
+    reserve_bytes(context, &mut budget, sort_order_version.len())?;
     let fields = target
         .fields
         .into_iter()
@@ -834,6 +837,7 @@ fn exact_schema_observation(
         metadata_version,
         schema_version,
         partition_spec_version,
+        sort_order_version,
         format_v3: target.format_v3,
         fields,
         partition_fields,
@@ -888,6 +892,10 @@ pub(crate) fn exact_schema_version(schema_id: i32) -> Bytes {
 
 pub(crate) fn exact_partition_spec_version(spec_id: i32) -> Bytes {
     Bytes::copy_from_slice(&spec_id.to_le_bytes())
+}
+
+pub(crate) fn exact_sort_order_version(sort_order_id: i64) -> Bytes {
+    Bytes::copy_from_slice(&sort_order_id.to_le_bytes())
 }
 
 #[derive(Deserialize)]
@@ -1219,6 +1227,51 @@ mod tests {
             exact_partition_spec_version(spec_id),
             Bytes::from_static(&[8, 7, 6, 5])
         );
+        assert_eq!(
+            exact_sort_order_version(0x0102_0304_0506_0708_i64),
+            Bytes::from_static(&[8, 7, 6, 5, 4, 3, 2, 1])
+        );
+    }
+
+    #[test]
+    fn exact_layout_observation_tracks_a_sort_only_change() {
+        use crate::iceberg::spec::{NullOrder, SortDirection, SortField, Transform};
+
+        let table = metadata(HashMap::new());
+        let sort = SortOrder::builder()
+            .with_sort_field(SortField {
+                source_id: 1,
+                transform: Transform::Identity,
+                direction: SortDirection::Ascending,
+                null_order: NullOrder::Last,
+            })
+            .build(table.current_schema())
+            .unwrap();
+        let sorted = table
+            .clone()
+            .into_builder(None)
+            .add_sort_order(sort)
+            .and_then(|builder| builder.set_default_sort_order(-1))
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let before =
+            exact_schema_observation(&table, Some("file:///v1.json"), &context(4096)).unwrap();
+        let after =
+            exact_schema_observation(&sorted, Some("file:///v2.json"), &context(4096)).unwrap();
+        assert_eq!(before.object_id, after.object_id);
+        assert_eq!(before.schema_version, after.schema_version);
+        assert_eq!(before.partition_spec_version, after.partition_spec_version);
+        assert_eq!(
+            before.sort_order_version,
+            Bytes::copy_from_slice(&0_i64.to_le_bytes())
+        );
+        assert_eq!(
+            after.sort_order_version,
+            Bytes::copy_from_slice(&sorted.default_sort_order_id().to_le_bytes())
+        );
+        assert_ne!(before.sort_order_version, after.sort_order_version);
     }
 
     #[test]

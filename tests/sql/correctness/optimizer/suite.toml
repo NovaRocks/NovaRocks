@@ -68,9 +68,9 @@ scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [fixture_case_catalogs]
-imv_aggregate_filter_join_logical = ["ice_rest"]
-imv_aggregate_logical_cutover = ["ice_rest"]
-imv_aggregate_nested_join_logical = ["ice_rest"]
-imv_join_aggregate_logical_cutover = ["ice_rest"]
-imv_projection_filter_logical_cutover = ["ice_rest"]
-pir8_mv_refresh_shape = ["ice_rest"]
+imv_aggregate_filter_join_logical = ["ice_rest_mv"]
+imv_aggregate_logical_cutover = ["ice_rest_mv"]
+imv_aggregate_nested_join_logical = ["ice_rest_mv"]
+imv_join_aggregate_logical_cutover = ["ice_rest_mv"]
+imv_projection_filter_logical_cutover = ["ice_rest_mv"]
+pir8_mv_refresh_shape = ["ice_rest_mv"]

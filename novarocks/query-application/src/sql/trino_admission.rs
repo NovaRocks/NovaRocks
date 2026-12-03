@@ -49,6 +49,18 @@ const UNKNOWN_TYPE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     status: ErrorCodeStatus::Active,
 };
 
+const MV_RENAME_MISSING_CATALOG: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.admit.mv_rename_missing_catalog"),
+    phase: ErrorPhase::Admit,
+    status: ErrorCodeStatus::Active,
+};
+
+const MV_RENAME_MISSING_SCHEMA: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.admit.mv_rename_missing_schema"),
+    phase: ErrorPhase::Admit,
+    status: ErrorCodeStatus::Active,
+};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShowAdmitError {
     MissingCatalog,
@@ -96,6 +108,8 @@ pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     NOT_IN_TRANSACTION,
     PROCEDURE_NOT_REGISTERED,
     UNKNOWN_TYPE,
+    MV_RENAME_MISSING_CATALOG,
+    MV_RENAME_MISSING_SCHEMA,
     ShowAdmitError::MissingCatalog.descriptor(),
     ShowAdmitError::MissingSchema.descriptor(),
     ShowAdmitError::CatalogNotFound.descriptor(),
@@ -268,6 +282,8 @@ pub enum TrinoStatementPreparation {
     ShowCreateMaterializedView(ast::TrinoShowCreate),
     CreateMaterializedView(ast::TrinoCreateMaterializedView),
     DropMaterializedView(ast::TrinoDropMaterializedView),
+    RenameMaterializedView(ast::TrinoRenameMaterializedView),
+    CommentMaterializedView(ast::TrinoComment),
     RefreshMaterializedView(ast::TrinoRefreshMaterializedView),
     MaterializedViewExecute(ast::TrinoMaterializedViewExecute),
     ExplainRefreshMaterializedView(ast::TrinoRefreshMaterializedView, Span),
@@ -467,7 +483,7 @@ fn select_trino_statement_owner(
             ast::CommentKind::Column => Prepare(Preparation::CommentColumn(node)),
             ast::CommentKind::View => return unsupported("COMMENT ON VIEW"),
             ast::CommentKind::MaterializedView => {
-                return unsupported("COMMENT ON MATERIALIZED VIEW");
+                Prepare(Preparation::CommentMaterializedView(node))
             }
         },
         Statement::Analyze(node) => Prepare(Preparation::Analyze(node)),
@@ -508,8 +524,13 @@ fn select_trino_statement_owner(
         Statement::RenameView(_) => return unsupported("ALTER VIEW RENAME"),
         Statement::RefreshView(_) => return unsupported("REFRESH VIEW"),
         Statement::CreateMaterializedView(node) => {
-            if node.replace {
-                return unsupported("CREATE OR REPLACE MATERIALIZED VIEW");
+            if node.replace && node.not_exists {
+                return Err(unsupported_statement_detail(
+                    source,
+                    span,
+                    "'CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together"
+                        .into(),
+                ));
             }
             if node.grace_period.is_some() {
                 return unsupported("CREATE MATERIALIZED VIEW GRACE PERIOD");
@@ -517,17 +538,35 @@ fn select_trino_statement_owner(
             if node.when_stale.is_some() {
                 return unsupported("CREATE MATERIALIZED VIEW WHEN STALE");
             }
-            if node.comment.is_some() {
-                return unsupported("CREATE MATERIALIZED VIEW COMMENT");
-            }
             Prepare(Preparation::CreateMaterializedView(node))
         }
         Statement::DropMaterializedView(node) => Prepare(Preparation::DropMaterializedView(node)),
         Statement::RefreshMaterializedView(node) => {
             Prepare(Preparation::RefreshMaterializedView(node))
         }
-        Statement::RenameMaterializedView(_) => {
-            return unsupported("ALTER MATERIALIZED VIEW RENAME");
+        Statement::RenameMaterializedView(node) => {
+            let missing = match (node.source.parts.len(), current_catalog, current_schema) {
+                (1, _, None) => Some((
+                    MV_RENAME_MISSING_SCHEMA,
+                    "Schema must be specified when session schema is not set",
+                )),
+                (1 | 2, None, _) => Some((
+                    MV_RENAME_MISSING_CATALOG,
+                    "Catalog must be specified when session catalog is not set",
+                )),
+                _ => None,
+            };
+            if let Some((descriptor, message)) = missing {
+                return Err(QueryServiceError::from_user_error(
+                    UserError::from_descriptor(
+                        descriptor,
+                        message,
+                        Some(span.to_user_error_location(source)),
+                        RetryClass::Never,
+                    ),
+                ));
+            }
+            Prepare(Preparation::RenameMaterializedView(node))
         }
         Statement::MaterializedViewExecute(node) => {
             super::table_procedure::validate_materialized_view_execute_shape(source, &node)?;
@@ -1102,11 +1141,23 @@ mod tests {
 
     #[test]
     fn unsupported_mv_profiles_are_refused_without_a_catalog_binding() {
+        use TrinoStatementPreparation::CreateMaterializedView;
+        let sql = "CREATE OR REPLACE MATERIALIZED VIEW mv COMMENT 'description' AS SELECT 1";
+        let TrinoStatementAction::Prepare(CreateMaterializedView(node)) = admit(sql).unwrap()
+        else {
+            panic!("CREATE prepares the exact MV AST");
+        };
+        assert!(node.replace);
+        assert_eq!(node.comment.as_deref(), Some("description"));
+        let sql = "CREATE OR REPLACE MATERIALIZED VIEW IF NOT EXISTS mv AS SELECT 1";
+        let error = admit(sql).unwrap_err();
+        let user = error.user_error().unwrap();
+        assert_eq!(user.code(), UNSUPPORTED_STATEMENT.code);
+        assert_eq!(
+            user.message(),
+            "'CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together"
+        );
         for (sql, subject) in [
-            (
-                "CREATE OR REPLACE MATERIALIZED VIEW mv AS SELECT 1",
-                "CREATE OR REPLACE MATERIALIZED VIEW",
-            ),
             (
                 "CREATE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL '1' DAY AS SELECT 1",
                 "CREATE MATERIALIZED VIEW GRACE PERIOD",
@@ -1114,10 +1165,6 @@ mod tests {
             (
                 "CREATE MATERIALIZED VIEW mv WHEN STALE FAIL AS SELECT 1",
                 "CREATE MATERIALIZED VIEW WHEN STALE",
-            ),
-            (
-                "CREATE MATERIALIZED VIEW mv COMMENT 'description' AS SELECT 1",
-                "CREATE MATERIALIZED VIEW COMMENT",
             ),
         ] {
             let error = admit(sql).unwrap_err();

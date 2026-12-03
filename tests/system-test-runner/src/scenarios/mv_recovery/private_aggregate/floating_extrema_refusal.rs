@@ -175,7 +175,7 @@ fn source_bits(
 }
 
 struct EmptyMaterialization {
-    result_name: String,
+    storage: String,
     result: Value,
     state_name: String,
     state: Value,
@@ -183,7 +183,8 @@ struct EmptyMaterialization {
 
 impl EmptyMaterialization {
     fn observe(context: &ScenarioContext, rest: &str, result_name: &str) -> Result<Self> {
-        let result = load_metadata(context, rest, "ns", result_name)?;
+        let storage = current_mv_storage_name(context, rest, "ns", result_name)?;
+        let result = load_metadata(context, rest, "ns", &storage)?;
         let (state_name, state_uuid) = state_binding(&result)?;
         let state = load_metadata(context, rest, "ns", &state_name)?;
         ensure!(uuid(&state)? == state_uuid);
@@ -201,7 +202,7 @@ impl EmptyMaterialization {
             ensure!(snapshotless && no_current && metadata["refs"].get("main").is_none());
         }
         Ok(Self {
-            result_name: result_name.to_owned(),
+            storage,
             result,
             state_name,
             state,
@@ -216,7 +217,7 @@ impl EmptyMaterialization {
         proxy: &FixtureControl,
         refresh: &str,
     ) -> Result<novarocks_test_trino_client::TrinoError> {
-        let before_s = proxy.mutation_counts("ns", &self.result_name);
+        let before_s = proxy.mutation_counts("ns", &self.storage);
         let before_t = proxy.mutation_counts("ns", &self.state_name);
         let action = "require an unsupported floating extremum before any T or S mutation";
         context.remaining(action)?;
@@ -233,9 +234,9 @@ impl EmptyMaterialization {
                     == "[query.execution.unsupported] Unsupported: Aggregate definition has no complete private state computation",
             "refresh did not reach the private aggregate eligibility boundary: {error:?}"
         );
-        ensure!(proxy.mutation_counts("ns", &self.result_name) == before_s);
+        ensure!(proxy.mutation_counts("ns", &self.storage) == before_s);
         ensure!(proxy.mutation_counts("ns", &self.state_name) == before_t);
-        ensure!(load_metadata(context, rest, "ns", &self.result_name)? == self.result);
+        ensure!(load_metadata(context, rest, "ns", &self.storage)? == self.result);
         ensure!(load_metadata(context, rest, "ns", &self.state_name)? == self.state);
         Ok(error)
     }

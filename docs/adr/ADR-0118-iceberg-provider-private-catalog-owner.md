@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0294
+    scope: "Whole-table Iceberg REST purge for eligible MV backing objects. Ordinary table DROP keeps the current lifecycle."
+    link: "ADR-0294-iceberg-materialized-views-bind-public-definitions-to-private-storage.md"
   - id: ADR-0196
     scope: "Hadoop physical existence and full-chain DROP; catalog ownership and admission remain active"
     link: "ADR-0196-hadoop-test-catalog-complete-version-installation.md"

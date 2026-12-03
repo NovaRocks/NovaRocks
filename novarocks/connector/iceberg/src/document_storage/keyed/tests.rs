@@ -407,17 +407,6 @@ fn totals_need_both_fields_and_external_current_record_is_empty() {
     );
 }
 #[test]
-fn detects_retired_management_slot_without_decoding_its_contents() {
-    let name = ConnectorSlotName::try_new("novarocks.storage", "management").unwrap();
-    let base = metadata(HashMap::from([(
-        slot_key(&name),
-        "contents written by a retired producer".to_owned(),
-    )]));
-    let view = project_view(&base, &request(&base), committed(&base)).unwrap();
-    assert!(view.retired_mv_management_slot);
-    assert!(!view.slots.contains_key(&name));
-}
-#[test]
 fn scope_mismatch_is_rejected() {
     let base = metadata(properties());
     let mut request = request(&base);
@@ -512,7 +501,7 @@ fn present_invalid_file_totals_are_corrupt_instead_of_unknown() {
 }
 
 #[test]
-fn keyed_create_has_five_exact_document_properties_and_no_management_slot() {
+fn keyed_create_has_five_exact_document_properties() {
     let definition = version();
     let layout = ConnectorDocumentVersion::try_new(
         "novarocks.mv",

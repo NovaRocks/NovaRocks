@@ -21,7 +21,8 @@
 
 -- query 1
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
+USE ice_rest_mv.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE TABLE recovery_source (rid BIGINT, k BIGINT, visible BOOLEAN, payload VARCHAR)
 WITH (format_version = 3);
@@ -47,16 +48,17 @@ shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 out="$workspace/logs/sql-mv-content-interop/${uuid0}"
 mkdir -p "$out"
+storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'pending_equivalent_mv' --name)"
 scala="$out/rewrite-pending-target.scala"
 cat "$workspace/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$scala"
-cat >> "$scala" <<'SPARK_SCALA'
+cat >> "$scala" <<SPARK_SCALA
 Iru5SparkCommitInterop.checked("SPARK_PENDING_REPLACE_OK") {
-  val target = "ice_rest.${case_db}.pending_equivalent_mv"
+  val target = "ice_rest_mv.${case_db}.$storage"
   val before = Iru5SparkCommitInterop.table(spark, target).currentSnapshot().snapshotId()
-  spark.sql("CALL ice_rest.system.rewrite_data_files(table => '${case_db}.pending_equivalent_mv', options => map('rewrite-all', 'true'))").collect()
+  spark.sql("CALL ice_rest_mv.system.rewrite_data_files(table => '${case_db}.$storage', options => map('rewrite-all', 'true'))").collect()
   val after = Iru5SparkCommitInterop.table(spark, target).currentSnapshot()
   require(after.snapshotId() != before && after.operation() == "replace", "Expected an actual Spark physical replacement")
-  val rows = spark.sql(s"SELECT k FROM $target ORDER BY k").collect().map(_.getLong(0)).toVector
+  val rows = spark.sql(s"SELECT k FROM \$target ORDER BY k").collect().map(_.getLong(0)).toVector
   require(rows == Vector(10L, 20L), "Physical replacement must retain the original S bag")
 }
 SPARK_SCALA
@@ -102,16 +104,17 @@ shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 out="$workspace/logs/sql-mv-content-interop/${uuid0}"
 mkdir -p "$out"
+storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'pending_changed_mv' --name)"
 scala="$out/append-pending-target.scala"
 cat "$workspace/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$scala"
-cat >> "$scala" <<'SPARK_SCALA'
+cat >> "$scala" <<SPARK_SCALA
 Iru5SparkCommitInterop.checked("SPARK_PENDING_APPEND_OK") {
-  val target = "ice_rest.${case_db}.pending_changed_mv"
+  val target = "ice_rest_mv.${case_db}.$storage"
   val before = Iru5SparkCommitInterop.table(spark, target).currentSnapshot().snapshotId()
-  spark.sql(s"INSERT INTO $target VALUES (999)")
+  spark.sql(s"INSERT INTO \$target VALUES (999)")
   val after = Iru5SparkCommitInterop.table(spark, target).currentSnapshot()
   require(after.snapshotId() != before && after.operation() == "append", "Expected an actual Spark external append")
-  val rows = spark.sql(s"SELECT k FROM $target ORDER BY k").collect().map(_.getLong(0)).toVector
+  val rows = spark.sql(s"SELECT k FROM \$target ORDER BY k").collect().map(_.getLong(0)).toVector
   require(rows == Vector(20L, 30L, 999L), "Expected the original S rows plus the external append")
 }
 SPARK_SCALA
@@ -158,16 +161,17 @@ shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 out="$workspace/logs/sql-mv-content-interop/${uuid0}"
 mkdir -p "$out"
+storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'retired_mv' --name)"
 scala="$out/rewrite-retired-target.scala"
 cat "$workspace/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$scala"
-cat >> "$scala" <<'SPARK_SCALA'
+cat >> "$scala" <<SPARK_SCALA
 Iru5SparkCommitInterop.checked("SPARK_RETIRED_REPLACE_OK") {
-  val target = "ice_rest.${case_db}.retired_mv"
+  val target = "ice_rest_mv.${case_db}.$storage"
   val before = Iru5SparkCommitInterop.table(spark, target).currentSnapshot().snapshotId()
-  spark.sql("CALL ice_rest.system.rewrite_data_files(table => '${case_db}.retired_mv', options => map('rewrite-all', 'true'))").collect()
+  spark.sql("CALL ice_rest_mv.system.rewrite_data_files(table => '${case_db}.$storage', options => map('rewrite-all', 'true'))").collect()
   val after = Iru5SparkCommitInterop.table(spark, target).currentSnapshot()
   require(after.snapshotId() != before && after.operation() == "replace", "Expected an actual Spark rewrite of retired storage")
-  val rows = spark.sql(s"SELECT k FROM $target ORDER BY k").collect().map(_.getLong(0)).toVector
+  val rows = spark.sql(s"SELECT k FROM \$target ORDER BY k").collect().map(_.getLong(0)).toVector
   require(rows == Vector(40L), "Maintenance must preserve the retired target's visible bag")
 }
 SPARK_SCALA
@@ -187,7 +191,8 @@ REFRESH MATERIALIZED VIEW retired_mv;
 -- query 17
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.retired_mv;
-DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.pending_changed_mv;
-DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.pending_equivalent_mv;
-DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.recovery_source;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.retired_mv;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.pending_changed_mv;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.pending_equivalent_mv;
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.recovery_source;
+DROP SCHEMA IF EXISTS ice_rest_mv.${case_db};

@@ -35,6 +35,7 @@ identity_fixture!(object_id, ObjectIdentity);
 identity_fixture!(field_id, FieldIdentity);
 identity_fixture!(schema_version, SchemaVersion);
 identity_fixture!(partition_spec_version, PartitionSpecVersion);
+identity_fixture!(sort_order_version, SortOrderVersion);
 
 identity_fixture!(state_slot_id, StateSlotIdentity);
 identity_fixture!(aggregate_id, AggregateIdentity);
@@ -73,6 +74,7 @@ fn field(id: u8, name: &str, signature: &str, nullable: bool) -> BoundSourcePath
         }],
         leaf_type: fixture_type(signature),
         whole_subtree: false,
+        read_declaration: None,
     }
 }
 
@@ -129,6 +131,8 @@ pub fn relation(occurrence_id: u32, object_value: u8, qualifier: &str) -> Bindin
             read_declarations: Bytes::from_static(b"fixture-declarations"),
         },
         object_id,
+        complete_name_mapping: None,
+        endpoint_visibility: None,
         paths: vec![
             field(1, "order_id", "bigint", false),
             field(2, "amount", "decimal(18,2)", true),
@@ -175,6 +179,7 @@ fn sample_binding() -> BindingDocument {
         }],
         dependencies: Vec::new(),
         aggregate_state: None,
+        view: None,
     }
 }
 
@@ -299,6 +304,7 @@ fn sample_interpretation(definition: &DefinitionDocument) -> InterpretationDocum
             object_id: object_id(71),
             schema_version: schema_version(3),
             partition_spec_version: partition_spec_version(4),
+            sort_order_version: sort_order_version(0),
             fields: vec![
                 physical(
                     PhysicalFieldLogicalIdentity::Output(output_id()),
@@ -575,7 +581,7 @@ mod pure_document_fixture_tests {
         );
         assert_eq!(
             versions.interpretation.references().get("definition"),
-            Some(&versions.definition.identity())
+            Some(&versions.definition_document().unwrap().identity())
         );
     }
 
@@ -616,7 +622,11 @@ mod pure_document_fixture_tests {
 
 #[path = "keyed_fixture.rs"]
 mod keyed_fixture;
-pub use keyed_fixture::{KeyedProjectionFixture, observed_current_keyed, sample_keyed_projection};
+#[cfg(test)]
+pub(crate) use keyed_fixture::prepare_fixture_view_binding;
+pub use keyed_fixture::{
+    KeyedProjectionFixture, fixture_public_view, observed_current_keyed, sample_keyed_projection,
+};
 
 /// Coherent model fixture for a balanced UNION ALL over one source column.
 ///
@@ -730,6 +740,7 @@ pub fn union_all_keyed_projection_fixture(
             .collect(),
         dependencies: Vec::new(),
         aggregate_state: None,
+        view: None,
     };
     let output_ids = binding
         .outputs
@@ -806,6 +817,7 @@ pub fn union_all_keyed_projection_fixture(
             object_id: ObjectIdentity::try_new(fixture.object_id.as_bytes().to_vec()).unwrap(),
             schema_version: schema_version(3),
             partition_spec_version: partition_spec_version(4),
+            sort_order_version: sort_order_version(0),
             fields: physical_fields,
             partition_fields: Vec::new(),
         },

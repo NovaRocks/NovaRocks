@@ -28,7 +28,7 @@ use super::{
 use crate::connector::{
     ConnectorColumnDefinition, ConnectorCommittedPartitioning, ConnectorError, ConnectorErrorKind,
     ConnectorMutationOperationId, ConnectorPreparedCreateFieldBinding,
-    ConnectorProcessLocalPayload, ConnectorTableObjectId,
+    ConnectorProcessLocalPayload, ConnectorTableObjectId, ConnectorWriteFieldRequest,
 };
 
 pub const AGGREGATE_STATE_DOCUMENT_OWNER: &str = "novarocks.mv.aggregate-state";
@@ -47,6 +47,15 @@ pub struct ConnectorAggregateStateFieldReplacement {
     pub value_type: novarocks_type_contract::ValueTypeRef,
 }
 
+/// The complete private layout for a fresh generation of state on the same T.
+#[derive(Clone, Debug)]
+pub struct ConnectorAggregateStateLayoutDefinition {
+    pub columns: Vec<ConnectorColumnDefinition>,
+    pub declarations: Vec<novarocks_type_contract::ValueTypeRef>,
+    pub partitioning: Vec<Option<String>>,
+    pub sort_columns: Vec<Option<String>>,
+}
+
 /// The provider's prospective storage for a complete state publication. Clones
 /// retain the same process-local preview used to bind the new keyed layout.
 #[derive(Clone, Debug)]
@@ -56,6 +65,7 @@ pub struct ConnectorPreparedAggregateStateLayout(Arc<AggregateStateLayoutPreview
 struct AggregateStateLayoutPreview {
     original: super::ConnectorDocumentPublicationDeclaration,
     fields: Vec<ConnectorPreparedCreateFieldBinding>,
+    write_fields: Arc<[ConnectorWriteFieldRequest]>,
     partitioning: ConnectorCommittedPartitioning,
     payload: ConnectorProcessLocalPayload,
 }
@@ -72,6 +82,7 @@ impl ConnectorPreparedAggregateStateLayout {
     pub fn try_new(
         original: &super::ConnectorDocumentPublicationDeclaration,
         fields: Vec<ConnectorPreparedCreateFieldBinding>,
+        write_fields: Arc<[ConnectorWriteFieldRequest]>,
         partitioning: ConnectorCommittedPartitioning,
         payload: ConnectorProcessLocalPayload,
     ) -> Result<Self, ConnectorError> {
@@ -81,6 +92,7 @@ impl ConnectorPreparedAggregateStateLayout {
         Ok(Self(Arc::new(AggregateStateLayoutPreview {
             original: original.clone(),
             fields,
+            write_fields,
             partitioning,
             payload,
         })))
@@ -88,6 +100,10 @@ impl ConnectorPreparedAggregateStateLayout {
 
     pub fn fields(&self) -> &[ConnectorPreparedCreateFieldBinding] {
         &self.0.fields
+    }
+
+    pub fn write_fields(&self) -> &Arc<[ConnectorWriteFieldRequest]> {
+        &self.0.write_fields
     }
 
     pub fn partitioning(&self) -> &ConnectorCommittedPartitioning {

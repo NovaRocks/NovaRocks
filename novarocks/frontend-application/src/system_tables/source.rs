@@ -19,7 +19,9 @@
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use novarocks_mv_application::freshness::MvSourceObservation;
-use novarocks_mv_application::persistence::codec::{BindingOccurrence, PublicationInput};
+use novarocks_mv_application::persistence::codec::{
+    BindingDocument, BindingOccurrence, PublicationInput,
+};
 use novarocks_mv_application::readiness::MvListedManageability;
 use novarocks_query_application::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query_application::view::LocalViewSnapshot;
@@ -89,13 +91,18 @@ pub(crate) struct MaterializedViewFacts {
     pub catalog: String,
     pub schema: String,
     pub name: String,
-    pub definition: String,
-    pub target_uuid: String,
+    pub definition: Option<String>,
+    pub target_uuid: Option<String>,
+    pub storage_catalog: Option<String>,
+    pub storage_schema: Option<String>,
+    pub storage_table: Option<String>,
+    pub comment: Option<String>,
     pub unavailable: bool,
+    pub manageability: Option<MvListedManageability>,
+    pub qualified_freshness: Option<&'static str>,
     pub occurrences: Vec<BindingOccurrence>,
     pub publication: Option<Vec<PublicationInput>>,
     pub state: Option<MaterializedViewStateFacts>,
-    pub retired: bool,
 }
 #[derive(Clone)]
 pub(crate) struct MaterializedViewStateFacts {
@@ -108,6 +115,22 @@ pub(crate) struct MaterializedViewStateFacts {
 #[async_trait]
 pub(crate) trait MaterializedViewInventory: Send {
     async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError>;
+}
+
+pub(crate) struct MvStorageOrphanFacts {
+    pub catalog: Arc<str>,
+    pub schema: Arc<str>,
+    pub table: Arc<str>,
+    pub storage_kind: &'static str,
+    pub object_uuid: String,
+    pub owner_storage_uuid: Option<String>,
+    pub owner_storage_table: Option<Arc<str>>,
+    pub reason: &'static str,
+}
+
+#[async_trait]
+pub(crate) trait MvStorageOrphanInventory: Send {
+    async fn next(&mut self) -> Result<Option<MvStorageOrphanFacts>, SystemTableError>;
 }
 
 #[derive(Debug)]
@@ -218,6 +241,17 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
     fn supports_discovery(&self, catalog: &str) -> Result<bool, SystemTableError>;
     fn can_probe_discovery_name(&self, catalog: &str, name: &str)
     -> Result<bool, SystemTableError>;
+    fn has_public_iceberg_views(&self, _catalog: &str) -> Result<bool, SystemTableError> {
+        Ok(false)
+    }
+    async fn observed_public_iceberg_view(
+        &self,
+        _catalog: &str,
+        _schema: &str,
+        _name: &str,
+    ) -> Result<Option<novarocks_spi::connector::ConnectorCurrentView>, SystemTableError> {
+        Ok(None)
+    }
     async fn discover_relation(
         &self,
         catalog: &str,
@@ -262,9 +296,18 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
         keys: &SystemTableKeyConstraint,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError>;
+    async fn mv_storage_orphans(
+        &self,
+        _keys: &SystemTableKeyConstraint,
+        _context: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MvStorageOrphanInventory>, SystemTableError> {
+        Err(SystemTableError::InvalidRequest(
+            "catalog storage inventory is unavailable".into(),
+        ))
+    }
     async fn upstream_materialized_views(
         &self,
-        occurrences: &[BindingOccurrence],
+        binding: &BindingDocument,
         context: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError>;
     async fn current_sources(

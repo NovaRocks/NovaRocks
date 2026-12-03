@@ -31,10 +31,10 @@ use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId, ProviderReadOccu
 use novarocks_spi::connector::StatisticsMetric;
 
 use super::completion::{
-    CatalogRelationFact, CompileNeedId, CompilerContinuation, CompilerStep, CompletionLimits,
-    MaterializedViewFact, MaterializedViewNeed, MaterializedViewOutcome, ProviderReadColumnNeed,
-    ProviderReadFact, ProviderReadNeed, ProviderReadStaticContract, SqlCompileRequest,
-    SqlDisplayIntent, SqlNeedBatch, StatisticsFact, StatisticsNeed,
+    CatalogRelationFact, CatalogRelationNeed, CompileNeedId, CompilerContinuation, CompilerStep,
+    CompletionLimits, MaterializedViewFact, MaterializedViewNeed, MaterializedViewOutcome,
+    ProviderReadColumnNeed, ProviderReadFact, ProviderReadNeed, ProviderReadStaticContract,
+    SqlCompileRequest, SqlDisplayIntent, SqlNeedBatch, StatisticsFact, StatisticsNeed,
     provider_relation_need_from_sql_scan,
 };
 use super::completion_catalog::CatalogCompletionState;
@@ -214,6 +214,7 @@ impl SqlFinalPlanCompileRequest {
             materialized_source,
             prepared_parameters,
             root_session_admitted,
+            consumer_has_default_computation_semantics,
             statement_relation,
             catalog_qualifications,
         };
@@ -246,7 +247,7 @@ impl SqlFinalPlanCompileRequest {
         let step = if mv_enabled && !referenced_relations.is_empty() {
             let need = MaterializedViewNeed::try_new(CompileNeedId::new(0), referenced_relations)
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?
-                .with_relation_needs(initial_catalog.needs());
+                .with_relation_needs(&query_catalog_needs(&common, &initial_catalog));
             CompilerStep::need(
                 SqlNeedBatch::MaterializedViews(vec![need].into_boxed_slice()),
                 CompilerContinuation::materialized_view(SqlMaterializedViewCompletionState {
@@ -321,6 +322,7 @@ struct FinalPlanCommon {
     statement_relation: Option<super::StatementSystemRelationSource>,
     prepared_parameters: Option<Arc<super::SqlPreparedParameters>>,
     root_session_admitted: bool,
+    consumer_has_default_computation_semantics: bool,
     catalog_qualifications: super::CatalogQualifications,
 }
 
@@ -521,13 +523,27 @@ pub(super) fn resume_catalog(
     control.check()?;
     state.catalog.accept_facts(facts, control)?;
     if !state.catalog.needs().is_empty() {
-        let needs = state.catalog.needs().to_vec().into_boxed_slice();
+        let needs = query_catalog_needs(&state.common, &state.catalog);
         return Ok(CompilerStep::need(
             SqlNeedBatch::CatalogRelations(needs),
             CompilerContinuation::catalog(state),
         ));
     }
     analyze_completed_catalog(state, control)
+}
+
+fn query_catalog_needs(
+    common: &FinalPlanCommon,
+    catalog: &CatalogCompletionState,
+) -> Box<[CatalogRelationNeed]> {
+    let needs = catalog.needs().iter().cloned();
+    if common.consumer_has_default_computation_semantics {
+        needs
+            .map(CatalogRelationNeed::with_fresh_mv_storage)
+            .collect()
+    } else {
+        needs.collect()
+    }
 }
 
 fn catalog_or_analyze_step(
@@ -537,7 +553,7 @@ fn catalog_or_analyze_step(
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
     if !catalog.needs().is_empty() {
-        let needs = catalog.needs().to_vec().into_boxed_slice();
+        let needs = query_catalog_needs(&common, &catalog);
         let state = SqlCatalogCompletionState {
             common,
             catalog,
@@ -897,6 +913,7 @@ impl SqlCompiler {
             statement_relation: None,
             prepared_parameters: None,
             root_session_admitted: true,
+            consumer_has_default_computation_semantics: false,
             catalog_qualifications: super::CatalogQualifications::default(),
         };
         control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);

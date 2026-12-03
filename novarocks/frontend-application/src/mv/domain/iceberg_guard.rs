@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+pub(crate) mod inventory;
+
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError, ConnectorErrorKind,
     ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity,
@@ -31,10 +33,8 @@ use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 pub(crate) fn is_materialized_view_documents(
     view: &novarocks_spi::connector::KeyedDocumentView,
 ) -> bool {
-    view.retired_mv_management_slot
-        || view
-            .roots
-            .contains_key(novarocks_mv_application::persistence::keyed_documents::MV_DOCUMENT_OWNER)
+    view.roots
+        .contains_key(novarocks_mv_application::persistence::keyed_documents::MV_DOCUMENT_OWNER)
         || view.slots.keys().any(|slot| slot.owner == "novarocks.mv")
         || view
             .versions
@@ -155,7 +155,7 @@ impl std::fmt::Display for IcebergMvMutationGuardError {
 /// Preserve exact absence from the base-table binding for DROP TABLE.
 pub(crate) fn check_iceberg_mv_table_mutation(
     exact_lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
+    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
@@ -207,14 +207,6 @@ pub(crate) fn check_iceberg_mv_table_mutation(
     );
     let view = match documents.observe_keyed_documents(request.clone()) {
         Ok(view) => view,
-        Err(novarocks_spi::connector::document_storage::KeyedDocumentReadError::LegacyFormat {
-            key,
-        }) => {
-            return Err(format!(
-                "LegacyFormat: {key}; MV identity must be verified by DROP MATERIALIZED VIEW"
-            )
-            .into());
-        }
         Err(error) => return Err(format!("observe MV mutation guard: {error}").into()),
     };
     if novarocks_spi::connector::aggregate_state_storage_owner(&view.slots)
@@ -226,9 +218,6 @@ pub(crate) fn check_iceberg_mv_table_mutation(
     if is_materialized_view_documents(&view) {
         // The Provider marker decides denial. Keep its actual negative
         // management observation, without refreshing an unrelated Accelerator.
-        readiness
-            .revoke_foreign_current_management(&view, &request.catalog_handle)
-            .map_err(|error| error.to_string())?;
         return Err(format!(
             "table {}.{}.{} is a materialized view; {}",
             target.catalog,
@@ -242,7 +231,7 @@ pub(crate) fn check_iceberg_mv_table_mutation(
     Ok(())
 }
 
-/// Same exact lease/marker/LegacyFormat guard after direct physical awaits.
+/// Same exact lease and root guard after direct physical awaits.
 pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
     _storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
@@ -373,7 +362,7 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
 
 async fn reject_bound_iceberg_mv_table_async(
     exact_lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
+    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
@@ -396,20 +385,14 @@ async fn reject_bound_iceberg_mv_table_async(
         context,
     );
     let observed = documents.observe_keyed_documents_async(request).await;
-    check_iceberg_mv_observation(
-        readiness,
-        target,
-        mutation,
-        documents.catalog_handle(),
-        observed,
-    )?;
+    check_iceberg_mv_observation(target, mutation, observed)?;
     Ok(object_id)
 }
 
 /// Apply the same user mutation guard using the already-admitted table.
 pub(crate) fn reject_from_admitted_iceberg_table(
     exact_lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
+    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     metadata: &novarocks_spi::connector::ConnectorTableMetadata,
@@ -432,20 +415,12 @@ pub(crate) fn reject_from_admitted_iceberg_table(
         ));
     }
     let observed = documents.project_keyed_documents_from_observed(metadata, context);
-    check_iceberg_mv_observation(
-        readiness,
-        target,
-        mutation,
-        documents.catalog_handle(),
-        observed,
-    )
+    check_iceberg_mv_observation(target, mutation, observed)
 }
 
 fn check_iceberg_mv_observation(
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
-    catalog: &novarocks_spi::connector::CatalogHandle,
     observed: Result<
         novarocks_spi::connector::KeyedDocumentView,
         novarocks_spi::connector::document_storage::KeyedDocumentReadError,
@@ -453,23 +428,15 @@ fn check_iceberg_mv_observation(
 ) -> Result<(), novarocks_query_application::session_error::QueryServiceError> {
     let view = match observed {
         Ok(view) => view,
-        Err(novarocks_spi::connector::document_storage::KeyedDocumentReadError::LegacyFormat {
-            key,
-        }) => {
-            return Err(
-                novarocks_query_application::session_error::QueryServiceError::from_failure_cause(
-                    novarocks_failure_contract::SharedFailureCause::from_static_detail(
-                        ConnectorError::new(
-                            ConnectorErrorKind::Unsupported,
-                            format!("LegacyFormat: {key}"),
-                        ),
-                        "LegacyFormat: MV identity must be verified by DROP MATERIALIZED VIEW",
-                    ),
-                ),
-            );
-        }
         Err(novarocks_spi::connector::document_storage::KeyedDocumentReadError::Invalid(error)) => {
             return Err(super::readiness::connector_application_error(error));
+        }
+        Err(error) => {
+            return Err(
+                novarocks_query_application::session_error::QueryServiceError::from_failure_cause(
+                    novarocks_failure_contract::SharedFailureCause::new(error),
+                ),
+            );
         }
     };
     if novarocks_spi::connector::aggregate_state_storage_owner(&view.slots)
@@ -483,7 +450,6 @@ fn check_iceberg_mv_observation(
     if is_materialized_view_documents(&view) {
         // Denial needs no projection install, evidence resolution or reload.
         // Existing unsettled effects remain with their original management owner.
-        readiness.revoke_foreign_current_management(&view, catalog)?;
         return Err(materialized_view_denial(target, mutation));
     }
 

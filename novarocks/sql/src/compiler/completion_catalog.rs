@@ -233,6 +233,12 @@ impl CatalogCompletionState {
         })
     }
 
+    pub(super) fn allow_fresh_mv_storage(&mut self) {
+        for need in self.needs.iter_mut().chain(&mut self.all_needs) {
+            *need = need.clone().with_fresh_mv_storage();
+        }
+    }
+
     pub(super) fn query(&self) -> &ast::Query {
         &self.query
     }
@@ -1805,9 +1811,13 @@ fn validate_resolved_target(
             "catalog selected fact carries another snapshot or Current".into(),
         ));
     }
-    if source.table.catalog != fact.relation().catalog
-        || source.table.namespace != fact.relation().namespace
-        || source.table.table != fact.relation().table
+    let relation_identity = source
+        .mv_view
+        .as_ref()
+        .map_or(&source.table, |view| &view.identity);
+    if relation_identity.catalog != fact.relation().catalog
+        || relation_identity.namespace != fact.relation().namespace
+        || relation_identity.table != fact.relation().table
     {
         return Err(SqlCompileError::Compilation(format!(
             "catalog completion fact {} carries a mismatched planner source identity",

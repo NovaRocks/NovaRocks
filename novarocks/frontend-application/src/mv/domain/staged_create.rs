@@ -37,6 +37,7 @@ use novarocks_mv_application::management::{
 use novarocks_mv_application::persistence::codec::{DefinitionDocument, InterpretationDocument};
 use novarocks_mv_application::persistence::definition::MvAcceleratorSourceRevision;
 use novarocks_mv_application::persistence::publication_facts::MvPublicationInputs;
+use novarocks_mv_application::readiness::MvCurrentProjectionRequest;
 use novarocks_spi::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorDocumentPublicationSlotUpdate,
@@ -50,6 +51,8 @@ use novarocks_spi::connector::{
 
 #[path = "staged_create/create_original.rs"]
 pub(crate) mod create_original;
+pub(crate) mod public_definition;
+pub(crate) mod reset_storage;
 
 #[path = "staged_create/current_metadata_cpu.rs"]
 mod current_metadata_cpu;
@@ -75,23 +78,21 @@ pub(crate) fn install_configured_current_projection(
     entrance: &ManagementEntrance,
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    catalog: CatalogHandle,
-    target: novarocks_mv_application::product::MvTarget,
+    request: MvCurrentProjectionRequest,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
     operation_id: uuid::Uuid,
-    context: ConnectorRequestContext,
 ) -> Result<(), String> {
-    install_current_projection(
+    let source = ManagedTargetCurrentSource {
         entrance,
-        readiness,
         connector_control,
-        catalog,
-        target,
-        operation_id,
-        None,
-        MvConvergence::CommittedEffect,
-        context,
-        "configured",
-    )
+        public,
+        published: None,
+        convergence: MvConvergence::CommittedEffect,
+    };
+    readiness
+        .observe_current_and_install(operation_id, request, &source)
+        .map(|_| ())
+        .map_err(|error| format!("install the configured MV Current projection: {error}"))
 }
 
 pub(crate) fn metadata_only_current_matches(
@@ -122,39 +123,10 @@ pub(crate) struct PublishedOutput {
     pub(crate) snapshot_id: i64,
 }
 
-#[cfg(novarocks_dev_controls)]
-fn install_current_projection(
-    entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    catalog: CatalogHandle,
-    target: novarocks_mv_application::product::MvTarget,
-    operation_id: uuid::Uuid,
-    published: Option<PublishedOutput>,
-    convergence: MvConvergence,
-    context: ConnectorRequestContext,
-    effect: &str,
-) -> Result<(), String> {
-    let request = novarocks_mv_application::readiness::MvCurrentProjectionRequest::try_new(
-        catalog, target, context,
-    )
-    .map_err(|error| format!("prepare the {effect} MV Current observation: {error}"))?;
-    let source = ManagedTargetCurrentSource {
-        entrance,
-        connector_control,
-        published,
-        convergence,
-    };
-    readiness
-        .observe_current_and_install(operation_id, request, &source)
-        .map(|_| ())
-        .map_err(|error| format!("install the {effect} MV Current projection: {error}"))
-}
-
 /// Borrowed services for one original Current projection; owns no request state.
-pub(crate) struct CurrentProjectionServices<'a, 'readiness> {
+pub(crate) struct CurrentProjectionServices<'a> {
     pub(crate) entrance: &'a ManagementEntrance,
-    pub(crate) readiness: &'a crate::mv::domain::readiness::MvReadinessExecution<'readiness>,
+    pub(crate) readiness: &'a crate::mv::domain::readiness::MvReadinessExecution,
     pub(crate) connector_control: &'a dyn novarocks_spi::connector::ConnectorControlResolver,
     pub(crate) metadata_cpu: &'a CurrentProjectionMetadataCpu,
     pub(crate) registration: &'a CurrentProjectionCapture,
@@ -164,13 +136,14 @@ pub(crate) struct CurrentProjectionServices<'a, 'readiness> {
 /// keeps `registration` and this exact F in its stable Action/Management source;
 /// a returned business result does not close the registration child.
 async fn install_current_projection_async_in(
-    services: CurrentProjectionServices<'_, '_>,
+    services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
     operation_id: uuid::Uuid,
     published: Option<PublishedOutput>,
     convergence: MvConvergence,
     context: ConnectorRequestContext,
+    public: Option<&novarocks_spi::connector::ConnectorCurrentView>,
 ) -> Result<(), novarocks_mv_application::readiness::MvProjectionError> {
     let CurrentProjectionServices {
         entrance,
@@ -179,9 +152,7 @@ async fn install_current_projection_async_in(
         metadata_cpu,
         registration,
     } = services;
-    let request = novarocks_mv_application::readiness::MvCurrentProjectionRequest::try_new(
-        catalog, target, context,
-    )?;
+    let request = MvCurrentProjectionRequest::try_new(catalog, target, context)?;
     let source = OriginalManagedTargetCurrentSource {
         entrance,
         connector_control,
@@ -189,6 +160,7 @@ async fn install_current_projection_async_in(
         convergence,
         metadata_cpu,
         registration,
+        public,
     };
     readiness
         .observe_current_and_install(operation_id, request, &source)
@@ -198,7 +170,7 @@ async fn install_current_projection_async_in(
 
 pub(crate) async fn install_created_current_projection_async_in(
     entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution<'_>,
+    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
@@ -206,6 +178,7 @@ pub(crate) async fn install_created_current_projection_async_in(
     context: ConnectorRequestContext,
     metadata_cpu: &CurrentProjectionMetadataCpu,
     registration: &CurrentProjectionCapture,
+    public: Option<&novarocks_spi::connector::ConnectorCurrentView>,
 ) -> Result<(), novarocks_mv_application::readiness::MvProjectionError> {
     install_current_projection_async_in(
         CurrentProjectionServices {
@@ -221,13 +194,14 @@ pub(crate) async fn install_created_current_projection_async_in(
         None,
         MvConvergence::CommittedEffect,
         context,
+        public,
     )
     .await
 }
 
 pub(crate) async fn install_admitted_current_projection_async_in(
     entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution<'_>,
+    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
@@ -235,6 +209,7 @@ pub(crate) async fn install_admitted_current_projection_async_in(
     context: ConnectorRequestContext,
     metadata_cpu: &CurrentProjectionMetadataCpu,
     registration: &CurrentProjectionCapture,
+    public: Option<&novarocks_spi::connector::ConnectorCurrentView>,
 ) -> Result<(), novarocks_mv_application::readiness::MvProjectionError> {
     install_current_projection_async_in(
         CurrentProjectionServices {
@@ -250,36 +225,29 @@ pub(crate) async fn install_admitted_current_projection_async_in(
         None,
         MvConvergence::AdmittedCurrent,
         context,
+        public,
     )
     .await
 }
 
 pub(crate) async fn install_published_current_projection_async_in(
-    entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution<'_>,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
+    services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
     operation_id: uuid::Uuid,
     published: Option<PublishedOutput>,
     context: ConnectorRequestContext,
-    metadata_cpu: &CurrentProjectionMetadataCpu,
-    registration: &CurrentProjectionCapture,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
 ) -> Result<(), novarocks_mv_application::readiness::MvProjectionError> {
     install_current_projection_async_in(
-        CurrentProjectionServices {
-            entrance,
-            readiness,
-            connector_control,
-            metadata_cpu,
-            registration,
-        },
+        services,
         catalog,
         target,
         operation_id,
         published,
         MvConvergence::CommittedEffect,
         context,
+        Some(public),
     )
     .await
 }
@@ -294,13 +262,14 @@ pub(crate) struct CommittedMvMarker {
 }
 
 pub(crate) async fn install_marked_current_projection_async_in(
-    services: CurrentProjectionServices<'_, '_>,
+    services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
     expected: Arc<
         novarocks_mv_application::persistence::keyed_documents::MvKeyedDocumentProjection,
     >,
     marker: CommittedMvMarker,
     context: ConnectorRequestContext,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
 ) -> Result<(), novarocks_mv_application::readiness::MvProjectionError> {
     install_current_projection_async_in(
         services,
@@ -313,6 +282,7 @@ pub(crate) async fn install_marked_current_projection_async_in(
             marker: Box::new(marker),
         },
         context.after_external_effect(),
+        Some(public),
     )
     .await
 }
@@ -327,6 +297,7 @@ pub(crate) async fn install_marked_current_projection_async_in(
 struct ManagedTargetCurrentSource<'a> {
     entrance: &'a ManagementEntrance,
     connector_control: &'a dyn novarocks_spi::connector::ConnectorControlResolver,
+    public: &'a novarocks_spi::connector::ConnectorCurrentView,
     /// The output this observation must read back, absent when the effect
     /// published nothing.
     published: Option<PublishedOutput>,
@@ -470,6 +441,7 @@ impl CurrentProjectionCapture {
 }
 
 struct OriginalManagedTargetCurrentSource<'a> {
+    public: Option<&'a novarocks_spi::connector::ConnectorCurrentView>,
     entrance: &'a ManagementEntrance,
     connector_control: &'a dyn novarocks_spi::connector::ConnectorControlResolver,
     published: Option<PublishedOutput>,
@@ -536,12 +508,33 @@ impl novarocks_mv_application::readiness::MvKeyedCurrentProjectionSource
             .await
             .map_err(current_metadata_cpu::CaptureFailure::into_projection)?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
-        let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
-            &lease,
-            &binding.metadata,
-            request.context().clone(),
-        )
-        .map_err(MvProjectionError::from)?;
+        let observed = if let Some(public) = self.public {
+            let view = crate::mv::domain::lake_rebuild::named_document_view(
+                &lease,
+                &binding.metadata,
+                request.context().clone(),
+            )
+            .map_err(MvProjectionError::from)?
+            .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
+            novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents(
+                view,
+                request.catalog().clone(),
+                public,
+            )
+            .map_err(MvProjectionError::from)?
+        } else {
+            #[cfg(test)]
+            let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
+                &lease,
+                &binding.metadata,
+                request.context().clone(),
+            )
+            .map_err(MvProjectionError::from)?;
+            #[cfg(not(test))]
+            return Err(conflict("MV Current lacks its observed public view".into()));
+            #[cfg(test)]
+            observed
+        };
         if observed.view.object_id != binding.object_id {
             return Err(conflict(
                 "MV Current differs from its captured object".into(),
@@ -613,9 +606,10 @@ impl novarocks_mv_application::readiness::MvKeyedCurrentProjectionSource
             )
             .map_err(|e| conflict(e.to_string()))?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
-        let observed = super::lake_rebuild::current_from_named_table(
+        let observed = super::lake_rebuild::current_for_observed_storage(
             &lease,
             &binding.metadata,
+            self.public,
             request.context().clone(),
         )
         .map_err(MvProjectionError::from)?;
@@ -658,7 +652,8 @@ pub(crate) struct AdmittedMvPublication {
     definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv_application::persistence::keyed_documents::MvKeyedVersions,
-    entrance: ManagementEntrance,
+    public_view:
+        Option<novarocks_mv_application::persistence::keyed_documents::MvPublicViewObservation>,
     repartitioned: bool,
     replacement: Option<novarocks_mv_application::persistence::keyed_documents::MvKeyedVersions>,
     markers_remove: std::collections::BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
@@ -674,6 +669,19 @@ pub(crate) struct AdmittedMvPublication {
 }
 
 impl AdmittedMvPublication {
+    pub(crate) fn bind_publication_target(
+        &self,
+        intent: novarocks_mv_application::publication::MvRefreshPublicationIntent,
+    ) -> Result<novarocks_mv_application::publication::MvRefreshPublicationIntent, String> {
+        match &self.public_view {
+            Some(public) => intent.with_public_target(public),
+            #[cfg(test)]
+            None => Ok(intent),
+            #[cfg(not(test))]
+            None => Err("MV refresh publication has no observed public view".into()),
+        }
+    }
+
     pub(crate) fn bind_content_pending(
         &mut self,
         fence: Arc<super::refresh::pending_fence::PendingFence>,
@@ -711,6 +719,7 @@ impl AdmittedMvPublication {
     pub(crate) async fn recheck_current_dependencies_async(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
+        public: &novarocks_spi::connector::ConnectorCurrentView,
         context: &ConnectorRequestContext,
         metadata_cpu: &CurrentProjectionMetadataCpu,
         registration: &CurrentProjectionCapture,
@@ -750,19 +759,20 @@ impl AdmittedMvPublication {
             binding.object_id,
             context,
         );
-        let (documents, _) = novarocks_mv_application::persistence::keyed_documents::observe_current_keyed_documents_with_management_async(
-            &document_lease, request,
-            &self.entrance,
-        ).await.map_err(|error| {
-            // The producer owns every Connector/Keyed failure fact. Pure
-            // document validation remains a domain refusal without a source.
-            let projection = novarocks_mv_application::readiness::MvProjectionError::from(error);
-            let failure = domain(projection.to_string());
-            match projection.original_failure() {
-                Some(original) => failure.with_original_failure(original.clone()),
-                None => failure,
-            }
-        })?;
+        let documents =
+            crate::mv::domain::lake_rebuild::reread_view_storage(&document_lease, request, public)
+                .await
+                .map_err(|error| {
+                    // The producer owns every Connector/Keyed failure fact. Pure
+                    // document validation remains a domain refusal without a source.
+                    let projection =
+                        novarocks_mv_application::readiness::MvProjectionError::from(error);
+                    let failure = domain(projection.to_string());
+                    match projection.original_failure() {
+                        Some(original) => failure.with_original_failure(original.clone()),
+                        None => failure,
+                    }
+                })?;
         self.validate_current_dependency_documents(&documents)
             .map_err(domain)?;
         let released =
@@ -915,6 +925,12 @@ impl AdmittedMvPublication {
                 .map_err(|error| error.to_string())?
         } else {
             base_versions.clone()
+        };
+        let versions = match &self.public_view {
+            Some(public) => versions
+                .for_view_publication(&self.interpretation, public, inputs)
+                .map_err(|error| error.to_string())?,
+            None => versions,
         };
         if self.replacement.is_none()
             && !self.repartitioned
@@ -1098,12 +1114,19 @@ impl AdmittedMvDataPublication {
     pub(crate) async fn recheck_current_dependencies_async(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
+        public: &novarocks_spi::connector::ConnectorCurrentView,
         context: &ConnectorRequestContext,
         metadata_cpu: &CurrentProjectionMetadataCpu,
         registration: &CurrentProjectionCapture,
     ) -> Result<(), super::application::MvApplicationError> {
         self.publication
-            .recheck_current_dependencies_async(planning_pin, context, metadata_cpu, registration)
+            .recheck_current_dependencies_async(
+                planning_pin,
+                public,
+                context,
+                metadata_cpu,
+                registration,
+            )
             .await
     }
 
@@ -1191,7 +1214,8 @@ struct MvPublicationAdmissionParts {
     definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv_application::persistence::keyed_documents::MvKeyedVersions,
-    entrance: ManagementEntrance,
+    public_view:
+        Option<novarocks_mv_application::persistence::keyed_documents::MvPublicViewObservation>,
     configuration_slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
 }
 
@@ -1211,7 +1235,7 @@ impl MvPublicationAdmissionParts {
             definition: self.definition,
             interpretation: self.interpretation,
             versions: self.versions,
-            entrance: self.entrance,
+            public_view: self.public_view,
             repartitioned: false,
             replacement: None,
             markers_remove: Default::default(),
@@ -1405,7 +1429,7 @@ pub(crate) async fn admit_mv_publication_async_in(
             definition: input.projection.facts.definition().clone(),
             interpretation: input.projection.facts.interpretation().clone(),
             versions: input.projection.facts.versions().clone(),
-            entrance: input.entrance.clone(),
+            public_view: input.projection.facts.public_view().cloned(),
             configuration_slot_update: None,
         };
         receiving

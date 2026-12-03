@@ -152,6 +152,7 @@ pub struct ConnectorPreparedCreateDocumentTarget {
     object_id: ConnectorTableObjectId,
     schema_version: Bytes,
     partition_spec_version: Bytes,
+    sort_order_version: Bytes,
     fields: Vec<ConnectorPreparedCreateFieldBinding>,
     partition_fields: Vec<MvExactPartitionField>,
     provider_token: Bytes,
@@ -171,6 +172,7 @@ impl std::fmt::Debug for ConnectorPreparedCreateDocumentTarget {
                 "partition_spec_version_bytes",
                 &self.partition_spec_version.len(),
             )
+            .field("sort_order_version_bytes", &self.sort_order_version.len())
             .field("fields", &self.fields)
             .field("partition_fields", &self.partition_fields)
             .field("provider_token_bytes", &self.provider_token.len())
@@ -179,6 +181,10 @@ impl std::fmt::Debug for ConnectorPreparedCreateDocumentTarget {
 }
 
 impl ConnectorPreparedCreateDocumentTarget {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The prepared target validates the exact table, physical layout, and provider token together."
+    )]
     pub fn try_new(
         owner: ConnectorProviderBindingKey,
         catalog_handle: CatalogHandle,
@@ -187,6 +193,7 @@ impl ConnectorPreparedCreateDocumentTarget {
         object_id: ConnectorTableObjectId,
         schema_version: Bytes,
         partition_spec_version: Bytes,
+        sort_order_version: Bytes,
         mut fields: Vec<ConnectorPreparedCreateFieldBinding>,
         partition_fields: Vec<MvExactPartitionField>,
         provider_token: Bytes,
@@ -195,8 +202,10 @@ impl ConnectorPreparedCreateDocumentTarget {
             || catalog_handle.catalog_name() != &owner.instance_id
             || schema_version.is_empty()
             || partition_spec_version.is_empty()
+            || sort_order_version.is_empty()
             || schema_version.len() > MAX_PREPARED_CREATE_VERSION_ID_BYTES
             || partition_spec_version.len() > MAX_PREPARED_CREATE_VERSION_ID_BYTES
+            || sort_order_version.len() > MAX_PREPARED_CREATE_VERSION_ID_BYTES
             || fields.is_empty()
             || fields.len() > MAX_PREPARED_CREATE_DOCUMENT_FIELDS
             || partition_fields.len() > MAX_PREPARED_CREATE_PARTITION_FIELDS
@@ -216,6 +225,7 @@ impl ConnectorPreparedCreateDocumentTarget {
             .and_then(|bytes| bytes.checked_add(object_id.as_bytes().len()))
             .and_then(|bytes| bytes.checked_add(schema_version.len()))
             .and_then(|bytes| bytes.checked_add(partition_spec_version.len()))
+            .and_then(|bytes| bytes.checked_add(sort_order_version.len()))
             .and_then(|bytes| {
                 fields.iter().try_fold(bytes, |bytes, field| {
                     bytes
@@ -269,6 +279,7 @@ impl ConnectorPreparedCreateDocumentTarget {
             object_id,
             schema_version,
             partition_spec_version,
+            sort_order_version,
             fields,
             partition_fields,
             provider_token,
@@ -303,6 +314,10 @@ impl ConnectorPreparedCreateDocumentTarget {
         &self.partition_spec_version
     }
 
+    pub const fn sort_order_version(&self) -> &Bytes {
+        &self.sort_order_version
+    }
+
     pub fn fields(&self) -> &[ConnectorPreparedCreateFieldBinding] {
         &self.fields
     }
@@ -325,6 +340,7 @@ impl ConnectorPreparedCreateDocumentTarget {
         digest_bytes(hasher, self.object_id.as_bytes());
         digest_bytes(hasher, &self.schema_version);
         digest_bytes(hasher, &self.partition_spec_version);
+        digest_bytes(hasher, &self.sort_order_version);
         hasher.update((self.fields.len() as u64).to_be_bytes());
         for field in &self.fields {
             hasher.update(field.request_ordinal.to_be_bytes());
@@ -654,6 +670,7 @@ impl ConnectorStagedCtasProperties {
 }
 
 /// Immutable evaluated storage retained through all aliases of one prepare request.
+#[derive(Debug, PartialEq)]
 pub struct ConnectorStagedMvStorageProperties {
     visible_partition_sources: Vec<Arc<str>>,
     stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
@@ -662,6 +679,20 @@ pub struct ConnectorStagedMvStorageProperties {
 }
 
 impl ConnectorStagedMvStorageProperties {
+    pub fn new(
+        visible_partition_sources: Vec<Arc<str>>,
+        stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
+        properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
+        application_properties: BTreeMap<Arc<str>, Arc<str>>,
+    ) -> Self {
+        Self {
+            visible_partition_sources,
+            stateless_output_declarations,
+            properties,
+            application_properties,
+        }
+    }
+
     pub fn visible_partition_sources(&self) -> &[Arc<str>] {
         &self.visible_partition_sources
     }
@@ -734,6 +765,17 @@ impl ConnectorStagedCreatePrepareRequest {
             }
             return Err(invalid(
                 "staged aggregate state creation must name its exact original operation",
+            ));
+        }
+        if super::document_storage::is_mv_storage_table_name(&self.table.table)
+            && (!matches!(
+                self.mode,
+                ConnectorStagedCreateMode::ApplicationDocumentManaged { .. }
+            ) || self.table.table.as_ref()
+                != super::document_storage::mv_storage_table_name(origin))
+        {
+            return Err(invalid(
+                "staged MV storage creation must name its exact original operation",
             ));
         }
         if self.operation_id != origin {
@@ -2322,12 +2364,12 @@ impl ConnectorStagedCreateSession {
             policy,
             mode: ConnectorStagedCreateMode::ApplicationDocumentManaged {
                 admission,
-                storage: Arc::new(ConnectorStagedMvStorageProperties {
+                storage: Arc::new(ConnectorStagedMvStorageProperties::new(
                     visible_partition_sources,
                     stateless_output_declarations,
-                    properties: storage_properties,
+                    storage_properties,
                     application_properties,
-                }),
+                )),
             },
             context,
         };
@@ -3466,6 +3508,7 @@ mod tests {
             ConnectorTableObjectId::try_new(Bytes::from_static(b"table-object")).unwrap(),
             Bytes::from_static(b"schema-version"),
             Bytes::from_static(b"partition-spec-version"),
+            Bytes::from_static(b"sort-order-version"),
             vec![
                 ConnectorPreparedCreateFieldBinding::try_new(
                     1,
@@ -3502,6 +3545,7 @@ mod tests {
             ConnectorTableObjectId::try_new(Bytes::from_static(b"table-object")).unwrap(),
             Bytes::from(vec![1; MAX_PREPARED_CREATE_VERSION_ID_BYTES + 1]),
             Bytes::from_static(b"partition-spec-version"),
+            Bytes::from_static(b"sort-order-version"),
             vec![
                 ConnectorPreparedCreateFieldBinding::try_new(
                     0,
@@ -3538,6 +3582,7 @@ mod tests {
             ConnectorTableObjectId::try_new(Bytes::from_static(b"table-object")).unwrap(),
             Bytes::from_static(b"schema-version"),
             Bytes::from_static(b"partition-spec-version"),
+            Bytes::from_static(b"sort-order-version"),
             vec![
                 ConnectorPreparedCreateFieldBinding::try_new(
                     0,
@@ -3556,7 +3601,7 @@ mod tests {
     }
 
     #[test]
-    fn staged_handle_digest_covers_exact_schema_and_partition_facts() {
+    fn staged_handle_digest_covers_exact_layout_facts() {
         let instance_id = ConnectorInstanceId::parse("ice").unwrap();
         let owner = ConnectorProviderBindingKey {
             instance_id: instance_id.clone(),
@@ -3577,6 +3622,7 @@ mod tests {
                     ConnectorTableObjectId::try_new(Bytes::from_static(b"table-object")).unwrap(),
                     Bytes::from_static(schema),
                     Bytes::from_static(spec),
+                    Bytes::from_static(b"sort-a"),
                     vec![
                         ConnectorPreparedCreateFieldBinding::try_new(
                             0,
@@ -3620,6 +3666,16 @@ mod tests {
             make_target(b"schema-a", b"spec-b", MvExactPartitionTransform::Identity),
         )
         .unwrap();
+        let mut different_sort =
+            make_target(b"schema-a", b"spec-a", MvExactPartitionTransform::Identity);
+        different_sort.sort_order_version = Bytes::from_static(b"sort-b");
+        let sort_changed = ConnectorStagedTableHandle::try_new_document_managed(
+            owner.clone(),
+            operation_id,
+            Bytes::from_static(b"handle"),
+            different_sort,
+        )
+        .unwrap();
         let transform_changed = ConnectorStagedTableHandle::try_new_document_managed(
             owner.clone(),
             operation_id,
@@ -3630,6 +3686,7 @@ mod tests {
 
         assert_ne!(baseline.digest(), schema_changed.digest());
         assert_ne!(baseline.digest(), spec_changed.digest());
+        assert_ne!(baseline.digest(), sort_changed.digest());
         assert_ne!(baseline.digest(), transform_changed.digest());
 
         let handle_with_source = |primitive| {

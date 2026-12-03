@@ -138,6 +138,7 @@ pub struct CatalogRelationNeed {
     target: CatalogLookupTarget,
     local_view_shadow: bool,
     definition_context: bool,
+    allow_fresh_mv_storage: bool,
     selection: Option<Box<CatalogTableSelection>>,
     quoted_metadata_binding: Option<Box<novarocks_spi::connector::ConnectorProviderBindingKey>>,
 }
@@ -175,9 +176,21 @@ impl CatalogRelationNeed {
             target,
             local_view_shadow: false,
             definition_context: false,
+            allow_fresh_mv_storage: false,
             selection: None,
             quoted_metadata_binding: None,
         })
+    }
+
+    pub(super) fn with_fresh_mv_storage(mut self) -> Self {
+        self.allow_fresh_mv_storage = matches!(self.target, CatalogLookupTarget::Table { .. })
+            && self.version().is_none()
+            && !self.definition_context;
+        self
+    }
+
+    pub const fn allows_fresh_mv_storage(&self) -> bool {
+        self.allow_fresh_mv_storage
     }
 
     pub(super) fn in_definition_context(mut self) -> Self {
@@ -1602,7 +1615,20 @@ fn catalog_lookup_target_matches_table(
     need: &CatalogRelationNeed,
     table: &ResolvedAnalyzerTable,
 ) -> bool {
-    let crate::planner::table::ScanSource::Sql(source) = &table.planner.source;
+    use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
+
+    let ScanSource::Sql(source) = &table.planner.source;
+    if source.mv_view.is_some() {
+        return matches!(need.target, CatalogLookupTarget::Table { .. })
+            && need.version().is_none()
+            && source.table.catalog == need.relation.catalog
+            && matches!(
+                source.kind,
+                SqlScanKind::FrozenInputSet {
+                    version: SqlTableVersionSelector::Snapshot(_),
+                }
+            );
+    }
     if source.table.catalog != need.relation.catalog
         || source.table.namespace != need.relation.namespace
         || source.table.table != need.relation.table

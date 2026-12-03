@@ -67,6 +67,9 @@ INSERT INTO fact VALUES ROW(4, 20, 80);
 REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 
 -- query 7
+-- Resolving f.dim_id reports its qualifier in the stored-view error.
+-- @expect_sql_code=sql.analyze.invalid_view
+-- @expect_error=Column 'f' cannot be resolved.
 SELECT region, c, s FROM join_agg_mv_${uuid0} ORDER BY region;
 
 -- query 8
@@ -77,6 +80,50 @@ GROUP BY d.region
 ORDER BY d.region;
 
 -- query 9
+-- @result_contains=MV_ORIGINAL_JOIN_AGGREGATE_STORAGE_RETAINED
+shell: set -eu
+workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+target="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'join_agg_mv_${uuid0}')"
+storage="${target##*/}"
+identity="$(curl --silent --show-error --max-time 15 --fail "$target" | python3 -c '
+import json
+import sys
+from uuid import UUID
+
+metadata = json.load(sys.stdin)["metadata"]
+record = "novarocks.doc.v2.record.novarocks.mv~publication"
+snapshot = metadata["current-snapshot-id"]
+assert isinstance(snapshot, int) and snapshot > 0
+assert metadata["refs"]["main"]["snapshot-id"] == snapshot
+(current,) = [snap for snap in metadata["snapshots"] if snap["snapshot-id"] == snapshot]
+assert [snap for snap in metadata["snapshots"] if record in snap["summary"]] == [current]
+assert current["summary"][record].startswith("2.")
+print(UUID(metadata["table-uuid"]), snapshot)
+')"
+table_uuid="${identity%% *}"
+snapshot="${identity#* }"
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-join-retained-XXXXXX.scala")"
+trap 'rm -f "$script"' EXIT
+cat > "$script" <<SPARK_SCALA
+try {
+  import org.apache.iceberg.spark.Spark3Util
+  val name = "ice_rest_mv.ns_${uuid0}.$storage"
+  val table = Spark3Util.loadIcebergTable(spark, name)
+  require(table.uuid().toString == "$table_uuid" && table.currentSnapshot().snapshotId().toString == "$snapshot")
+  val rows = spark.read.format("iceberg").option("snapshot-id", "$snapshot").load(name)
+    .select("region", "c", "s").collect().toVector.map { row =>
+      require(!row.isNullAt(0) && !row.isNullAt(1) && !row.isNullAt(2))
+      (row.getString(0), row.getLong(1), row.getLong(2))
+    }.sortBy(_._1)
+  require(rows == Vector(("east", 2L, 300L), ("west", 1L, 50L)), rows.toString)
+  println("MV_ORIGINAL_JOIN_AGGREGATE_STORAGE_RETAINED")
+} catch {
+  case error: Throwable => error.printStackTrace(); System.exit(1)
+}
+SPARK_SCALA
+"$workspace/docker/iceberg-rest/spark-shell.sh" "$script"
+
+-- query 10
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW join_agg_mv_${uuid0};

@@ -1,10 +1,10 @@
 -- query 5
 -- types	bigint
 k
-10
 20
+30
 
--- query 8
+-- query 9
 -- types	bigint
 k
 20

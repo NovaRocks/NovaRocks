@@ -12,6 +12,9 @@
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS sql_tests_drop_force_views_${uuid0};
 CREATE SCHEMA sql_tests_drop_force_views_${uuid0};
+-- Register the second scratch schema and leave it absent for the CASCADE check.
+CREATE SCHEMA sql_tests_drop_force_absent_${uuid0};
+DROP SCHEMA sql_tests_drop_force_absent_${uuid0};
 USE sql_tests_drop_force_views_${uuid0};
 CREATE SCHEMA sql_tests_drop_force_absent_${uuid0};
 DROP SCHEMA sql_tests_drop_force_absent_${uuid0};
@@ -30,7 +33,8 @@ DROP SCHEMA IF EXISTS sql_tests_drop_force_absent_${uuid0} CASCADE;
 -- query 4
 -- The namespace exists, so FORCE must enumerate its views, and this catalog
 -- cannot answer that.
--- @expect_error=not supported by this catalog
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=[query.execution.unsupported] Unsupported: catalog cannot enumerate Iceberg views
 DROP SCHEMA sql_tests_drop_force_views_${uuid0} CASCADE;
 
 -- query 5
@@ -43,3 +47,4 @@ SELECT id FROM force_probe;
 USE sql_tests_drop_force_views_${uuid0};
 DROP TABLE IF EXISTS force_probe;
 DROP SCHEMA IF EXISTS sql_tests_drop_force_views_${uuid0};
+DROP SCHEMA IF EXISTS sql_tests_drop_force_absent_${uuid0};

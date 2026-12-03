@@ -26,17 +26,17 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_rest.ns_${uuid0};
-CREATE TABLE ice_rest.ns_${uuid0}.orders (
+CREATE SCHEMA ice_rest_mv.ns_${uuid0};
+CREATE TABLE ice_rest_mv.ns_${uuid0}.orders (
   id BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
+INSERT INTO ice_rest_mv.ns_${uuid0}.orders VALUES
   ROW(1, 'east', 10),
   ROW(2, 'east', 20),
   ROW(3, 'west', 30);
-USE ice_rest.ns_${uuid0};
+USE ice_rest_mv.ns_${uuid0};
 CREATE MATERIALIZED VIEW agg_mv_${uuid0} AS SELECT region, COUNT(*) AS c, SUM(amount) AS s
 FROM orders
 GROUP BY region;
@@ -50,7 +50,7 @@ REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 -- Mutate both an existing group and a new group before checking the
 -- refresh-time IMV rewrite plan.
 -- @skip_result_check=true
-INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
+INSERT INTO ice_rest_mv.ns_${uuid0}.orders VALUES
   ROW(4, 'east', 5),
   ROW(5, 'north', 40);
 
@@ -63,7 +63,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 -- query 5
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest.ns_${uuid0};
+USE ice_rest_mv.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv_${uuid0};
-DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
-DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
+DROP TABLE IF EXISTS ice_rest_mv.ns_${uuid0}.orders ;
+DROP SCHEMA IF EXISTS ice_rest_mv.ns_${uuid0};

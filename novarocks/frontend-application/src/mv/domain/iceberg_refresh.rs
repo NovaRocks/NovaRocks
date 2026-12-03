@@ -478,7 +478,7 @@ pub(crate) fn stateless_mv_runtime_layout()
 /// Project the CREATE-time refresh configuration into its canonical document.
 ///
 /// C carries the optional maximum staleness independently of computation and publication.
-fn create_configuration_document(
+pub(crate) fn create_configuration_document(
     refresh: &novarocks_mv_application::repository::InitialMvRefreshConfiguration,
 ) -> Result<novarocks_mv_application::persistence::codec::ConfigurationDocument, String> {
     use novarocks_mv_application::persistence::codec::ConfigurationDocument;
@@ -1992,53 +1992,6 @@ mod join_delta_append_only_fast_path_tests {
 
     fn parse_query(sql: &str) -> ast::Query {
         novarocks_parser::parser::parse_query(sql).expect("parse")
-    }
-}
-
-pub(crate) fn validate_drop_readiness(
-    readiness: novarocks_mv_application::readiness::MvKeyedDropReadiness,
-    expected_object_id: Option<&ConnectorTableObjectId>,
-) -> Result<
-    novarocks_mv_application::readiness::MvKeyedDropReadiness,
-    novarocks_mv_application::ports::MvProviderFailure,
-> {
-    match (&readiness, expected_object_id) {
-        (
-            novarocks_mv_application::readiness::MvKeyedDropReadiness::ReadyToDrop(guard),
-            Some(expected),
-        ) if guard.expected_target_object_id() == Some(expected) => Ok(readiness),
-        (novarocks_mv_application::readiness::MvKeyedDropReadiness::AlreadyAbsent, None) => {
-            Ok(readiness)
-        }
-        _ => Err(novarocks_mv_application::ports::MvProviderFailure::new(
-            novarocks_mv_application::ports::MvProviderFailureKind::TargetReplaced,
-            "MV DROP target changed after management admission",
-        )),
-    }
-}
-
-pub(crate) fn validate_drop_installation(
-    outcome: novarocks_mv_application::readiness::MvKeyedProjectionInstallOutcome,
-) -> Result<(), novarocks_mv_application::ports::MvProviderFailure> {
-    match outcome {
-            novarocks_mv_application::readiness::MvKeyedProjectionInstallOutcome::Removed
-            | novarocks_mv_application::readiness::MvKeyedProjectionInstallOutcome::AlreadyAbsent => {
-                Ok(())
-            }
-            novarocks_mv_application::readiness::MvKeyedProjectionInstallOutcome::Superseded => {
-                Err(novarocks_mv_application::ports::MvProviderFailure::new(
-                    novarocks_mv_application::ports::MvProviderFailureKind::TargetReplaced,
-                    "MV projection changed after the provider DROP committed",
-                ))
-            }
-            novarocks_mv_application::readiness::MvKeyedProjectionInstallOutcome::Installed(_)
-            | novarocks_mv_application::readiness::MvKeyedProjectionInstallOutcome::Unchanged(_)
-            | novarocks_mv_application::readiness::MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(_) => {
-                Err(novarocks_mv_application::ports::MvProviderFailure::new(
-                    novarocks_mv_application::ports::MvProviderFailureKind::Corruption,
-                    "MV DROP finalization returned an installation outcome",
-                ))
-            }
     }
 }
 

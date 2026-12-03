@@ -30,7 +30,13 @@ struct PreparedKeyed {
 #[tokio::test]
 async fn aggregate_state_layout_transition_commits_one_snapshot_with_both_specs_and_schemas() {
     let fixture = row_lineage_fixture().await;
-    verify_aggregate_layout_retention(fixture).await;
+    verify_aggregate_layout_retention(&fixture, false).await;
+}
+
+#[tokio::test]
+async fn aggregate_state_first_full_publication_installs_changed_empty_layout() {
+    let fixture = row_lineage_fixture().await;
+    verify_aggregate_layout_retention(&fixture, true).await;
 }
 
 #[test]
@@ -93,7 +99,9 @@ fn verify_rest_aggregate_fixture(manifest: FixtureManifest) {
         .build()
         .expect("start connector test runtime")
         .block_on(async {
-            verify_aggregate_layout_retention(rest_aggregate_fixture(manifest).await).await;
+            let fixture = rest_aggregate_fixture(manifest).await;
+            verify_aggregate_layout_retention(&fixture, false).await;
+            verify_aggregate_layout_retention(&fixture, true).await;
         });
 }
 
@@ -176,20 +184,21 @@ async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
     }
 }
 
-async fn verify_aggregate_layout_retention(fixture: Fixture) {
+async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     use crate::document_storage::keyed::{keys, record};
     use novarocks_spi::connector::{
         AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME,
         AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement,
-        ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorColumnDefinition,
-        ConnectorDataType, KeyedDocumentObservationRequest, aggregate_state_create_documents,
+        ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+        ConnectorAggregateStateLayoutDefinition, ConnectorColumnDefinition, ConnectorDataType,
+        KeyedDocumentObservationRequest, aggregate_state_create_documents,
         aggregate_state_table_name,
     };
     use novarocks_type_contract::FunctionValueType;
 
     let storage =
         crate::document_storage::observation::table_object_id(fixture.table.metadata()).unwrap();
-    let planning = document_control_planning_pin(&fixture);
+    let planning = document_control_planning_pin(fixture);
     let lease = planning.derive_document_storage_lease().unwrap();
     let name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
         LakePublicationId::new_v7().to_bytes(),
@@ -302,6 +311,7 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
     };
     let publish = async |declaration: ConnectorDocumentPublicationDeclaration,
                          layout: &ConnectorDocumentVersion,
+                         state_field: &str,
                          width,
                          payload: &'static [u8]| {
         let snapshot = ConnectorSnapshotRecord {
@@ -341,7 +351,7 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
                 .unwrap(),
                 // Canonical writes carry bytes and the exact separate Iceberg Fixed storage declaration.
                 ConnectorWriteFieldRequest::try_new_typed(
-                    Field::new("_mv_state_0_0", DataType::Binary, false),
+                    Field::new(state_field, DataType::Binary, false),
                     FunctionValueType::new(DataType::Binary, false),
                 )
                 .unwrap()
@@ -352,9 +362,9 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
                 .unwrap(),
             ],
         };
-        let control = write_control(&fixture);
+        let control = write_control(fixture);
         let plan = control.begin_write(request).unwrap();
-        iceberg_handle(&fixture, &plan)
+        iceberg_handle(fixture, &plan)
             .bind_document_records(prepared.records.clone())
             .unwrap();
         let fixed_bytes = vec![width as u8; width as usize];
@@ -364,7 +374,7 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
                 fixed_bytes.as_slice(),
             ])),
         ];
-        receive_writer_row(&fixture, &plan, columns).await;
+        receive_writer_row(fixture, &plan, columns).await;
         let result = control
             .finish_write(ConnectorWriteFinishRequest {
                 commit: plan.commit_session(),
@@ -392,11 +402,24 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
 
     let old_layout = layout(1, b"fixed16");
     let new_layout = layout(2, b"fixed32");
-    let parent = publish(declaration(None, None), &old_layout, 16, b"complete-v1").await;
+    let parent = if empty {
+        None
+    } else {
+        Some(
+            publish(
+                declaration(None, None),
+                &old_layout,
+                "_mv_state_0_0",
+                16,
+                b"complete-v1",
+            )
+            .await,
+        )
+    };
     let old = load_static_fixture_table(runtime.as_ref(), table.identifier()).await;
     let old_schema = old.metadata().current_schema_id();
     let old_spec = old.metadata().default_partition_spec_id();
-    let original = declaration(Some(parent), Some(old_layout.identity()));
+    let original = declaration(parent, parent.map(|_| old_layout.identity()));
     let replacement = ConnectorAggregateStateFieldReplacement {
         original_field_id: Bytes::copy_from_slice(&2_i32.to_be_bytes()),
         column: ConnectorColumnDefinition {
@@ -422,13 +445,50 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
         ],
     )
     .unwrap();
-    let preview = crate::commit::write_stack::aggregate_state_layout::prepare(
-        &original,
-        old.metadata(),
-        &[replacement],
-        Some(&partition),
-        &context(),
-    )
+    let replacement_type = replacement.value_type.clone();
+    let state_field = if empty {
+        "_mv_state_new"
+    } else {
+        "_mv_state_0_0"
+    };
+    let preview = if empty {
+        let definition = ConnectorAggregateStateLayoutDefinition {
+            columns: vec![
+                ConnectorColumnDefinition {
+                    name: "id".into(),
+                    data_type: ConnectorDataType::BigInt,
+                    nullable: false,
+                    default: None,
+                },
+                ConnectorColumnDefinition {
+                    name: state_field.into(),
+                    ..replacement.column
+                },
+            ],
+            declarations: vec![
+                FunctionValueType::new(DataType::Int64, false)
+                    .value_type()
+                    .clone(),
+                replacement_type,
+            ],
+            partitioning: vec![Some("bucket(id, 8)".into())],
+            sort_columns: vec![Some("id".into())],
+        };
+        crate::commit::write_stack::aggregate_state_layout::prepare_replacement(
+            &original,
+            old.metadata(),
+            &definition,
+            &context(),
+        )
+    } else {
+        crate::commit::write_stack::aggregate_state_layout::prepare(
+            &original,
+            old.metadata(),
+            &[replacement],
+            Some(&partition),
+            &context(),
+        )
+    }
     .unwrap();
     let next_spec = preview.partitioning().spec_id();
     assert_ne!(old_spec, next_spec);
@@ -440,23 +500,54 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
         .with_aggregate_state_layout(preview, new_layout.identity())
         .unwrap();
     fixture.catalog.clear();
-    let head = publish(next_declaration, &new_layout, 32, b"complete-v2").await;
+    let head = publish(
+        next_declaration,
+        &new_layout,
+        state_field,
+        32,
+        b"complete-v2",
+    )
+    .await;
     let after = load_static_fixture_table(runtime.as_ref(), table.identifier()).await;
     let committed = after.metadata();
     assert_eq!(committed.uuid(), old.metadata().uuid());
     assert_eq!(committed.current_snapshot_id(), Some(head));
     assert_eq!(
         committed.current_snapshot().unwrap().parent_snapshot_id(),
-        Some(parent)
+        parent
     );
     assert_eq!(
         committed.current_snapshot().unwrap().schema_id(),
         Some(committed.current_schema_id())
     );
-    assert_eq!(
-        committed.snapshot_by_id(parent).unwrap().schema_id(),
-        Some(old_schema)
-    );
+    if let Some(parent) = parent {
+        assert_eq!(
+            committed.snapshot_by_id(parent).unwrap().schema_id(),
+            Some(old_schema)
+        );
+        let previous_snapshot = committed.snapshot_by_id(parent).unwrap();
+        let previous_list =
+            crate::manifest::load_manifest_list(previous_snapshot, after.file_io(), committed)
+                .await
+                .unwrap();
+        let [previous_manifest] = previous_list.entries() else {
+            panic!("T5 must retain the original state manifest");
+        };
+        assert_eq!(previous_manifest.partition_spec_id, old_spec);
+    } else {
+        assert_eq!(committed.snapshots().count(), 1);
+        assert_eq!(
+            committed
+                .current_schema()
+                .field_by_name(state_field)
+                .unwrap()
+                .id,
+            3
+        );
+        assert_eq!(committed.default_sort_order().fields.len(), 1);
+        let live = live_data_for_test(runtime.as_ref(), &after).await.unwrap();
+        assert_eq!(live.len(), 1);
+    }
     assert_eq!(
         committed
             .current_schema()
@@ -476,15 +567,6 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
             .as_ref(),
         &Type::Primitive(PrimitiveType::Fixed(16))
     );
-    let previous_snapshot = committed.snapshot_by_id(parent).unwrap();
-    let previous_list =
-        crate::manifest::load_manifest_list(previous_snapshot, after.file_io(), committed)
-            .await
-            .unwrap();
-    let [previous_manifest] = previous_list.entries() else {
-        panic!("T5 must retain the original state manifest");
-    };
-    assert_eq!(previous_manifest.partition_spec_id, old_spec);
     assert_eq!(committed.default_partition_spec_id(), next_spec);
     assert!(
         committed
@@ -504,7 +586,7 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
         },
     };
     let observed = lease
-        .observe_aggregate_state(observation_request.clone(), &storage, Some(parent))
+        .observe_aggregate_state(observation_request.clone(), &storage, parent)
         .await
         .unwrap();
     assert_eq!(
@@ -516,15 +598,17 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
     };
     assert_eq!(latest.snapshot_id, head);
     assert_eq!(latest.record.payload, Bytes::from_static(b"complete-v2"));
-    assert_eq!(
-        observed.history,
-        ConnectorAggregateStateHistory::Changes(vec![latest])
-    );
+    if parent.is_some() {
+        assert_eq!(
+            observed.history,
+            ConnectorAggregateStateHistory::Changes(vec![latest])
+        );
+    }
     if fixture.catalog.inner.is_some() {
         let commits = fixture.catalog.commits();
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].uuid_requirements, [committed.uuid()]);
-        assert_eq!(commits[0].ref_requirements, [("main".into(), Some(parent))]);
+        assert_eq!(commits[0].ref_requirements, [("main".into(), parent)]);
         assert_eq!(commits[0].ref_updates, [("main".into(), head)]);
         for requirement in [
             "assert-current-schema-id",
@@ -535,19 +619,21 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
         ] {
             assert!(commits[0].requirement_kinds.contains(&requirement));
         }
-        assert_eq!(actual_snapshot_updates(&fixture).len(), 1);
+        assert_eq!(actual_snapshot_updates(fixture).len(), 1);
     }
-    verify_compacted_layout_retention(
-        &fixture,
-        &planning,
-        &storage,
-        observation_request,
-        &after,
-        parent,
-        &old_layout,
-        &new_layout,
-    )
-    .await;
+    if let Some(parent) = parent {
+        verify_compacted_layout_retention(
+            fixture,
+            &planning,
+            &storage,
+            observation_request,
+            &after,
+            parent,
+            &old_layout,
+            &new_layout,
+        )
+        .await;
+    }
 }
 
 struct CompactFixtureState {

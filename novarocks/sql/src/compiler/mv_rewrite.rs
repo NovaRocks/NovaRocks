@@ -87,6 +87,7 @@ impl SqlMvRewritePublicationRelation {
 pub struct SqlMvRewritePublicationInput {
     occurrence_id: SqlMvRelationOccurrenceId,
     relation: SqlMvRewritePublicationRelation,
+    original_binding: Option<SqlTableBindingId>,
 }
 
 impl SqlMvRewritePublicationInput {
@@ -97,7 +98,20 @@ impl SqlMvRewritePublicationInput {
         Ok(Self {
             occurrence_id,
             relation,
+            original_binding: None,
         })
+    }
+
+    /// Bind this publication input to the current source token used to prove
+    /// the original query's input equivalent to it.
+    pub fn with_original_binding(mut self, binding: SqlTableBindingId) -> Self {
+        self.original_binding = Some(binding);
+        self
+    }
+
+    pub(crate) fn matches_original_binding(&self, binding: SqlTableBindingId) -> bool {
+        self.original_binding
+            .is_none_or(|expected| expected == binding)
     }
 
     pub const fn occurrence_id(&self) -> SqlMvRelationOccurrenceId {
@@ -2592,6 +2606,7 @@ pub(crate) struct SqlMvRewritePreparation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlMvRewriteBaseTableFacts {
     state: SqlMvRewriteBaseTableFactsState,
+    replace_only_from: Option<ConnectorExactSemanticRevision>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2604,12 +2619,29 @@ impl SqlMvRewriteBaseTableFacts {
     pub fn resolved(revision: ConnectorExactSemanticRevision) -> Self {
         Self {
             state: SqlMvRewriteBaseTableFactsState::Resolved(revision),
+            replace_only_from: None,
         }
+    }
+
+    /// The original provider proved that an exact earlier input and the
+    /// statement's exact source revision differ by a replace-only chain.
+    pub fn resolved_replace_only(
+        current: ConnectorExactSemanticRevision,
+        from: ConnectorExactSemanticRevision,
+    ) -> Result<Self, String> {
+        if from.object_identity() != current.object_identity() {
+            return Err("MV source equivalence refers to another table object".into());
+        }
+        Ok(Self {
+            state: SqlMvRewriteBaseTableFactsState::Resolved(current),
+            replace_only_from: Some(from),
+        })
     }
 
     pub fn unavailable(message: String) -> Self {
         Self {
             state: SqlMvRewriteBaseTableFactsState::Unavailable(message),
+            replace_only_from: None,
         }
     }
 }
@@ -2691,6 +2723,15 @@ pub struct SqlMvRewriteDefinitionFacts {
     selection: Option<SqlMvRewriteSelectionFacts>,
     selection_unavailable: Option<String>,
     target_scan: Option<Arc<crate::planner::table::TableDef>>,
+    public_output_mapping: Option<PublicMvOutputMapping>,
+}
+
+#[derive(Clone, Debug)]
+struct PublicMvOutputMapping {
+    name: String,
+    target_ordinals: Box<[usize]>,
+    definition_relations: Vec<novarocks_types::naming::TableIdentity>,
+    requested_relations: Vec<novarocks_types::naming::TableIdentity>,
 }
 
 impl SqlMvRewriteDefinitionFacts {
@@ -2735,6 +2776,7 @@ impl SqlMvRewriteDefinitionFacts {
             selection: None,
             selection_unavailable: None,
             target_scan: None,
+            public_output_mapping: None,
         })
     }
 
@@ -2772,6 +2814,7 @@ impl SqlMvRewriteDefinitionFacts {
         self.selection = Some(selection);
         self.selection_unavailable = None;
         self.target_scan = None;
+        self.public_output_mapping = None;
         Ok(self)
     }
 
@@ -2812,6 +2855,29 @@ impl SqlMvRewriteDefinitionFacts {
         Ok(self)
     }
 
+    /// Bind V's ordered outputs to fields resolved from M at the P snapshot.
+    pub fn with_publication_output_mapping(
+        mut self,
+        name: String,
+        storage_names: &[String],
+        definition_relations: Vec<novarocks_types::naming::TableIdentity>,
+        requested_relations: Vec<novarocks_types::naming::TableIdentity>,
+    ) -> Result<Self, String> {
+        let target = self
+            .target_scan
+            .as_ref()
+            .ok_or("MV mapping requires a frozen storage scan")?;
+        let target_ordinals = bind_output_targets(storage_names, target)
+            .ok_or("MV mapping has no exact storage fields")?;
+        self.public_output_mapping = Some(PublicMvOutputMapping {
+            name,
+            target_ordinals,
+            definition_relations,
+            requested_relations,
+        });
+        Ok(self)
+    }
+
     pub fn with_selection_unavailable(
         mut self,
         message: impl Into<String>,
@@ -2823,6 +2889,7 @@ impl SqlMvRewriteDefinitionFacts {
         self.selection = None;
         self.selection_unavailable = Some(message);
         self.target_scan = None;
+        self.public_output_mapping = None;
         Ok(self)
     }
 
@@ -2845,6 +2912,9 @@ impl SqlMvRewriteDefinitionFacts {
             bytes.add_table_identity(&source.table);
             bytes.add(source.qualifier_at_binding.capacity());
             if let Some(revision) = &source.published_revision {
+                bytes.add_revision(revision);
+            }
+            if let Some(revision) = &source.observed_state.replace_only_from {
                 bytes.add_revision(revision);
             }
             match &source.observed_state.state {
@@ -2877,6 +2947,28 @@ impl SqlMvRewriteDefinitionFacts {
                     .ok_or(SqlCompileError::ResourceExhausted)?,
             );
         }
+        if let Some(mapping) = &self.public_output_mapping {
+            bytes.add(mapping.name.capacity());
+            bytes.add(
+                mapping
+                    .target_ordinals
+                    .len()
+                    .saturating_mul(std::mem::size_of::<usize>()),
+            );
+            bytes.add_vec_capacity::<novarocks_types::naming::TableIdentity>(
+                mapping.definition_relations.capacity(),
+            );
+            bytes.add_vec_capacity::<novarocks_types::naming::TableIdentity>(
+                mapping.requested_relations.capacity(),
+            );
+            for relation in mapping
+                .definition_relations
+                .iter()
+                .chain(&mapping.requested_relations)
+            {
+                bytes.add_table_identity(relation);
+            }
+        }
         bytes.finish()
     }
 
@@ -2885,6 +2977,13 @@ impl SqlMvRewriteDefinitionFacts {
     }
 
     pub(super) fn completion_base_table_refs(&self) -> Vec<String> {
+        if let Some(mapping) = &self.public_output_mapping {
+            return mapping
+                .requested_relations
+                .iter()
+                .map(novarocks_types::naming::TableIdentity::fqn)
+                .collect();
+        }
         self.sources
             .iter()
             .map(|source| source.table.fqn())
@@ -2905,6 +3004,9 @@ impl SqlMvRewriteDefinitionFacts {
     pub(super) fn completion_catalog_relations(
         &self,
     ) -> Vec<novarocks_types::naming::TableIdentity> {
+        if let Some(mapping) = &self.public_output_mapping {
+            return mapping.definition_relations.clone();
+        }
         self.sources
             .iter()
             .map(|source| source.table.clone())
@@ -3951,11 +4053,19 @@ fn build_candidate(
             "MV descriptor changed the analyzed output occurrence binding".into(),
         ));
     }
-    let Some(output_targets) = bind_output_targets(&output_names, &target_table) else {
-        return Ok(None);
+    let (mv_name, output_targets) = if let Some(mapping) = &definition.public_output_mapping {
+        if mapping.target_ordinals.len() != output_names.len() {
+            return Ok(None);
+        }
+        (mapping.name.clone(), mapping.target_ordinals.clone())
+    } else {
+        let Some(targets) = bind_output_targets(&output_names, &target_table) else {
+            return Ok(None);
+        };
+        (target.table.clone(), targets)
     };
     Ok(Some(AnalyzedMvRewriteCandidate {
-        mv_name: target.table.clone(),
+        mv_name,
         mv,
         output_targets,
         mv_scalars,
@@ -4119,7 +4229,9 @@ fn definition_is_fresh(definition: &MvRewriteDefinition) -> Result<bool, String>
         };
         match &source.observed_state.state {
             SqlMvRewriteBaseTableFactsState::Resolved(revision) => {
-                if revision != published_revision {
+                if revision != published_revision
+                    && source.observed_state.replace_only_from.as_ref() != Some(published_revision)
+                {
                     return Ok(false);
                 }
             }

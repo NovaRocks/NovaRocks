@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use reqwest::Method;
 use reqwest::header::HeaderValue;
 use serde::Serialize;
+use serde_json::value::RawValue;
 
 use uuid::Uuid;
 
@@ -68,12 +69,36 @@ pub(crate) struct ViewVersionWire {
     pub(crate) schema_id: i32,
     pub(crate) timestamp_ms: i64,
     pub(crate) summary: HashMap<String, String>,
-    pub(crate) representations: Vec<SqlRepresentationWire>,
+    pub(crate) representations: Vec<ViewRepresentationWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) default_catalog: Option<String>,
     pub(crate) default_namespace: NamespaceIdent,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) storage_table: Option<StorageTableIdentifier>,
+    pub(crate) storage_table: Option<ViewStorageTableWire>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(transparent)]
+pub(crate) struct ExistingViewJson(pub(crate) Box<RawValue>);
+
+impl PartialEq for ExistingViewJson {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ViewRepresentationWire {
+    Sql(SqlRepresentationWire),
+    Existing(ExistingViewJson),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ViewStorageTableWire {
+    New(StorageTableIdentifier),
+    Existing(ExistingViewJson),
 }
 
 /// A SQL representation of a view version.
@@ -106,6 +131,9 @@ pub(crate) enum ViewUpdateWire {
     SetProperties {
         updates: HashMap<String, String>,
     },
+    RemoveProperties {
+        removals: Vec<String>,
+    },
 }
 
 /// The view requirements NovaRocks issues.
@@ -134,6 +162,12 @@ pub(crate) struct CommitViewRequest {
     updates: Vec<ViewUpdateWire>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct RenameViewRequest {
+    pub(crate) source: TableIdent,
+    pub(crate) destination: TableIdent,
+}
+
 impl CreateViewRequest {
     pub(crate) fn encode(creation: ViewCreate) -> Self {
         let (name, schema, view_version, properties) = creation.into_parts();
@@ -147,15 +181,24 @@ impl CreateViewRequest {
 }
 
 impl CommitViewRequest {
+    pub(crate) fn patch(identifier: TableIdent, uuid: Uuid, updates: Vec<ViewUpdateWire>) -> Self {
+        Self {
+            identifier,
+            requirements: vec![ViewRequirementWire::AssertViewUuid { uuid }],
+            updates,
+        }
+    }
+
     /// Encode a validated replacement. Semantic validation happened before:
     /// this only states the replacement in the REST vocabulary. The new
     /// version is always added and selected as the one this commit adds.
     pub(crate) fn encode(replace: &ValidatedViewReplace) -> Self {
-        let mut updates = Vec::with_capacity(4);
-        if !replace.properties().is_empty() {
-            updates.push(ViewUpdateWire::SetProperties {
-                updates: replace.properties().clone(),
-            });
+        let mut updates = crate::catalog::view_request::property_updates(
+            replace.properties().clone(),
+            replace.removals().to_vec(),
+        );
+        if replace.reuse_current_version() {
+            return Self::patch(replace.ident().clone(), replace.uuid(), updates);
         }
         if let ViewSchema::New(schema) = replace.schema() {
             updates.push(ViewUpdateWire::AddSchema {
@@ -168,13 +211,22 @@ impl CommitViewRequest {
         updates.push(ViewUpdateWire::SetCurrentViewVersion {
             view_version_id: -1,
         });
-        Self {
-            identifier: replace.ident().clone(),
-            requirements: vec![ViewRequirementWire::AssertViewUuid {
-                uuid: replace.uuid(),
-            }],
-            updates,
-        }
+        Self::patch(replace.ident().clone(), replace.uuid(), updates)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.updates.is_empty()
+    }
+
+    pub(crate) fn ident(&self) -> &TableIdent {
+        &self.identifier
+    }
+
+    pub(crate) fn uuid(&self) -> Uuid {
+        let [ViewRequirementWire::AssertViewUuid { uuid }] = self.requirements.as_slice() else {
+            unreachable!("only the UUID-bound view commit constructor authors requests")
+        };
+        *uuid
     }
 }
 
@@ -1052,6 +1104,7 @@ mod tests {
         use super::*;
         use crate::catalog::view_request::OPERATION_ID_SUMMARY_KEY;
         use crate::iceberg::spec::{SqlViewRepresentation, ViewRepresentation, ViewVersion};
+        use novarocks_spi::connector::ConnectorMutationOperationId;
 
         fn summary() -> HashMap<String, String> {
             HashMap::from([("engine-name".to_string(), "novarocks".to_string())])
@@ -1204,6 +1257,170 @@ mod tests {
                 serde_json::to_value(CreateViewRequest::encode(creation)).unwrap(),
                 expected,
             );
+        }
+
+        #[test]
+        fn materialized_column_comment_preserves_representations_and_can_restore_old_doc() {
+            for request_fixture in [
+                include_str!("tests/fixtures/views/trino-mv.create-view.json"),
+                include_str!("tests/fixtures/views/spark-mv.create-view.json"),
+            ] {
+                let request: serde_json::Value = serde_json::from_str(request_fixture).unwrap();
+                let mut unaffected = request["view-version"].clone();
+                unaffected["representations"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({"type":"future-plan","opaque":{"nodes":[0,1]}}));
+                unaffected["storage-table"]["catalog"] = serde_json::Value::Null;
+                unaffected["summary"]["engine-version"] = "preserved".into();
+                unaffected["summary"][OPERATION_ID_SUMMARY_KEY] = "old-write-marker".into();
+                let mut metadata = serde_json::json!({
+                    "format-version": 1, "view-uuid": VIEW_UUID, "location":"s3://v",
+                    "current-version-id": 1, "properties": {"refresh-state":"private"},
+                    "versions": [&unaffected], "schemas": [request["schema"]],
+                    "version-log": [{"timestamp-ms":1700000000000i64,"version-id":1}],
+                });
+                let loaded =
+                    crate::rest_protocol::view_metadata::decode_test_metadata(metadata.clone());
+                let ident = TableIdent::new(NamespaceIdent::new("db".into()), "v".into());
+                let first = ConnectorMutationOperationId::new();
+                let updated = crate::catalog::view_request::column_comment(
+                    ident.clone(),
+                    &loaded,
+                    "id",
+                    Some("revised"),
+                    1_700_000_000_007,
+                    first,
+                )
+                .unwrap()
+                .unwrap();
+                let wire = serde_json::to_value(updated).unwrap();
+                assert_eq!(
+                    wire["requirements"],
+                    serde_json::json!([{"type":"assert-view-uuid","uuid":VIEW_UUID}])
+                );
+                let changed = &wire["updates"][1]["view-version"];
+                assert_eq!(changed["representations"], unaffected["representations"]);
+                assert_eq!(changed["storage-table"], unaffected["storage-table"]);
+                let mut expected_summary = unaffected["summary"].clone();
+                expected_summary[OPERATION_ID_SUMMARY_KEY] =
+                    Uuid::from_bytes(first.to_bytes()).to_string().into();
+                assert_eq!(changed["summary"], expected_summary);
+                assert_eq!(
+                    changed["default-namespace"],
+                    unaffected["default-namespace"]
+                );
+                assert_eq!(wire["updates"][0]["schema"]["fields"][0]["doc"], "revised");
+                assert_eq!(
+                    wire["updates"][2],
+                    serde_json::json!({"action":"set-current-view-version","view-version-id":-1})
+                );
+                let mut changed = changed.clone();
+                changed["schema-id"] = 1.into();
+                metadata["schemas"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(wire["updates"][0]["schema"].clone());
+                metadata["versions"].as_array_mut().unwrap().push(changed);
+                metadata["current-version-id"] = 2.into();
+                let loaded = crate::rest_protocol::view_metadata::decode_test_metadata(metadata);
+                let second = ConnectorMutationOperationId::new();
+                let restore = crate::catalog::view_request::column_comment(
+                    ident,
+                    &loaded,
+                    "id",
+                    None,
+                    1_700_000_000_008,
+                    second,
+                )
+                .unwrap()
+                .unwrap();
+                let wire = serde_json::to_value(restore).unwrap();
+                let restored = &wire["updates"][0]["view-version"];
+                assert_eq!(
+                    restored["schema-id"], 0,
+                    "restored doc uses the original retained schema"
+                );
+                assert_eq!(restored["representations"], unaffected["representations"]);
+                assert_eq!(restored["storage-table"], unaffected["storage-table"]);
+                assert_eq!(restored["summary"]["engine-version"], "preserved");
+                assert_eq!(
+                    restored["summary"][OPERATION_ID_SUMMARY_KEY],
+                    Uuid::from_bytes(second.to_bytes()).to_string()
+                );
+                assert_ne!(
+                    restored["summary"][OPERATION_ID_SUMMARY_KEY],
+                    expected_summary[OPERATION_ID_SUMMARY_KEY]
+                );
+                assert_eq!(wire["updates"][1]["view-version-id"], -1);
+            }
+        }
+
+        #[test]
+        fn materialized_replace_reuses_current_or_marks_distinct_historical_versions() {
+            let mut metadata = serde_json::json!({
+                "format-version":1, "view-uuid":VIEW_UUID, "location":"s3://v",
+                "current-version-id":1, "properties":{"comment":"old","refresh-state":"untouched","owner":"someone"},
+                "versions":[{"version-id":1,"schema-id":0,"timestamp-ms":1700000000000i64,
+                    "summary":{"engine-name":"novarocks"},
+                    "representations":[{"type":"sql","dialect":"trino","sql":"select 1"}],
+                    "default-catalog":"source","default-namespace":["db"],
+                    "storage-table":{"namespace":["db"],"name":"s"}}],
+                "schemas":[serde_json::to_value(schema()).unwrap()],
+                "version-log":[{"timestamp-ms":1700000000000i64,"version-id":1}],
+            });
+            let ident = TableIdent::new(NamespaceIdent::new("db".into()), "v".into());
+            let mut marker = None;
+            for sql in ["select 1", "select 2", "select 1"] {
+                let current =
+                    crate::rest_protocol::view_metadata::decode_test_metadata(metadata.clone());
+                let pointer = current.current_version().storage_table().unwrap().clone();
+                let operation = ConnectorMutationOperationId::new();
+                let replacement = ValidatedViewReplace::validate_materialized(
+                    ident.clone(),
+                    &current,
+                    definition(schema(), sql),
+                    HashMap::new(),
+                    pointer,
+                )
+                .unwrap()
+                .with_write_marker(operation);
+                let wire = serde_json::to_value(CommitViewRequest::encode(&replacement)).unwrap();
+                let updates = wire["updates"].as_array().unwrap();
+                assert_eq!(
+                    wire["requirements"],
+                    serde_json::json!([{"type":"assert-view-uuid","uuid":VIEW_UUID}])
+                );
+                assert_eq!(
+                    updates[0],
+                    serde_json::json!({"action":"remove-properties","removals":["comment"]})
+                );
+                if current.current_version().representations()[0]
+                    .as_sql()
+                    .unwrap()
+                    .sql
+                    == sql
+                {
+                    assert_eq!(updates.len(), 1);
+                } else {
+                    assert_eq!(updates.len(), 3);
+                    let added = &updates[1]["view-version"];
+                    assert_eq!(added["representations"][0]["sql"], sql);
+                    let authored = Uuid::from_bytes(operation.to_bytes()).to_string();
+                    assert_eq!(added["summary"][OPERATION_ID_SUMMARY_KEY], authored);
+                    assert_ne!(marker.replace(authored.clone()), Some(authored));
+                    assert_eq!(
+                        added["storage-table"],
+                        serde_json::json!({"namespace":["db"],"name":"s"})
+                    );
+                    assert_eq!(updates[2]["view-version-id"], -1);
+                    metadata["current-version-id"] = added["version-id"].clone();
+                    metadata["versions"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(added.clone());
+                }
+            }
         }
 
         #[test]

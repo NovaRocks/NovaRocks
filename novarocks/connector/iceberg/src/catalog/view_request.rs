@@ -36,19 +36,26 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
+use novarocks_spi::connector::{
+    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
+    ConnectorMutationOperationId, ConnectorPropertyChange, ConnectorStorageTableIdentifier,
+};
 use uuid::Uuid;
 
 use crate::iceberg::spec::Schema;
 use crate::iceberg::{NamespaceIdent, TableIdent};
-use crate::rest_protocol::mutation::{SqlRepresentationWire, ViewVersionWire};
+use crate::rest_protocol::mutation::{
+    CommitViewRequest, ExistingViewJson, SqlRepresentationWire, ViewRepresentationWire,
+    ViewStorageTableWire, ViewUpdateWire, ViewVersionWire,
+};
 use crate::rest_protocol::view_metadata::{
     StorageTableIdentifier, ViewMetadata, ViewRepresentation,
 };
 
 /// The only dialect NovaRocks writes.
 pub(crate) const VIEW_DIALECT_TRINO: &str = "trino";
-/// The summary key of a replacement's operation identity.
+/// The summary key that prevents Iceberg from folding a distinct write into
+/// a retained equivalent version. MV availability ignores this key.
 pub(crate) const OPERATION_ID_SUMMARY_KEY: &str = "novarocks.operation-id";
 const REPLACE_DROP_DIALECT_ALLOWED: &str = "replace.drop-dialect.allowed";
 const VERSION_HISTORY_NUM_ENTRIES: &str = "version.history.num-entries";
@@ -77,13 +84,13 @@ impl ViewDefinition {
             schema_id,
             timestamp_ms: self.timestamp_ms,
             summary: self.summary,
-            representations: vec![SqlRepresentationWire {
+            representations: vec![ViewRepresentationWire::Sql(SqlRepresentationWire {
                 sql: self.sql,
                 dialect: VIEW_DIALECT_TRINO.to_string(),
-            }],
+            })],
             default_catalog: self.default_catalog,
             default_namespace: self.default_namespace,
-            storage_table,
+            storage_table: storage_table.map(ViewStorageTableWire::New),
         }
     }
 }
@@ -120,6 +127,10 @@ impl ViewCreate {
         &self.name
     }
 
+    pub(crate) fn is_materialized(&self) -> bool {
+        self.version.storage_table.is_some()
+    }
+
     pub(crate) fn into_parts(self) -> (String, Schema, ViewVersionWire, HashMap<String, String>) {
         (self.name, self.schema, self.version, self.properties)
     }
@@ -143,6 +154,8 @@ pub(crate) struct ValidatedViewReplace {
     schema: ViewSchema,
     version: ViewVersionWire,
     properties: HashMap<String, String>,
+    removals: Vec<String>,
+    reuse_current_version: bool,
 }
 
 impl ValidatedViewReplace {
@@ -156,10 +169,51 @@ impl ValidatedViewReplace {
         if let Some(storage_table) = current.current_version().storage_table() {
             return Err(materialized_view_already_exists(storage_table));
         }
+        Self::prepare(ident, current, definition, properties, None)
+    }
+
+    pub(crate) fn validate_materialized(
+        ident: TableIdent,
+        current: &ViewMetadata,
+        definition: ViewDefinition,
+        properties: HashMap<String, String>,
+        storage_table: StorageTableIdentifier,
+    ) -> Result<Self, ConnectorMutationFailure> {
+        if current.current_version().storage_table() != Some(&storage_table) {
+            return Err(invalid_replacement(
+                "Iceberg materialized view replacement must keep its current local storage table"
+                    .to_owned(),
+            ));
+        }
+        Self::prepare(ident, current, definition, properties, Some(storage_table))
+    }
+
+    fn prepare(
+        ident: TableIdent,
+        current: &ViewMetadata,
+        mut definition: ViewDefinition,
+        properties: HashMap<String, String>,
+        storage_table: Option<StorageTableIdentifier>,
+    ) -> Result<Self, ConnectorMutationFailure> {
+        let materialized = storage_table.is_some();
         let mut merged = current.properties().clone();
         merged.extend(properties.clone());
+        let removals = if materialized
+            && current.properties().contains_key("comment")
+            && !properties.contains_key("comment")
+        {
+            merged.remove("comment");
+            vec!["comment".to_owned()]
+        } else {
+            Vec::new()
+        };
         validate_history_entries(&merged).map_err(invalid_replacement)?;
-        if !merged
+        let dialect_policy = if materialized {
+            current.properties()
+        } else {
+            &merged
+        };
+        if !dialect_policy
             .get(REPLACE_DROP_DIALECT_ALLOWED)
             .is_some_and(|value| value.eq_ignore_ascii_case("true"))
         {
@@ -186,46 +240,31 @@ impl ValidatedViewReplace {
             }
         }
 
-        let (schema, schema_id) = match existing_schema_id(current, &definition.schema) {
-            Some(id) => (ViewSchema::Existing(id), id),
-            None => {
-                let next_id = current
-                    .schemas_iter()
-                    .map(|schema| schema.schema_id())
-                    .max()
-                    .map_or(0, |id| id + 1);
-                let schema = definition
-                    .schema
-                    .clone()
-                    .into_builder()
-                    .with_schema_id(next_id)
-                    .build()
-                    .map_err(|error| {
-                        invalid_replacement(format!("build replaced Iceberg view schema: {error}"))
-                    })?;
-                (ViewSchema::New(Box::new(schema)), -1)
-            }
+        let observed = current.current_version();
+        let reuse_current_version = materialized
+            && !observed.storage_catalog_present()
+            && same_schema(current.current_schema(), &definition.schema)
+            && observed.default_catalog() == definition.default_catalog.as_ref()
+            && observed.default_namespace() == &definition.default_namespace
+            && matches!(observed.representations(), [ViewRepresentation::Sql(sql)]
+                if sql.dialect.eq_ignore_ascii_case(VIEW_DIALECT_TRINO) && sql.sql == definition.sql);
+        let (schema, schema_id) = replacement_schema(current, &definition.schema)?;
+        let version_id = if reuse_current_version {
+            observed.version_id()
+        } else {
+            next_version_id(current, &ident)?
         };
-        let version_id = current
-            .versions()
-            .map(|version| version.version_id())
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| {
-                invalid_replacement(format!("Iceberg view {ident} version ID space exhausted"))
-            })?;
-        let mut definition = definition;
-        definition.summary.insert(
-            OPERATION_ID_SUMMARY_KEY.to_string(),
-            Uuid::now_v7().to_string(),
-        );
+        if !materialized {
+            set_write_marker(&mut definition.summary, ConnectorMutationOperationId::new());
+        }
         Ok(Self {
             ident,
             uuid: current.uuid(),
             schema,
-            version: definition.version(version_id, schema_id, None),
+            version: definition.version(version_id, schema_id, storage_table),
             properties,
+            removals,
+            reuse_current_version,
         })
     }
 
@@ -248,6 +287,219 @@ impl ValidatedViewReplace {
     pub(crate) fn properties(&self) -> &HashMap<String, String> {
         &self.properties
     }
+
+    pub(crate) fn removals(&self) -> &[String] {
+        &self.removals
+    }
+
+    pub(crate) fn reuse_current_version(&self) -> bool {
+        self.reuse_current_version
+    }
+
+    pub(crate) fn with_write_marker(mut self, operation: ConnectorMutationOperationId) -> Self {
+        set_write_marker(&mut self.version.summary, operation);
+        self
+    }
+}
+
+fn set_write_marker(
+    summary: &mut HashMap<String, String>,
+    operation: ConnectorMutationOperationId,
+) {
+    summary.insert(
+        OPERATION_ID_SUMMARY_KEY.to_string(),
+        Uuid::from_bytes(operation.to_bytes()).to_string(),
+    );
+}
+
+pub(crate) fn owned_storage_table(
+    storage: &ConnectorStorageTableIdentifier,
+) -> Result<StorageTableIdentifier, ConnectorMutationFailure> {
+    if storage.catalog.is_some()
+        || storage.namespace.is_empty()
+        || storage.namespace.iter().any(|part| part.is_empty())
+        || storage.name.is_empty()
+    {
+        return Err(invalid_replacement(
+            "Iceberg materialized view requires a local storage table identifier".to_owned(),
+        ));
+    }
+    Ok(StorageTableIdentifier {
+        namespace: storage.namespace.iter().map(ToString::to_string).collect(),
+        name: storage.name.to_string(),
+        catalog: None,
+    })
+}
+
+fn next_version_id(
+    current: &ViewMetadata,
+    ident: &TableIdent,
+) -> Result<i32, ConnectorMutationFailure> {
+    current
+        .versions()
+        .map(|version| version.version_id())
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| {
+            invalid_replacement(format!("Iceberg view {ident} version ID space exhausted"))
+        })
+}
+
+fn replacement_schema(
+    current: &ViewMetadata,
+    schema: &Schema,
+) -> Result<(ViewSchema, i32), ConnectorMutationFailure> {
+    if let Some(id) = existing_schema_id(current, schema) {
+        return Ok((ViewSchema::Existing(id), id));
+    }
+    let id = current
+        .schemas_iter()
+        .map(Schema::schema_id)
+        .max()
+        .unwrap_or(-1)
+        .checked_add(1)
+        .ok_or_else(|| invalid_replacement("Iceberg view schema ID space exhausted".to_owned()))?;
+    let schema = schema
+        .clone()
+        .into_builder()
+        .with_schema_id(id)
+        .build()
+        .map_err(|error| {
+            invalid_replacement(format!("build replaced Iceberg view schema: {error}"))
+        })?;
+    Ok((ViewSchema::New(Box::new(schema)), -1))
+}
+
+pub(crate) fn property_patch(
+    current: &ViewMetadata,
+    changes: &[ConnectorPropertyChange],
+) -> Result<Vec<ViewUpdateWire>, ConnectorMutationFailure> {
+    let mut merged = current.properties().clone();
+    let mut updates = HashMap::new();
+    let mut removals = Vec::new();
+    let mut seen = BTreeSet::new();
+    for change in changes {
+        let key = match change {
+            ConnectorPropertyChange::Set { key, .. }
+            | ConnectorPropertyChange::Unset { key, .. } => key.as_ref(),
+        };
+        if !seen.insert(key) {
+            return Err(invalid_replacement(
+                "duplicate Iceberg view property change".to_owned(),
+            ));
+        }
+        match change {
+            ConnectorPropertyChange::Set { value, .. } => {
+                if merged.get(key).map(String::as_str) != Some(value.as_ref()) {
+                    merged.insert(key.to_owned(), value.to_string());
+                    updates.insert(key.to_owned(), value.to_string());
+                }
+            }
+            ConnectorPropertyChange::Unset { if_exists, .. } => {
+                if merged.remove(key).is_some() {
+                    removals.push(key.to_owned());
+                } else if !if_exists {
+                    return Err(invalid_replacement(format!(
+                        "Iceberg view property {key} is absent"
+                    )));
+                }
+            }
+        }
+    }
+    validate_history_entries(&merged).map_err(invalid_replacement)?;
+    Ok(property_updates(updates, removals))
+}
+
+pub(crate) fn property_updates(
+    updates: HashMap<String, String>,
+    removals: Vec<String>,
+) -> Vec<ViewUpdateWire> {
+    let mut result = Vec::new();
+    if !updates.is_empty() {
+        result.push(ViewUpdateWire::SetProperties { updates });
+    }
+    if !removals.is_empty() {
+        result.push(ViewUpdateWire::RemoveProperties { removals });
+    }
+    result
+}
+
+pub(crate) fn column_comment(
+    ident: TableIdent,
+    current: &ViewMetadata,
+    column: &str,
+    comment: Option<&str>,
+    timestamp_ms: i64,
+    operation: ConnectorMutationOperationId,
+) -> Result<Option<CommitViewRequest>, ConnectorMutationFailure> {
+    use std::sync::Arc;
+    let schema = current.current_schema();
+    let mut fields = schema.as_struct().fields().to_vec();
+    let mut matching = fields
+        .iter_mut()
+        .filter(|field| field.name.eq_ignore_ascii_case(column));
+    let target = matching.next().ok_or_else(|| {
+        use novarocks_failure_contract::connector_reason::CatalogDdlFailure;
+        ConnectorMutationFailure::from_connector(
+            ConnectorError::from_domain(
+                ConnectorErrorKind::InvalidRequest,
+                CatalogDdlFailure::ColumnNotFound(format!("Column does not exist: {column}")),
+            )
+            .with_public_failure_detail(),
+        )
+    })?;
+    if matching.next().is_some() {
+        return Err(invalid_replacement(format!(
+            "Iceberg view column {column} is ambiguous"
+        )));
+    }
+    if target.doc.as_deref() == comment {
+        return Ok(None);
+    }
+    Arc::make_mut(target).doc = comment.map(str::to_owned);
+    let revised = Schema::builder()
+        .with_fields(fields)
+        .with_identifier_field_ids(schema.identifier_field_ids())
+        .build()
+        .map_err(|error| {
+            invalid_replacement(format!("build Iceberg view column comment: {error}"))
+        })?;
+    let (schema, schema_id) = replacement_schema(current, &revised)?;
+    let version = current.current_version();
+    let mut summary = version.summary().clone();
+    set_write_marker(&mut summary, operation);
+    let mut updates = Vec::new();
+    if let ViewSchema::New(schema) = schema {
+        updates.push(ViewUpdateWire::AddSchema { schema });
+    }
+    updates.push(ViewUpdateWire::AddViewVersion {
+        view_version: ViewVersionWire {
+            version_id: next_version_id(current, &ident)?,
+            schema_id,
+            timestamp_ms,
+            summary,
+            representations: version
+                .raw_representations()
+                .iter()
+                .cloned()
+                .map(|raw| ViewRepresentationWire::Existing(ExistingViewJson(raw)))
+                .collect(),
+            default_catalog: version.default_catalog().cloned(),
+            default_namespace: version.default_namespace().clone(),
+            storage_table: version
+                .raw_storage_table()
+                .map(|raw| ViewStorageTableWire::Existing(ExistingViewJson(raw.to_owned()))),
+        },
+    });
+    updates.push(ViewUpdateWire::SetCurrentViewVersion {
+        view_version_id: -1,
+    });
+    Ok(Some(CommitViewRequest::patch(
+        ident,
+        current.uuid(),
+        updates,
+    )))
 }
 
 pub(crate) fn materialized_view_already_exists(
@@ -267,15 +519,17 @@ fn invalid_replacement(message: String) -> ConnectorMutationFailure {
 /// The view's schema the reference server would reuse for `schema`: equal
 /// fields and the same identifier field set.
 fn existing_schema_id(current: &ViewMetadata, schema: &Schema) -> Option<i32> {
-    let identifiers = schema.identifier_field_ids().collect::<BTreeSet<_>>();
     current
         .schemas_iter()
-        .filter(|existing| {
-            existing.as_struct() == schema.as_struct()
-                && existing.identifier_field_ids().collect::<BTreeSet<_>>() == identifiers
-        })
+        .filter(|existing| same_schema(existing, schema))
         .map(|existing| existing.schema_id())
         .min()
+}
+
+fn same_schema(left: &Schema, right: &Schema) -> bool {
+    left.as_struct() == right.as_struct()
+        && left.identifier_field_ids().collect::<BTreeSet<_>>()
+            == right.identifier_field_ids().collect::<BTreeSet<_>>()
 }
 
 /// `version.history.num-entries`, when present, must be a positive 32-bit
@@ -488,10 +742,10 @@ mod tests {
         );
         assert_eq!(
             first.version().representations,
-            vec![SqlRepresentationWire {
+            vec![ViewRepresentationWire::Sql(SqlRepresentationWire {
                 sql: "select a, b from t2".to_string(),
                 dialect: VIEW_DIALECT_TRINO.to_string(),
-            }]
+            })]
         );
     }
 

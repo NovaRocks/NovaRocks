@@ -326,9 +326,14 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         if "rest-mv" in record["images"]:
             values.update(iceberg_rest_mv_uri=endpoint["rest_mv_uri"], iceberg_rest_mv_warehouse=warehouse["rest_mv_client"])
         text_file(staging, "sql-test.toml", '[cluster]\nhost = "127.0.0.1"\ntrino_port = ' + json_string(ports["trino"]) + '\nuser = "root"\n\n[env]\n' + ''.join(f'{key} = {json_string(value)}\n' for key, value in sorted(values.items())))
+        spark_catalog = "rest-mv" if context.get("profile") in ("rest-mv", "publication-mv-hook") else "rest"
+        spark_uri = endpoint["container_rest_mv_uri"] if spark_catalog == "rest-mv" else endpoint["container_rest_uri"]
+        spark_warehouse = warehouse["rest_mv_client"] if spark_catalog == "rest-mv" else rest
+        manifest["spark"]["container_rest_uri"] = spark_uri
+        exports["NOVAROCKS_SPARK_REST_URI"] = spark_uri
         spark = {"spark.master": "local[*]", "spark.app.name": "NovaRocksIcebergSpark", "spark.ui.bindAddress": "0.0.0.0", "spark.driver.bindAddress": "0.0.0.0",
             "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions", "spark.sql.catalog.ice_rest": "org.apache.iceberg.spark.SparkCatalog",
-            "spark.sql.catalog.ice_rest.type": "rest", "spark.sql.catalog.ice_rest.uri": endpoint["container_rest_uri"], "spark.sql.catalog.ice_rest.warehouse": rest,
+            "spark.sql.catalog.ice_rest.type": "rest", "spark.sql.catalog.ice_rest.uri": spark_uri, "spark.sql.catalog.ice_rest.warehouse": spark_warehouse,
             "spark.sql.catalog.ice_rest.io-impl": "org.apache.iceberg.aws.s3.S3FileIO", "spark.sql.catalog.ice_rest.s3.endpoint": container_endpoint,
             "spark.sql.catalog.ice_rest.s3.path-style-access": "true", "spark.sql.catalog.ice_rest.s3.access-key-id": ak, "spark.sql.catalog.ice_rest.s3.secret-access-key": sk,
             "spark.sql.catalog.ice_rest.s3.region": "us-east-1", "spark.sql.defaultCatalog": "ice_rest", "spark.hadoop.fs.s3a.endpoint": container_endpoint,
@@ -525,12 +530,53 @@ def blocks(section: str) -> dict[str, str]:
     return result
 
 
+PUBLICATION_HOOK_SERVICES = {
+    "publication-hook": "rest",
+    "publication-mv-hook": "rest-mv",
+}
+
+
+def private_catalog_images(bom: dict, profile: str, hook_image: str | None) -> dict:
+    images = {
+        "rest": bom["images"]["iceberg-rest"]["alias"],
+        "rest-mv": bom["derived_images"]["rest-mv"]["image_id"],
+    }
+    if service := PUBLICATION_HOOK_SERVICES.get(profile):
+        images[service] = hook_image
+    return images
+
+
+def build_rest_mv_publication_hook(repo: Path, bom: dict, backend: runtime.Docker) -> str:
+    hook_root = repo / "tests/fixtures/iceberg-rest-publication"
+    inputs = [hook_root / "Dockerfile", *sorted((hook_root / "src").rglob("*.java"))]
+    rest_mv = bom["derived_images"]["rest-mv"]
+    # A cached Spark output need not retain a separate receipt for its base.
+    # The prepared Spark JDK17 image itself is the exact local compiler.
+    builder = bom["derived_images"]["iceberg-spark"]
+    source = {str(path.relative_to(hook_root)): hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in inputs}
+    digest = runtime.digest({"sources": source, "rest-mv": rest_mv["image_id"],
+                             "builder": builder["image_id"]})
+    image = "novarocks/iceberg-rest-publication-fixture:mv-" + digest[:24]
+    if backend.command(["image", "inspect", "--format", "{{.Id}}", image], absent_ok=True):
+        return image
+    for input_image in (rest_mv, builder):
+        if backend.image_id(input_image["alias"]) != input_image["image_id"]:
+            raise runtime.RuntimeFailure("FixtureBuildFailed", "publication hook base image changed")
+    backend.command(["build", "--pull=false", "-t", image, "--build-arg", f'REST_IMAGE={rest_mv["alias"]}',
+                     "--build-arg", f'BUILDER_IMAGE={builder["alias"]}', str(hook_root)])
+    for input_image in (rest_mv, builder):
+        if backend.image_id(input_image["alias"]) != input_image["image_id"]:
+            raise runtime.RuntimeFailure("FixtureBuildFailed", "publication hook base image changed during build")
+    return image
+
+
 def render_isolated_stack(bom: dict, project: str, ports: dict, out: Path, config: dict,
                           *, profile: str = "stock", hook_image: str | None = None) -> dict:
     """Merge the owner's exact two templates; do not inspect or start Docker."""
     if not project.startswith("nr-isolated-rest-"):
         raise runtime.RuntimeFailure("InvalidIdentity", "isolated project must use nr-isolated-rest- prefix")
-    if profile not in {"stock", "publication-hook"}:
+    if profile not in ("stock", "rest-mv", *PUBLICATION_HOOK_SERVICES):
         raise runtime.RuntimeFailure("RuntimeDefinitionMissing", "unknown isolated profile")
     out = Path(out).resolve(); out.mkdir(parents=True, exist_ok=True)
     templates = {kind: sections((HERE / "templates" / name).read_text()) for kind, name in (("os", "object-store.yml"), ("cat", "catalog.yml"))}
@@ -542,11 +588,21 @@ def render_isolated_stack(bom: dict, project: str, ports: dict, out: Path, confi
         services[name] = definition
     if templates["os"]["networks"] != templates["cat"]["networks"]:
         raise runtime.RuntimeFailure("RuntimeDefinitionMissing", "conflicting template network")
-    if profile == "publication-hook":
+    hook_service = PUBLICATION_HOOK_SERVICES.get(profile)
+    if hook_service:
         if not hook_image or not 0 < int(ports.get("control", 0)) < 65536:
             raise runtime.RuntimeFailure("RuntimeDefinitionMissing", "publication hook needs image and control port")
-        services["rest"] = services["rest"].replace("org.apache.iceberg.aws.s3.S3FileIO", "org.apache.iceberg.rest.fixture.TracingFileIO\n      UEA7_DELEGATE_FILE_IO: s3")
-        services["rest"] = services["rest"].replace("ports: ['${NOVA_ENV_REST_PORT}:8181']", "ports: ['${NOVA_ENV_REST_PORT}:8181', '127.0.0.1:${NOVA_ENV_PUBLICATION_HOOK_CONTROL_PORT}:8182']")
+        port = "${NOVA_ENV_" + hook_service.upper().replace("-", "_") + "_PORT}:8181"
+        service = services[hook_service]
+        if service.count(f"ports: ['{port}']") != 1 or service.count("org.apache.iceberg.aws.s3.S3FileIO") != 1:
+            raise runtime.RuntimeFailure("RuntimeDefinitionMissing", "publication hook service template changed")
+        services[hook_service] = service.replace(
+            "org.apache.iceberg.aws.s3.S3FileIO",
+            "org.apache.iceberg.rest.fixture.TracingFileIO\n      UEA7_DELEGATE_FILE_IO: s3",
+        ).replace(
+            f"ports: ['{port}']",
+            f"ports: ['{port}', '127.0.0.1:${{NOVA_ENV_PUBLICATION_HOOK_CONTROL_PORT}}:8182']",
+        )
     if external:
         for name in ("minio", "mc-init"):
             services.pop(name)
@@ -556,8 +612,7 @@ def render_isolated_stack(bom: dict, project: str, ports: dict, out: Path, confi
     text = templates["os"]["header"] + templates["os"]["x-owner-labels"] + "services:\n" + ''.join(services.values())
     text += "volumes:\n" + ("" if external else ''.join(blocks(templates["os"]["volumes"]).values())) + ''.join(blocks(templates["cat"]["volumes"]).values()) + templates["os"]["networks"]
     images = {"minio": bom["derived_images"]["minio"]["image_id"], "mc": bom["derived_images"]["minio-mc"]["image_id"],
-              "rest": hook_image if profile == "publication-hook" else bom["images"]["iceberg-rest"]["alias"],
-              "rest-mv": bom["derived_images"]["rest-mv"]["image_id"],
+              **private_catalog_images(bom, profile, hook_image),
               "spark": bom["derived_images"]["iceberg-spark"]["image_id"]}
     images["mc-init"] = images["mc"]
     if external:
@@ -576,7 +631,7 @@ def render_isolated_stack(bom: dict, project: str, ports: dict, out: Path, confi
               "NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI": config["warehouses"]["rest_mv_client"]}
     values.update({service.upper().replace('-', '_') + '_IMAGE': image for service, image in images.items()})
     values.update({'NOVA_ENV_' + name.upper() + '_PORT': value for name, value in ports.items() if name != 'control'})
-    if profile == "publication-hook":
+    if hook_service:
         values["NOVA_ENV_PUBLICATION_HOOK_CONTROL_PORT"] = ports["control"]
     text_file(out, "compose.yml", text)
     text_file(out, "compose.env", ''.join(f"{name}='{str(value).replace(chr(39), chr(92) + chr(39))}'\n" for name, value in sorted(values.items())))
@@ -596,13 +651,13 @@ def render_isolated_stack(bom: dict, project: str, ports: dict, out: Path, confi
         record["volumes"] = [project + "_" + service + "-catalog" for service in rest_services]
         record["required_services"] = [*rest_services, "spark"]
         record["service_ports"].pop("minio")
-    if profile == 'publication-hook':
-        record['service_ports']['rest']['8182/tcp'] = ports['control']
+    if hook_service:
+        record['service_ports'][hook_service]['8182/tcp'] = ports['control']
     context = {"ready": True, "worktree": config["env_id"], "env_id": config["env_id"],
         "config": config, "publication_dir": str(out), "stable_runtime_dir": str(out), "entry_root": str(out),
         "private_record": record,
         "producer_receipt": dict(bom["derived_images"]["iceberg-spark"]),
-        "profile": profile, "control_uri": f'http://127.0.0.1:{ports["control"]}' if profile == "publication-hook" else None,
+        "profile": profile, "control_uri": f'http://127.0.0.1:{ports["control"]}' if hook_service else None,
         "template_model_sha256": model_hash(Path(config["repo_root"]))}
     return {"record": record, "context": context, "compose_file": record["compose_file"], "compose_env": record["compose_env"]}
 
@@ -763,16 +818,19 @@ def start_private_stack(config, project, entry, profile, hook_image, bom, *, bud
     if config.get("shared_minio"):
         for name in ("minio", "minio_console"):
             ports[name] = config["shared_minio"]["ports"][name]
-    if profile == 'publication-hook':
+    if profile in PUBLICATION_HOOK_SERVICES:
         ports['control'] = int(os.environ.get('NOVA_ENV_PUBLICATION_HOOK_CONTROL_PORT', '0'))
     backend = runtime.Docker(timeout=min(120, budget.remaining_seconds(work=True)) if budget else 120)
     if budget:
         backend.operation_deadline = budget.deadline - budget.cleanup_grace_seconds
+    if profile == "publication-mv-hook":
+        if hook_image:
+            raise runtime.RuntimeFailure("InvalidConfiguration", "MV publication hook uses the prepared rest-mv image")
+        hook_image = build_rest_mv_publication_hook(Path(config["repo_root"]), bom, backend)
     if config.get("shared_minio"):
         # Inspect exact locally supplied images before creating any writer.
         # The default image entrypoint is data, never a guessed Java command.
-        references = {"rest": hook_image if profile == "publication-hook" else bom["images"]["iceberg-rest"]["alias"],
-            "rest-mv": bom["derived_images"]["rest-mv"]["image_id"],
+        references = {**private_catalog_images(bom, profile, hook_image),
             "spark": bom["derived_images"]["iceberg-spark"]["image_id"], "mc": bom["derived_images"]["minio-mc"]["image_id"]}
         config["writer_images"], config["writer_commands"] = {}, {}
         for service, reference in references.items():
@@ -1018,7 +1076,7 @@ def worktree_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=['up', 'down', 'status'])
     parser.add_argument('--prepare-only', '--no-docker', action='store_true')
-    parser.add_argument('--profile', choices=['stock', 'publication-hook'], default='stock')
+    parser.add_argument('--profile', choices=['stock', 'rest-mv', *PUBLICATION_HOOK_SERVICES], default='stock')
     parser.add_argument('--hook-image')
     parser.add_argument('--runtime-only', action='store_true')
     parser.add_argument('--docker', action='store_true')

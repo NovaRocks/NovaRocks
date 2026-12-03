@@ -143,14 +143,6 @@
           {
             "name": "configuration_revision",
             "type": "string"
-          },
-          {
-            "name": "deployment_owner",
-            "type": "string"
-          },
-          {
-            "name": "process_incarnation",
-            "type": "string"
           }
         ]
       }
@@ -176,6 +168,75 @@
       "type": [
         "null",
         "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "mapping",
+      "type": [
+        "null",
+        "bytes"
+      ],
+      "default": null
+    },
+    {
+      "name": "never_published",
+      "type": [
+        "null",
+        "boolean"
+      ],
+      "default": null
+    },
+    {
+      "name": "data_eligibility",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "aggregate_layout",
+      "type": [
+        "null",
+        "bytes"
+      ],
+      "default": null
+    },
+    {
+      "name": "public_view",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "MvPublicViewObservationV10",
+          "fields": [
+            {
+              "name": "namespace",
+              "type": "string"
+            },
+            {
+              "name": "view",
+              "type": "string"
+            },
+            {
+              "name": "uuid",
+              "type": "bytes"
+            },
+            {
+              "name": "version_id",
+              "type": "int"
+            },
+            {
+              "name": "definition_digest",
+              "type": "bytes"
+            },
+            {
+              "name": "root_binding",
+              "type": "bytes"
+            }
+          ]
+        }
       ],
       "default": null
     }

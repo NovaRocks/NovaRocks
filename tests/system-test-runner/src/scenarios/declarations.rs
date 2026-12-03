@@ -792,7 +792,12 @@ pub(super) fn for_module(
         paths.push("tests/system-test-runner/src/scenarios/connector.rs".into());
     }
     if name == "catalog-state/drop-blocked-by-mv" {
-        paths.push("novarocks/mv-application/**".into());
+        paths.extend([
+            "novarocks/mv-application/**".into(),
+            "docker/fixture-inputs/**".into(),
+            "tests/system-test-runner/src/scenarios/mv_control_plan.rs".into(),
+            "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs".into(),
+        ]);
     }
     if module == "trino_protocol" && name == "trino-protocol/show-metadata-type-signatures" {
         paths.extend([

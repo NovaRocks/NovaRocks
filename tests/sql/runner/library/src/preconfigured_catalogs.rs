@@ -43,6 +43,8 @@ pub enum CatalogPurpose {
     Rest,
     #[serde(rename = "ice_rest_mv")]
     RestMv,
+    #[serde(rename = "ice_rest_stock")]
+    RestStock,
     #[serde(rename = "ice_rest_add_files")]
     RestAddFiles,
     #[serde(rename = "ice_rest_large_writer")]
@@ -70,6 +72,7 @@ impl CatalogPurpose {
             Self::HadoopAddFiles => "ice_hadoop_add_files",
             Self::Rest => "ice_rest",
             Self::RestMv => "ice_rest_mv",
+            Self::RestStock => "ice_rest_stock",
             Self::RestAddFiles => "ice_rest_add_files",
             Self::RestLargeWriter => "ice_rest_large_writer",
             Self::RestParquetSession => "ice_rest_parquet_session",
@@ -170,14 +173,28 @@ impl FixtureCatalogs {
                     Some(rest_warehouse("rest-mv", "iceberg_rest_mv_warehouse")?),
                     Some(field("iceberg_rest_mv_uri")?),
                 ),
-                CatalogPurpose::RestNoWarehouse => ("rest", None, Some(field("iceberg_rest_uri")?)),
+                CatalogPurpose::RestStock => (
+                    "rest",
+                    Some(rest_warehouse("rest", "iceberg_rest_stock_warehouse")?),
+                    Some(field("iceberg_rest_stock_uri")?),
+                ),
+                CatalogPurpose::RestNoWarehouse => {
+                    ("rest", None, Some(field("iceberg_rest_stock_uri")?))
+                }
                 CatalogPurpose::Rest
                 | CatalogPurpose::RestAddFiles
                 | CatalogPurpose::RestLargeWriter
                 | CatalogPurpose::RestParquetSession
                 | CatalogPurpose::RestParquetOutput => (
                     "rest",
-                    Some(rest_warehouse("rest", "iceberg_rest_warehouse")?),
+                    Some(rest_warehouse(
+                        if endpoints.primary_rest_supports_mv() {
+                            "rest-mv"
+                        } else {
+                            "rest"
+                        },
+                        "iceberg_rest_warehouse",
+                    )?),
                     Some(field("iceberg_rest_uri")?),
                 ),
             };
@@ -194,6 +211,14 @@ impl FixtureCatalogs {
                 .expect("a configured catalog uses fixture storage");
             properties.extend(access.properties.clone());
             let mut extension = access.extension.clone();
+            let view_storage_table = *purpose == CatalogPurpose::RestMv
+                || (*purpose == CatalogPurpose::Rest && endpoints.primary_rest_supports_mv());
+            if view_storage_table {
+                extension.insert(
+                    "iceberg.rest.view-storage-table.enabled".into(),
+                    "true".into(),
+                );
+            }
             if let Some(warehouse) = &warehouse {
                 match kind {
                     "rest" => {
@@ -257,7 +282,12 @@ impl FixtureCatalogs {
             facts.bind_preconfigured(name, physical)?;
             bindings.insert(
                 name.into(),
-                serde_json::json!({"kind":kind,"warehouse":warehouse,"rest_uri":origin}),
+                serde_json::json!({
+                    "kind": kind,
+                    "warehouse": warehouse,
+                    "rest_uri": origin,
+                    "view_storage_table": view_storage_table,
+                }),
             );
         }
         let source_dir = launch_dir.is_none().then(tempfile::tempdir).transpose()?;

@@ -19,10 +19,10 @@
 -- @order_sensitive=true
 -- @tags=mv,iceberg,ivm,storage_engine_iceberg,noop,stale
 -- Test Objective:
--- 1. Validate an Iceberg-backed MV is empty before its first manual refresh.
--- 2. Validate a no-op refresh with no base snapshot change keeps target rows stable.
--- 3. Validate append-only base changes stay invisible until the next refresh.
--- 4. Validate the refreshed target contains only rows matching the MV predicate.
+-- 1. Read the definition before its first refresh and confirm S has no main snapshot.
+-- 2. Confirm a no-op refresh with the same source snapshot leaves S unchanged.
+-- 3. Read new qualifying rows from the source while S still has the original publication.
+-- 4. Confirm the refreshed result contains only rows matching the MV predicate.
 
 -- query 1
 -- @skip_result_check=true
@@ -47,38 +47,81 @@ WHERE amount > 0;
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
 
 -- query 3
--- @skip_result_check=true
-REFRESH MATERIALIZED VIEW orders_mv;
+-- @result_contains=ORDERS_STORAGE_UNPUBLISHED
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_mv)"
+curl --silent --show-error --fail "$target" | python3 -c '
+import json, sys
+storage = json.load(sys.stdin)["metadata"]
+assert storage.get("current-snapshot-id") in (None, -1)
+assert "main" not in storage.get("refs", {})
+print("ORDERS_STORAGE_UNPUBLISHED")
+'
 
 -- query 4
-SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
-
--- query 5
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW orders_mv;
 
--- query 6
+-- query 5
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
+
+-- query 6
+-- @result_contains=ORDERS_PUBLICATION_CAPTURED
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_mv)"
+checkpoint="${TMPDIR:-/tmp}/novarocks-orders-publication-${uuid0}"
+curl --silent --show-error --fail "$target" | python3 -c '
+import json, sys
+response = json.load(sys.stdin)
+storage = response["metadata"]
+current = storage["refs"]["main"]["snapshot-id"]
+assert current == storage["current-snapshot-id"]
+publication = next(s for s in storage["snapshots"] if s["snapshot-id"] == current)
+assert publication["summary"]["novarocks.doc.v2.record.novarocks.mv~publication"]
+print(response["metadata-location"])
+' > "$checkpoint"
+echo ORDERS_PUBLICATION_CAPTURED
 
 -- query 7
 -- @skip_result_check=true
-INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
-  ROW(4, 40, 'north'),
-  ROW(5, 0, 'skip');
+REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 8
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
 
 -- query 9
 -- @skip_result_check=true
-REFRESH MATERIALIZED VIEW orders_mv;
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
+  ROW(4, 40, 'north'),
+  ROW(5, 0, 'skip');
 
 -- query 10
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
 
 -- query 11
+-- @result_contains=ORDERS_PUBLICATION_UNCHANGED
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_mv)"
+checkpoint="${TMPDIR:-/tmp}/novarocks-orders-publication-${uuid0}"
+current="$(curl --silent --show-error --fail "$target" | jq -er '."metadata-location"')"
+test "$current" = "$(cat "$checkpoint")"
+echo ORDERS_PUBLICATION_UNCHANGED
+
+-- query 12
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 13
+SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
+
+-- query 14
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW orders_mv;
 DROP TABLE ice_rest.ns_${uuid0}.orders ;
 DROP SCHEMA ice_rest.ns_${uuid0};
+
+-- query 15
+-- @cleanup=true
+-- @skip_result_check=true
+shell: rm -f "${TMPDIR:-/tmp}/novarocks-orders-publication-${uuid0}"

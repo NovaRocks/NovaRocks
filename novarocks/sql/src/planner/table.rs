@@ -298,6 +298,13 @@ fn table_name_matches_identity(expected: &str, table: &str, alias: Option<&str>)
         .is_some_and(|alias| expected == alias)
 }
 
+/// Public MV relation identity and the columns it exposes from its frozen storage scan.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SqlMvViewProjection {
+    pub(crate) identity: SqlTableIdentity,
+    pub(crate) storage_ordinals: Box<[usize]>,
+}
+
 /// The only scan source a SQL compiler artifact may expose to application
 /// preparation.  A token is valid exclusively in the paired
 /// `QueryTableBindingStore`; attempts to use it with another request fail
@@ -308,6 +315,7 @@ pub struct SqlScanSource {
     pub(crate) table: SqlTableIdentity,
     pub(crate) kind: SqlScanKind,
     pub(crate) mv_occurrence: Option<crate::compiler::SqlMvRelationOccurrenceId>,
+    pub(crate) mv_view: Option<SqlMvViewProjection>,
     mv_read_selection: SqlMvReadSelection,
     ukfk_facts: SqlUkFkTableFacts,
     pub(crate) retired_read_fields: Vec<novarocks_spi::connector::ConnectorRetiredReadField>,
@@ -324,6 +332,7 @@ impl SqlScanSource {
             table,
             kind,
             mv_occurrence: None,
+            mv_view: None,
             mv_read_selection: SqlMvReadSelection::Current,
             ukfk_facts: SqlUkFkTableFacts::default(),
             retired_read_fields: Vec::new(),
@@ -579,6 +588,10 @@ impl TableCompletionRetainedBytes {
         self.add_string(&source.table.namespace);
         self.add_string(&source.table.table);
         self.add_scan_kind(&source.kind);
+        if let Some(view) = &source.mv_view {
+            let ordinals = &view.storage_ordinals;
+            self.add_allocation::<usize>(ordinals.len());
+        }
         self.add_allocation::<novarocks_spi::connector::ConnectorRetiredReadField>(
             source.retired_read_fields.capacity(),
         );

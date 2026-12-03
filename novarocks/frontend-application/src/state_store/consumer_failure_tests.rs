@@ -382,7 +382,7 @@ fn projection_facts() -> MvKeyedDocumentProjection {
     let mut fixture = KeyedProjectionFixture::new(mv_target(), Some(9));
     fixture.configuration.max_staleness_ms = None;
     fixture
-        .build()
+        .build_view_backed()
         .expect("validated keyed MV document projection")
 }
 
@@ -890,7 +890,9 @@ async fn large_mv_projection_survives_sqlite_shutdown_and_reopen() {
         .query
         .effective_sql
         .push_str(&format!(" /*{}*/", "界".repeat(30_000),));
-    let facts = fixture.build().expect("large coherent keyed documents");
+    let facts = fixture
+        .build_view_backed()
+        .expect("large coherent keyed documents");
     let operation_id = Uuid::now_v7();
     let installed = repository
         .install_keyed_projection(operation_id, facts, None)

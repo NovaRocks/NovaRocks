@@ -11,8 +11,10 @@ use crate::persistence::identity::{NativeDataVersion, PublicationIdentity};
 use novarocks_spi::connector::{ConnectorProviderId, ConnectorSemanticFact};
 
 pub const KEYED_INTERPRETATION_FORMAT_VERSION: u32 = 3;
+pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 4;
 pub use super::binding_codec::{
-    AGGREGATE_BINDING_FORMAT_VERSION, BINDING_FORMAT_VERSION, decode_binding, encode_binding,
+    AGGREGATE_BINDING_FORMAT_VERSION, BINDING_FORMAT_VERSION, VIEW_BINDING_FORMAT_VERSION,
+    decode_binding, encode_binding,
 };
 pub use super::binding_model::BindingDocument;
 pub const MAX_DATA_VERSION_BYTES: u16 = 256;
@@ -137,9 +139,54 @@ pub fn decode_keyed_interpretation(
             version: required(dto.format_version, "interpretation.format_version")?,
         });
     }
-    let value = interpretation_from_proto(dto)?;
+    if dto.view_definition_digest.is_some() {
+        return malformed("a retired interpretation cannot include a view definition digest");
+    }
+    let definition = DocumentRevision::try_from_bytes(dto.definition_revision.as_deref().ok_or(
+        PersistenceCodecError::MissingField("interpretation.definition_revision"),
+    )?)?;
+    let value = interpretation_from_proto(dto, definition)?;
     if encode_keyed_interpretation(&value)?.as_bytes() != bytes {
         return malformed("non-canonical keyed interpretation");
+    }
+    Ok(value)
+}
+
+pub fn encode_view_interpretation(
+    value: &InterpretationDocument,
+) -> Result<EncodedDocument, PersistenceCodecError> {
+    let mut canonical = value.clone();
+    canonicalize_interpretation(&mut canonical);
+    validate_interpretation(&canonical)?;
+    let mut dto = interpretation_to_proto(&canonical);
+    dto.format_version = Some(VIEW_INTERPRETATION_FORMAT_VERSION);
+    dto.definition_revision = None;
+    dto.view_definition_digest = Some(canonical.definition_revision.as_bytes().to_vec());
+    encode_message(dto)
+}
+
+pub fn decode_view_interpretation(
+    bytes: &[u8],
+) -> Result<InterpretationDocument, PersistenceCodecError> {
+    wire::preflight(bytes, wire::Schema::InterpretationDocument)?;
+    let dto = proto::InterpretationDocument::decode(bytes)
+        .map_err(PersistenceCodecError::ProtobufDecode)?;
+    if dto.format_version != Some(VIEW_INTERPRETATION_FORMAT_VERSION) {
+        return Err(PersistenceCodecError::UnknownFormatVersion {
+            document: "interpretation",
+            version: required(dto.format_version, "interpretation.format_version")?,
+        });
+    }
+    if dto.definition_revision.is_some() {
+        return malformed("a view interpretation cannot reference a retired definition document");
+    }
+    let definition =
+        DocumentRevision::try_from_bytes(dto.view_definition_digest.as_deref().ok_or(
+            PersistenceCodecError::MissingField("interpretation.view_definition_digest"),
+        )?)?;
+    let value = interpretation_from_proto(dto, definition)?;
+    if encode_view_interpretation(&value)?.as_bytes() != bytes {
+        return malformed("non-canonical view interpretation");
     }
     Ok(value)
 }

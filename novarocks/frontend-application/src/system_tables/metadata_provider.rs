@@ -276,6 +276,15 @@ impl FrontendSystemTableProvider {
         table: DiscoveryTable,
         jdbc: bool,
     ) -> Result<(), SystemTableError> {
+        if matches!(
+            table,
+            DiscoveryTable::Relations | DiscoveryTable::ViewDefinitions
+        ) && self.source.has_public_iceberg_views(catalog)?
+        {
+            return self
+                .discover_iceberg_view_domain(batches, request, catalog, schema, table, jdbc)
+                .await;
+        }
         let projection = DiscoveryProjection {
             columns: (table == DiscoveryTable::Columns).then(|| {
                 if jdbc {
@@ -397,6 +406,127 @@ impl FrontendSystemTableProvider {
                     )
                     .await?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    async fn discover_iceberg_view_domain(
+        &self,
+        batches: &mut Batches<'_>,
+        request: &SystemTableRequest<'_>,
+        catalog: &str,
+        schema: &str,
+        table: DiscoveryTable,
+        jdbc: bool,
+    ) -> Result<(), SystemTableError> {
+        use novarocks_spi::connector::{
+            ConnectorErrorKind, ConnectorObjectKind, is_aggregate_state_table_name,
+            is_mv_storage_table_name,
+        };
+
+        let views = match self
+            .source
+            .view_names(catalog, schema, request.context)
+            .await
+        {
+            Ok(names) => Some(names),
+            Err(SystemTableError::Provider(error))
+                if DiscoveryViewDomainUnavailable::is_reported(&error) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let tables = if table == DiscoveryTable::Relations {
+            Some(
+                self.source
+                    .table_names(catalog, schema, request.context)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let needs_kind = table == DiscoveryTable::ViewDefinitions
+            || request.requires(3)
+            || request.key_constraint.values_for(3).is_some();
+        // The table and view listings are each sorted and charged by their original owner.
+        let mut tables = tables.as_deref().unwrap_or_default().iter().peekable();
+        let mut views = views.as_deref().unwrap_or_default().iter().peekable();
+        loop {
+            let (name, has_table, has_view) = match (tables.peek(), views.peek()) {
+                (Some(left), Some(right)) if left == right => {
+                    views.next();
+                    (tables.next().expect("peeked table"), true, true)
+                }
+                (Some(left), Some(right)) if left < right => {
+                    (tables.next().expect("peeked table"), true, false)
+                }
+                (_, Some(_)) => (views.next().expect("peeked view"), false, true),
+                (Some(_), None) => (tables.next().expect("peeked table"), true, false),
+                (None, None) => break,
+            };
+            if !request.key_constraint.allows(2, name)
+                || is_mv_storage_table_name(name)
+                || is_aggregate_state_table_name(name)
+            {
+                continue;
+            }
+            if !needs_kind {
+                let mut row = [None; 10];
+                row[..3].copy_from_slice(&[Some(catalog), Some(schema), Some(name)]);
+                batches.push(&row).await?;
+                continue;
+            }
+            let view = if has_view {
+                match self
+                    .source
+                    .observed_public_iceberg_view(catalog, schema, name)
+                    .await
+                {
+                    Ok(view) => view,
+                    Err(SystemTableError::Provider(error))
+                        if matches!(
+                            error.kind(),
+                            ConnectorErrorKind::CorruptData
+                                | ConnectorErrorKind::NotFound
+                                | ConnectorErrorKind::PermissionDenied
+                                | ConnectorErrorKind::Unsupported
+                                | ConnectorErrorKind::Unavailable
+                        ) =>
+                    {
+                        tracing::debug!(%error, "Public view classification is unavailable during relation discovery");
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            match (table, view) {
+                (DiscoveryTable::ViewDefinitions, Some(view))
+                    if matches!(view.kind, ConnectorObjectKind::View) =>
+                {
+                    let definition = request
+                        .requires(3)
+                        .then(|| view.metadata.as_ref().ok())
+                        .flatten()
+                        .map(|metadata| metadata.definition.raw_sql.as_ref());
+                    batches
+                        .push(&[Some(catalog), Some(schema), Some(name), definition])
+                        .await?;
+                }
+                (DiscoveryTable::Relations, view) if has_table || view.is_some() => {
+                    let kind = if view
+                        .is_some_and(|view| matches!(view.kind, ConnectorObjectKind::View))
+                    {
+                        DiscoveryRelationKind::View
+                    } else {
+                        DiscoveryRelationKind::Table
+                    };
+                    emit_relation(batches, request, catalog, schema, name, kind, jdbc).await?;
+                }
+                _ => {}
             }
         }
         Ok(())

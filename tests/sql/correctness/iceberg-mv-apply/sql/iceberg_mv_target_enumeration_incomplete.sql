@@ -51,22 +51,58 @@ EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 REFRESH MATERIALIZED VIEW verified_mv;
 
 -- query 5
+-- Pending retains the old S, while reading V evaluates the current source.
 SELECT k FROM verified_mv ORDER BY k;
 
 -- query 6
+-- @result_contains=MV_APPLY_ORIGINAL_STORAGE_ROWS_OK
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'verified_mv')"
+storage="${target##*/}"
+identity="$(curl --silent --show-error --max-time 15 --fail "$target" | python3 -c '
+import json, sys
+from uuid import UUID
+metadata = json.load(sys.stdin)["metadata"]
+snapshot = metadata["current-snapshot-id"]
+assert isinstance(snapshot, int) and snapshot > 0
+assert metadata["refs"]["main"]["snapshot-id"] == snapshot
+print(UUID(metadata["table-uuid"]), snapshot)
+')"
+table_uuid="${identity%% *}"
+snapshot="${identity#* }"
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-apply-storage-XXXXXX.scala")"
+trap 'rm -f "$script"' EXIT
+cat >"$script" <<SPARK_SCALA
+try {
+  import org.apache.iceberg.spark.Spark3Util
+  val name = "ice_rest_mv.ns_${uuid0}.$storage"
+  val table = Spark3Util.loadIcebergTable(spark, name)
+  require(table.uuid().toString == "$table_uuid" && table.currentSnapshot().snapshotId().toString == "$snapshot")
+  val rows = spark.read.format("iceberg").option("snapshot-id", "$snapshot").load(name)
+    .select("k").collect().toVector.map { row =>
+      require(!row.isNullAt(0))
+      row.getLong(0)
+    }.sorted
+  require(rows == Vector(10L, 20L), rows.toString)
+  println("MV_APPLY_ORIGINAL_STORAGE_ROWS_OK")
+} catch { case error: Throwable => error.printStackTrace(); System.exit(1) }
+SPARK_SCALA
+"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script"
+
+-- query 7
 -- @skip_result_check=true
 -- @result_contains=MV refresh: StrictRecovery
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 7
+-- query 8
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 8
+-- query 9
 -- @imv_equivalence_check=verified_mv
 SELECT k FROM verified_mv ORDER BY k;
 
--- query 9
+-- query 10
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS verified_mv;

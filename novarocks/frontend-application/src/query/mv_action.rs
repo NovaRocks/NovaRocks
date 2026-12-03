@@ -19,8 +19,11 @@
 //! A data-producing step alone borrows the common Native stage author.
 
 mod control;
+pub(crate) use control::{
+    observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
+};
 mod control_create;
-pub(crate) use control::MvControlRequest;
+pub(crate) use control::{MvControlRequest, PublicMvDdl};
 mod native;
 mod step;
 

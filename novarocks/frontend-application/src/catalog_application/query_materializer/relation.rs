@@ -94,7 +94,7 @@ impl CatalogServiceMaterializer<'_> {
             let observed = projection::load_statement_relation(
                 &self.bindings,
                 controls,
-                context,
+                context.clone(),
                 need,
                 complete_first,
                 projection::StatementCatalogIo::Governed(io),
@@ -110,7 +110,108 @@ impl CatalogServiceMaterializer<'_> {
         });
         let fact = result.map_err(original_relation_error)?;
         admission?;
+        if let (Some(storage), novarocks_sql::compiler::CatalogRelationOutcome::View(definition)) =
+            (&self.mv_storage_for_definition, fact.outcome())
+            && let Some(view) = self
+                .retained_view(need)
+                .map_err(crate::mv::domain::application::MvApplicationError::from_compile)?
+            && Arc::ptr_eq(definition, &view.definition)
+        {
+            use crate::mv::domain::application::MvApplicationError;
+            use crate::mv::domain::view_read::{observe_mv_storage_candidate, optional_read};
+            let previous = self
+                .bindings
+                .mv_view_reads
+                .lock()
+                .await
+                .get(relation)
+                .cloned();
+            let qualified = if let Some(previous) = previous {
+                previous
+            } else {
+                let retained = self
+                    .bindings
+                    .retained_mv_views
+                    .lock()
+                    .await
+                    .get(relation)
+                    .cloned();
+                let needs_captured_source = retained.is_some();
+                let observed = if retained.is_some() {
+                    retained
+                } else if self.bindings.require_catalog_observation_allowed().is_ok() {
+                    observe_mv_storage_candidate(&view, context.clone(), Some(io))
+                        .await
+                        .map_err(MvApplicationError::from_compile)?
+                } else {
+                    None
+                };
+                let qualified = match observed {
+                    Some(candidate) if needs_captured_source => {
+                        let binding = self
+                            .bind_captured_mv_storage(&candidate.current.view.table)
+                            .map_err(original_relation_error)?
+                            .ok_or_else(|| {
+                                crate::query_execution::mv_assembly::refresh_preparation::io_gate::contract_error(
+                                    "Nested MV replan has no original prepared storage source",
+                                )
+                            })?;
+                        Some(Arc::new(
+                            candidate
+                                .bind(
+                                    storage.as_ref(),
+                                    &self.bindings,
+                                    Some(binding),
+                                    Default::default(),
+                                    Vec::new(),
+                                    context,
+                                )
+                                .map_err(MvApplicationError::from_compile)?,
+                        ))
+                    }
+                    Some(candidate) => optional_read(candidate.bind(
+                        storage.as_ref(),
+                        &self.bindings,
+                        None,
+                        Default::default(),
+                        Vec::new(),
+                        context,
+                    ))
+                    .map_err(MvApplicationError::from_compile)?
+                    .map(Arc::new),
+                    None => None,
+                };
+                self.bindings
+                    .mv_view_reads
+                    .lock()
+                    .await
+                    .insert(relation.clone(), qualified.clone());
+                qualified
+            };
+            if let Some(qualified) = qualified {
+                return CatalogRelationFact::resolved(need, qualified.public_table.clone())
+                    .map_err(fact_error)
+                    .map_err(MvApplicationError::from_compile);
+            }
+        }
         Ok(fact)
+    }
+
+    fn bind_captured_mv_storage(
+        &self,
+        storage: &novarocks_spi::connector::ConnectorTableIdentity,
+    ) -> CatalogResolutionResult<Option<SqlTableBindingId>> {
+        let Some(overlay) = self.query_overlay(
+            Some(storage.instance_id.as_str()),
+            &storage.namespace,
+            &storage.table,
+        ) else {
+            return Ok(None);
+        };
+        self.bind_for_sql(overlay.key.clone(), |id| {
+            (overlay.materialize)(id).map_err(CatalogResolutionError::failed)
+        })
+        .map(Some)
     }
 
     fn relation_table_for_need(
@@ -228,6 +329,49 @@ impl CatalogServiceMaterializer<'_> {
             .map_err(CatalogResolutionError::into_compile)
     }
 
+    pub(crate) async fn retained_indexed_view(
+        &self,
+        identity: &novarocks_spi::connector::ConnectorViewIdentity,
+    ) -> Result<
+        Option<super::super::query_catalog::relation::ConnectorQueryViewMaterialization>,
+        SqlCompileError,
+    > {
+        let catalog = identity.instance_id.as_str();
+        let observation = self
+            .require_catalog_admission(catalog)
+            .map_err(CatalogResolutionError::into_compile)?;
+        let Some((controls, context)) = self.loader.connector_read_context() else {
+            return Ok(None);
+        };
+        let planning = crate::connector::metadata_binding_typed(controls, catalog)
+            .map_err(|error| CatalogResolutionError::from_connector(error).into_compile())?;
+        let observed = super::super::query_catalog::relation::load_statement_public_view(
+            &self.bindings,
+            &planning,
+            identity,
+            context.clone(),
+        )
+        .await
+        .map_err(CatalogResolutionError::into_compile)?;
+        self.verify_catalog_admission(catalog, observation.as_ref())
+            .map_err(CatalogResolutionError::into_compile)?;
+        Ok(observed)
+    }
+
+    pub(crate) fn retained_view(
+        &self,
+        need: &CatalogRelationNeed,
+    ) -> Result<
+        Option<super::super::query_catalog::relation::ConnectorQueryViewMaterialization>,
+        SqlCompileError,
+    > {
+        let key = QueryRelationRequestKey::from_need(need)?;
+        Ok(match self.cached_relation(&key) {
+            Some(Ok(MemoizedQueryRelation::View(view))) => Some(view),
+            _ => None,
+        })
+    }
+
     fn cached_relation(
         &self,
         key: &QueryRelationRequestKey,
@@ -324,16 +468,6 @@ impl CatalogServiceMaterializer<'_> {
         let Some(Ok(binding)) = self.bindings.resolved_lookup(&key) else {
             return None;
         };
-        if let Some((_, context)) = self.loader.connector_read_context()
-            && let Ok(held) = self.bindings.binding(binding)
-            && let Some(metadata) = held.source_metadata.as_ref()
-            && let Ok(planning) = held.admission.exact_planning_pin()
-            && let Err(error) = super::super::query_catalog::relation::validate_current_mv_format(
-                metadata, &planning, context,
-            )
-        {
-            return Some(Err(error.into_compile()));
-        }
         Some(self.memoized_relation_fact(
             need,
             MemoizedQueryRelation::Table {

@@ -31,10 +31,11 @@ pub(super) fn verify(
     context: &mut ScenarioContext,
     primary: &mut SqlSession,
     peer: &mut SqlSession,
-    rest: &str,
+    fixture: &ManagedMvRestFixture,
     b: &Actor<'_>,
     a: &Actor<'_>,
 ) -> Result<()> {
+    let rest = fixture.rest_uri();
     // The unchanged disjoint keys make both source windows small without
     // contributing any matches to the independently fixed 1/2/3 result.
     let left = qualified(LEFT);
@@ -67,7 +68,8 @@ pub(super) fn verify(
             &sql,
         )?;
     }
-    let s8 = load_metadata(context, rest, "ns", RESULT)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+    let s8 = load_metadata(context, rest, "ns", &storage)?;
     let original_s = window_snapshot(&s8)?;
     let (state, state_uuid) = state_binding(&s8)?;
     let old_t = load_metadata(context, rest, "ns", &state)?;
@@ -121,9 +123,9 @@ pub(super) fn verify(
     ensure!(l1 != s0.left);
     let a_offset = a.offset()?;
     let a_refresh;
-    let old_publication = a
-        .proxy
-        .retain_mv_commit("ns", RESULT, RetainedMvCommit::Publication)?;
+    let old_publication =
+        a.proxy
+            .retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
     a_refresh = a.start(RESULT, context);
     wait_for_retained_mv_commit(
         context,
@@ -141,7 +143,7 @@ pub(super) fn verify(
     let a_update = state_inputs(&leading, t6, &bound)?;
     ensure!(a_update == (s0, a_to));
     let a_held = a.trace(a_offset)?;
-    let (_, a_commit) = one_commit(&a_held, RESULT, RetainedMvCommit::Publication)?;
+    let (_, a_commit) = one_commit(&a_held, &storage, RetainedMvCommit::Publication)?;
     let a_p = a_commit
         .aggregate_publication
         .as_ref()
@@ -154,7 +156,7 @@ pub(super) fn verify(
     ensure!(hold_right.release()?);
     c.recv_timeout(context.remaining("join C before B reuses its local MV execution authority")?)??;
     let c_trace = b.trace(c_offset)?;
-    let c_result = load_metadata(context, rest, "ns", RESULT)?;
+    let c_result = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let c_s = window_snapshot(&c_result)?;
     let c_to = SourcePair {
         left: s0.left,
@@ -165,14 +167,36 @@ pub(super) fn verify(
     ensure!(c_inputs == c_to && c_t == t5 && snapshot_parent(&c_result, c_s)? == original_s);
     ensure!(count_commits(&c_trace, &state, RetainedMvCommit::AggregateState) == 0);
     ensure!(load_metadata(context, rest, "ns", &state)? == leading);
-    let (c_req_id, c_commit) = one_commit(&c_trace, RESULT, RetainedMvCommit::Publication)?;
+    let (c_req_id, c_commit) = one_commit(&c_trace, &storage, RetainedMvCommit::Publication)?;
     ensure!(
         response(&c_trace, c_req_id)? == 200
             && c_commit.aggregate_publication.as_ref().is_some_and(
                 |p| p.state_snapshot == t5 && p.ordered_inputs_sha256 == endpoint_digest(c_to)
             )
     );
-    verify_bag(context, primary, c_to, (1, 10))?;
+    let current = SourcePair {
+        left: l1,
+        right: r1,
+    };
+    let storage_reader = StorageRowOracle::new(fixture)?;
+    let exact_storage = CapturedStorage::capture(context, rest, RESULT)?;
+    ensure!(exact_storage.name == storage, "the JOIN view changed its S");
+    exact_storage.assert_aggregate_rows(
+        context,
+        &storage_reader,
+        &c_result,
+        "n",
+        &[("east", 1, 10)],
+        "join-mixed-publication",
+    )?;
+    let read_offset = b.proxy.request_observations()?.len();
+    let frozen = source_bag(context, primary, c_to)?;
+    ensure!(
+        frozen.rows == expected_bag((1, 10)),
+        "C's frozen JOIN source vector did not produce its stored bag"
+    );
+    verify_bag(context, primary, current, (3, 60))?;
+    require_read_only_catalog_requests(b.proxy, read_offset)?;
 
     let actual_late_a = old_publication.finish()?;
     ensure!(actual_late_a.summary().contains("downstream-conflict"));
@@ -183,12 +207,9 @@ pub(super) fn verify(
     let b_trace = b.trace(b_offset)?;
     let latest = load_metadata(context, rest, "ns", &state)?;
     let t7 = window_snapshot(&latest)?;
-    let final_result = load_metadata(context, rest, "ns", RESULT)?;
+    let final_result = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let final_s = window_snapshot(&final_result)?;
-    let expected = SourcePair {
-        left: l1,
-        right: r1,
-    };
+    let expected = current;
     let (p_t, p_inputs, final_bound) = publication_inputs(&final_result, final_s)?;
     require_source_ids(&final_bound, [LEFT, RIGHT], [left_uuid, right_uuid])?;
     ensure!(
@@ -206,7 +227,7 @@ pub(super) fn verify(
             && b_t.expected_main_snapshot == Some(t6)
             && b_t.new_main_snapshot == Some(t7)
     );
-    let (_, b_s) = one_commit(&b_trace, RESULT, RetainedMvCommit::Publication)?;
+    let (_, b_s) = one_commit(&b_trace, &storage, RetainedMvCommit::Publication)?;
     ensure!(
         b_s.expected_main_snapshot == Some(c_s)
             && b_s.new_main_snapshot == Some(final_s)
@@ -225,6 +246,7 @@ pub(super) fn verify(
             "state_uuid": state_uuid, "t5": t5, "t6": t6, "t7": t7,
             "s8": original_s, "c_s": c_s, "b_s": final_s,
             "initial_inputs": s0, "a_to": a_to, "c_to": c_to,
+            "c_exact_storage_bag": [["east", "1", "10"]], "public_while_c_is_current": [["east", "3", "60"]],
             "b_from": a_to, "b_to": expected, "b_bag": [["east", "3", "60"]],
             "c_before_right": c_before_right, "a": a_trace, "c": c_trace, "b": b_trace,
             "late_a": actual_late_a.trace(), "a_terminal": a_terminal,
@@ -302,7 +324,21 @@ fn verify_bag(
         ),
         "capture the complete visible JOIN aggregate bag",
     )?;
-    let oracle = query(
+    let oracle = source_bag(context, session, source)?;
+    ensure!(
+        actual.rows == oracle.rows && actual.rows == expected_bag(expected),
+        "the complete bag disagrees with the exact JOIN oracle: {:?}",
+        actual.rows
+    );
+    Ok(())
+}
+
+fn source_bag(
+    context: &mut ScenarioContext,
+    session: &mut SqlSession,
+    source: SourcePair,
+) -> Result<StatementResult> {
+    query(
         context,
         session,
         &format!(
@@ -313,19 +349,15 @@ fn verify_bag(
             source.right
         ),
         "read the independent definition at both recorded source endpoints",
-    )?;
-    ensure!(
-        actual.rows == oracle.rows
-            && actual.rows
-                == [vec![
-                    TrinoValue::Text("east".into()),
-                    TrinoValue::Integer(expected.0),
-                    TrinoValue::Integer(expected.1)
-                ]],
-        "the complete bag disagrees with the exact JOIN oracle: {:?}",
-        actual.rows
-    );
-    Ok(())
+    )
+}
+
+fn expected_bag((count, total): (i64, i64)) -> [Vec<TrinoValue>; 1] {
+    [vec![
+        TrinoValue::Text("east".into()),
+        TrinoValue::Integer(count),
+        TrinoValue::Integer(total),
+    ]]
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -351,7 +383,7 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
             .as_str()
             .context("missing durable B")?,
     )?;
-    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 3);
+    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 4);
     let bound = proto_fields(&version.bytes()?)?
         .into_iter()
         .filter(|(tag, _)| *tag == 3)

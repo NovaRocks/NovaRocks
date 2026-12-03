@@ -27,16 +27,35 @@ use crate::mv::domain::{
         IcebergMvCorePorts, IcebergMvCreatePlan, finish_mv_create_preparation,
         prepare_mv_create_properties, prepare_mv_create_shape,
     },
+    staged_create::public_definition::PreparedMvPublicDefinition,
+};
+use novarocks_failure_contract::connector_reason::CatalogDdlFailure;
+use novarocks_mv_application::{
+    management::{PublicMvMutationKey, PublicMvMutationObligation},
+    persistence::keyed_documents::{
+        MvKeyedObservedCurrentDocuments, resolve_current_view_documents,
+    },
 };
 use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorErrorKind, ConnectorOperationControl,
-    ConnectorRequestContext, ConnectorTableResolution,
+    ConnectorControlPlanningPin, ConnectorCurrentView, ConnectorError, ConnectorErrorKind,
+    ConnectorObjectKind, ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorTableMetadata, ConnectorTableResolution, ConnectorViewRequest,
 };
 use std::sync::Arc;
 
-/// Original SQL and the already selected application leaves only. No stage,
-/// writer, publication identity or refresh admission enters this reader.
+fn unsupported_mv_create(message: &'static str) -> PreparationError {
+    ConnectorError::from_domain(
+        ConnectorErrorKind::Unsupported,
+        CatalogDdlFailure::NotSupported(message.to_owned()),
+    )
+    .into()
+}
+
+/// Original SQL, exact operation identity and already selected application
+/// leaves. This reader can observe and check a target before any write begins.
 pub(crate) struct MvCreatePreparationInput {
+    pub(crate) operation: novarocks_spi::connector::ConnectorMutationOperationId,
+
     pub(crate) ports: IcebergMvCorePorts,
     pub(crate) planning: ConnectorControlPlanningPin,
     pub(crate) current_catalog: Option<String>,
@@ -48,7 +67,7 @@ pub(crate) struct MvCreatePreparationInput {
 pub(crate) async fn prepare_create(
     input: MvCreatePreparationInput,
     io: &MvRefreshPreparationIo,
-) -> Result<Arc<IcebergMvCreatePlan>, MvApplicationError> {
+) -> Result<PreparedNamedCreate, MvApplicationError> {
     prepare_create_inner(input, io)
         .await
         .map_err(|error| error.0)
@@ -56,10 +75,10 @@ pub(crate) async fn prepare_create(
 async fn prepare_create_inner(
     input: MvCreatePreparationInput,
     io: &MvRefreshPreparationIo,
-) -> Result<Arc<IcebergMvCreatePlan>, PreparationError> {
+) -> Result<PreparedNamedCreate, PreparationError> {
     input.context.original_operation_control().check_active()?;
     let target = input.statement.storage.target.clone();
-    let lease = input.planning;
+    let lease = input.planning.clone();
     if lease.binding().descriptor().instance_id.as_str() != target.catalog {
         return Err("CREATE reader planning pin does not match its original target".into());
     }
@@ -68,24 +87,94 @@ async fn prepare_create_inner(
             "storage_engine='iceberg' requires current catalog to be an Iceberg catalog".into(),
         );
     }
-    match io
-        .metadata(
+    let names = NamedCreate::new(&lease, &target, input.operation);
+    let name = io
+        .acquire_public_mv_key(&input.ports, PublicMvMutationKey::Name(names.view.clone()))
+        .await?;
+    let mut names_owned = vec![name];
+    input.context.original_operation_control().check_active()?;
+    let capabilities = io.view_capabilities(&lease, input.context.clone()).await?;
+    if !capabilities.load {
+        return Err(unsupported_mv_create(
+            "Catalog does not support loading Iceberg views",
+        ));
+    }
+    let existing = io
+        .current_view(
             &lease,
-            input.context.clone(),
-            &target.namespace,
-            &target.table,
-            ConnectorTableResolution::StrictBaseTable,
+            ConnectorViewRequest {
+                view: names.view.clone(),
+                context: input.context.clone(),
+            },
         )
-        .await
-    {
-        Ok(_) => {
-            return Err(PreparationError::user(format!(
-                "Iceberg MV target table {}.{}.{} already exists",
-                target.catalog, target.namespace, target.table
-            )));
+        .await?;
+    let replacement = if let Some(existing) = existing {
+        match existing.kind {
+            ConnectorObjectKind::MaterializedView { .. } if input.statement.if_not_exists => {
+                return Ok(PreparedNamedCreate::AlreadyExists {
+                    _names: names_owned,
+                });
+            }
+            ConnectorObjectKind::MaterializedView { .. } if input.statement.replace => {
+                let catalog = lease.binding().catalog_handle()?.clone();
+                names_owned.push(
+                    io.acquire_public_mv_key(
+                        &input.ports,
+                        PublicMvMutationKey::View {
+                            catalog,
+                            uuid: existing.version.uuid,
+                        },
+                    )
+                    .await?,
+                );
+                Some(observe_replace_target(&lease, existing, input.context.clone(), io).await?)
+            }
+            ConnectorObjectKind::MaterializedView { .. } => {
+                return Err(ConnectorError::from_domain(
+                    ConnectorErrorKind::InvalidRequest,
+                    CatalogDdlFailure::MaterializedViewAlreadyExists(format!(
+                        "Materialized view '{}.{}.{}' already exists",
+                        target.catalog, target.namespace, target.table
+                    )),
+                )
+                .into());
+            }
+            _ => {
+                return Err(unsupported_mv_create(
+                    "Existing object is not a Materialized View",
+                ));
+            }
         }
-        Err(error) if error.kind() == ConnectorErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    } else {
+        match io
+            .metadata(
+                &lease,
+                input.context.clone(),
+                &target.namespace,
+                &target.table,
+                ConnectorTableResolution::StrictBaseTable,
+            )
+            .await
+        {
+            Ok(_) => {
+                return Err(unsupported_mv_create(
+                    "Existing table is not a Materialized View",
+                ));
+            }
+            Err(error) if error.kind() == ConnectorErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        None
+    };
+    let supports_write = if replacement.is_some() {
+        capabilities.commit
+    } else {
+        capabilities.create
+    };
+    if !supports_write || !capabilities.storage_table {
+        return Err(unsupported_mv_create(
+            "Catalog does not support creating Iceberg materialized views with a storage-table identifier",
+        ));
     }
     let canonical = crate::mv::domain::analysis::canonicalize_iceberg_mv_select_query(
         &input.statement.select_query,
@@ -132,12 +221,31 @@ async fn prepare_create_inner(
         .refresh_input
         .create_persistence_facts()
         .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
-    let observed = crate::mv::domain::persistence::source_bindings::observe_mv_binding(
+    let public = Arc::new(
+        names
+            .prepare_definition(&lease, &input, &persistence, replacement.as_ref(), io)
+            .await?,
+    );
+    let nested = captured.bindings.mv_nested_view_reads();
+    use crate::mv::domain::persistence::source_bindings::{
+        MvViewBindingInput, MvViewBindingTarget, observe_mv_view_binding,
+    };
+    let observed = observe_mv_view_binding(
         input.ports.storage_observation(),
         &persistence,
         &captured.bindings,
         false,
         input.context.clone(),
+        MvViewBindingInput {
+            target: MvViewBindingTarget {
+                definition_digest: public.digest(),
+                view_uuid: replacement
+                    .as_ref()
+                    .map(|replacement| replacement.public.version.uuid),
+                reset_operation_id: replacement.as_ref().map(|_| input.operation.to_bytes()),
+            },
+            nested: &nested,
+        },
     )?;
     analysis.resolved_refs = observed
         .document
@@ -170,7 +278,7 @@ async fn prepare_create_inner(
         }
     }
     let property = prepare_mv_create_properties(&shape, &control)?;
-    finish_mv_create_preparation(
+    let storage = finish_mv_create_preparation(
         shape,
         &input.statement,
         property,
@@ -178,8 +286,145 @@ async fn prepare_create_inner(
         observed.relations,
         observed.document,
         observed.schemas,
+    )?;
+    Ok(PreparedNamedCreate::Apply {
+        storage,
+        public,
+        names: Arc::new(names_owned),
+        replacement: replacement.map(Arc::new),
+    })
+}
+
+async fn observe_replace_target(
+    lease: &ConnectorControlPlanningPin,
+    public: ConnectorCurrentView,
+    context: ConnectorRequestContext,
+    io: &MvRefreshPreparationIo,
+) -> Result<ObservedMvReplacement, PreparationError> {
+    use crate::catalog_application::query_catalog::relation::{
+        NamedViewStorage, observe_public_view_storage,
+    };
+    let NamedViewStorage::Managed {
+        original,
+        documents,
+    } = observe_public_view_storage(lease, &public, context, Some(io))
+        .await
+        .map_err(super::refresh_preparation::io_gate::document_error)?
+    else {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Materialized view replacement requires exact NovaRocks-managed storage",
+        )
+        .into());
+    };
+    let current = resolve_current_view_documents(
+        *documents,
+        lease.binding().catalog_handle()?.clone(),
+        &public,
     )
-    .map_err(Into::into)
+    .map_err(super::refresh_preparation::io_gate::document_error)?;
+    Ok(ObservedMvReplacement {
+        public,
+        storage: *original,
+        current,
+    })
+}
+
+struct NamedCreate {
+    view: novarocks_spi::connector::ConnectorViewIdentity,
+    storage: novarocks_spi::connector::ConnectorStorageTableIdentifier,
+}
+
+impl NamedCreate {
+    fn new(
+        planning: &ConnectorControlPlanningPin,
+        target: &crate::mv::domain::refresh::target::IcebergMvTarget,
+        operation: novarocks_spi::connector::ConnectorMutationOperationId,
+    ) -> Self {
+        use novarocks_spi::connector::{
+            ConnectorStorageTableIdentifier, ConnectorViewIdentity,
+            document_storage::mv_storage_table_name,
+        };
+        let namespace: Arc<str> = target.namespace.as_str().into();
+        Self {
+            view: ConnectorViewIdentity {
+                instance_id: planning.binding().descriptor().instance_id.clone(),
+                namespace: namespace.clone(),
+                view: target.table.as_str().into(),
+            },
+            storage: ConnectorStorageTableIdentifier {
+                namespace: vec![namespace].into(),
+                name: mv_storage_table_name(operation).into(),
+                catalog: None,
+            },
+        }
+    }
+
+    async fn prepare_definition(
+        self,
+        planning: &ConnectorControlPlanningPin,
+        input: &MvCreatePreparationInput,
+        persistence: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
+        replacement: Option<&ObservedMvReplacement>,
+        io: &MvRefreshPreparationIo,
+    ) -> Result<PreparedMvPublicDefinition, ConnectorError> {
+        use novarocks_spi::connector::{
+            ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
+        };
+        let definition = ConnectorViewDefinition {
+            dialect: ConnectorViewDialect::Trino,
+            raw_sql: input.statement.select_sql.as_str().into(),
+            default_catalog: input.current_catalog.as_deref().map(Arc::from),
+            default_namespace: input.current_database.as_str().into(),
+            columns: persistence
+                .outputs()
+                .iter()
+                .map(|output| ConnectorViewColumn {
+                    name: output.name().into(),
+                    value_type: output.function_value_type().clone(),
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        let comment = input.statement.comment.as_deref().map(Arc::from);
+        if let Some(replacement) = replacement {
+            return PreparedMvPublicDefinition::replace(
+                planning,
+                &replacement.public,
+                definition,
+                comment,
+                input.context.clone(),
+                io,
+            )
+            .await;
+        }
+        PreparedMvPublicDefinition::create(
+            planning,
+            self.view,
+            self.storage,
+            definition,
+            comment,
+            &input.context,
+        )
+    }
+}
+
+pub(crate) enum PreparedNamedCreate {
+    Apply {
+        storage: Arc<IcebergMvCreatePlan>,
+        public: Arc<PreparedMvPublicDefinition>,
+        names: Arc<Vec<PublicMvMutationObligation>>,
+        replacement: Option<Arc<ObservedMvReplacement>>,
+    },
+    AlreadyExists {
+        _names: Vec<PublicMvMutationObligation>,
+    },
+}
+
+pub(crate) struct ObservedMvReplacement {
+    pub(crate) public: ConnectorCurrentView,
+    pub(crate) storage: ConnectorTableMetadata,
+    pub(crate) current: MvKeyedObservedCurrentDocuments,
 }
 
 #[cfg(test)]
@@ -390,6 +635,8 @@ mod tests {
         };
         let statement = MvCreateStatement {
             if_not_exists: false,
+            replace: false,
+            comment: None,
             refresh: Default::default(),
             select_sql: sql.into(),
             select_query: crate::mv::domain::refresh::definition::read_stored_mv_query(
@@ -414,6 +661,9 @@ mod tests {
         };
         let source = MvRefreshPreparationOriginal::for_create(
             MvCreatePreparationInput {
+                operation: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+                    *uuid::Uuid::now_v7().as_bytes(),
+                ),
                 ports,
                 planning,
                 current_catalog: Some("ice".into()),

@@ -158,6 +158,18 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
             .map_prepared_storage(target, columns, context)
     }
 
+    fn map_reset_storage(
+        &self,
+        target: &novarocks_spi::connector::ConnectorPreparedMvStorageReset,
+        columns: &[novarocks_spi::connector::MvStorageColumnRequest],
+        context: novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<
+        Vec<novarocks_spi::connector::MvObservedStorageMapping>,
+        novarocks_spi::connector::ConnectorError,
+    > {
+        self.inspector.map_reset_storage(target, columns, context)
+    }
+
     fn observe_current_storage_mapping(
         &self,
         exact_lease: &ConnectorControlPlanningPin,
@@ -291,6 +303,7 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
             observed.metadata_version,
             observed.schema_version,
             observed.partition_spec_version,
+            observed.sort_order_version,
             observed.format_v3,
             fields,
             observed.partition_fields,
