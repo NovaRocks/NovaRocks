@@ -77,6 +77,52 @@ struct QueuedUnit {
     sequence: ExchangeUnitSequence,
     payload: online_unit::RetainedExchangeUnit,
     funding: Option<online_unit::ExchangeConstructionFunding>,
+    construction_probe_generation: Option<u64>,
+    construction_probe_active: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ReadyPrefix {
+    index: usize,
+    stream: ExchangeStreamIdentity,
+    sequence: ExchangeUnitSequence,
+    position: usize,
+}
+
+enum PrefixSelection {
+    Claim(ReadyPrefix),
+    Probe(ReadyPrefix),
+}
+
+// Unique permission to request additional Work for the exact queued Unit.
+struct ConstructionProbeObligation<'a> {
+    receiver: &'a Receiver,
+    prefix: ReadyPrefix,
+    interrupted: bool,
+}
+
+impl Drop for ConstructionProbeObligation<'_> {
+    fn drop(&mut self) {
+        let mut st = self.receiver.mu.lock().expect("exchange receiver lock");
+        let key = (self.prefix.stream, self.prefix.sequence.get());
+        let Ok(position) = st.units.pending.binary_search_by_key(&key, |(key, _)| *key) else {
+            return;
+        };
+        let slot = st.units.pending[position].1;
+        let unit = st.units.entries[slot]
+            .as_mut()
+            .expect("the queued Unit owns its backing");
+        assert!(unit.construction_probe_active);
+        unit.construction_probe_active = false;
+        let interrupted = self.interrupted || std::thread::panicking();
+        if interrupted {
+            unit.construction_probe_generation = None;
+        }
+        drop(st);
+        if interrupted {
+            self.receiver.observable.defer_notify().arm();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -195,39 +241,71 @@ impl UnitQueue {
         before != (progress.enqueued, progress.finished)
     }
 
-    pub(super) fn claimable(
+    fn ready_prefixes(
+        &self,
+        consumer: u64,
+        source: Option<ExchangeSource>,
+    ) -> impl Iterator<Item = ReadyPrefix> + '_ {
+        self.ready
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, &stream)| {
+                let progress = &self.streams[&stream];
+                if progress.consumer.is_some_and(|owner| owner != consumer)
+                    || source.is_some_and(|source| source != stream.source())
+                {
+                    return None;
+                }
+                let sequence = ExchangeUnitSequence::try_new(progress.claimed + 1)
+                    .expect("a ready stream has a representable next sequence");
+                let position = self
+                    .pending
+                    .binary_search_by_key(&(stream, sequence.get()), |(key, _)| *key)
+                    .expect("a ready stream owns an enqueued position");
+                Some(ReadyPrefix {
+                    index,
+                    stream,
+                    sequence,
+                    position,
+                })
+            })
+    }
+
+    fn queued(&self, prefix: ReadyPrefix) -> &QueuedUnit {
+        self.entries[self.pending[prefix.position].1]
+            .as_ref()
+            .expect("the ready prefix owns an original Unit")
+    }
+
+    fn select(
         &self,
         consumer: u64,
         source: Option<ExchangeSource>,
         slots: &ExchangeSlotInstance,
         observable: &Arc<Observable>,
-    ) -> Option<(usize, ExchangeStreamIdentity, ExchangeUnitSequence)> {
-        self.ready.iter().enumerate().find_map(|(index, &stream)| {
-            let progress = &self.streams[&stream];
-            if progress.consumer.is_some_and(|owner| owner != consumer)
-                || source.is_some_and(|source| source != stream.source())
-            {
+        generation: u64,
+    ) -> Option<PrefixSelection> {
+        self.ready_prefixes(consumer, source).find_map(|prefix| {
+            let unit = self.queued(prefix);
+            if unit.construction_probe_active {
                 return None;
             }
-            let next = ExchangeUnitSequence::try_new(progress.claimed + 1)
-                .expect("a ready stream has a representable next sequence");
-            // Already-funded decoders can progress through independent
-            // retirements. A raw head has no construction credit yet.
-            if slots.wait_for_backing_retirement(observable, || {
-                let position = self
-                    .pending
-                    .binary_search_by_key(&(stream, next.get()), |(key, _)| *key)
-                    .expect("a ready stream owns an enqueued position");
-                self.entries[self.pending[position].1]
-                    .as_ref()
-                    .expect("that position has its original backing")
-                    .funding
-                    .is_none()
-            }) {
-                return None;
+            if !slots.wait_for_backing_retirement(observable, || unit.funding.is_none()) {
+                return Some(PrefixSelection::Claim(prefix));
             }
-            Some((index, stream, next))
+            (unit.construction_probe_generation != Some(generation))
+                .then_some(PrefixSelection::Probe(prefix))
         })
+    }
+
+    pub(super) fn has_ready(
+        &self,
+        consumer: u64,
+        slots: &ExchangeSlotInstance,
+        observable: &Arc<Observable>,
+    ) -> bool {
+        self.select(consumer, None, slots, observable, observable.generation())
+            .is_some()
     }
 
     fn has_charged_backing(&self) -> bool {
@@ -237,29 +315,19 @@ impl UnitQueue {
             .any(|unit| unit.payload.has_charged_backing())
     }
 
-    fn claim(
-        &mut self,
-        index: usize,
-        stream: ExchangeStreamIdentity,
-        sequence: ExchangeUnitSequence,
-        consumer: u64,
-    ) -> QueuedUnit {
-        let position = self
-            .pending
-            .binary_search_by_key(&(stream, sequence.get()), |(key, _)| *key)
-            .expect("the selected prefix has its reserved backing");
-        let (_, slot) = self.pending.remove(position);
+    fn claim(&mut self, prefix: ReadyPrefix, consumer: u64) -> QueuedUnit {
+        let (_, slot) = self.pending.remove(prefix.position);
         self.vacant.push(slot);
         let progress = self
             .streams
-            .get_mut(&stream)
+            .get_mut(&prefix.stream)
             .expect("the stream roster is frozen");
         if progress.consumer.replace(consumer).is_none() {
             self.active_streams += 1;
         }
-        progress.claimed = sequence.get();
+        progress.claimed = prefix.sequence.get();
         if progress.claimed == progress.enqueued {
-            self.ready.remove(index);
+            self.ready.remove(prefix.index);
             progress.ready = false;
         }
         self.entries[slot]
@@ -893,6 +961,8 @@ impl Receiver {
                                     sequence,
                                     payload,
                                     funding: funding.take(),
+                                    construction_probe_generation: None,
+                                    construction_probe_active: false,
                                 });
                                 progress = st.units.expose_prefix(stream, result.receipt.facts);
                             }
@@ -1111,32 +1181,13 @@ impl ExchangeReceiverPin {
         if let Some(original) = owner.control.error() {
             return Err(ExchangeFailure::Execution(original));
         }
-        let claimed = owner
-            .slots
-            .claim_with_queue(
-                || self.receiver.mu.lock().expect("exchange receiver lock"),
-                |st| {
-                    st.units
-                        .claimable(
-                            self.consumer,
-                            source,
-                            &owner.slots,
-                            &self.receiver.observable,
-                        )
-                        .map(|(index, stream, sequence)| {
-                            (stream, sequence, (index, stream, sequence))
-                        })
-                },
-                |st, (index, stream, sequence)| {
-                    st.units.claim(index, stream, sequence, self.consumer)
-                },
-            )
-            .map_err(slot_failure)?;
+        let claimed = self.claim_unit(owner, source, control)?;
         let Some(QueuedUnit {
             stream,
             sequence,
             payload,
             funding,
+            ..
         }) = claimed
         else {
             control.checkpoint(0).map_err(|error| {
@@ -1192,7 +1243,9 @@ impl ExchangeReceiverPin {
         // after the wire allocation exits. It supplies no independent refund.
         let retiring = owner.slots.begin_backing_retirement(
             payload.has_charged_backing()
-                && checked.as_ref().is_ok_and(|unit| unit.split.is_none()),
+                && checked.as_ref().is_ok_and(|unit| {
+                    unit.split.is_none() || payload.releases_independently_of_split()
+                }),
         );
         drop(payload);
         drop(retiring);
@@ -1250,6 +1303,112 @@ impl ExchangeReceiverPin {
             chunk: decoded.chunk,
             split: decoded.split,
         }))
+    }
+
+    fn claim_unit(
+        &self,
+        owner: &UnitReceiverOwner,
+        source: Option<ExchangeSource>,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> Result<Option<QueuedUnit>, ExchangeFailure> {
+        let observable = &self.receiver.observable;
+        let checkpoint = || {
+            control.checkpoint(0).map_err(|error| {
+                ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
+            })
+        };
+        let mut prepared: Option<(
+            online_unit::ExchangeConstructionFunding,
+            ConstructionProbeObligation<'_>,
+        )> = None;
+        loop {
+            let generation = observable.generation();
+            let mut probe = None;
+            let claimed = owner
+                .slots
+                .claim_with_queue(
+                    || self.receiver.mu.lock().expect("exchange receiver lock"),
+                    |st| {
+                        if st.canceled {
+                            return None;
+                        }
+                        let prefix = if let Some((_, prepared)) = &prepared {
+                            if owner.control.is_stopped() {
+                                return None;
+                            }
+                            // Still the exact prefix owned by the preparation,
+                            // and still eligible after requesting Work credit.
+                            st.units
+                                .ready_prefixes(self.consumer, source)
+                                .find(|prefix| {
+                                    prefix.stream == prepared.prefix.stream
+                                        && prefix.sequence == prepared.prefix.sequence
+                                        && st.units.queued(*prefix).construction_probe_active
+                                })?
+                        } else {
+                            match st.units.select(
+                                self.consumer,
+                                source,
+                                &owner.slots,
+                                observable,
+                                generation,
+                            )? {
+                                PrefixSelection::Claim(prefix) => prefix,
+                                PrefixSelection::Probe(prefix) => {
+                                    let slot = st.units.pending[prefix.position].1;
+                                    let unit = st.units.entries[slot]
+                                        .as_mut()
+                                        .expect("the ready prefix owns an original Unit");
+                                    unit.construction_probe_generation = Some(generation);
+                                    unit.construction_probe_active = true;
+                                    let claim = ConstructionProbeObligation {
+                                        receiver: &self.receiver,
+                                        prefix,
+                                        interrupted: false,
+                                    };
+                                    probe = Some((claim, unit.payload.as_slice().len() as u64));
+                                    return None;
+                                }
+                            }
+                        };
+                        Some((prefix.stream, prefix.sequence, prefix))
+                    },
+                    |st, prefix| st.units.claim(prefix, self.consumer),
+                )
+                .map_err(slot_failure)?;
+            if let Some(mut unit) = claimed {
+                if let Some((funding, _probe)) = prepared {
+                    unit.payload.bind_required_construction(&funding);
+                    unit.funding = Some(funding);
+                }
+                return Ok(Some(unit));
+            }
+            if let Some((funding, mut stale)) = prepared.take() {
+                drop(funding);
+                stale.interrupted = true;
+                drop(stale);
+                checkpoint()?;
+                continue;
+            }
+            let Some((mut probe, wire_bytes)) = probe else {
+                return Ok(None);
+            };
+            // Selecting the head subscribed before this real Work request. A
+            // refund concurrent with the request can still wake the driver.
+            let request = checkpoint().and_then(|()| {
+                let funding = owner.slots.prepare_required_construction(wire_bytes);
+                checkpoint()?;
+                Ok(funding)
+            });
+            match request {
+                Ok(Some(funding)) => prepared = Some((funding, probe)),
+                Ok(None) => drop(probe),
+                Err(error) => {
+                    probe.interrupted = true;
+                    return Err(error);
+                }
+            }
+        }
     }
 
     fn poll_unit_eof(
@@ -1984,12 +2143,16 @@ mod tests {
     }
 
     fn hold_work_until_only_1k_remains(work: &Account, limit: u64) -> HeldWorkAllocation {
+        let remaining = limit - work.work_committed_bytes().unwrap();
+        hold_work_allocation(work, usize::try_from(remaining - 1024).unwrap())
+    }
+
+    fn hold_work_allocation(work: &Account, charged_bytes: usize) -> HeldWorkAllocation {
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::ptr::NonNull;
 
-        let remaining = limit - work.work_committed_bytes().unwrap();
-        let bytes = usize::try_from(remaining - 1024).unwrap() - ATTRIBUTION_TOKEN_BYTES;
+        let bytes = charged_bytes - ATTRIBUTION_TOKEN_BYTES;
         let layout = Layout::from_size_align(bytes, 8).unwrap();
         let allocator = AttributingAllocator::new(System);
         let pointer = work
@@ -2269,13 +2432,13 @@ mod tests {
                 work.reserve_already_funded(4 << 20),
                 Err(CapacityError::QueryLimit(_))
             ));
-            assert!(!receiver.has_output_or_finished(1));
             assert!(matches!(
                 receiver
                     .poll_unit(1, None, &ReceiverControl(&owner.control))
                     .unwrap(),
                 ExchangeUnitPoll::Pending
             ));
+            assert!(!receiver.has_output_or_finished(1));
             assert_eq!(observer.generation(), generation);
             assert_eq!(owner.slots.snapshot().in_use, 1);
             assert_eq!(owner.slots.snapshot().decoding, 0);
@@ -2304,6 +2467,226 @@ mod tests {
         receiver.complete_input_consumption(1).unwrap();
         assert_eq!(owner.slots.snapshot().in_use, 0);
         assert!(work.work_terminal_failure().is_none());
+        fixture.registry.remove_exchange_key(fixture.key);
+    }
+
+    #[test]
+    fn necessary_raw_unit_retries_real_credit_after_each_independent_refund() {
+        exercise_overlapping_retirement(false);
+    }
+
+    #[test]
+    fn necessary_raw_unit_returns_its_unique_probe_when_original_task_cancels() {
+        exercise_overlapping_retirement(true);
+    }
+
+    fn exercise_overlapping_retirement(cancel: bool) {
+        use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+        use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ProbeCheck<F>(F);
+        impl<F: Fn() -> Result<(), KernelFailure> + Send + Sync> KernelEvaluationControl for ProbeCheck<F> {
+            fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+                (self.0)()
+            }
+
+            fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+                unreachable!("a synchronous construction probe never waits")
+            }
+        }
+
+        let (fixture, authority, work, limit) = governed_fixture();
+        let receiver = fixture.receiver();
+        let owner = receiver.consumer_owner().unwrap();
+        let binding = QueryMemoryBinding::try_new(
+            fixture.stream.destination().query_execution_id(),
+            authority,
+            work.clone(),
+        )
+        .unwrap();
+        owner.slots.install_grant_policy(
+            binding.clone(),
+            owner.expected.recipe.clone(),
+            owner.control.clone(),
+        );
+
+        let values = vec![23; 128 << 10];
+        let frame = fixture.frame(1, &values, true);
+        let wire_bytes = frame.payload.len() as u64;
+        let (decode, split) = owner
+            .expected
+            .recipe
+            .fixed_read_ahead(wire_bytes, ENGINE_OUTPUT_POLICY)
+            .unwrap();
+        let construction = decode + split.stock_bytes().unwrap();
+        assert!(construction > 256 << 10);
+        let small = hold_work_allocation(&work, 64 << 10);
+        let sufficient = hold_work_allocation(&work, construction + (512 << 10));
+        let remaining = limit - work.work_committed_bytes().unwrap();
+        let last = hold_work_allocation(
+            &work,
+            usize::try_from(remaining - wire_bytes - (64 << 10)).unwrap(),
+        );
+        assert_eq!(fixture.register(&frame).facts.granted_through, 1);
+        fixture.registry.receive_unit(fixture.key, frame).unwrap();
+        assert!(
+            receiver
+                .receiver
+                .mu
+                .lock()
+                .unwrap()
+                .units
+                .entries
+                .iter()
+                .flatten()
+                .all(|unit| unit.funding.is_none())
+        );
+        let filler = hold_work_until_only_1k_remains(&work, limit);
+
+        let retirements = binding.backing_retirements();
+        let small_retirement = retirements.begin(None);
+        let sufficient_retirement = retirements.begin(None);
+        let last_retirement = retirements.begin(None);
+        let observer = receiver.observable();
+        let control = ReceiverControl(&owner.control);
+        assert!(matches!(
+            receiver.poll_unit(1, None, &control).unwrap(),
+            ExchangeUnitPoll::Pending
+        ));
+        assert!(!receiver.has_output_or_finished(1));
+        let generation = observer.generation();
+        let refund = work.work_refund_revision().unwrap();
+        drop(small);
+        drop(small_retirement);
+        assert_eq!(observer.generation(), generation + 1);
+        assert!(work.work_refund_revision().unwrap() > refund);
+        assert!(matches!(
+            work.reserve_already_funded((values.len() * size_of::<i32>()) as u64),
+            Err(CapacityError::QueryLimit(_))
+        ));
+        assert!(receiver.has_output_or_finished(1));
+        assert!(matches!(
+            receiver.poll_unit(1, None, &control).unwrap(),
+            ExchangeUnitPoll::Pending
+        ));
+        assert_eq!(owner.slots.snapshot().in_use, 1);
+        assert_eq!(owner.slots.snapshot().decoding, 0);
+
+        let generation = observer.generation();
+        let refund = work.work_refund_revision().unwrap();
+        drop(sufficient);
+        drop(sufficient_retirement);
+        assert_eq!(observer.generation(), generation + 1);
+        assert!(work.work_refund_revision().unwrap() > refund);
+        assert!(retirements.is_active());
+        assert!(receiver.has_output_or_finished(1));
+        let checkpoints = AtomicUsize::new(0);
+        let competing = fixture.receiver();
+        let probe = ProbeCheck(|| {
+            match checkpoints.fetch_add(1, Ordering::Relaxed) {
+                0 => {
+                    // An ordinary notification can reach a competing driver
+                    // while the original driver owns the lock-free probe.
+                    observer.notify_observers();
+                    assert!(matches!(
+                        competing.poll_unit(1, None, &control).unwrap(),
+                        ExchangeUnitPoll::Pending
+                    ));
+                    assert_eq!(owner.slots.snapshot().in_use, 1);
+                }
+                1 if cancel => owner.control.set_error(KernelFailure::Cancelled),
+                _ => {}
+            };
+            control.checkpoint(0)
+        });
+        let result = receiver.poll_unit(1, None, &probe);
+        if cancel {
+            let Err(error) = result else {
+                panic!("cancellation after the Work request must preserve custody");
+            };
+            assert!(
+                error
+                    .into_execution()
+                    .same_occurrence(&owner.control.error().unwrap())
+            );
+            assert_eq!(checkpoints.load(Ordering::Relaxed), 2);
+            assert_eq!(owner.slots.snapshot().in_use, 1);
+            assert_eq!(owner.slots.snapshot().decoding, 0);
+            assert_eq!(
+                receiver.receiver.mu.lock().unwrap().units.streams[&fixture.stream].claimed,
+                0
+            );
+            assert!(
+                online_unit::ExchangeConstructionFunding::request_for_retained_wire(
+                    &binding, decode, split
+                )
+                .is_ok(),
+                "the abandoned preparation returned its actual Work funding"
+            );
+            drop(filler);
+            drop(last);
+            drop(last_retirement);
+            fixture.registry.remove_exchange_key(fixture.key);
+            return;
+        }
+        let ExchangeUnitPoll::Unit(unit) = result.unwrap() else {
+            panic!("the actual refund funds the necessary Unit");
+        };
+        use crate::exec::chunk::output_batch::{OutputBatchBuilder, OutputBatchRows};
+
+        let through = (unit.stream, unit.sequence);
+        let mut split = unit
+            .split
+            .expect("the driver consumes the new Work funding");
+        let mut remaining = Some(unit.chunk);
+        let mut builder = OutputBatchBuilder::new(ENGINE_OUTPUT_POLICY);
+        let factory = owner.expected.creation_factory.as_ref();
+        let mut published_rows = 0;
+        let mut outputs = Vec::new();
+        while published_rows < values.len() {
+            let accepted = split
+                .run(|| {
+                    builder.append(
+                        &mut remaining,
+                        OutputBatchRows::ContiguousOrFlush(published_rows..values.len()),
+                        factory,
+                        &control,
+                    )
+                })
+                .unwrap();
+            assert!(accepted > 0);
+            let output = builder
+                .flush(factory, &control, Some(&binding))
+                .unwrap()
+                .unwrap();
+            assert_eq!(output.len(), accepted);
+            let actual = output.columns()[0]
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap();
+            assert_eq!(
+                actual.values().as_ref(),
+                &values[published_rows..published_rows + accepted]
+            );
+            published_rows += accepted;
+            outputs.push(output);
+        }
+        assert!(outputs.len() > 1);
+        assert!(retirements.is_active());
+        drop(remaining);
+        drop(split);
+        receiver.handoff(vec![through]).unwrap().publish().unwrap();
+        assert!(matches!(
+            receiver.poll_unit(1, None, &control).unwrap(),
+            ExchangeUnitPoll::Finished(_)
+        ));
+        receiver.complete_input_consumption(1).unwrap();
+        assert_eq!(owner.slots.snapshot().in_use, 0);
+        assert!(work.work_terminal_failure().is_none());
+        drop(filler);
+        drop(last);
+        drop(last_retirement);
         fixture.registry.remove_exchange_key(fixture.key);
     }
 

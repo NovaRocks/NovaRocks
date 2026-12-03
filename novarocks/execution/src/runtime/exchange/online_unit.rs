@@ -729,7 +729,7 @@ pub(super) fn decode_retained(
 ) -> Result<DecodedExchangeUnit, ExchangeFailure> {
     if !wire.accepts_decode_funding(funding.as_ref()) {
         return Err(failure::contract(
-            "exchange wire and decoder do not share the original funding",
+            "exchange Unit received different construction funding",
         ));
     }
     match funding {

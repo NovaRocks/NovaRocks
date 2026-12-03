@@ -1564,6 +1564,17 @@ impl ExchangeSlotInstance {
         })
     }
 
+    pub(super) fn prepare_required_construction(
+        &self,
+        wire_bytes: u64,
+    ) -> Option<ExchangeConstructionFunding> {
+        let policy = self.instance.grant_policy.get()?;
+        let (decode, split) = policy
+            .recipe
+            .fixed_read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY)?;
+        ExchangeConstructionFunding::request_for_retained_wire(&policy.binding, decode, split).ok()
+    }
+
     pub(super) fn backing_retirement_publisher(&self) -> Option<WorkBackingRetirementPublisher> {
         let policy = self.instance.grant_policy.get()?;
         Some(WorkBackingRetirementPublisher::new(
@@ -1736,7 +1747,10 @@ impl ExchangeSlotInstance {
     pub(super) fn claim_with_queue<Q, Selection, R>(
         &self,
         queue: impl FnOnce() -> Q,
-        inspect: impl FnOnce(&Q) -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence, Selection)>,
+        inspect: impl FnOnce(
+            &mut Q,
+        )
+            -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence, Selection)>,
         transfer: impl FnOnce(&mut Q, Selection) -> R,
     ) -> Result<Option<R>, ExchangeSlotError> {
         let mut changes = Vec::new();
@@ -1750,7 +1764,7 @@ impl ExchangeSlotInstance {
                 return Ok(None);
             }
             let mut queue = queue();
-            let Some((stream, sequence, selection)) = inspect(&queue) else {
+            let Some((stream, sequence, selection)) = inspect(&mut queue) else {
                 return Ok(None);
             };
             state.receipt_mut(stream)?.claim_next(sequence)?;

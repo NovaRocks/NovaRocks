@@ -172,31 +172,16 @@ impl ExchangeWireFunding {
     ) -> Result<(Self, ExchangeConstructionFunding), ExchangeFundingUnavailable> {
         let wire_bytes = usize::try_from(wire_bytes).map_err(|_| invalid_wire_size())?;
         let (capacity, physical) = compact_wire_layout(wire_bytes)?;
-        let decode_live_upper = physical
-            .checked_add(decode_peak)
-            .ok_or_else(invalid_wire_size)?;
-        let split_stock = split
-            .peak_bytes
-            .checked_mul(split.windows)
-            .ok_or_else(invalid_wire_size)?;
-        let total = decode_live_upper
-            .checked_add(split_stock)
-            .ok_or_else(invalid_wire_size)?;
-        let ready = Arc::new(request(binding, total)?);
+        let decode = ExchangeConstructionFunding::request(binding, physical, decode_peak, split)?;
         Ok((
             Self {
-                ready: ready.clone(),
+                ready: decode.ready.clone(),
                 wire_bytes,
                 capacity,
                 wire_peak: physical as u64,
                 has_continuation: true,
             },
-            ExchangeConstructionFunding {
-                ready,
-                decode_peak: decode_peak as u64,
-                decode_live_upper: decode_live_upper as u64,
-                split,
-            },
+            decode,
         ))
     }
 }
@@ -228,6 +213,7 @@ pub(crate) struct RetainedExchangeUnit {
     _settlement: Option<KernelBackingSettlement>,
     decode_origin: Option<Weak<ReadyKernelMemory>>,
     charged: bool,
+    wire_shares_decode: bool,
 }
 impl RetainedExchangeUnit {
     pub(crate) fn copy_from(
@@ -248,6 +234,7 @@ impl RetainedExchangeUnit {
                 _settlement: None,
                 decode_origin: None,
                 charged: false,
+                wire_shares_decode: false,
             });
         };
         if bytes.len() != funding.wire_bytes {
@@ -269,6 +256,7 @@ impl RetainedExchangeUnit {
                 .has_continuation
                 .then(|| Arc::downgrade(&funding.ready)),
             charged: charged != 0,
+            wire_shares_decode: funding.has_continuation,
         })
     }
 
@@ -278,6 +266,18 @@ impl RetainedExchangeUnit {
 
     pub(in crate::runtime::exchange) fn has_charged_backing(&self) -> bool {
         self.charged
+    }
+
+    pub(in crate::runtime::exchange) fn releases_independently_of_split(&self) -> bool {
+        !self.wire_shares_decode
+    }
+
+    pub(in crate::runtime::exchange) fn bind_required_construction(
+        &mut self,
+        funding: &ExchangeConstructionFunding,
+    ) {
+        assert!(self.decode_origin.is_none());
+        self.decode_origin = Some(Arc::downgrade(&funding.ready));
     }
 
     pub(super) fn accepts_decode_funding(
@@ -298,6 +298,16 @@ pub(crate) struct ExchangeSplitBudget {
     pub(super) windows: usize,
 }
 
+impl ExchangeSplitBudget {
+    pub(in crate::runtime::exchange) fn stock_bytes(
+        self,
+    ) -> Result<usize, ExchangeFundingUnavailable> {
+        self.peak_bytes
+            .checked_mul(self.windows)
+            .ok_or_else(invalid_wire_size)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ExchangeConstructionFunding {
     ready: Arc<ReadyKernelMemory>,
@@ -307,6 +317,36 @@ pub(crate) struct ExchangeConstructionFunding {
 }
 
 impl ExchangeConstructionFunding {
+    /// The queued wire already owns its separate physical allocation.
+    pub(crate) fn request_for_retained_wire(
+        binding: &QueryMemoryBinding,
+        decode_peak: usize,
+        split: ExchangeSplitBudget,
+    ) -> Result<Self, ExchangeFundingUnavailable> {
+        Self::request(binding, 0, decode_peak, split)
+    }
+
+    fn request(
+        binding: &QueryMemoryBinding,
+        shared_wire_peak: usize,
+        decode_peak: usize,
+        split: ExchangeSplitBudget,
+    ) -> Result<Self, ExchangeFundingUnavailable> {
+        let decode_live_upper = shared_wire_peak
+            .checked_add(decode_peak)
+            .ok_or_else(invalid_wire_size)?;
+        let split_stock = split.stock_bytes()?;
+        let total = decode_live_upper
+            .checked_add(split_stock)
+            .ok_or_else(invalid_wire_size)?;
+        Ok(Self {
+            ready: Arc::new(request(binding, total)?),
+            decode_peak: decode_peak as u64,
+            decode_live_upper: decode_live_upper as u64,
+            split,
+        })
+    }
+
     pub(crate) fn run<T>(
         self,
         body: impl FnOnce(ValueTypeStorageLifetime, &ReadyKernelMemory) -> Result<T, ExchangeFailure>,

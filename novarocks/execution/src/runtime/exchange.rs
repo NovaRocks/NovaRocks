@@ -910,8 +910,7 @@ impl ExchangeReceiverPin {
         let has_chunks = !st.chunks.is_empty()
             || st
                 .units
-                .claimable(self.consumer, None, &owner.slots, &r.observable)
-                .is_some();
+                .has_ready(self.consumer, &owner.slots, &r.observable);
         let expected = st.expected_senders.max(expected_senders);
         let finished = st.units.finished_senders();
         let finished_ready = st.units.exhausted(expected);
