@@ -28,8 +28,7 @@ use novarocks_memory::lane::REGION_LABELS;
 use novarocks_memory::observe::PhysicalMemoryReading;
 use once_cell::sync::Lazy;
 use prometheus::{
-    Encoder, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
-    Registry, TextEncoder,
+    HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
 };
 
 /// Explicitly-owned Backend metric registry.  It is intentionally separate
@@ -1958,83 +1957,24 @@ fn gauge_value(bytes: u64) -> i64 {
     i64::try_from(bytes).unwrap_or(i64::MAX)
 }
 
-/// Renders only the metric families registered by this Backend role.
+#[cfg(test)]
 pub(crate) fn render_metrics(metrics: &BackendMetricsRegistry) -> Result<String, String> {
-    refresh_backend_gauges();
-    let encoder = TextEncoder::new();
-    let mut buf = Vec::new();
-    encoder
-        .encode(&metrics.gather()?, &mut buf)
-        .map_err(|e| format!("encode prometheus metrics failed: {e}"))?;
-    String::from_utf8(buf).map_err(|e| format!("prometheus metrics were not utf-8: {e}"))
+    let families = metrics.gather_metrics()?;
+    crate::metrics_encoding::MetricsFormat::Prometheus
+        .encode_text(&families)
+        .map_err(|error| error.to_string())
+        .and_then(|body| String::from_utf8(body).map_err(|error| error.to_string()))
 }
 
-/// Renders only the role-owned metrics in the existing JSON form.
+#[cfg(test)]
 pub(crate) fn render_metrics_json(metrics: &BackendMetricsRegistry) -> Result<String, String> {
-    refresh_backend_gauges();
-    let mut rows = Vec::new();
-    for family in metrics.gather()? {
-        for metric in family.get_metric() {
-            let mut tags = serde_json::Map::new();
-            tags.insert(
-                "metric".to_string(),
-                serde_json::Value::String(family.get_name().to_string()),
-            );
-            for label in metric.get_label() {
-                tags.insert(
-                    label.get_name().to_string(),
-                    serde_json::Value::String(label.get_value().to_string()),
-                );
-            }
-
-            if metric.has_counter() {
-                rows.push(serde_json::json!({
-                    "tags": tags,
-                    "value": metric.get_counter().get_value(),
-                }));
-            } else if metric.has_gauge() {
-                rows.push(serde_json::json!({
-                    "tags": tags,
-                    "value": metric.get_gauge().get_value(),
-                }));
-            } else if metric.has_untyped() {
-                rows.push(serde_json::json!({
-                    "tags": tags,
-                    "value": metric.get_untyped().get_value(),
-                }));
-            } else if metric.has_histogram() {
-                let histogram = metric.get_histogram();
-                let mut count_tags = tags.clone();
-                count_tags.insert(
-                    "metric".to_string(),
-                    serde_json::Value::String(format!("{}_count", family.get_name())),
-                );
-                rows.push(serde_json::json!({
-                    "tags": count_tags,
-                    "value": histogram.get_sample_count(),
-                }));
-                let mut sum_tags = tags;
-                sum_tags.insert(
-                    "metric".to_string(),
-                    serde_json::Value::String(format!("{}_sum", family.get_name())),
-                );
-                rows.push(serde_json::json!({
-                    "tags": sum_tags,
-                    "value": histogram.get_sample_sum(),
-                }));
-            }
-        }
-    }
-    serde_json::to_string(&rows).map_err(|e| format!("encode metrics json failed: {e}"))
+    crate::management_http::encode_metrics_json(&metrics.gather_metrics()?)
 }
 
 impl RoleMetricsRenderer for BackendMetricsRegistry {
-    fn render_prometheus(&self) -> Result<String, String> {
-        render_metrics(self)
-    }
-
-    fn render_json(&self) -> Result<String, String> {
-        render_metrics_json(self)
+    fn gather_metrics(&self) -> Result<Vec<prometheus::proto::MetricFamily>, String> {
+        refresh_backend_gauges();
+        self.gather()
     }
 }
 

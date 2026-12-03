@@ -44,6 +44,8 @@ use std::{
     fs,
 };
 
+mod worker_drain;
+
 const REQUIRED_BACKENDS: usize = 3;
 
 /// The task protocol's restart rendezvous: it holds one applied
@@ -147,6 +149,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(BackendSelfRegistration),
         Box::new(PreReadyReplan::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
+        Box::new(worker_drain::WorkerDrainShutdown::default()),
     ]
 }
 

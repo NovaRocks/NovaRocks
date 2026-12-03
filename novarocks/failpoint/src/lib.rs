@@ -425,6 +425,25 @@ pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<Pat
     Ok(path)
 }
 
+pub const ROLE_LIFECYCLE_DOMAIN: &str = "role-management-lifecycle";
+pub const ROLE_BEFORE_READY: &str = "before-ready";
+pub const ROLE_AFTER_WORKER_DRAIN: &str = "after-worker-drain";
+pub const ROLE_METRICS_GATHER: &str = "metrics-gather";
+pub const ROLE_METRICS_GATHER_HEADER: &str = "x-novarocks-role-observation";
+
+/// Runner-owned socket for one exact development role lifecycle observation.
+pub fn role_lifecycle_hold_socket_path(token: &str) -> Result<PathBuf, String> {
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        || token.len() > 80
+    {
+        return Err("role lifecycle hold token is invalid".into());
+    }
+    Ok(PathBuf::from("/tmp").join(format!("nr-role-{token}.sock")))
+}
+
 /// Short runner-owned debug rendezvous for one Native ordinary handler hold.
 /// The token is unique per request; the backend reports its process identity
 /// over the connected socket before the runner releases that exact closure.

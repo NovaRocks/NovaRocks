@@ -3717,6 +3717,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "serde",
  "tokio",
  "tower 0.5.2",
 ]
@@ -6781,6 +6782,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

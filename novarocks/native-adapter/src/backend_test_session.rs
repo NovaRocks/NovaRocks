@@ -59,6 +59,7 @@ impl BackendTestSessionConfig {
             "iceberg-observation",
             "storage-authority",
             MANAGEMENT_RESPONSE_DOMAIN,
+            crate::role_test_control::DOMAIN,
         ];
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported BE test-session domain".into());
@@ -139,6 +140,10 @@ pub(crate) struct BackendTestSession {
     failures: Vec<String>,
 }
 impl BackendTestSession {
+    pub(crate) fn scope(&self) -> &SessionScope {
+        self.role.scope()
+    }
+
     pub(crate) fn participation_observer(
         &self,
     ) -> Option<Arc<dyn novarocks_worker::ParticipationLifecycleObserver>> {

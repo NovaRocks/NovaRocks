@@ -237,3 +237,6 @@ fn unauthorized_management_read() -> Response {
 
 #[cfg(test)]
 mod tests;
+
+mod node_info;
+pub use node_info::{NodeInfo, NodeInfoLifecycle};

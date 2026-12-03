@@ -27,7 +27,7 @@ use novarocks_execution_contract::BackendProcessDescriptor;
 use novarocks_proto_codec::membership::BackendProcessId;
 use novarocks_proto_models::novarocks as proto;
 use novarocks_types::BackendProcessId as DomainBackendProcessId;
-use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerDrainState};
+use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerDrainState, WorkerServingState};
 
 /// The Native response adapter for one immutable Backend process identity.
 #[derive(Clone)]
@@ -77,6 +77,7 @@ impl BackendHeartbeatResponder {
                 "heartbeat expected backend process id does not match this backend",
             ));
         }
+        let reported_state = reported_state(self.drain.snapshot())?;
         let num_cores = std::thread::available_parallelism()
             .map(|count| count.get() as u32)
             .unwrap_or(1);
@@ -89,11 +90,7 @@ impl BackendHeartbeatResponder {
                 .as_proto()
                 .clone(),
             ),
-            reported_state: if self.drain.is_draining() {
-                proto::BackendReportedState::Draining as i32
-            } else {
-                proto::BackendReportedState::Running as i32
-            },
+            reported_state: reported_state as i32,
             admission_epoch_capability: Some(proto::AdmissionEpochCapability {
                 value: self
                     .admission_epoch
@@ -102,6 +99,18 @@ impl BackendHeartbeatResponder {
                     .to_vec(),
             }),
         })
+    }
+}
+
+fn reported_state(state: WorkerServingState) -> Result<proto::BackendReportedState, tonic::Status> {
+    match state {
+        WorkerServingState::Running => Ok(proto::BackendReportedState::Running),
+        WorkerServingState::Draining | WorkerServingState::StoppingBeforeReady => {
+            Ok(proto::BackendReportedState::Draining)
+        }
+        WorkerServingState::Starting => Err(tonic::Status::unavailable(
+            "the Worker has not completed startup",
+        )),
     }
 }
 
@@ -174,17 +183,21 @@ mod tests {
     }
 
     #[test]
-    fn projects_the_same_worker_drain_fact_into_the_heartbeat() {
-        let drain = Arc::new(WorkerDrainState::new());
-        let (responder, process_id) = responder(Arc::clone(&drain));
-        drain.begin_drain();
+    fn heartbeat_projects_only_a_published_running_or_draining_worker() {
+        use novarocks_worker::WorkerServingState;
 
-        let response = responder.respond(request(process_id)).expect("heartbeat");
-
-        assert_eq!(
-            response.reported_state,
-            proto::BackendReportedState::Draining as i32
-        );
+        let starting = super::reported_state(WorkerServingState::Starting)
+            .expect_err("an exact heartbeat cannot attest startup before publication");
+        assert_eq!(starting.code(), tonic::Code::Unavailable);
+        for state in [
+            WorkerServingState::Draining,
+            WorkerServingState::StoppingBeforeReady,
+        ] {
+            assert_eq!(
+                super::reported_state(state).unwrap(),
+                proto::BackendReportedState::Draining
+            );
+        }
     }
 
     #[test]

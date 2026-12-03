@@ -24,12 +24,13 @@ use novarocks_control_runtime::actor_turn::{ActorHostTurn, ActorTurnError, Timer
 #[derive(Default)]
 pub(super) struct ProcessControlTeardown {
     draining: bool,
+    drain_error: Option<RootDrainError>,
     ingress_closed: bool,
     pub(super) internal_closed: bool,
     local_exit_observed: [bool; KINDS.len()],
     scope_removed: bool,
 }
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum RootDrainError {
     NotDraining,
     InventoryPending,
@@ -118,6 +119,18 @@ impl ProcessControlOwner {
         if self.resources.teardown.scope_removed || self.resources.teardown.draining {
             return Ok(());
         }
+        if let Some(error) = self.resources.teardown.drain_error {
+            return Err(error);
+        }
+        let result = self.close_external_admission();
+        match result {
+            Ok(()) => self.resources.teardown.draining = true,
+            Err(error) => self.resources.teardown.drain_error = Some(error),
+        }
+        result
+    }
+
+    fn close_external_admission(&mut self) -> Result<(), RootDrainError> {
         self.resources
             .scope
             .close_external()
@@ -130,12 +143,7 @@ impl ProcessControlOwner {
             .as_mut()
             .ok_or(RootDrainError::Internal(ControlInternalError::NotEnabled))?
             .request_process_drain()
-            .map_err(RootDrainError::Internal)?;
-        self.resources.teardown.draining = true;
-        self.runtime()
-            .notify_host_actor(&self.registration)
-            .map_err(RootDrainError::ActorTurn)?;
-        Ok(())
+            .map_err(RootDrainError::Internal)
     }
 
     /// Application composition invokes this only after every Native listener

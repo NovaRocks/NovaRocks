@@ -51,6 +51,7 @@ use crate::actors::sql::{
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, anyhow, bail};
+use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
@@ -62,12 +63,16 @@ use novarocks_execution_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use super::static_catalog_placement::new_catalog;
 use super::writer_statement_actor;
 use writer_statement_actor::{WriterActor, retain_write_result};
+#[path = "distributed_writer/metrics.rs"]
+mod metrics;
 #[path = "distributed_writer_row_level.rs"]
 mod row_level_contract;
 #[path = "distributed_writer_small_slots.rs"]
@@ -85,6 +90,12 @@ const WRITE_DEBUG_FAULTS: &str = "novarocks_backend_connector_write_debug_faults
 const ROOT_PEAK: &str = "novarocks_backend_connector_write_root_prepared_set_peak";
 const RESULT_TERMINALS: &str = "novarocks_backend_task_result_terminals_total";
 const WRITER_PARTIAL_TOTALS: &str = "novarocks_table_writer_partial_totals";
+const DATAFLOW_CATALOG: &str = "distributed_writer";
+const WARMUP_CATALOGS: [&str; 3] = [
+    "distributed_writer_warmup_0",
+    "distributed_writer_warmup_1",
+    "distributed_writer_warmup_2",
+];
 
 /// `LakePublicationFamily::Write` — INSERT.
 const WRITE_FAMILY: &str = "write";
@@ -125,7 +136,7 @@ const ABORT_DELAY_S: i64 = 5;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(DistributedWriterDataflow),
+        Box::new(DistributedWriterDataflow::default()),
         Box::new(DistributedWriterConcurrentProgress::default()),
         Box::new(DistributedStatisticsDataflow),
         Box::new(DistributedWriterRowLevel::default()),
@@ -805,6 +816,16 @@ fn seed_source_files(
 ) -> Result<()> {
     let warehouse = create_warehouse(context, warehouse_name)?;
     create_catalog(control, catalog, &warehouse)?;
+    seed_bound_source_files(control, catalog, database, source)
+}
+
+/// Seed six independently committed files in the already installed catalog.
+fn seed_bound_source_files(
+    control: &mut SqlSession,
+    catalog: &str,
+    database: &str,
+    source: &str,
+) -> Result<()> {
     control
         .execute(format!("CREATE SCHEMA {catalog}.{database}"))
         .with_context(|| format!("create {catalog}.{database}"))?;
@@ -1323,24 +1344,85 @@ fn await_concurrent_append_holds(
 /// backend, more than one writer per backend once the plan runs above one
 /// driver, exactly one root aggregating every fragment they produced, and a
 /// single snapshot from a frontend that is the only thing that can commit.
-struct DistributedWriterDataflow;
+#[derive(Default)]
+struct DistributedWriterDataflow {
+    warehouses: Mutex<Option<tempfile::TempDir>>,
+}
 
 impl Scenario for DistributedWriterDataflow {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        let mut declaration = crate::scenarios::declarations::for_module(
             "distributed_writer",
             self.name(),
             self.is_explicit_stage(),
             self.is_compatibility_stage(),
-        )
+        );
+        declaration.impact.paths.extend([
+            "novarocks/native-adapter/src/metrics_encoding.rs".into(),
+            "tests/system-test-runner/src/scenarios/distributed_writer/**".into(),
+        ]);
+        declaration
     }
 
     fn name(&self) -> &'static str {
         "connector/distributed-writer-dataflow"
     }
 
-    fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        Ok(connector_launch_config())
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut owner = self
+            .warehouses
+            .lock()
+            .map_err(|_| anyhow!("warehouse lock poisoned"))?;
+        anyhow::ensure!(owner.is_none(), "writer warehouses already prepared");
+        let warehouses = tempfile::Builder::new()
+            .prefix("writer-warehouses-")
+            .tempdir_in(std::path::absolute(scenario_root)?)
+            .context("allocate the distributed writer's isolated warehouses")?;
+        let shared = new_catalog(warehouses.path(), DATAFLOW_CATALOG, "shared")?;
+        let warmup = WARMUP_CATALOGS
+            .iter()
+            .map(|name| new_catalog(warehouses.path(), name, name))
+            .collect::<Result<Vec<_>>>()?;
+        let frontend_catalogs = std::iter::once(shared.clone())
+            .chain(warmup.iter().cloned())
+            .collect::<Vec<_>>();
+        let frontend = PreparedRoleCatalogDirectory::prepare(
+            &scenario_root.join("writer-catalogs-fe"),
+            &frontend_catalogs,
+        )?;
+        let mut launch = connector_launch_config();
+        launch.config_overlay.fe = Some(frontend.overlay()?);
+        launch.config_overlay.fe_catalog_root = Some(frontend.root().to_owned());
+        for (index, catalog) in warmup.into_iter().enumerate() {
+            let backend = PreparedRoleCatalogDirectory::prepare(
+                &scenario_root.join(format!("writer-catalogs-be-{index}")),
+                &[shared.clone(), catalog],
+            )?;
+            launch
+                .config_overlay
+                .be_by_index
+                .insert(index, backend.overlay()?);
+            launch
+                .config_overlay
+                .be_catalog_roots
+                .insert(index, backend.root().to_owned());
+        }
+        *owner = Some(warehouses);
+        Ok(launch)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let warehouses = self
+            .warehouses
+            .lock()
+            .map_err(|_| anyhow!("warehouse lock poisoned"))?
+            .take();
+        if let Some(warehouses) = warehouses {
+            warehouses
+                .close()
+                .context("remove the distributed writer's isolated warehouses")?;
+        }
+        Ok(())
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -1352,44 +1434,41 @@ impl Scenario for DistributedWriterDataflow {
         context.remaining("connect distributed writer control session")?;
         let mut control = SqlSession::new(&user, port, context.deadline())?;
 
-        const CATALOG: &str = "distributed_writer";
         const DATABASE: &str = "distributed_writer_db";
         const SOURCE: &str = "distributed_writer_source";
         const TABLE: &str = "distributed_writer_data";
-        let target = format!("{CATALOG}.{DATABASE}.{TABLE}");
+        let target = format!("{DATAFLOW_CATALOG}.{DATABASE}.{TABLE}");
 
-        context.action("seed one committed source file per backend");
-        seed_source_files(
-            context,
-            &mut control,
-            CATALOG,
-            DATABASE,
-            SOURCE,
-            "distributed-writer",
-        )?;
+        context.action("seed six committed source files in the shared catalog");
+        seed_bound_source_files(&mut control, DATAFLOW_CATALOG, DATABASE, SOURCE)?;
         control
-            .execute(format!(
-                "CREATE TABLE {CATALOG}.{DATABASE}.{TABLE} (v BIGINT)"
-            ))
+            .execute(format!("CREATE TABLE {target} (v BIGINT)"))
             .context("create distributed writer table")?;
+        metrics::warmup(context, &mut control, DATABASE)?;
 
         // The root gauge below is a high-water mark, so the measured write can
         // only be attributed to a root if it aggregates strictly more entries
         // than any earlier write on this cluster left behind. Capture that
         // ceiling from the seeding writes rather than assuming one.
-        let before = all_write_counters(context)?;
-        let ceiling = peak_ceiling(&before);
-        let before_terminals = publication_terminals(context, WRITE_FAMILY)?;
         let snapshots_before = snapshot_count(&mut control, &target)?;
+        let before_terminals = publication_terminals(context, WRITE_FAMILY)?;
+        let before = all_write_counters(context)?;
+        let before_scrapes = metrics::capture(context, "before", &before)?;
+        let ceiling = peak_ceiling(&before);
 
         context.action("append through the distributed write dataflow");
         control
             .execute(format!(
-                "INSERT INTO {target} SELECT v FROM {CATALOG}.{DATABASE}.{SOURCE}"
+                "INSERT INTO {target} SELECT v FROM {DATAFLOW_CATALOG}.{DATABASE}.{SOURCE}"
             ))
             .context("distributed append through the write dataflow")?;
 
         let after = all_write_counters(context)?;
+        let after_scrapes = metrics::capture(context, "after", &after)?;
+        anyhow::ensure!(
+            before_scrapes == after_scrapes,
+            "distributed writer scrapes crossed a backend process replacement"
+        );
         let after_terminals = publication_terminals(context, WRITE_FAMILY)?;
         let delta = write_delta(&before, &after);
 

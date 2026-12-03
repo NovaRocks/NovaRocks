@@ -17,7 +17,6 @@
 
 //! Production supervision for the native Frontend role.
 
-use std::future::Future;
 use std::sync::Arc;
 
 use novarocks_frontend_application::{
@@ -26,6 +25,7 @@ use novarocks_frontend_application::{
     prepare_frontend_application_for_server, serve_ready_frontend_session_factory,
     shutdown_frontend_application_to_convergence, start_frontend_management_server,
 };
+use novarocks_native_adapter::role_stop::RoleStop;
 use tokio::runtime::Handle;
 
 #[derive(Clone)]
@@ -64,22 +64,18 @@ impl FrontendRoleOwner {
 
 /// Runs the same installed Frontend aggregate. Dropping this borrower cannot
 /// drop an opening Source, late instance receiver, or physical receipt.
-pub async fn run_until_shutdown<F>(
+pub async fn run_until_shutdown(
     owner: &mut FrontendRoleOwner,
-    shutdown: F,
-) -> Result<(), FrontendApplicationError>
-where
-    F: Future<Output = ()> + Send,
-{
+    shutdown: &RoleStop,
+) -> Result<(), FrontendApplicationError> {
     let cleanup_timeout = owner.config.serving.frontend_cleanup_timeout;
-    tokio::pin!(shutdown);
     let startup = {
         let bootstrap = owner.host.open_prepared();
         tokio::pin!(bootstrap);
         tokio::select! {
             biased;
             result = &mut bootstrap => Some(result),
-            _ = &mut shutdown => None,
+            _ = shutdown.wait() => None,
         }
     };
     match startup {
@@ -97,15 +93,17 @@ where
     }
     // Preserve a ready bootstrap result, then observe an already requested
     // process stop before constructing serving products.
-    tokio::select! {
-        biased;
-        _ = &mut shutdown => return shutdown_frontend_application_to_convergence(
-            &mut owner.host, cleanup_timeout,
-        ).await,
-        _ = std::future::ready(()) => {},
+    if shutdown.requested_at().is_some() {
+        return shutdown_frontend_application_to_convergence(&mut owner.host, cleanup_timeout)
+            .await;
     }
-    owner.management = match start_frontend_management_server(&owner.config.management, &owner.host)
-    {
+    owner.management = match start_frontend_management_server(
+        &owner.config.management,
+        &owner.host,
+        shutdown,
+        owner.config.serving.frontend_drain_timeout,
+        cleanup_timeout,
+    ) {
         Ok(server) => Some(server),
         Err(error) => {
             let cleanup =
@@ -115,12 +113,12 @@ where
         }
     };
     if let Err(error) = owner.management.as_mut().unwrap().install(&owner.host) {
-        owner
-            .management
-            .as_ref()
-            .unwrap()
-            .begin_stop(cleanup_timeout);
-        let shutdown =
+        owner.management.as_ref().unwrap().begin_final_cleanup(
+            &owner.host,
+            shutdown,
+            cleanup_timeout,
+        );
+        let application_shutdown =
             shutdown_frontend_application_to_convergence(&mut owner.host, cleanup_timeout).await;
         let cleanup = owner
             .management
@@ -128,13 +126,13 @@ where
             .unwrap()
             .stop()
             .map_err(FrontendApplicationError::server);
-        return combine(Err(error), combine(shutdown, cleanup));
+        return combine(Err(error), combine(application_shutdown, cleanup));
     }
     let serving = serve_ready_frontend_session_factory(
         owner.config.serving.clone(),
         &mut owner.host,
         Arc::clone(&owner.config.mv_storage_observation),
-        shutdown.as_mut(),
+        shutdown,
         owner.management.as_mut().unwrap(),
     )
     .await;
@@ -142,8 +140,8 @@ where
         .management
         .as_ref()
         .unwrap()
-        .begin_stop(cleanup_timeout);
-    let shutdown =
+        .begin_final_cleanup(&owner.host, shutdown, cleanup_timeout);
+    let application_shutdown =
         shutdown_frontend_application_to_convergence(&mut owner.host, cleanup_timeout).await;
     let cleanup = owner
         .management
@@ -151,7 +149,7 @@ where
         .unwrap()
         .stop()
         .map_err(FrontendApplicationError::server);
-    combine(combine(serving, shutdown), cleanup)
+    combine(combine(serving, application_shutdown), cleanup)
 }
 
 fn combine(

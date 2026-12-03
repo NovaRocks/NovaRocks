@@ -21,13 +21,19 @@ use super::{
 };
 use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenarios::role_startup::RoleRendezvous;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     CrossProcessConfigOverlay, TestClusterOwner,
     process_resources::ProcessLaunchIdentity,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
-use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
+use novarocks_failpoint::{
+    ROLE_AFTER_WORKER_DRAIN, ROLE_LIFECYCLE_DOMAIN, ROLE_METRICS_GATHER,
+    ROLE_METRICS_GATHER_HEADER, observation_marker::MANAGEMENT_HTTP_WRITE_EXPIRED,
+    session::DomainGrant, target_binding::RoleProcessReceipt,
+};
+use serde_json::Value;
 use serde_json::json;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -51,6 +57,9 @@ pub(super) struct ManagementResponseDrain {
 struct Bearers {
     frontend: String,
     backend: String,
+    fe_gather: String,
+    be_gather: String,
+    be_drain: String,
 }
 
 impl Scenario for ManagementResponseDrain {
@@ -103,22 +112,40 @@ impl Scenario for ManagementResponseDrain {
         let bearers = Bearers {
             frontend: plan.fresh_domain_secret()?,
             backend: plan.fresh_domain_secret()?,
+            fe_gather: plan.fresh_domain_secret()?,
+            be_gather: plan.fresh_domain_secret()?,
+            be_drain: plan.fresh_domain_secret()?,
         };
-        for (launch, role_owner, bearer) in [
+        for (launch, role_owner, bearer, gather, drain) in [
             (
                 &frontend,
                 "novarocks-frontend-application",
                 &bearers.frontend,
+                &bearers.fe_gather,
+                None,
             ),
-            (&backend, "novarocks-native-adapter", &bearers.backend),
+            (
+                &backend,
+                "novarocks-native-adapter",
+                &bearers.backend,
+                &bearers.be_gather,
+                Some(&bearers.be_drain),
+            ),
         ] {
-            plan.authorize_launch(
-                launch,
-                vec![DomainGrant {
+            let mut grants = vec![
+                DomainGrant {
                     domain: "management-response-write".into(),
                     grant_id: "hold-main-metrics-write".into(),
                     parameters: json!({"action": "pad-metrics", "token": bearer}),
-                }],
+                },
+                lifecycle_grant(ROLE_METRICS_GATHER, gather),
+            ];
+            if let Some(drain) = drain {
+                grants.push(lifecycle_grant(ROLE_AFTER_WORKER_DRAIN, drain));
+            }
+            plan.authorize_launch(
+                launch,
+                grants,
                 vec![
                     ("novarocks-server".into(), "test-controls".into()),
                     (role_owner.into(), "test-controls".into()),
@@ -171,6 +198,11 @@ impl Scenario for ManagementResponseDrain {
             .context("park a response on the original FE primary listener")?;
         let be_response = ParkedMetrics::start(be_port, &bearers.backend, deadline)
             .context("park a response on the original BE primary listener")?;
+        let fe_gather = CollectingMetrics::start(fe_port, &bearers.fe_gather, deadline)?;
+        let be_gather = CollectingMetrics::start(be_port, &bearers.be_gather, deadline)?;
+        let be_drain = RoleRendezvous::bind(&bearers.be_drain)?;
+        let fe_before = main_probes(fe_port, true, false)?;
+        let be_before = main_probes(be_port, false, false)?;
 
         let sql = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         let query = FrontendStatementActor::start(
@@ -184,6 +216,10 @@ impl Scenario for ManagementResponseDrain {
             let signal = Instant::now();
             context.handle().begin_fe_drain()?;
             wait_for_drain_observation(context)?;
+            let fe_during = main_probes(fe_port, true, true)?;
+            let mut new_sql = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+            super::assert_new_statement_is_rejected_during_drain(&mut new_sql)?;
+            let fe_metrics = fe_gather.release_and_read(deadline)?;
             let result = query
                 .result
                 .recv_timeout(
@@ -193,7 +229,17 @@ impl Scenario for ManagementResponseDrain {
             require_completed_sleep(&result, "SQL admitted before FE management drain")?;
             let observed_sql = signal.elapsed();
             let exit_deadline = deadline.min(signal + FE_DRAIN + FE_CLEANUP + EXIT_SLACK);
+            let fe_cut = fe_response.wait_for_write_expiry(context, None, exit_deadline)?;
             context.handle().wait_fe_exit_until(exit_deadline)?;
+            fs::write(
+                context
+                    .scenario_root()
+                    .join("frontend-management-observations.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "before": fe_before, "during": fe_during, "write_expiry": fe_cut,
+                    "finished_gather_bytes": fe_metrics,
+                }))?,
+            )?;
             let elapsed = signal.elapsed();
             fe_response.finish(
                 context.scenario_root(),
@@ -213,7 +259,23 @@ impl Scenario for ManagementResponseDrain {
         let signal = Instant::now();
         context.handle().begin_be_drain(0)?;
         let exit_deadline = deadline.min(signal + BE_DRAIN + EXIT_SLACK);
+        let held_draining = be_drain.accept(exit_deadline)?;
+        let be_during = main_probes(be_port, false, true)?;
+        let be_metrics = be_gather.release_and_read(exit_deadline)?;
+        let be_cut = be_response.wait_for_write_expiry(context, Some(0), exit_deadline)?;
+        let be_after_cut = main_probes(be_port, false, true)?;
+        drop(held_draining);
         context.handle().wait_be_exit_until(0, exit_deadline)?;
+        fs::write(
+            context
+                .scenario_root()
+                .join("backend-0-management-observations.json"),
+            serde_json::to_vec_pretty(&json!({
+                "before": be_before, "during": be_during, "after_expiry": be_after_cut,
+                "write_expiry": be_cut, "finished_gather_bytes": be_metrics,
+            }))?,
+        )?;
+
         be_response.finish(
             context.scenario_root(),
             backend,
@@ -226,6 +288,77 @@ impl Scenario for ManagementResponseDrain {
         )?;
         context.action("observed successful BE0 process exit and truncated its original primary metrics response");
         Ok(())
+    }
+}
+
+fn lifecycle_grant(point: &'static str, token: &str) -> DomainGrant {
+    DomainGrant {
+        domain: ROLE_LIFECYCLE_DOMAIN.into(),
+        grant_id: point.into(),
+        parameters: json!({"point": point, "token": token}),
+    }
+}
+
+fn main_probes(port: u16, frontend: bool, draining: bool) -> Result<Value> {
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(1))
+        .build()?;
+    let url = format!("http://127.0.0.1:{port}");
+    let info: Value = client
+        .get(format!("{url}/v1/info"))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    ensure!(info["starting"] == false && info["coordinator"] == frontend);
+    ensure!(info["state"] == if draining { "SHUTTING_DOWN" } else { "ACTIVE" });
+    if !frontend {
+        return Ok(json!({"info": info}));
+    }
+    let live = client.get(format!("{url}/livez")).send()?.status().as_u16();
+    let ready = client
+        .get(format!("{url}/readyz"))
+        .send()?
+        .status()
+        .as_u16();
+    ensure!(live == 200 && ready == if draining { 503 } else { 200 });
+    let detail: Value = client
+        .get(format!("{url}/v1/frontend/state"))
+        .header("X-Trino-User", "observer")
+        .send()?
+        .error_for_status()?
+        .json()?;
+    ensure!(detail["serving_state"] == if draining { "draining" } else { "ready" });
+    Ok(json!({"info": info, "live": live, "ready": ready, "detail": detail}))
+}
+
+struct CollectingMetrics {
+    held: std::os::unix::net::UnixStream,
+    http: TcpStream,
+}
+
+impl CollectingMetrics {
+    fn start(port: u16, bearer: &str, deadline: Instant) -> Result<Self> {
+        let rendezvous = RoleRendezvous::bind(bearer)?;
+        let mut http =
+            TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), remaining(deadline)?)?;
+        http.set_write_timeout(Some(remaining(deadline)?))?;
+        write!(
+            http,
+            "GET /metrics HTTP/1.1\r\nHost: localhost:{port}\r\nX-Trino-User: observer\r\n{ROLE_METRICS_GATHER_HEADER}: {bearer}\r\nConnection: close\r\n\r\n"
+        )?;
+        let held = rendezvous.accept(deadline)?;
+        Ok(Self { held, http })
+    }
+
+    fn release_and_read(self, deadline: Instant) -> Result<usize> {
+        let Self { held, mut http } = self;
+        drop(held);
+        http.set_read_timeout(Some(remaining(deadline)?))?;
+        let mut body = String::new();
+        http.read_to_string(&mut body)?;
+        ensure!(body.starts_with("HTTP/1.1 200 ") && body.ends_with("# EOF\n"));
+        Ok(body.len())
     }
 }
 
@@ -258,7 +391,7 @@ impl ParkedMetrics {
         let mut reader = BufReader::with_capacity(4096, socket);
         write!(
             reader.get_mut(),
-            "GET /metrics HTTP/1.1\r\nHost: localhost:{port}\r\nX-Trino-User: observer\r\nX-NovaRocks-Management-Response: {bearer}\r\nConnection: close\r\n\r\n"
+            "GET /metrics HTTP/1.1\r\nHost: localhost:{port}\r\nAccept: text/plain; version=0.0.4\r\nX-Trino-User: observer\r\nX-NovaRocks-Management-Response: {bearer}\r\nConnection: close\r\n\r\n"
         )?;
 
         let mut header = String::new();
@@ -318,6 +451,26 @@ impl ParkedMetrics {
             port,
             advertised_bytes,
         })
+    }
+
+    fn wait_for_write_expiry(
+        &self,
+        context: &mut ScenarioContext,
+        backend: Option<usize>,
+        deadline: Instant,
+    ) -> Result<String> {
+        let peer_port = self.reader.get_ref().local_addr()?.port();
+        let marker = format!("{MANAGEMENT_HTTP_WRITE_EXPIRED} peer_port={peer_port} ");
+        loop {
+            let log = match backend {
+                Some(index) => context.handle().be_current_log_contents(index)?,
+                None => context.handle().fe_log_contents()?,
+            };
+            if let Some(line) = log.lines().find(|line| line.contains(&marker)) {
+                return Ok(line.to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(10).min(remaining(deadline)?));
+        }
     }
 
     fn finish(

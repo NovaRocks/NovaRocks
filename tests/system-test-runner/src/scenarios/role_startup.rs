@@ -1,0 +1,351 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Start and stop one exact role while its final installation step is held.
+
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail, ensure};
+use novarocks_cluster_harness::{build_novarocks_command, test_sessions::ClusterTestSessionPlan};
+use novarocks_failpoint::{
+    ROLE_BEFORE_READY, ROLE_LIFECYCLE_DOMAIN,
+    liveness::RunnerSession,
+    observation_marker::{
+        BACKEND_FIRST_RUNNING_ANNOUNCE, READY, ROLE_LIFECYCLE_HELD, ROLE_TERMINATION_OBSERVED,
+    },
+    role_lifecycle_hold_socket_path,
+    session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
+    target_binding::RoleProcessReceipt,
+};
+use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
+use serde_json::{Value, json};
+
+use crate::actors::sql::{SqlSession, StatementFailure};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration};
+
+const STARTUP_SQL_USER: &str = "role-startup-test";
+
+#[derive(Default)]
+pub(super) struct RoleStartupSigterm;
+
+impl Scenario for RoleStartupSigterm {
+    fn name(&self) -> &'static str {
+        "deployment/role-startup-sigterm"
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn declaration(&self) -> ScenarioDeclaration {
+        super::declarations::for_module("role_directories", self.name(), true, false)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        for (role, label) in [(SessionRole::Fe, "fe"), (SessionRole::Be, "be")] {
+            exercise_role(context, role, label, false)?;
+            exercise_role(context, role, label, true)?;
+        }
+        context.action(
+            "observed startup-first and SIGTERM-first outcomes on exact FE and BE processes",
+        );
+        Ok(())
+    }
+}
+
+pub(super) struct RoleRendezvous {
+    listener: UnixListener,
+    path: PathBuf,
+    token: String,
+}
+
+impl RoleRendezvous {
+    pub(super) fn bind(token: &str) -> Result<Self> {
+        let path = role_lifecycle_hold_socket_path(token).map_err(anyhow::Error::msg)?;
+        let listener = UnixListener::bind(&path)?;
+        let owner = Self {
+            listener,
+            path,
+            token: token.to_owned(),
+        };
+        owner.listener.set_nonblocking(true)?;
+        Ok(owner)
+    }
+
+    pub(super) fn accept(&self, deadline: Instant) -> Result<UnixStream> {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure!(
+                !remaining.is_zero(),
+                "role never entered its authorized observation"
+            );
+            match self.listener.accept() {
+                Ok((mut socket, _)) => {
+                    socket.set_read_timeout(Some(remaining))?;
+                    let mut received = vec![0; self.token.len()];
+                    socket.read_exact(&mut received)?;
+                    ensure!(
+                        received == self.token.as_bytes(),
+                        "unexpected role observation handshake"
+                    );
+                    let mut more = [0];
+                    ensure!(
+                        socket.read(&mut more)? == 0,
+                        "role observation handshake did not finish"
+                    );
+                    return Ok(socket);
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10).min(remaining));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+impl Drop for RoleRendezvous {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn info(client: &reqwest::blocking::Client, port: u16) -> Result<Value> {
+    Ok(client
+        .get(format!("http://127.0.0.1:{port}/v1/info"))
+        .send()?
+        .error_for_status()?
+        .json()?)
+}
+
+fn frontend_starting_refusal(local_port: u16, deadline: Instant) -> Result<Value> {
+    let mut sql = SqlSession::new(STARTUP_SQL_USER, local_port, deadline)?;
+    let error = match sql.execute("SELECT 1") {
+        Err(StatementFailure::Trino(error)) => error,
+        Err(error) => return Err(error.into()),
+        Ok(result) => bail!("FE admitted a statement before final startup publication: {result:?}"),
+    };
+    ensure!(
+        error.error_code == 65548
+            && error.error_name == "SERVER_STARTING_UP"
+            && error.error_type == "INTERNAL_ERROR",
+        "unexpected starting FE statement refusal: {error:?}"
+    );
+    Ok(serde_json::to_value(error)?)
+}
+
+fn exercise_role(
+    context: &ScenarioContext,
+    role: SessionRole,
+    label: &str,
+    startup_first: bool,
+) -> Result<()> {
+    let deadline = context
+        .deadline()
+        .min(Instant::now() + Duration::from_secs(30));
+    let ordering = if startup_first {
+        "startup-first"
+    } else {
+        "signal-first"
+    };
+    let root = context.scenario_root().join(format!("{label}-{ordering}"));
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let (http, native, secondary, absent_fe) = (
+        ReservedTcpPort::new()?,
+        ReservedTcpPort::new()?,
+        ReservedTcpPort::new()?,
+        ReservedTcpPort::new()?,
+    );
+    let fe = role == SessionRole::Fe;
+    let port = http.port();
+    let local_port = secondary.port();
+    let installation_id = format!("{label}-startup-test");
+    let secrets = ClusterTestSessionPlan::new(deadline)?;
+    let token = secrets.fresh_domain_secret()?;
+    let rendezvous = RoleRendezvous::bind(&token)?;
+    let private = tempfile::Builder::new()
+        .prefix("nr-cfg3f-")
+        .tempdir_in("/tmp")?;
+    let declaration = SessionDeclaration {
+        schema_version: DECLARATION_VERSION,
+        session_id: format!("cfg3f-{token}"),
+        launch_id: format!("{label}-{ordering}-{token}"),
+        role,
+        lifetime_millis: u64::try_from(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis(),
+        )?,
+        liveness_socket: private.path().join("session.sock"),
+        handshake_secret: secrets.fresh_domain_secret()?,
+        domain_grants: vec![DomainGrant {
+            domain: ROLE_LIFECYCLE_DOMAIN.into(),
+            grant_id: "hold-startup-publication".into(),
+            parameters: json!({"point": ROLE_BEFORE_READY, "token": token}),
+        }],
+    };
+    let declaration_path = private.path().join("session.json");
+    declaration.write_private(&declaration_path)?;
+    let mut session = RunnerSession::start(declaration)?;
+    let sidecar = if fe {
+        format!(
+            "novarocks.local-client.port={}\nnovarocks.local-client.user={STARTUP_SQL_USER}\n",
+            secondary.port()
+        )
+    } else {
+        format!(
+            "novarocks.native.control-port={}
+novarocks.native.frontend-endpoint=127.0.0.1:{}
+",
+            secondary.port(),
+            absent_fe.port(),
+        )
+    };
+    // All roles use a fresh state root, dedicated ports and one run-only trust value.
+    let etc = private.path().join("etc");
+    fs::create_dir(&etc)?;
+    fs::write(
+        etc.join("node.properties"),
+        format!(
+            "node.environment=role_startup_test
+node.id={installation_id}
+node.internal-address=127.0.0.1
+node.bind-ip=127.0.0.1
+node.data-dir={}
+",
+            root.join("data").display(),
+        ),
+    )?;
+    fs::write(
+        etc.join("config.properties"),
+        format!(
+            "coordinator={fe}
+http-server.http.port={port}
+internal-communication.shared-secret={}
+",
+            secrets.fresh_domain_secret()?,
+        ),
+    )?;
+    fs::write(
+        etc.join("novarocks.properties"),
+        format!(
+            "novarocks.native.port={}
+{sidecar}",
+            native.port()
+        ),
+    )?;
+    let mut command = build_novarocks_command(context.primary_binary(), label, &etc);
+    command
+        .arg("--test-session")
+        .arg(&declaration_path)
+        .current_dir(&root);
+    http.release();
+    native.release();
+    secondary.release();
+    let mut process = ManagedProcess::spawn(
+        format!("{label}-{ordering}"),
+        command,
+        ReadyMarker::StdoutContains(format!("{ROLE_LIFECYCLE_HELD} point={ROLE_BEFORE_READY}")),
+        deadline.saturating_duration_since(Instant::now()),
+        root.join("role.log"),
+    )?;
+    let outcome = (|| {
+        let held = rendezvous.accept(deadline)?;
+        let receipt: RoleProcessReceipt =
+            RoleProcessReceipt::read_private(&session.process_receipt_path())?;
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let before = info(&client, port)?;
+        ensure!(before["nodeId"] == installation_id && before["coordinator"] == fe);
+        ensure!(before["starting"] == true && before["state"] == "ACTIVE");
+        let starting_refusal = fe
+            .then(|| frontend_starting_refusal(local_port, deadline))
+            .transpose()?;
+        let mut stopping_refusal = None;
+        let after_ready = if startup_first {
+            drop(held);
+            process
+                .wait_for_log_contains(READY, deadline.saturating_duration_since(Instant::now()))?;
+            if !fe {
+                process.wait_for_log_contains(
+                    BACKEND_FIRST_RUNNING_ANNOUNCE,
+                    deadline.saturating_duration_since(Instant::now()),
+                )?;
+            }
+            let ready = info(&client, port)?;
+            ensure!(ready["starting"] == false && ready["state"] == "ACTIVE");
+            process.request_termination()?;
+            Some(ready)
+        } else {
+            process.request_termination()?;
+            process.wait_for_log_contains(
+                ROLE_TERMINATION_OBSERVED,
+                deadline.saturating_duration_since(Instant::now()),
+            )?;
+            if fe {
+                stopping_refusal = Some(frontend_starting_refusal(local_port, deadline)?);
+            }
+            drop(held);
+            None
+        };
+        let exit = process.wait_for_successful_exit_until(deadline)?;
+        let log = process.stdout_log_source();
+        let (ready_count, running_announce_count) =
+            log.with_bounded_snapshot_reader(4 * 1024 * 1024, |reader, _| {
+                let mut text = String::new();
+                reader.read_to_string(&mut text)?;
+                Ok((
+                    text.lines().filter(|line| line.starts_with(READY)).count(),
+                    text.lines()
+                        .filter(|line| line.starts_with(BACKEND_FIRST_RUNNING_ANNOUNCE))
+                        .count(),
+                ))
+            })?;
+        fs::write(
+            root.join("role-startup.json"),
+            serde_json::to_vec_pretty(&json!({
+                "role": label, "ordering": ordering, "pid": process.pid(), "native_process_id": receipt.process_id,
+                "main_http_port": port, "binary": context.primary_binary(), "before": before,
+                "ready": after_ready, "ready_publications": ready_count, "first_running_announcements": running_announce_count,
+                "fe_starting_refusal": starting_refusal, "fe_pre_release_stop_refusal": stopping_refusal,
+            "exit_code": exit.code(),
+            }))?,
+        )?;
+        ensure!(
+            ready_count == usize::from(startup_first),
+            "unexpected final publication count"
+        );
+        ensure!(running_announce_count == usize::from(startup_first && !fe));
+        Ok(())
+    })();
+    let cleanup = session.end_and_join();
+    match (outcome, cleanup) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(error)) => Err(error.into()),
+        (Err(primary), Err(cleanup)) => {
+            Err(primary.context(format!("startup test-session cleanup: {cleanup}")))
+        }
+    }
+}

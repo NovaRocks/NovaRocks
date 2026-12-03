@@ -16,53 +16,15 @@
 // under the License.
 
 use crate::TrinoListenerSettings;
-use axum::{Json, Router, extract::State, routing::get};
+use axum::Router;
 use futures::FutureExt;
-use novarocks_http_access::{AccessLevel, HttpAccess};
-use novarocks_query_application::serving_admission::{
-    FrontendServingAdmission, FrontendServingState,
-};
+use novarocks_http_access::HttpAccess;
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
-    time::Instant,
 };
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
-
-#[derive(Clone)]
-pub struct TrinoInfo {
-    version: Arc<str>,
-    environment: Arc<str>,
-    admission: FrontendServingAdmission,
-    started: Instant,
-}
-impl TrinoInfo {
-    pub fn new(version: String, environment: String, admission: FrontendServingAdmission) -> Self {
-        Self {
-            version: version.into(),
-            environment: environment.into(),
-            admission,
-            started: Instant::now(),
-        }
-    }
-
-    pub fn routes(&self, access: HttpAccess) -> Router {
-        access
-            .route(Router::new(), "/v1/info", AccessLevel::Public, get(info))
-            .with_state(self.clone())
-    }
-}
-
-async fn info(State(state): State<TrinoInfo>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "nodeVersion": {"version": state.version.as_ref()},
-        "environment": state.environment.as_ref(),
-        "coordinator": true,
-        "starting": state.admission.snapshot().state == FrontendServingState::Starting,
-        "uptime": format!("{}ms", state.started.elapsed().as_millis()),
-    }))
-}
 
 /// FE owns this listener's readiness, drain, failure observation and actual exit.
 pub struct TrinoListener {

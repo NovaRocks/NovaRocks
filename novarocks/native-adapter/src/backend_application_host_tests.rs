@@ -47,6 +47,8 @@ fn backend_config(grpc_port: u16, advertise_port: u16) -> BackendServerConfig {
         exchange_flow_limits:
             novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
         build_identity: "fixture-backend-build".to_owned(),
+        server_version: "fixture".into(),
+        started_at: std::time::Instant::now(),
         #[cfg(novarocks_dev_controls)]
         test_session: None,
         memory_authority: novarocks_native_adapter::backend_test_support::test_memory_authority(),
@@ -129,7 +131,7 @@ fn host_accepts_an_empty_sealed_execution_role_binding_factory_set() {
         .worker_threads(1)
         .build()
         .expect("build Backend application host runtime");
-    let host = BackendApplicationHost::open(
+    let host = BackendApplicationHost::prepare(
         backend_config(grpc_port, grpc_port),
         BackendDataRuntime::new(
             runtime.handle().clone(),
@@ -137,6 +139,7 @@ fn host_accepts_an_empty_sealed_execution_role_binding_factory_set() {
             BackendNativeTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         ),
+        None,
     )
     .expect("empty sealed catalog runtime set must start");
     host.shutdown()

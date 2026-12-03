@@ -24,7 +24,7 @@ use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileCont
 use novarocks_types::{AdvertiseEndpoint, BackendProcessId, NativeCompatibilityId, NativeEndpoint};
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
-    WorkerAdmissionEpochAuthority, WorkerDrainState, WorkerResultRetainedLimits,
+    WorkerAdmissionEpochAuthority, WorkerResultRetainedLimits,
 };
 
 // Native backend application composition and lifecycle owner.
@@ -32,8 +32,9 @@ use novarocks_worker::{
 use crate::backend_metrics::BackendMetricsRegistry;
 use crate::backend_rpc_service::BackendRpcService;
 use crate::backend_task_execution::{CompiledPackageCompiler, CompiledPackageInterpreter};
-use crate::management_http::MetricsHttpServer;
+use crate::management_http::{ManagementWork, MetricsHttpServer};
 use crate::native_transport_admission::{NativeTransportAdmission, TransportClass};
+use crate::role_stop::RoleStop;
 use crate::root_result_session::{RootProducerLimits, RootProducerPool};
 use crate::runtime_filter_ingress::native_runtime_filter_envelope_ingress;
 use crate::runtime_filter_participant::NativeRuntimeFilterParticipantFactory;
@@ -63,6 +64,7 @@ use novarocks_execution_contract::task_execution::operation::{
 };
 #[cfg(test)]
 use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
 #[cfg(test)]
 use novarocks_worker::ParticipationHost;
 #[cfg(test)]
@@ -77,6 +79,8 @@ const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct BackendServerConfig {
     /// Executable-frozen diagnostic source identity. It does not select an island.
     pub build_identity: String,
+    pub server_version: String,
+    pub started_at: std::time::Instant,
     #[cfg(novarocks_dev_controls)]
     pub test_session: Option<crate::backend_test_session::BackendTestSessionConfig>,
     pub bind_host: String,
@@ -216,7 +220,7 @@ pub struct BackendApplicationError {
 }
 
 impl BackendApplicationError {
-    fn new(kind: BackendApplicationErrorKind, error: impl fmt::Display) -> Self {
+    pub fn new(kind: BackendApplicationErrorKind, error: impl fmt::Display) -> Self {
         Self {
             kind,
             message: error.to_string(),
@@ -254,7 +258,6 @@ pub struct BackendApplicationHost {
     worker_node: WorkerNodeRuntime,
     metrics_http_server: MetricsHttpServer,
     process_descriptor: BackendProcessDescriptor,
-    drain: Arc<WorkerDrainState>,
     announce_task: BackendAnnounceSupervisor,
 }
 
@@ -272,7 +275,6 @@ struct BackendApplicationServices {
     /// This process's immutable identity, minted once by the composition root
     /// below. Every owner that stamps or checks it reads this one value.
     backend_process_id: BackendProcessId,
-    drain: Arc<WorkerDrainState>,
     execution_runtime: Arc<ExecutionRuntime>,
     root_producer_pool: Arc<RootProducerPool>,
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
@@ -504,7 +506,6 @@ fn compose_backend_application_services(
             BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
         })?,
     );
-    let drain = Arc::new(WorkerDrainState::new());
     let exchange_receiver_port: Arc<dyn ExchangeReceiverPort> = Arc::new(
         ExecutionRuntimeExchangeReceiverPort::new(Arc::clone(&execution_runtime)),
     );
@@ -711,7 +712,7 @@ fn compose_backend_application_services(
     // Worker Node. This port cannot submit or reconstruct an UpdateTask.
     #[cfg(novarocks_dev_controls)]
     let test_update_host: Arc<dyn novarocks_worker::TaskExecutionHost> = execution_host.clone();
-    let worker_node = WorkerNodeRuntime::start(novarocks_worker::WorkerNodeConfig {
+    let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
         observation: crate::worker_node_projection::observation_projection(),
         backend: backend_process_id,
         compatibility: native_compatibility_id,
@@ -744,7 +745,18 @@ fn compose_backend_application_services(
     #[cfg(novarocks_dev_controls)]
     if let Some(session) = test_session {
         task_execution_ingress
-            .install_test_controls(session.native.clone(), test_update_host)
+            .install_test_controls(
+                session.native.clone(),
+                test_update_host,
+                session
+                    .scope()
+                    .grants_for(novarocks_failpoint::ROLE_LIFECYCLE_DOMAIN)
+                    .iter()
+                    .any(|grant| {
+                        grant.parameters()["point"] == novarocks_failpoint::ROLE_AFTER_WORKER_DRAIN
+                    })
+                    .then_some(backend_process_id),
+            )
             .map_err(|error| {
                 BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
             })?;
@@ -753,7 +765,6 @@ fn compose_backend_application_services(
     Ok(BackendApplicationServices {
         catalog_manifest,
         backend_process_id,
-        drain,
         execution_runtime,
         root_producer_pool,
         exchange_receiver_port,
@@ -767,11 +778,12 @@ fn compose_backend_application_services(
 }
 
 impl BackendApplicationHost {
-    pub fn open(
+    pub fn prepare(
         config: BackendServerConfig,
         data_runtime: BackendDataRuntime,
+        role_stop: Option<RoleStop>,
     ) -> Result<Self, BackendApplicationError> {
-        Self::open_with_readiness_timeout(config, data_runtime, READINESS_TIMEOUT)
+        Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
     }
 
     pub fn ready_marker(&self) -> &str {
@@ -805,19 +817,43 @@ impl BackendApplicationHost {
         &self.process_descriptor
     }
 
-    /// SIGTERM closes new-query admission and starts process teardown. Existing
-    /// admitted lifecycle owners remain held through their actual physical exit.
-    pub fn begin_drain(&self) {
-        self.metrics_http_server
-            .begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
-        // One flag, set once, before anything reports it: the heartbeat this
-        // BE answers and the announce it sends then read the same value.
-        self.drain.begin_drain();
-        if let Err(error) = self.worker_node.begin_drain() {
-            tracing::error!(%error, "Worker Node refused process admission drain");
-            std::process::abort();
+    /// The process supervisor orders this transition against its first stop.
+    pub fn publish_ready(&self) -> bool {
+        let published = self.worker_node.publish_ready();
+        if published {
+            self.announce_task.serving_changed();
         }
-        self.announce_task.announce_drain();
+        published
+    }
+
+    /// The Worker first closes original new Work. HTTP and Native observers
+    /// read this same published fact; already admitted operations keep custody.
+    pub fn begin_drain(
+        &self,
+        decided_at: std::time::Instant,
+    ) -> Result<(), BackendApplicationError> {
+        self.metrics_http_server
+            .begin_drain_at(decided_at, crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+        self.worker_node.begin_drain().map_err(|error| {
+            BackendApplicationError::new(BackendApplicationErrorKind::Shutdown, error)
+        })?;
+        self.announce_task.serving_changed();
+        Ok(())
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub async fn hold_role_test_point(
+        &self,
+        point: &'static str,
+    ) -> Result<(), BackendApplicationError> {
+        if let Some(session) = &self.test_session {
+            crate::role_test_control::hold(session.scope(), point)
+                .await
+                .map_err(|error| {
+                    BackendApplicationError::new(BackendApplicationErrorKind::Supervision, error)
+                })?;
+        }
+        Ok(())
     }
 
     pub fn poll_failure(
@@ -866,81 +902,28 @@ impl BackendApplicationHost {
     }
 
     pub fn shutdown(mut self) -> Result<(), BackendApplicationError> {
-        let process_id = std::process::id();
-        let observe_shutdown = |stage| {
-            tracing::debug!(process_id, stage, "Backend physical shutdown progressed");
-        };
         observe_shutdown("started");
-        self.metrics_http_server
-            .begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+        let admission = self.begin_drain(std::time::Instant::now());
         #[cfg(novarocks_dev_controls)]
         let controls_result = self
             .test_session
             .as_mut()
             .map_or(Ok(()), |session| session.close_role_and_join());
-        self.announce_task.stop();
+        let announce_result = self.announce_task.stop();
         observe_shutdown("announce_joined");
-        self.worker_node.begin_drain().unwrap_or_else(|error| {
-            tracing::error!(%error, "Worker Node refused shutdown admission drain");
-            std::process::abort();
-        });
-        // Close ingress before draining drivers, so no CreateTask can
-        // install a new completion slot behind the shutdown boundary.
-        self.grpc_server.begin_stop();
-        self.control_grpc_server.begin_stop();
-        let data_listener_shutdown = self.grpc_server.stop();
-        observe_shutdown("data_listener_joined");
-        let control_listener_shutdown = self.control_grpc_server.stop();
-        observe_shutdown("control_listener_joined");
-        let listeners_closed = data_listener_shutdown.is_ok() && control_listener_shutdown.is_ok();
-        let listener_shutdown =
-            combine_shutdown_results(data_listener_shutdown, control_listener_shutdown);
-        if !listeners_closed {
-            // Without physical closure the original Node cannot end replay
-            // retention or claim a successful process-owner shutdown.
-            tracing::error!(error = ?listener_shutdown, "Native listener closure remains unproved");
-            std::process::abort();
-        }
-        self.worker_node
-            .confirm_ingress_closed()
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "Worker Node refused actual Native ingress closure");
-                std::process::abort();
-            });
-        // Cancel and join root producers before driver pending_finish waits.
-        // Completion of this join does not free pool backings; their owner is
-        // still retained here until Host destruction.
-        let producer_result = self.root_producer_pool.shutdown();
-        observe_shutdown("root_producers_joined");
-        #[cfg(novarocks_dev_controls)]
-        let producer_result = combine_shutdown_results(controls_result, producer_result);
-        // This shutdown result is only a redacted CLI diagnostic, never a
-        // Task cause, retry decision or resource-release proof.
-        let execution_result = self
-            .execution_runtime
-            .shutdown_driver_execution()
-            .map_err(|cause| cause.safe_detail().to_string());
-        observe_shutdown("drivers_joined");
-        let execution_result = combine_shutdown_results(
-            execution_result,
-            self.execution_runtime
-                .shutdown_sink_io()
-                .map_err(|cause| cause.safe_detail().to_string()),
+        let listener_shutdown = close_native_ingress(
+            Some(&mut self.grpc_server),
+            Some(&mut self.control_grpc_server),
         );
-        observe_shutdown("sink_io_joined");
-        // Driver shutdown publishes every actual-stop fact. Only after that
-        // may the fixed completion owner drain its exact slots and return.
-        let completion_result = self.task_completion_supervisor.shutdown();
-        observe_shutdown("completion_supervisor_joined");
-        let node_result = self
-            .worker_node
-            .drain_and_join()
-            .map_err(|(error, original)| {
-                let _original = std::mem::ManuallyDrop::new(original);
-                tracing::error!(%error, "Worker Node physical join failed");
-                std::process::abort();
-            });
-        observe_shutdown("worker_node_joined");
+        require_worker_drain(admission, &listener_shutdown);
+        let node_result = shutdown_worker(
+            self.worker_node,
+            &self.root_producer_pool,
+            &self.execution_runtime,
+            &self.task_completion_supervisor,
+        );
+        #[cfg(novarocks_dev_controls)]
+        let node_result = combine_shutdown_results(controls_result, node_result);
         #[cfg(novarocks_dev_controls)]
         let node_result = combine_shutdown_results(
             node_result,
@@ -950,25 +933,22 @@ impl BackendApplicationHost {
         );
         let metrics_result = self.metrics_http_server.stop();
         combine_shutdown_results(
-            combine_shutdown_results(
-                combine_shutdown_results(
-                    combine_shutdown_results(listener_shutdown, producer_result),
-                    execution_result,
-                ),
-                combine_shutdown_results(completion_result, node_result),
-            ),
+            combine_shutdown_results(announce_result, node_result),
             metrics_result,
         )
         .map_err(|error| BackendApplicationError::new(BackendApplicationErrorKind::Shutdown, error))
     }
 
-    fn open_with_readiness_timeout(
+    fn prepare_with_readiness_timeout(
         config: BackendServerConfig,
         data_runtime: BackendDataRuntime,
+        role_stop: Option<RoleStop>,
         readiness_timeout: Duration,
     ) -> Result<Self, BackendApplicationError> {
         let BackendServerConfig {
             build_identity,
+            server_version,
+            started_at,
             #[cfg(novarocks_dev_controls)]
             test_session,
             bind_host,
@@ -1151,7 +1131,7 @@ impl BackendApplicationHost {
                 )
             })?;
         #[cfg(novarocks_dev_controls)]
-        let test_session = test_session
+        let mut test_session = test_session
             .as_ref()
             .map(|config| config.bind(backend_process_id))
             .transpose()
@@ -1183,251 +1163,332 @@ impl BackendApplicationHost {
             #[cfg(novarocks_dev_controls)]
             test_session.as_ref(),
         )?;
-        let process_descriptor = BackendProcessDescriptor::try_new(
-            services.backend_process_id,
-            RuntimeEndpoint::new(
-                advertise_endpoint.host.clone(),
-                i32::from(advertise_endpoint.port),
-            )
-            .map_err(|error| {
-                BackendApplicationError::new(
-                    BackendApplicationErrorKind::Configuration,
-                    format!("resolve backend process endpoint: {error}"),
+        let mut metrics_http_server = None;
+        let mut grpc_server = None;
+        let mut control_grpc_server = None;
+        let prepared = (|| {
+            let process_descriptor = BackendProcessDescriptor::try_new(
+                services.backend_process_id,
+                RuntimeEndpoint::new(
+                    advertise_endpoint.host.clone(),
+                    i32::from(advertise_endpoint.port),
                 )
-            })?,
-            RuntimeEndpoint::new(
-                advertise_control_endpoint.host.clone(),
-                i32::from(advertise_control_endpoint.port),
-            )
-            .map_err(|error| {
-                BackendApplicationError::new(
-                    BackendApplicationErrorKind::Configuration,
-                    format!("resolve backend process control endpoint: {error}"),
-                )
-            })?,
-            native_trust.deployment_id().as_str(),
-            &build_identity,
-            native_compatibility_id,
-            preparation_limits.per_participation(),
-        )
-        .map_err(|error| {
-            BackendApplicationError::new(
-                BackendApplicationErrorKind::Configuration,
-                format!("construct backend process descriptor: {error}"),
-            )
-        })?;
-        let process_descriptor = match &services.catalog_manifest {
-            Some((mode, manifest)) => process_descriptor
-                .with_catalog_manifest(CatalogManifestCommitment::new(*mode, manifest.root()))
                 .map_err(|error| {
-                    BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
+                    BackendApplicationError::new(
+                        BackendApplicationErrorKind::Configuration,
+                        format!("resolve backend process endpoint: {error}"),
+                    )
                 })?,
-            None => process_descriptor,
-        };
-        // The composed host has installed all V1 domain producers and their
-        // exact exit guards before this immutable descriptor can be announced.
-        let root_support =
-            novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
-                process_descriptor.control_endpoint().clone(),
-                novarocks_result_contract::RootProfileId::V1,
-            );
-        let process_descriptor = process_descriptor
-            .with_bounded_root_support(root_support)
+                RuntimeEndpoint::new(
+                    advertise_control_endpoint.host.clone(),
+                    i32::from(advertise_control_endpoint.port),
+                )
+                .map_err(|error| {
+                    BackendApplicationError::new(
+                        BackendApplicationErrorKind::Configuration,
+                        format!("resolve backend process control endpoint: {error}"),
+                    )
+                })?,
+                native_trust.deployment_id().as_str(),
+                &build_identity,
+                native_compatibility_id,
+                preparation_limits.per_participation(),
+            )
             .map_err(|error| {
                 BackendApplicationError::new(
                     BackendApplicationErrorKind::Configuration,
-                    format!("advertise backend bounded root support: {error}"),
+                    format!("construct backend process descriptor: {error}"),
                 )
             })?;
-        let metrics_registry = Arc::new(
-            BackendMetricsRegistry::new()
-                .and_then(|registry| registry.with_process_memory(process_memory))
-                .and_then(|registry| {
-                    registry.with_transport_memory(readiness_runtime.transport_memory_observation())
-                })
+            let process_descriptor = match &services.catalog_manifest {
+                Some((mode, manifest)) => process_descriptor
+                    .with_catalog_manifest(CatalogManifestCommitment::new(*mode, manifest.root()))
+                    .map_err(|error| {
+                        BackendApplicationError::new(
+                            BackendApplicationErrorKind::Configuration,
+                            error,
+                        )
+                    })?,
+                None => process_descriptor,
+            };
+            // The composed host has installed all V1 domain producers and their
+            // exact exit guards before this immutable descriptor can be announced.
+            let root_support =
+                novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
+                    process_descriptor.control_endpoint().clone(),
+                    novarocks_result_contract::RootProfileId::V1,
+                );
+            let process_descriptor = process_descriptor
+                .with_bounded_root_support(root_support)
                 .map_err(|error| {
-                    BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
-                })?
-                .with_exchange_flow(Arc::clone(&services.execution_runtime))
-                .with_native_query_resources({
-                    let host = Arc::clone(&services.participation_host);
-                    Arc::new(move || host.query_resource_snapshot())
-                })
-                .with_worker_node(services.task_control.clone())
-                .with_inbound_retention(Arc::clone(&services.task_inbound_capabilities)),
-        );
-        let metrics_http_server = MetricsHttpServer::start(
-            std::net::SocketAddr::new(metrics_bind_ip, metrics_http_port),
-            metrics_access,
-            metrics_registry,
-            #[cfg(novarocks_dev_controls)]
-            test_session
-                .as_ref()
-                .and_then(|session| session.management_response.clone()),
-        )
-        .map_err(|error| BackendApplicationError::new(BackendApplicationErrorKind::Start, error))?;
-        // The participant owner, because an attempt is reachable only
-        // through the one that installed it, and every intent's participant is
-        // installed by the participation host.
-        let runtime_filter_authority: Arc<
-            dyn crate::runtime_filter_ingress::BackendRuntimeFilterParticipantAuthority,
-        > = services.participation_host.clone();
-        let runtime_filter_ingress =
-            native_runtime_filter_envelope_ingress(runtime_filter_authority);
-        #[cfg(novarocks_dev_controls)]
-        if let Some(session) = &test_session {
-            runtime_filter_ingress
-                .install_test_controls(session.native.clone())
-                .map_err(|error| {
-                    BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
+                    BackendApplicationError::new(
+                        BackendApplicationErrorKind::Configuration,
+                        format!("advertise backend bounded root support: {error}"),
+                    )
                 })?;
-        }
-        let runtime_filter_ingress: Arc<dyn BackendRuntimeFilterEnvelopeIngress> =
-            runtime_filter_ingress;
-        let admission_epoch: Arc<dyn WorkerAdmissionEpochAuthority> =
-            Arc::new(services.task_control.clone());
-        let service = BackendRpcService::new_observed(
-            Arc::clone(&services.task_execution_ingress),
-            Arc::clone(&services.participation_host)
-                as Arc<
-                    dyn novarocks_native_adapter::catalog_prune_rpc::CatalogReachabilityAuthority,
-                >,
-            runtime_filter_ingress,
-            Arc::clone(&services.exchange_receiver_port),
-            Arc::clone(&services.task_inbound_capabilities),
-            BackendHeartbeatResponder::new(
-                process_descriptor.clone(),
-                Arc::clone(&services.drain),
-                admission_epoch,
-            ),
-            readiness_runtime.transport_memory_observation().cloned(),
-        );
-        let service = match &services.catalog_manifest {
-            Some((_, manifest)) => service
-                .with_catalog_manifest(Arc::clone(manifest))
-                .map_err(|error| {
-                    BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
-                })?,
-            None => service,
-        };
-        #[cfg(novarocks_dev_controls)]
-        let service = match &test_session {
-            Some(session) => service.with_test_controls(session.native.clone()),
-            None => service,
-        };
-        let root_reader = novarocks_native_adapter::root_result_reader::NativeRootResultReader::new(
-            services.task_control.clone(),
-        );
-        #[cfg(novarocks_dev_controls)]
-        let root_reader = root_reader
-            .with_test_controls(test_session.as_ref().map(|session| session.native.clone()))
-            .with_observation_controls(
-                test_session
-                    .as_ref()
-                    .and_then(|session| session.observation.clone()),
+            let metrics_registry = Arc::new(
+                BackendMetricsRegistry::new()
+                    .and_then(|registry| registry.with_process_memory(process_memory))
+                    .and_then(|registry| {
+                        registry
+                            .with_transport_memory(readiness_runtime.transport_memory_observation())
+                    })
+                    .map_err(|error| {
+                        BackendApplicationError::new(
+                            BackendApplicationErrorKind::Configuration,
+                            error,
+                        )
+                    })?
+                    .with_exchange_flow(Arc::clone(&services.execution_runtime))
+                    .with_native_query_resources({
+                        let host = Arc::clone(&services.participation_host);
+                        Arc::new(move || host.query_resource_snapshot())
+                    })
+                    .with_worker_node(services.task_control.clone())
+                    .with_inbound_retention(Arc::clone(&services.task_inbound_capabilities)),
             );
-        let mut grpc_server = match NativeRpcListener::start_backend_observed(
-            &bind_host,
-            grpc_port,
-            service.clone(),
-            Arc::clone(&native_trust),
-            native_transport.incoming_adapter(),
-            "backend",
-            novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendData,
-            "native-backend-grpc",
-            novarocks_native_adapter::backend_metrics::record_backend_native_authentication_failure,
-            novarocks_native_adapter::backend_metrics::record_backend_native_tls_handshake_failure,
-            native_ingress,
-            transport_admission.clone(),
-            TransportClass::Data,
-            Some(Arc::new(root_reader)),
-            readiness_runtime.transport_memory_observation().cloned(),
-        ) {
-            Ok(server) => server,
-            Err(error) => {
-                let metrics_result = metrics_http_server.stop();
-                let primary = BackendApplicationError::new(
+            let serving = services.worker_node.serving_observation();
+            let node_info = NodeInfo::new(
+                installation_id.clone(),
+                server_version,
+                environment.clone(),
+                false,
+                started_at,
+            )
+            .routes(metrics_access, {
+                let serving = Arc::clone(&serving);
+                move || {
+                    let state = serving.snapshot();
+                    NodeInfoLifecycle {
+                        started: state.started(),
+                        shutting_down: state.is_draining(),
+                    }
+                }
+            });
+            let management_work = ManagementWork::default();
+            let management_work = match role_stop {
+                Some(stop) => management_work
+                    .with_role_stop(stop, || crate::native_server::SHUTDOWN_DRAIN_TIMEOUT),
+                None => management_work,
+            };
+            metrics_http_server = Some(
+                MetricsHttpServer::start(
+                    std::net::SocketAddr::new(metrics_bind_ip, metrics_http_port),
+                    metrics_access,
+                    metrics_registry,
+                    node_info,
+                    management_work,
+                    #[cfg(novarocks_dev_controls)]
+                    test_session
+                        .as_ref()
+                        .and_then(|session| session.management_response.clone()),
+                    #[cfg(novarocks_dev_controls)]
+                    test_session.as_ref().map(|session| session.scope().clone()),
+                )
+                .map_err(|error| {
+                    BackendApplicationError::new(BackendApplicationErrorKind::Start, error)
+                })?,
+            );
+            // The participant owner, because an attempt is reachable only
+            // through the one that installed it, and every intent's participant is
+            // installed by the participation host.
+            let runtime_filter_authority: Arc<
+                dyn crate::runtime_filter_ingress::BackendRuntimeFilterParticipantAuthority,
+            > = services.participation_host.clone();
+            let runtime_filter_ingress =
+                native_runtime_filter_envelope_ingress(runtime_filter_authority);
+            #[cfg(novarocks_dev_controls)]
+            if let Some(session) = &test_session {
+                runtime_filter_ingress
+                    .install_test_controls(session.native.clone())
+                    .map_err(|error| {
+                        BackendApplicationError::new(
+                            BackendApplicationErrorKind::Configuration,
+                            error,
+                        )
+                    })?;
+            }
+            let runtime_filter_ingress: Arc<dyn BackendRuntimeFilterEnvelopeIngress> =
+                runtime_filter_ingress;
+            let admission_epoch: Arc<dyn WorkerAdmissionEpochAuthority> =
+                Arc::new(services.task_control.clone());
+            let service = BackendRpcService::new_observed(
+                Arc::clone(&services.task_execution_ingress),
+                Arc::clone(&services.participation_host)
+                    as Arc<
+                        dyn novarocks_native_adapter::catalog_prune_rpc::CatalogReachabilityAuthority,
+                    >,
+                runtime_filter_ingress,
+                Arc::clone(&services.exchange_receiver_port),
+                Arc::clone(&services.task_inbound_capabilities),
+                BackendHeartbeatResponder::new(
+                    process_descriptor.clone(),
+                    Arc::clone(&serving),
+                    admission_epoch,
+                ),
+                readiness_runtime.transport_memory_observation().cloned(),
+            );
+            let service = match &services.catalog_manifest {
+                Some((_, manifest)) => service
+                    .with_catalog_manifest(Arc::clone(manifest))
+                    .map_err(|error| {
+                        BackendApplicationError::new(
+                            BackendApplicationErrorKind::Configuration,
+                            error,
+                        )
+                    })?,
+                None => service,
+            };
+            #[cfg(novarocks_dev_controls)]
+            let service = match &test_session {
+                Some(session) => service.with_test_controls(session.native.clone()),
+                None => service,
+            };
+            let root_reader =
+                novarocks_native_adapter::root_result_reader::NativeRootResultReader::new(
+                    services.task_control.clone(),
+                );
+            #[cfg(novarocks_dev_controls)]
+            let root_reader = root_reader
+                .with_test_controls(test_session.as_ref().map(|session| session.native.clone()))
+                .with_observation_controls(
+                    test_session
+                        .as_ref()
+                        .and_then(|session| session.observation.clone()),
+                );
+            grpc_server = Some(NativeRpcListener::start_backend_observed(
+                &bind_host,
+                grpc_port,
+                service.clone(),
+                Arc::clone(&native_trust),
+                native_transport.incoming_adapter(),
+                "backend",
+                novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendData,
+                "native-backend-grpc",
+                novarocks_native_adapter::backend_metrics::record_backend_native_authentication_failure,
+                novarocks_native_adapter::backend_metrics::record_backend_native_tls_handshake_failure,
+                native_ingress,
+                transport_admission.clone(),
+                TransportClass::Data,
+                Some(Arc::new(root_reader)),
+                readiness_runtime.transport_memory_observation().cloned(),
+            ).map_err(|error| {
+                BackendApplicationError::new(
                     BackendApplicationErrorKind::Start,
                     format!("start native backend gRPC server on {bind_host}:{grpc_port}: {error}"),
-                );
-                return Err(match metrics_result {
-                    Ok(()) => primary,
-                    Err(cleanup_error) => primary.with_cleanup_context(cleanup_error),
-                });
-            }
-        };
+                )
+            })?);
 
-        let mut control_grpc_server = match NativeRpcListener::start_backend_observed(
-            &bind_host,
-            control_grpc_port,
-            service,
-            native_trust,
-            native_transport.incoming_adapter(),
-            "backend-control",
-            novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendControl,
-            "native-backend-control-grpc",
-            novarocks_native_adapter::backend_metrics::record_backend_native_authentication_failure,
-            novarocks_native_adapter::backend_metrics::record_backend_native_tls_handshake_failure,
-            native_ingress,
-            transport_admission,
-            TransportClass::Control,
-            None,
-            readiness_runtime.transport_memory_observation().cloned(),
-        ) {
-            Ok(server) => server,
-            Err(error) => {
-                metrics_http_server.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
-                grpc_server.begin_stop();
-                let primary = BackendApplicationError::new(
+            control_grpc_server = Some(NativeRpcListener::start_backend_observed(
+                &bind_host,
+                control_grpc_port,
+                service,
+                native_trust,
+                native_transport.incoming_adapter(),
+                "backend-control",
+                novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendControl,
+                "native-backend-control-grpc",
+                novarocks_native_adapter::backend_metrics::record_backend_native_authentication_failure,
+                novarocks_native_adapter::backend_metrics::record_backend_native_tls_handshake_failure,
+                native_ingress,
+                transport_admission,
+                TransportClass::Control,
+                None,
+                readiness_runtime.transport_memory_observation().cloned(),
+            ).map_err(|error| {
+                BackendApplicationError::new(
                     BackendApplicationErrorKind::Start,
-                    format!(
-                        "start native backend control gRPC server on {bind_host}:{control_grpc_port}: {error}"
-                    ),
+                    format!("start native backend control gRPC server on {bind_host}:{control_grpc_port}: {error}"),
+                )
+            })?);
+
+            for (endpoint, class) in [
+                (readiness_endpoint, TransportClass::Data),
+                (control_readiness_endpoint, TransportClass::Control),
+            ] {
+                wait_for_backend_native_endpoint_ready(
+                    &readiness_runtime,
+                    endpoint,
+                    class,
+                    readiness_timeout,
+                )
+                .map_err(|error| {
+                    BackendApplicationError::new(
+                        BackendApplicationErrorKind::Readiness,
+                        format!("advertised endpoint readiness failed: {error}"),
+                    )
+                })?;
+            }
+
+            let announce_task = BackendAnnounceSupervisor::start(
+                readiness_runtime,
+                frontend_endpoint,
+                process_descriptor.clone(),
+                serving,
+                announce_interval.max(Duration::from_millis(100)),
+                announce_initial_backoff,
+                announce_max_backoff,
+                #[cfg(novarocks_dev_controls)]
+                test_session.as_ref().is_some_and(|session| {
+                    session
+                        .scope()
+                        .grants_for(crate::role_test_control::DOMAIN)
+                        .iter()
+                        .any(|grant| {
+                            grant.parameters()["point"].as_str()
+                                == Some(crate::role_test_control::BEFORE_READY)
+                        })
+                }),
+            )
+            .map_err(|error| {
+                BackendApplicationError::new(
+                    BackendApplicationErrorKind::Start,
+                    format!("spawn backend announce service: {error}"),
+                )
+            })?;
+            Ok((process_descriptor, announce_task))
+        })();
+
+        let (process_descriptor, announce_task) = match prepared {
+            Ok(prepared) => prepared,
+            Err(primary) => {
+                if let Some(http) = &metrics_http_server {
+                    http.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+                }
+                let admission = services.worker_node.begin_drain();
+                #[cfg(novarocks_dev_controls)]
+                let controls = test_session
+                    .as_mut()
+                    .map_or(Ok(()), |session| session.close_role_and_join());
+                #[cfg(not(novarocks_dev_controls))]
+                let controls = Ok(());
+                let listeners =
+                    close_native_ingress(grpc_server.as_mut(), control_grpc_server.as_mut());
+                require_worker_drain(admission, &listeners);
+                let workers = shutdown_worker(
+                    services.worker_node,
+                    &services.root_producer_pool,
+                    &services.execution_runtime,
+                    &services.task_completion_supervisor,
                 );
+                #[cfg(novarocks_dev_controls)]
+                let workers = combine_shutdown_results(
+                    workers,
+                    test_session
+                        .as_mut()
+                        .map_or(Ok(()), |session| session.join_participation_output()),
+                );
+                let metrics = metrics_http_server.map_or(Ok(()), MetricsHttpServer::stop);
                 return Err(append_cleanup_results(
                     primary,
-                    [grpc_server.stop(), metrics_http_server.stop()],
+                    [controls, workers, metrics],
                 ));
             }
         };
 
-        for (endpoint, class) in [
-            (readiness_endpoint, TransportClass::Data),
-            (control_readiness_endpoint, TransportClass::Control),
-        ] {
-            if let Err(error) = wait_for_backend_native_endpoint_ready(
-                &readiness_runtime,
-                endpoint,
-                class,
-                readiness_timeout,
-            ) {
-                metrics_http_server.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
-                grpc_server.begin_stop();
-                control_grpc_server.begin_stop();
-                let listener_result = grpc_server.stop();
-                let control_listener_result = control_grpc_server.stop();
-                let metrics_result = metrics_http_server.stop();
-                let primary = BackendApplicationError::new(
-                    BackendApplicationErrorKind::Readiness,
-                    format!("advertised endpoint readiness failed: {error}"),
-                );
-                return Err(append_cleanup_results(
-                    primary,
-                    [listener_result, control_listener_result, metrics_result],
-                ));
-            }
-        }
-
-        let announce_task = BackendAnnounceSupervisor::start(
-            readiness_runtime,
-            frontend_endpoint,
-            process_descriptor.clone(),
-            Arc::clone(&services.drain),
-            announce_interval.max(Duration::from_millis(100)),
-            announce_initial_backoff,
-            announce_max_backoff,
-        );
-
+        let metrics_http_server = metrics_http_server.expect("prepared management server");
+        let grpc_server = grpc_server.expect("prepared Native data server");
+        let control_grpc_server = control_grpc_server.expect("prepared Native control server");
         let main_http_port = metrics_http_server.bound_addr().port();
         Ok(Self {
             #[cfg(novarocks_dev_controls)]
@@ -1446,10 +1507,86 @@ impl BackendApplicationHost {
             worker_node: services.worker_node,
             metrics_http_server,
             process_descriptor,
-            drain: services.drain,
             announce_task,
         })
     }
+}
+
+fn observe_shutdown(stage: &'static str) {
+    tracing::debug!(
+        process_id = std::process::id(),
+        stage,
+        "Backend physical shutdown progressed"
+    );
+}
+
+fn close_native_ingress(
+    mut data: Option<&mut NativeRpcListener>,
+    mut control: Option<&mut NativeRpcListener>,
+) -> Result<(), String> {
+    if let Some(data) = data.as_deref_mut() {
+        data.begin_stop();
+    }
+    if let Some(control) = control.as_deref_mut() {
+        control.begin_stop();
+    }
+    let data = data.map_or(Ok(()), NativeRpcListener::stop);
+    observe_shutdown("data_listener_joined");
+    let control = control.map_or(Ok(()), NativeRpcListener::stop);
+    observe_shutdown("control_listener_joined");
+    combine_shutdown_results(data, control)
+}
+
+fn require_worker_drain<E: fmt::Display>(admission: Result<(), E>, ingress: &Result<(), String>) {
+    if let Err(error) = admission {
+        tracing::error!(%error, "Worker Node refused process admission drain");
+        std::process::abort();
+    }
+    if let Err(error) = ingress {
+        // The original Node can end replay retention only after real closure.
+        tracing::error!(%error, "Native listener closure remains unproved");
+        std::process::abort();
+    }
+}
+
+fn shutdown_worker(
+    worker_node: WorkerNodeRuntime,
+    root_producers: &RootProducerPool,
+    execution: &ExecutionRuntime,
+    completions: &novarocks_worker::TaskCompletionSupervisor,
+) -> Result<(), String> {
+    worker_node
+        .confirm_ingress_closed()
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "Worker Node refused actual Native ingress closure");
+            std::process::abort();
+        });
+    // All original input bodies have left; then join the producer/driver and
+    // sink owners before collecting their completion facts from the Worker.
+    let producers = root_producers.shutdown();
+    observe_shutdown("root_producers_joined");
+    let drivers = execution
+        .shutdown_driver_execution()
+        .map_err(|cause| cause.safe_detail().to_string());
+    observe_shutdown("drivers_joined");
+    let sink = execution
+        .shutdown_sink_io()
+        .map_err(|cause| cause.safe_detail().to_string());
+    observe_shutdown("sink_io_joined");
+    let completions = completions.shutdown();
+    observe_shutdown("completion_supervisor_joined");
+    worker_node
+        .drain_and_join()
+        .unwrap_or_else(|(error, original)| {
+            let _original = std::mem::ManuallyDrop::new(original);
+            tracing::error!(%error, "Worker Node physical join failed");
+            std::process::abort();
+        });
+    observe_shutdown("worker_node_joined");
+    combine_shutdown_results(
+        combine_shutdown_results(producers, drivers),
+        combine_shutdown_results(sink, completions),
+    )
 }
 
 #[cfg(test)]
@@ -1659,6 +1796,8 @@ mod tests {
         let control_grpc_port = unused_port();
         BackendServerConfig {
             build_identity: "fixture-backend-build".to_owned(),
+            server_version: "fixture".into(),
+            started_at: std::time::Instant::now(),
             #[cfg(novarocks_dev_controls)]
             test_session: None,
             memory_authority: novarocks_native_adapter::backend_test_support::test_memory_authority(
@@ -1941,7 +2080,7 @@ mod tests {
                 .root_joint_retained_bytes_per_process as usize;
         config.result_retained_limits =
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
-        let error = BackendApplicationHost::open(config, test_data_runtime()).unwrap_err();
+        let error = BackendApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
         assert_eq!(error.kind(), BackendApplicationErrorKind::Configuration);
         assert!(
             error
@@ -1976,7 +2115,8 @@ mod tests {
             let required = config.result_retained_limits.per_process().get();
             config.result_retained_limits =
                 WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
-            let error = BackendApplicationHost::open(config, test_data_runtime()).unwrap_err();
+            let error =
+                BackendApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
             assert_eq!(error.kind(), BackendApplicationErrorKind::Configuration);
             assert!(
                 error
@@ -2000,7 +2140,7 @@ mod tests {
         let metrics_port = config.metrics_http_port;
         config.control_grpc_port = control_port;
         config.advertise_control_endpoint.port = control_port;
-        let error = BackendApplicationHost::open(config, test_data_runtime()).unwrap_err();
+        let error = BackendApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
         assert_eq!(error.kind(), BackendApplicationErrorKind::Start);
         assert!(
             error
@@ -2023,9 +2163,10 @@ mod tests {
         let control_port = config.control_grpc_port;
         let metrics_port = config.metrics_http_port;
         config.advertise_control_endpoint.host = "127.0.0.2".to_string();
-        let error = BackendApplicationHost::open_with_readiness_timeout(
+        let error = BackendApplicationHost::prepare_with_readiness_timeout(
             config,
             test_data_runtime(),
+            None,
             Duration::from_millis(25),
         )
         .unwrap_err();
@@ -2043,9 +2184,10 @@ mod tests {
         let control_port = config.control_grpc_port;
         let metrics_port = config.metrics_http_port;
         config.advertise_endpoint.host = "127.0.0.2".to_string();
-        let error = BackendApplicationHost::open_with_readiness_timeout(
+        let error = BackendApplicationHost::prepare_with_readiness_timeout(
             config,
             test_data_runtime(),
+            None,
             std::time::Duration::from_millis(25),
         )
         .expect_err("unreachable advertised endpoint must fail readiness");
@@ -2055,6 +2197,103 @@ mod tests {
             .expect("readiness cleanup must release the started listener");
         let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
         let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
+    }
+
+    #[test]
+    fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
+        use crate::backend_task_execution::tests::node_fixture::await_original;
+        use novarocks_execution_contract::{
+            AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor, TaskOperationId,
+        };
+        use novarocks_types::identity::{AttemptId, FrontendProcessId, QueryExecutionId, QueryId};
+        use novarocks_worker::{
+            WorkerAdmissionEpochAuthority, WorkerControlReplyBody, WorkerRequestError,
+        };
+        use std::time::Instant;
+
+        let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
+        for startup_wins in [false, true] {
+            let grpc_port = unused_port();
+            let mut config = backend_config(grpc_port, grpc_port);
+            config.started_at = Instant::now() - Duration::from_secs(1);
+            config.installation_id = "be-deployment-id".into();
+            config.environment = "warehouse_a".into();
+            let metrics_port = config.metrics_http_port;
+            let (request, stop) = crate::role_stop::role_stop_channel();
+            let host =
+                BackendApplicationHost::prepare(config, test_data_runtime(), Some(stop.clone()))
+                    .expect("all local components installed");
+            let worker = host.worker_node.task_control();
+            let participation = ParticipationRef::new(
+                QueryExecutionId::new(QueryId::new(5, 6), AttemptId::new(1).unwrap()).unwrap(),
+                FrontendProcessId::new_v7(),
+                host.process_descriptor().process_id(),
+            );
+            let acquire = || {
+                let request = AcquireParticipationAdmissionTicket::new(
+                    TaskOperationId::new_v7(),
+                    participation,
+                    LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
+                    host.worker_node.compatibility(),
+                    worker.admission_epoch_capability(),
+                );
+                let ticket =
+                    AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes())
+                        .unwrap();
+                await_original(worker.acquire(
+                    request,
+                    ticket,
+                    worker.now().saturating_add(Duration::from_secs(2)),
+                ))
+            };
+            let info = || {
+                let response = http_get(metrics_port, "/v1/info").expect("read backend info");
+                assert!(response.starts_with("HTTP/1.1 200"));
+                serde_json::from_str::<serde_json::Value>(
+                    response.split_once("\r\n\r\n").unwrap().1,
+                )
+                .expect("backend info JSON")
+            };
+            let initial = info();
+            assert_eq!(initial.as_object().unwrap().len(), 7);
+            assert_eq!(initial["nodeId"], "be-deployment-id");
+            assert_eq!(initial["nodeVersion"]["version"], "fixture");
+            assert_eq!(initial["environment"], "warehouse_a");
+            assert_eq!(initial["coordinator"], false);
+            assert_eq!(initial["starting"], true);
+            assert_eq!(initial["state"], "ACTIVE");
+            let uptime = initial["uptime"].as_str().unwrap();
+            assert!(uptime.strip_suffix("ms").unwrap().parse::<u128>().unwrap() >= 1000);
+            assert!(matches!(
+                acquire(),
+                Err(WorkerRequestError::StartupIncomplete)
+            ));
+
+            if startup_wins {
+                assert_eq!(stop.before_stop(|| host.publish_ready()), Some(true));
+                assert_eq!(info()["starting"], false);
+                let delivery = acquire().expect("the Worker opens only after local publication");
+                assert!(matches!(
+                    delivery.body(),
+                    WorkerControlReplyBody::Admission(Ok(_))
+                ));
+            }
+            request.request();
+            assert_eq!(stop.before_stop(|| host.publish_ready()), None);
+            let decided_at = stop.requested_at().expect("accepted first stop");
+            host.begin_drain(decided_at)
+                .expect("close original Work admission");
+            host.begin_drain(decided_at).expect("repeat original stop");
+            let stopping = info();
+            assert_eq!(stopping["starting"], !startup_wins);
+            assert_eq!(stopping["state"], "SHUTTING_DOWN");
+            assert!(
+                acquire().is_err(),
+                "fresh Work cannot pass the draining Worker"
+            );
+            host.shutdown().expect("join all backend owners");
+            TcpListener::bind(("127.0.0.1", metrics_port)).expect("management listener joined");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2068,7 +2307,7 @@ mod tests {
         let metrics_port = unused_port();
         let mut config = backend_config(grpc_port, grpc_port);
         config.metrics_http_port = metrics_port;
-        let host = BackendApplicationHost::open(config, test_data_runtime())
+        let host = BackendApplicationHost::prepare(config, test_data_runtime(), None)
             .expect("native backend host starts");
 
         let mut missing_auth = NovaRocksGrpcClient::new(connect_live_channel(grpc_port).await);
@@ -2119,16 +2358,23 @@ mod tests {
             connect_live_channel(host.connectable_control_native_endpoint().port()).await,
             frontend_caller.client_interceptor(),
         );
+        let exact_heartbeat = HeartbeatRequest {
+            expected_process_id: Some(
+                novarocks_proto_codec::membership::BackendProcessId::from_domain(
+                    host.process_descriptor().process_id(),
+                )
+                .as_proto()
+                .clone(),
+            ),
+        };
+        let before_ready = authenticated
+            .heartbeat(exact_heartbeat.clone())
+            .await
+            .expect_err("startup connections cannot attest a Running Worker");
+        assert_eq!(before_ready.code(), tonic::Code::Unavailable);
+        assert!(host.publish_ready(), "publish local startup");
         let heartbeat = authenticated
-            .heartbeat(HeartbeatRequest {
-                expected_process_id: Some(
-                    novarocks_proto_codec::membership::BackendProcessId::from_domain(
-                        host.process_descriptor().process_id(),
-                    )
-                    .as_proto()
-                    .clone(),
-                ),
-            })
+            .heartbeat(exact_heartbeat)
             .await
             .expect("authenticated heartbeat succeeds")
             .into_inner();
@@ -2184,7 +2430,7 @@ mod tests {
         let metrics_port = unused_port();
         let mut config = backend_config(grpc_port, grpc_port);
         config.metrics_http_port = metrics_port;
-        let host = BackendApplicationHost::open(config, test_data_runtime())
+        let host = BackendApplicationHost::prepare(config, test_data_runtime(), None)
             .expect("native backend host starts");
 
         if let Ok(native_response) = http_get(grpc_port, "/metrics") {

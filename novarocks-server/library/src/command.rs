@@ -18,6 +18,7 @@
 use std::env;
 use std::process;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::app_config::NovaRocksConfig;
 use crate::{
@@ -26,6 +27,7 @@ use crate::{
     static_plan::ServerStaticPlan,
 };
 use novarocks_memory::MemoryAuthority;
+use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 use novarocks_types::NativeCompatibilityId;
 
 fn usage() {
@@ -133,11 +135,9 @@ fn run_frontend(
     provider_manifest: Arc<ServerProviderManifest>,
     memory_authority: Arc<MemoryAuthority>,
     runtime: &tokio::runtime::Runtime,
+    shutdown: RoleStop,
 ) -> anyhow::Result<()> {
-    let shutdown = {
-        let _entered = runtime.enter();
-        termination_signal()?
-    };
+    let started_at = Instant::now();
     let filesystem = composition::compose_connector_file_planning_resources(
         &role.config,
         runtime.handle().clone(),
@@ -147,6 +147,7 @@ fn run_frontend(
         build,
         &role.native_trust,
         &role.http,
+        started_at,
         native_compatibility_id,
         static_plan,
         function_catalog,
@@ -165,7 +166,7 @@ fn run_frontend(
     runtime
         .block_on(crate::roles::frontend::run_until_shutdown(
             &mut frontend_owner,
-            shutdown,
+            &shutdown,
         ))
         .map_err(|error| anyhow::anyhow!("role=fe: {error}"))
 }
@@ -181,11 +182,9 @@ fn run_backend(
     provider_manifest: Arc<ServerProviderManifest>,
     memory_authority: Arc<MemoryAuthority>,
     runtime: &tokio::runtime::Runtime,
+    shutdown: RoleStop,
 ) -> anyhow::Result<()> {
-    let shutdown = {
-        let _entered = runtime.enter();
-        termination_signal()?
-    };
+    let started_at = Instant::now();
     initialize_backend_file_caches(&role.config);
     let filesystem =
         composition::compose_backend_file_resources(runtime.handle().clone(), &memory_authority)?;
@@ -195,6 +194,7 @@ fn run_backend(
         build,
         &role.native_trust,
         &role.http,
+        started_at,
         native_compatibility_id,
         static_plan,
         function_set,
@@ -226,7 +226,7 @@ fn run_backend(
             backend,
             data_runtime,
             scan_io.services(),
-            shutdown,
+            &shutdown,
         ))
         .map_err(|error| anyhow::anyhow!("role=be: {error}"));
     let drain = runtime.block_on(scan_io.shutdown());
@@ -236,14 +236,6 @@ fn run_backend(
         (Ok(()), Err(error)) => Err(error),
         (Err(error), Err(drain)) => {
             Err(error.context(format!("scan I/O shutdown failed: {drain}")))
-        }
-    }
-}
-
-async fn wait_for_stop(mut receiver: tokio::sync::watch::Receiver<bool>) {
-    while !*receiver.borrow() {
-        if receiver.changed().await.is_err() {
-            break;
         }
     }
 }
@@ -260,8 +252,10 @@ async fn run_all_in_one(
     provider_manifest: Arc<ServerProviderManifest>,
     memory_authority: Arc<MemoryAuthority>,
     runtime: tokio::runtime::Handle,
+    termination: &crate::supervisor::ProcessTermination,
 ) -> anyhow::Result<()> {
-    let shutdown = termination_signal()?;
+    let fe_started_at = Instant::now();
+    let be_started_at = Instant::now();
     initialize_backend_file_caches(&be.config);
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
@@ -272,6 +266,7 @@ async fn run_all_in_one(
         build,
         &fe.native_trust,
         &fe.http,
+        fe_started_at,
         native_compatibility_id,
         static_plan,
         std::sync::Arc::clone(function_set.catalog()),
@@ -289,6 +284,7 @@ async fn run_all_in_one(
         build,
         &be.native_trust,
         &be.http,
+        be_started_at,
         native_compatibility_id,
         static_plan,
         function_set,
@@ -314,8 +310,7 @@ async fn run_all_in_one(
     )
     .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
     let backend_scan_io = scan_io.services();
-    let (frontend_stop_tx, frontend_stop_rx) = tokio::sync::watch::channel(false);
-    let (backend_stop_tx, backend_stop_rx) = tokio::sync::watch::channel(false);
+    let (backend_stop_tx, backend_stop) = role_stop_channel();
     let mut frontend_owner =
         match crate::roles::frontend::FrontendRoleOwner::prepare(frontend, runtime.clone()) {
             Ok(owner) => owner,
@@ -325,20 +320,18 @@ async fn run_all_in_one(
             }
         };
     // Owner stays in this existing process aggregate, outside the role F.
+    let frontend_stop = termination.stop();
     let frontend_run = async {
-        crate::roles::frontend::run_until_shutdown(
-            &mut frontend_owner,
-            wait_for_stop(frontend_stop_rx),
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("{error}"))
+        crate::roles::frontend::run_until_shutdown(&mut frontend_owner, &frontend_stop)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error}"))
     };
     let backend_run = async move {
         crate::roles::backend::run_until_shutdown(
             backend,
             backend_runtime,
             backend_scan_io,
-            wait_for_stop(backend_stop_rx),
+            &backend_stop,
         )
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))
@@ -346,9 +339,9 @@ async fn run_all_in_one(
     let primary = crate::supervisor::supervise_all_in_one(
         frontend_run,
         backend_run,
-        frontend_stop_tx,
+        termination.request(),
         backend_stop_tx,
-        shutdown,
+        frontend_stop.wait(),
     )
     .await;
     let drain = scan_io.shutdown().await;
@@ -448,7 +441,11 @@ fn run(
         build_identity = build.native_build_identity,
         "resolved native compatibility material"
     );
-    match resolved {
+    let termination = {
+        let _entered = runtime.enter();
+        crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
+    };
+    let result = match resolved {
         launch::ResolvedServerLaunch::Fe(role) => run_frontend(
             build,
             role,
@@ -458,6 +455,7 @@ fn run(
             provider_manifest,
             memory_authority,
             &runtime,
+            termination.stop(),
         ),
         launch::ResolvedServerLaunch::Be(role) => run_backend(
             build,
@@ -468,6 +466,7 @@ fn run(
             provider_manifest,
             memory_authority,
             &runtime,
+            termination.stop(),
         ),
         launch::ResolvedServerLaunch::AllInOne { fe, be } => runtime.block_on(run_all_in_one(
             build,
@@ -479,7 +478,14 @@ fn run(
             provider_manifest,
             memory_authority,
             runtime.handle().clone(),
+            &termination,
         )),
+    };
+    let observer = runtime.block_on(termination.join());
+    match (result, observer) {
+        (Ok(()), observer) => observer,
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(observer)) => Err(error.context(observer)),
     }
 }
 

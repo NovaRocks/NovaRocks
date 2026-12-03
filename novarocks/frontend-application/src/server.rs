@@ -15,10 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole};
+use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
 use novarocks_native_trust::NativeTrust;
 use novarocks_types::{NativeEndpoint, NativeReferenceHost};
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -30,9 +29,13 @@ use tracing::info;
 mod root_observation_identity;
 
 use crate::capabilities as core_capabilities;
-use crate::workload_lifecycle::LateBoundFrontendServingSnapshotReader;
+use crate::workload_lifecycle::{
+    FrontendServingSnapshotReader, LateBoundFrontendServingSnapshotReader,
+};
 use novarocks_mv_application::service::MvKeyedProductService;
 use novarocks_native_adapter::FrontendNativeTransport;
+use novarocks_native_adapter::management_http::{ManagementWork, MetricsHttpServer};
+use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query_application::cancellation::QueryCancellationReason;
 use novarocks_query_application::session::QuerySessionFactory;
 use novarocks_spi::connector::ConnectorControlRoleBindingFactory;
@@ -81,6 +84,7 @@ pub struct FrontendManagementConfig {
     pub installation_id: String,
     pub environment: String,
     pub server_version: String,
+    pub started_at: std::time::Instant,
     pub forwarded: ForwardedPolicy,
     pub management_read_enabled: bool,
     pub http_port: u16,
@@ -785,7 +789,7 @@ pub struct FrontendManagementServer {
     serving_reader: Arc<LateBoundFrontendServingSnapshotReader>,
     island_reader: Arc<crate::topology::LateBoundBackendIslandSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
-    metrics_http_server: novarocks_native_adapter::management_http::MetricsHttpServer,
+    metrics_http_server: MetricsHttpServer,
     local_routes: axum::Router,
     local_access: HttpAccess,
     primary_endpoint: NativeEndpoint,
@@ -796,13 +800,27 @@ pub struct FrontendManagementServer {
 pub fn start_frontend_management_server(
     config: &FrontendManagementConfig,
     host: &FrontendApplicationHost,
+    shutdown: &RoleStop,
+    drain_timeout: Duration,
+    cleanup_timeout: Duration,
 ) -> Result<FrontendManagementServer, FrontendApplicationError> {
     let metrics_registry = crate::metrics::FrontendMetricsRegistry::with_role_observations(
         config.process_memory.clone(),
         Some(&host.attempt_runtime()),
     )
     .map_err(FrontendApplicationError::server)?;
-    let serving_reader = Arc::new(LateBoundFrontendServingSnapshotReader::default());
+    let lifecycle = host.serving_lifecycle();
+    let admission = lifecycle.admission();
+    let work = ManagementWork::default().with_role_stop(shutdown.clone(), move || {
+        if admission.phase().ever_ready {
+            drain_timeout
+        } else {
+            cleanup_timeout
+        }
+    });
+    #[cfg(novarocks_dev_controls)]
+    let work = work.with_test_scope(host.test_session.as_ref().map(|s| s.scope().clone()));
+    let serving_reader = Arc::new(LateBoundFrontendServingSnapshotReader::new(lifecycle));
     let island_reader = Arc::new(crate::topology::LateBoundBackendIslandSnapshotReader::new(
         config.native_compatibility_id,
     ));
@@ -814,10 +832,12 @@ pub fn start_frontend_management_server(
         config.management_read_enabled,
     );
     let local_access = HttpAccess::local_client(config.forwarded);
-    let info = novarocks_trino_adapter::TrinoInfo::new(
+    let info = NodeInfo::new(
+        config.installation_id.clone(),
         config.server_version.clone(),
         config.environment.clone(),
-        host.serving_lifecycle().admission(),
+        true,
+        config.started_at,
     );
     #[cfg(novarocks_dev_controls)]
     let statement_observation = host
@@ -827,6 +847,7 @@ pub fn start_frontend_management_server(
     let management_routes = |access| {
         crate::metrics::frontend_management_router_with_readers(
             Arc::clone(&metrics_registry),
+            work.clone(),
             serving_reader.clone(),
             island_reader.clone(),
             #[cfg(novarocks_dev_controls)]
@@ -837,7 +858,16 @@ pub fn start_frontend_management_server(
             #[cfg(novarocks_dev_controls)]
             statement_observation.clone(),
         )
-        .merge(info.routes(access))
+        .merge(info.routes(access, {
+            let lifecycle = Arc::clone(&serving_reader);
+            move || {
+                let phase = lifecycle.frontend_serving_phase();
+                NodeInfoLifecycle {
+                    started: phase.ever_ready,
+                    shutting_down: phase.state.is_shutting_down(),
+                }
+            }
+        }))
     };
     let local_routes = management_routes(local_access);
     let primary = primary_access.finish(management_routes(primary_access).merge(
@@ -850,13 +880,13 @@ pub fn start_frontend_management_server(
             .and_then(|session| session.management_response.clone()),
         primary,
     );
-    let metrics_http_server =
-        novarocks_native_adapter::management_http::MetricsHttpServer::start_router(
-            "frontend-management-http",
-            std::net::SocketAddr::new(config.bind_ip, config.http_port),
-            primary,
-        )
-        .map_err(FrontendApplicationError::server)?;
+    let metrics_http_server = MetricsHttpServer::start_router_with_work(
+        "frontend-management-http",
+        std::net::SocketAddr::new(config.bind_ip, config.http_port),
+        primary,
+        work,
+    )
+    .map_err(FrontendApplicationError::server)?;
     let primary_endpoint = NativeEndpoint::new(
         config.reference_host.clone(),
         metrics_http_server.bound_addr().port(),
@@ -910,8 +940,17 @@ impl FrontendManagementServer {
             .map_err(FrontendApplicationError::server)
     }
 
-    pub fn begin_stop(&self, timeout: Duration) {
-        self.metrics_http_server.begin_stop(timeout);
+    pub fn begin_final_cleanup(
+        &self,
+        host: &FrontendApplicationHost,
+        shutdown: &RoleStop,
+        timeout: Duration,
+    ) {
+        self.metrics_http_server.begin_drain_at(
+            shutdown.requested_at().unwrap_or_else(Instant::now),
+            timeout,
+        );
+        host.mark_serving_stopping();
     }
 
     pub fn stop(self) -> Result<(), String> {
@@ -919,16 +958,17 @@ impl FrontendManagementServer {
     }
 }
 
-pub async fn serve_ready_frontend_session_factory<F>(
+pub async fn serve_ready_frontend_session_factory(
     config: FrontendServingConfig,
     host: &mut FrontendApplicationHost,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    shutdown: F,
+    shutdown: &RoleStop,
     management_server: &mut FrontendManagementServer,
-) -> Result<(), FrontendApplicationError>
-where
-    F: Future<Output = ()> + Send,
-{
+) -> Result<(), FrontendApplicationError> {
+    if shutdown.requested_at().is_some() {
+        management_server.begin_final_cleanup(host, shutdown, config.frontend_cleanup_timeout);
+        return Ok(());
+    }
     let mut report_server = host.start_report_server_from_host(
         &config.report_bind_host,
         config.report_grpc_port,
@@ -956,7 +996,7 @@ where
     {
         Ok(products) => products,
         Err(error) => {
-            management_server.begin_stop(config.frontend_cleanup_timeout);
+            management_server.begin_final_cleanup(host, shutdown, config.frontend_cleanup_timeout);
             let stop_result = report_server
                 .stop()
                 .map_err(FrontendApplicationError::server);
@@ -977,7 +1017,7 @@ where
     ) {
         Ok(factory) => factory,
         Err(error) => {
-            management_server.begin_stop(config.frontend_cleanup_timeout);
+            management_server.begin_final_cleanup(host, shutdown, config.frontend_cleanup_timeout);
             let product_shutdown = shutdown_frontend_role_products_to_convergence(
                 &mut products,
                 config.frontend_cleanup_timeout,
@@ -1033,19 +1073,20 @@ struct ClientListenerInputs {
     runtime_metadata: Arc<crate::system_tables::FrontendRuntimeMetadata>,
 }
 
-async fn run_client_listeners_with_supervision<F>(
+async fn run_client_listeners_with_supervision(
     #[cfg(novarocks_dev_controls)] native_trust: Arc<NativeTrust>,
     listeners: ClientListenerInputs,
-    shutdown: F,
+    shutdown: &RoleStop,
     report_server: &mut crate::native::report_server::FrontendReportListener,
     management_server: &mut FrontendManagementServer,
     host: &FrontendApplicationHost,
     drain_timeout: Duration,
     cleanup_timeout: Duration,
-) -> Result<(), FrontendApplicationError>
-where
-    F: Future<Output = ()> + Send,
-{
+) -> Result<(), FrontendApplicationError> {
+    if shutdown.requested_at().is_some() {
+        management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
+        return Ok(());
+    }
     let ClientListenerInputs {
         trino_listener,
         session_factory,
@@ -1063,20 +1104,13 @@ where
     {
         Ok(server) => server,
         Err(error) => {
-            management_server.begin_stop(cleanup_timeout);
+            management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Err(FrontendApplicationError::server(error));
         }
     };
     let result = async {
-        tokio::pin!(shutdown);
-        let stopped_during_startup = tokio::select! {
-            biased;
-            _ = &mut shutdown => true,
-            _ = std::future::ready(()) => false,
-        };
-        if stopped_during_startup {
-            management_server.begin_stop(cleanup_timeout);
-            host.serving_lifecycle().mark_stopping();
+        if shutdown.requested_at().is_some() {
+            management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
         runtime_metadata
@@ -1093,12 +1127,34 @@ where
                 session.scope().grants_for(root_observation_identity::DOMAIN)
             }),
         )?;
-        host.mark_ready()?;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(session) = host.test_session.as_ref() {
+            use novarocks_native_adapter::role_test_control::{BEFORE_READY, hold};
+            let step = hold(session.scope(), BEFORE_READY);
+            tokio::pin!(step);
+            tokio::select! {
+                biased;
+                _ = shutdown.wait() => {
+                    management_server.metrics_http_server.begin_drain_at(
+                        shutdown.requested_at().expect("the role received stop"),
+                        cleanup_timeout,
+                    );
+                    step.await
+                }
+                result = &mut step => result,
+            }.map_err(FrontendApplicationError::server)?;
+        }
+        if !host.mark_ready_before_stop(shutdown)? {
+            management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
+            return Ok(());
+        }
         emit_frontend_trino_ready(trino_server.bound_addr(), &trino_listener.user, management_server);
         tokio::select! {
-            _ = &mut shutdown => {
+            biased;
+            _ = shutdown.wait() => {
                 crate::application::trace_shutdown_stage("shutdown_signal_observed");
-                management_server.begin_stop(drain_timeout);
+                let stopped_at = shutdown.requested_at().expect("role stop has been accepted");
+                management_server.metrics_http_server.begin_drain_at(stopped_at, drain_timeout);
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
                 crate::application::trace_shutdown_stage("client_drain_started");
@@ -1117,22 +1173,22 @@ where
                     crate::application::trace_shutdown_stage("client_root_cleanup_returned");
                 }
                 session_factory.cancel_all(QueryCancellationReason::ServerShutdown);
-                host.serving_lifecycle().mark_stopping();
+                host.mark_serving_stopping();
                 Ok(())
             }
             error = wait_for_frontend_listener_failure(report_server, management_server, &mut trino_server, host) => {
-                management_server.begin_stop(cleanup_timeout);
+                management_server.metrics_http_server.begin_drain_at(Instant::now(), cleanup_timeout);
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
                 host.cancel_governed_work_at_drain_deadline();
                 session_factory.cancel_all(QueryCancellationReason::ServerShutdown);
-                host.serving_lifecycle().mark_stopping();
+                host.mark_serving_stopping();
                 Err(FrontendApplicationError::server(error))
             }
         }
     }.await;
     if result.is_err() {
-        management_server.begin_stop(cleanup_timeout);
+        management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
     }
     trino_server.finalize();
     crate::application::trace_shutdown_stage("client_listener_join_started");
@@ -1400,7 +1456,11 @@ mod tests {
     };
     use novarocks_catalog_application::{CatalogAdmission, CatalogDesiredStateSourceInput};
     use novarocks_native_adapter::FrontendNativeTransport;
+    use novarocks_native_adapter::role_stop::role_stop_channel;
     use novarocks_query_application::protocol_delivery::QuerySessionOutput as StatementResult;
+    use novarocks_query_application::serving_admission::{
+        FrontendAdmissionError, FrontendServingState,
+    };
     use novarocks_query_application::session::{
         QuerySession, QuerySessionFactory, QuerySessionStatement, StatementSessionRequest,
     };
@@ -1409,8 +1469,8 @@ mod tests {
     #[tokio::test]
     async fn trino_prepared_headers_validate_before_statement_execution() {
         use novarocks_query_application::{
-            cancellation::QueryCancellationReason, serving_admission::FrontendServingAdmission,
-            session_control::QueryControlService, session_value::StatementSessionError,
+            cancellation::QueryCancellationReason, session_control::QueryControlService,
+            session_value::StatementSessionError,
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1444,11 +1504,6 @@ mod tests {
         let access = novarocks_http_access::HttpAccess::local_client(
             novarocks_http_access::ForwardedPolicy::Reject,
         );
-        let info = novarocks_trino_adapter::TrinoInfo::new(
-            "test".into(),
-            "test".into(),
-            FrontendServingAdmission::new(),
-        );
         let mut listener = novarocks_trino_adapter::TrinoListener::bind_with_access(
             &novarocks_trino_adapter::TrinoListenerSettings {
                 port: 0,
@@ -1458,7 +1513,7 @@ mod tests {
             Arc::new(NoExecution),
             control,
             access,
-            info.routes(access),
+            axum::Router::new(),
         )
         .await
         .unwrap();
@@ -2173,13 +2228,12 @@ mod tests {
         drop(host);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn serving_drain_refuses_new_governed_roots() {
+    async fn open_serving_test_host(name: &str) -> FrontendApplicationHost {
         let registry = test_state_store_registry();
-        let mut host_receiving_4 = None;
-        let mut host = FrontendApplicationHost::open_with_role_factories_and_state_store_registry(
-            &mut host_receiving_4,
-            Some(test_state_store_input("server-drain-closes-root-admission")),
+        let mut receiving = None;
+        FrontendApplicationHost::open_with_role_factories_and_state_store_registry(
+            &mut receiving,
+            Some(test_state_store_input(name)),
             &registry,
             FrontendExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
@@ -2194,15 +2248,37 @@ mod tests {
             FrontendNativeTransport::plaintext(),
         )
         .await
-        .expect("open frontend application host");
+        .expect("open frontend application host")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serving_drain_refuses_new_governed_roots() {
+        let mut host = open_serving_test_host("server-drain-closes-root-admission").await;
+        let (request, shutdown) = role_stop_channel();
         host.install_statement_control_for_test();
-        host.mark_ready().expect("mark frontend host ready");
+        assert!(
+            host.mark_ready_before_stop(&shutdown)
+                .expect("publish Ready")
+        );
 
         let active = host
             .workload_root_admission()
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .expect("admit one root before drain");
+        request.request();
         host.begin_serving_drain(Duration::from_secs(1));
+        let serving = host.serving_snapshot_reader();
+        assert_eq!(
+            serving.frontend_serving_phase().state,
+            FrontendServingState::Draining
+        );
+        assert!(serving.frontend_serving_phase().ever_ready);
+        assert!(!serving.frontend_base_ready());
+        assert!(
+            !host
+                .mark_ready_before_stop(&shutdown)
+                .expect("stop already accepted")
+        );
         assert!(
             host.workload_root_admission()
                 .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -2213,6 +2289,57 @@ mod tests {
         active.owner.complete();
 
         host.shutdown().await.expect("shutdown drained host");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn startup_readiness_never_opens_admission_after_stop_or_installation_failure() {
+        for (name, signal) in [
+            ("server-startup-stop-before-ready", true),
+            ("server-startup-installation-failure", false),
+        ] {
+            let mut host = open_serving_test_host(name).await;
+            let (request, shutdown) = role_stop_channel();
+            let admission = host.serving_lifecycle().admission();
+            if signal {
+                host.install_statement_control_for_test();
+                request.request();
+                assert!(
+                    !host
+                        .mark_ready_before_stop(&shutdown)
+                        .expect("stop wins the cut")
+                );
+            } else {
+                let error = host
+                    .mark_ready_before_stop(&shutdown)
+                    .expect_err("required control owner is missing");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("original statement control was not installed")
+                );
+            }
+            assert_eq!(admission.phase().state, FrontendServingState::Starting);
+            assert!(!admission.phase().ever_ready);
+            assert!(matches!(
+                admission.register_session::<()>(|| panic!("startup leaked public admission")),
+                Err(FrontendAdmissionError::NotReady { .. })
+            ));
+            for class in [WorkClass::Query, WorkClass::MaterializedView] {
+                assert!(
+                    host.workload_root_admission()
+                        .try_begin_root(WorkRequest::new(class))
+                        .is_err(),
+                    "startup leaked a new ordinary Root"
+                );
+            }
+
+            host.mark_serving_stopping();
+            assert_eq!(admission.phase().state, FrontendServingState::Stopping);
+            assert!(!admission.phase().ever_ready);
+            host.shutdown()
+                .await
+                .expect("retire acquired startup resources");
+        }
     }
 
     #[tokio::test]

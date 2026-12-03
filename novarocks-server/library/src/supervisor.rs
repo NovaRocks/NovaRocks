@@ -18,7 +18,63 @@
 use std::future::Future;
 
 use anyhow::anyhow;
-use tokio::sync::watch;
+use novarocks_native_adapter::role_stop::{RoleStop, RoleStopRequest, role_stop_channel};
+use tokio::{runtime::Handle, task::JoinHandle};
+
+pub(crate) struct ProcessTermination {
+    request: RoleStopRequest,
+    stop: RoleStop,
+    observer: JoinHandle<()>,
+}
+
+impl ProcessTermination {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "The process owner joins its signal observer."
+        )
+    )]
+    pub(crate) fn start(
+        runtime: &Handle,
+        signal: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
+        let (request, stop) = role_stop_channel();
+        let observed = request.clone();
+        let observer = runtime.spawn(async move {
+            signal.await;
+            observed.request();
+            tracing::info!(
+                pid = std::process::id(),
+                "{}",
+                novarocks_failpoint::observation_marker::ROLE_TERMINATION_OBSERVED,
+            );
+        });
+        Self {
+            request,
+            stop,
+            observer,
+        }
+    }
+
+    pub(crate) fn stop(&self) -> RoleStop {
+        self.stop.clone()
+    }
+
+    pub(crate) fn request(&self) -> RoleStopRequest {
+        self.request.clone()
+    }
+
+    pub(crate) async fn join(self) -> anyhow::Result<()> {
+        self.observer.abort();
+        match self.observer.await {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_cancelled() => Ok(()),
+            Err(error) => Err(anyhow!("join process termination observer: {error}")),
+        }
+    }
+}
+
 type RoleJobResult = anyhow::Result<()>;
 
 enum PrimaryRole {
@@ -50,8 +106,8 @@ fn unexpected_exit(role: &str, result: Result<(), String>) -> String {
 pub async fn supervise_all_in_one<Frontend, Backend, Shutdown>(
     frontend: Frontend,
     backend: Backend,
-    frontend_stop_tx: watch::Sender<bool>,
-    backend_stop_tx: watch::Sender<bool>,
+    frontend_stop_tx: RoleStopRequest,
+    backend_stop_tx: RoleStopRequest,
     shutdown: Shutdown,
 ) -> anyhow::Result<()>
 where
@@ -63,14 +119,15 @@ where
     tokio::pin!(frontend);
     tokio::pin!(backend);
     let primary = tokio::select! {
+        biased;
+        _ = shutdown => PrimaryRole::Shutdown,
         result = &mut frontend => PrimaryRole::Frontend(result),
         result = &mut backend => PrimaryRole::Backend(result),
-        _ = shutdown => PrimaryRole::Shutdown,
     };
     match primary {
         PrimaryRole::Frontend(result) => {
             let primary = unexpected_exit("frontend", role_outcome("frontend", result));
-            let _ = backend_stop_tx.send(true);
+            backend_stop_tx.request();
             match role_outcome("backend cleanup", backend.await) {
                 Ok(()) => Err(anyhow!(primary)),
                 Err(cleanup) => Err(anyhow!("{primary}; cleanup: {cleanup}")),
@@ -78,7 +135,7 @@ where
         }
         PrimaryRole::Backend(result) => {
             let primary = unexpected_exit("backend", role_outcome("backend", result));
-            let _ = frontend_stop_tx.send(true);
+            frontend_stop_tx.request();
             match role_outcome("frontend cleanup", frontend.await) {
                 Ok(()) => Err(anyhow!(primary)),
                 Err(cleanup) => Err(anyhow!("{primary}; cleanup: {cleanup}")),
@@ -87,9 +144,9 @@ where
         PrimaryRole::Shutdown => {
             // The FE owns admission. Let it stop new work and finish (or apply
             // its own deadline cancellation) before withdrawing BE execution.
-            let _ = frontend_stop_tx.send(true);
+            frontend_stop_tx.request();
             let frontend = role_outcome("frontend cleanup", frontend.await);
-            let _ = backend_stop_tx.send(true);
+            backend_stop_tx.request();
             let backend = role_outcome("backend cleanup", backend.await);
             match (frontend, backend) {
                 (Ok(()), Ok(())) => Ok(()),
@@ -107,30 +164,42 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::supervise_all_in_one;
+    use super::{ProcessTermination, role_stop_channel, supervise_all_in_one};
 
-    async fn wait_for_stop(mut receiver: tokio::sync::watch::Receiver<bool>) {
-        while !*receiver.borrow() {
-            receiver.changed().await.expect("supervisor owns sender");
-        }
+    #[test]
+    fn supervisor_remembers_stop_while_synchronous_startup_is_paused() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let (signal_tx, signal_rx) = tokio::sync::oneshot::channel();
+        let termination = ProcessTermination::start(runtime.handle(), async {
+            signal_rx.await.expect("test delivers signal");
+        });
+        let role = termination.stop();
+        assert_eq!(role.before_stop(|| 42), Some(42));
+        signal_tx.send(()).expect("observer installed");
+        runtime.block_on(role.wait());
+        let first = role.requested_at().expect("role received stop");
+        assert_eq!(
+            role.before_stop(|| panic!("cannot publish after stop")),
+            None::<()>
+        );
+        termination.request().request();
+        assert_eq!(role.requested_at(), Some(first));
+        runtime
+            .block_on(termination.join())
+            .expect("observer joined");
     }
 
     #[test]
     fn frontend_failure_stops_backend_before_returning() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, _frontend_stop_rx) = tokio::sync::watch::channel(false);
-            let (backend_stop_tx, mut backend_stop_rx) = tokio::sync::watch::channel(false);
+            let (frontend_stop_tx, _frontend_stop_rx) = role_stop_channel();
+            let (backend_stop_tx, backend_stop_rx) = role_stop_channel();
             let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
             let result = supervise_all_in_one(
                 async { Err(anyhow::anyhow!("frontend listener failed")) },
                 async move {
-                    while !*backend_stop_rx.borrow() {
-                        backend_stop_rx
-                            .changed()
-                            .await
-                            .expect("supervisor owns sender");
-                    }
+                    backend_stop_rx.wait().await;
                     stopped_tx.send(()).expect("record backend stop");
                     Ok(())
                 },
@@ -157,17 +226,12 @@ mod tests {
     fn backend_failure_stops_frontend_before_returning() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, mut frontend_stop_rx) = tokio::sync::watch::channel(false);
-            let (backend_stop_tx, _backend_stop_rx) = tokio::sync::watch::channel(false);
+            let (frontend_stop_tx, frontend_stop_rx) = role_stop_channel();
+            let (backend_stop_tx, _backend_stop_rx) = role_stop_channel();
             let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
             let result = supervise_all_in_one(
                 async move {
-                    while !*frontend_stop_rx.borrow() {
-                        frontend_stop_rx
-                            .changed()
-                            .await
-                            .expect("supervisor owns sender");
-                    }
+                    frontend_stop_rx.wait().await;
                     stopped_tx.send(()).expect("record frontend stop");
                     Ok(())
                 },
@@ -195,8 +259,8 @@ mod tests {
     fn shutdown_waits_for_both_roles() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, frontend_stop_rx) = tokio::sync::watch::channel(false);
-            let (backend_stop_tx, backend_stop_rx) = tokio::sync::watch::channel(false);
+            let (frontend_stop_tx, frontend_stop_rx) = role_stop_channel();
+            let (backend_stop_tx, backend_stop_rx) = role_stop_channel();
             let frontend_drained = Arc::new(AtomicBool::new(false));
             let backend_checked_drain = Arc::new(AtomicBool::new(false));
             let (frontend_stopped_tx, frontend_stopped_rx) = tokio::sync::oneshot::channel();
@@ -205,13 +269,13 @@ mod tests {
             let backend_checked_drain_for_task = Arc::clone(&backend_checked_drain);
             let result = supervise_all_in_one(
                 async move {
-                    wait_for_stop(frontend_stop_rx).await;
+                    frontend_stop_rx.wait().await;
                     frontend_drained_for_task.store(true, Ordering::SeqCst);
                     frontend_stopped_tx.send(()).expect("record frontend stop");
                     Ok(())
                 },
                 async move {
-                    wait_for_stop(backend_stop_rx).await;
+                    backend_stop_rx.wait().await;
                     assert!(
                         frontend_drained.load(Ordering::SeqCst),
                         "backend must stop only after frontend drain completes"
@@ -237,17 +301,12 @@ mod tests {
     fn primary_failure_keeps_cleanup_failure_as_diagnostic() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, _frontend_stop_rx) = tokio::sync::watch::channel(false);
-            let (backend_stop_tx, mut backend_stop_rx) = tokio::sync::watch::channel(false);
+            let (frontend_stop_tx, _frontend_stop_rx) = role_stop_channel();
+            let (backend_stop_tx, backend_stop_rx) = role_stop_channel();
             let error = supervise_all_in_one(
                 async { Err(anyhow::anyhow!("frontend failed first")) },
                 async move {
-                    while !*backend_stop_rx.borrow() {
-                        backend_stop_rx
-                            .changed()
-                            .await
-                            .expect("supervisor owns sender");
-                    }
+                    backend_stop_rx.wait().await;
                     Err(anyhow::anyhow!("backend cleanup failed"))
                 },
                 frontend_stop_tx,

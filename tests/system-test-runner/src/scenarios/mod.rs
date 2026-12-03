@@ -61,6 +61,7 @@ mod result_delivery_trino_rows;
 mod role_directories;
 mod role_local_rest_identity;
 mod role_local_rest_mv;
+mod role_startup;
 mod runtime_filter;
 mod show_metadata_type_signatures;
 mod sql_client;
@@ -135,6 +136,8 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]
     scenarios.push(Box::<role_directories::RoleDirectories>::default());
+    scenarios.push(Box::<role_directories::RoleHealthTrino484>::default());
+    scenarios.push(Box::<role_startup::RoleStartupSigterm>::default());
     scenarios.extend(trino_protocol::scenarios());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,

@@ -355,7 +355,14 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
         "{main_info}"
     );
     assert!(http_request(pair.fe_http_port, "HEAD", "/v1/statement").starts_with("HTTP/1.1 403"));
-    assert!(http_request(pair.be_http_port, "GET", "/v1/info").starts_with("HTTP/1.1 404"));
+    let be_info = http_request(pair.be_http_port, "GET", "/v1/info");
+    assert!(
+        be_info.starts_with("HTTP/1.1 200")
+            && be_info.contains(r#""nodeId":"be""#)
+            && be_info.contains(r#""coordinator":false"#),
+        "BE primary listener returned unexpected role info: {be_info}"
+    );
+    assert!(http_request(pair.be_http_port, "HEAD", "/v1/statement").starts_with("HTTP/1.1 404"));
     for port in [pair.fe_trino_port, pair.fe_http_port, pair.be_http_port] {
         assert!(http_request(port, "HEAD", "/metrics").starts_with("HTTP/1.1 401"));
     }

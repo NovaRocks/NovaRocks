@@ -64,6 +64,8 @@ pub struct WorkerNodeTaskIngress {
     test_controls: std::sync::OnceLock<Arc<crate::test_controls::NativeTestControls>>,
     #[cfg(novarocks_dev_controls)]
     test_update_host: std::sync::OnceLock<Arc<dyn novarocks_worker::TaskExecutionHost>>,
+    #[cfg(novarocks_dev_controls)]
+    worker_drain_process: std::sync::OnceLock<novarocks_types::BackendProcessId>,
 }
 impl WorkerNodeTaskIngress {
     pub fn new(
@@ -79,6 +81,8 @@ impl WorkerNodeTaskIngress {
             test_controls: std::sync::OnceLock::new(),
             #[cfg(novarocks_dev_controls)]
             test_update_host: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
+            worker_drain_process: std::sync::OnceLock::new(),
         })
     }
     #[cfg(novarocks_dev_controls)]
@@ -86,7 +90,13 @@ impl WorkerNodeTaskIngress {
         &self,
         controls: Arc<crate::test_controls::NativeTestControls>,
         execution: Arc<dyn novarocks_worker::TaskExecutionHost>,
+        worker_drain_process: Option<novarocks_types::BackendProcessId>,
     ) -> Result<(), String> {
+        if let Some(process) = worker_drain_process {
+            self.worker_drain_process
+                .set(process)
+                .map_err(|_| "Native Node ingress drain observation was already installed")?;
+        }
         self.test_update_host
             .set(execution)
             .map_err(|_| "Native Node ingress test update host was already installed")?;
@@ -162,7 +172,19 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         })?;
                 match self.control.acquire(request, ticket, deadline).await {
                     Ok(original) => encode_control(identity, original),
-                    Err(error) => request_error(identity, error),
+                    Err(error) => {
+                        #[cfg(novarocks_dev_controls)]
+                        if let Some(process) = self.worker_drain_process.get()
+                            && let WorkerRequestError::HandoffRefused(refusal) = &error
+                            && refusal.root_work_scope_closed()
+                        {
+                            eprintln!(
+                                "{} process_id={process} operation_id={identity} cause=scope-closed",
+                                novarocks_failpoint::observation_marker::WORKER_DRAIN_ACQUIRE_REFUSED,
+                            );
+                        }
+                        request_error(identity, error)
+                    }
                 }
             }
             DecodedOperation::CreateTask(decoded) => {
@@ -293,9 +315,29 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                                         )?;
                                         // Keep this exact Worker's delivery through
                                         // the asynchronous runner rendezvous.
+                                        let held_for_drain =
+                                            self.worker_drain_process.get().filter(|_| {
+                                                ack.outcome == OperationOutcome::Accepted
+                                                    && controls
+                                                        .restart_claim(participation)
+                                                        .is_some()
+                                            });
+                                        let outcome = ack.outcome;
                                         crate::task_protocol_fault::restart_after_establish_participation_async(
-                                            controls, participation, ack.outcome, original_deadline,
+                                            controls, participation, outcome, original_deadline,
                                         ).await?;
+                                        if let Some(process) = held_for_drain {
+                                            let encoded = encode_control(identity, original)?;
+                                            let execution = participation.query_execution_id();
+                                            eprintln!(
+                                                "{} process_id={process} execution_id={}:{}:{} operation_id={identity} outcome={outcome:?}",
+                                                novarocks_failpoint::observation_marker::WORKER_DRAIN_ESTABLISH_DELIVERY,
+                                                execution.query_id().high(),
+                                                execution.query_id().low(),
+                                                execution.attempt_id().get(),
+                                            );
+                                            return Ok(encoded);
+                                        }
                                     } else {
                                         controls.disarm_restart(participation);
                                     }
@@ -817,6 +859,9 @@ impl fmt::Debug for RefusedHandoff {
 impl std::error::Error for RefusedHandoff {}
 pub(crate) fn request_status(error: WorkerRequestError) -> Status {
     match error {
+        WorkerRequestError::StartupIncomplete => {
+            Status::failed_precondition("the Worker has not completed startup")
+        }
         WorkerRequestError::OwnerFailed => {
             Status::internal("the original Worker request owner failed")
         }
@@ -833,7 +878,8 @@ fn request_error(operation: TaskOperationId, error: WorkerRequestError) -> Resul
         WorkerRequestError::OwnerFailed => {
             Ok(verdict(operation, OperationOutcome::OwnerFailed, None))
         }
-        original @ WorkerRequestError::HandoffRefused(_) => Err(request_status(original)),
+        original @ (WorkerRequestError::HandoffRefused(_)
+        | WorkerRequestError::StartupIncomplete) => Err(request_status(original)),
     }
 }
 

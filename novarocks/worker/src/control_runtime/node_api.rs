@@ -111,6 +111,14 @@ impl WorkerRequestRefusal {
             WorkerRefusalCustody::Neutral(original) => original.stage(),
         }
     }
+    #[cfg(novarocks_dev_controls)]
+    pub fn root_work_scope_closed(&self) -> bool {
+        match &self.original {
+            WorkerRefusalCustody::Opaque(original) => original.root_work_scope_closed(),
+            WorkerRefusalCustody::Neutral(_) => false,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn into_original_for_test(self) -> NodeHostRefusal {
         match self.original {
@@ -128,6 +136,7 @@ impl fmt::Debug for WorkerRequestRefusal {
 }
 #[derive(Debug)]
 pub enum WorkerRequestError {
+    StartupIncomplete,
     HandoffRefused(WorkerRequestRefusal),
     /// The actual request owner failed before admission or its same original
     /// reply observer failed. Existing commitments and physical exits remain
@@ -137,6 +146,7 @@ pub enum WorkerRequestError {
 impl fmt::Display for WorkerRequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::StartupIncomplete => f.write_str("the Worker has not completed startup"),
             Self::HandoffRefused(refusal) => write!(
                 f,
                 "original Worker handoff was refused at {}",
@@ -378,6 +388,9 @@ impl WorkerTaskControl {
         ticket: AdmissionTicketId,
         deadline: WorkerMonotonicInstant,
     ) -> Result<WorkerControlDelivery, WorkerRequestError> {
+        if !self.node.serving().snapshot().started() {
+            return Err(WorkerRequestError::StartupIncomplete);
+        }
         let handle = self.node.submit_control(
             self.node.next_source(),
             request.envelope().operation_id(),
@@ -392,6 +405,9 @@ impl WorkerTaskControl {
         request: EstablishParticipation,
         deadline: WorkerMonotonicInstant,
     ) -> Result<WorkerControlDelivery, WorkerRequestError> {
+        if !self.node.serving().snapshot().started() {
+            return Err(WorkerRequestError::StartupIncomplete);
+        }
         let operation = request.envelope().operation_id();
         let handle = self.node.submit_establish(
             self.node.next_source(),

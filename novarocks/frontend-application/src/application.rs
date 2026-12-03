@@ -37,6 +37,7 @@ use workload_progress::{FrontendWorkloadDeadlineSupervisor, FrontendWorkloadProg
 use crate::query_execution::internal_result_cpu::{InternalResultCpu, InternalResultCpuOwner};
 use novarocks_attempt_protocol::config::CoordinationBudgets;
 use novarocks_native_adapter::FrontendTaskTransportBudget;
+use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query_application::api::QueryExecutionClient;
 #[cfg(test)]
 use novarocks_query_application::coordination::LogicalExecutionRowsConfig;
@@ -1869,6 +1870,13 @@ impl FrontendApplicationHost {
         self.serving_lifecycle.begin_drain(timeout);
     }
 
+    /// Closes ordinary roots before exposing final teardown, including when
+    /// startup stops before the public serving cut has ever opened.
+    pub(crate) fn mark_serving_stopping(&self) {
+        self.execution_runtime_owner.close_root_admission();
+        self.serving_lifecycle.mark_stopping();
+    }
+
     /// Requests drain-deadline cancellation through the sole governed
     /// workload authority. The serving lifecycle observes the transition but
     /// never owns a business root or cancellation bridge.
@@ -1963,14 +1971,28 @@ impl FrontendApplicationHost {
 
     /// Publish serving readiness only after the role has finished mandatory startup.
     pub(crate) fn mark_ready(&self) -> Result<(), FrontendApplicationError> {
-        self.mark_workload_ready()?;
-        if let Err(error) = self.serving_lifecycle.mark_ready() {
-            self.execution_runtime_owner.close_admission();
-            return Err(FrontendApplicationError::server(format!(
-                "mark frontend serving lifecycle ready after bootstrap: {error:?}"
-            )));
+        self.serving_lifecycle.admission().mark_ready_with(
+            || self.mark_workload_ready(),
+            |error| {
+                self.execution_runtime_owner.close_admission();
+                FrontendApplicationError::server(format!(
+                    "mark frontend serving lifecycle ready after bootstrap: {error:?}"
+                ))
+            },
+        )
+    }
+
+    /// Orders the role's two serving gates against the supervised stop request.
+    /// The startup cut may open regular Root admission only while this role
+    /// still owns the decision to publish successful startup.
+    pub(crate) fn mark_ready_before_stop(
+        &self,
+        shutdown: &RoleStop,
+    ) -> Result<bool, FrontendApplicationError> {
+        match shutdown.before_stop(|| self.mark_ready()) {
+            Some(result) => result.map(|()| true),
+            None => Ok(false),
         }
-        Ok(())
     }
 
     /// Transfers the repository to the immutable MV product graph. Before
@@ -2292,7 +2314,7 @@ impl FrontendApplicationHost {
     /// Releases process-local join ownership only after the Server role runner
     /// has exhausted its bounded convergence attempts and committed to exit.
     pub fn abandon_for_process_exit(&mut self) {
-        self.serving_lifecycle.mark_stopping();
+        self.mark_serving_stopping();
         if let Some(runtime) = self.control_runtime.take() {
             runtime.retain_until_process_exit();
         }
@@ -2376,8 +2398,8 @@ impl FrontendApplicationHost {
     }
 
     async fn release_resources_until(&mut self, deadline: Instant) -> Result<(), String> {
-        self.serving_lifecycle.mark_stopping();
         self.execution_runtime_owner.close_admission();
+        self.serving_lifecycle.mark_stopping();
         if let Some(runtime) = &self.control_runtime {
             runtime.close_registration();
         }

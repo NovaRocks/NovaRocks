@@ -21,5 +21,6 @@ mod prepared_admission;
 mod property_evaluation;
 
 mod kill_query;
+mod serving_admission;
 mod statement_environment;
 mod unsupported_admission;

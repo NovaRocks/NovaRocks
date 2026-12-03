@@ -72,6 +72,7 @@ pub struct NodeWorkers {
 /// capability supplies this process's issuer; its later published epoch comes
 /// from the same Root's real committed projection, never this initial value.
 pub(crate) struct NodeBootstrapConfig {
+    initial_serving: crate::WorkerServingState,
     pub observation: super::participation_host::observation::ObservationProjection,
     pub history: Option<novarocks_control_runtime::history::HistoryCapture>,
     pub backend: BackendProcessId,
@@ -614,6 +615,7 @@ impl OwnedNodeRuntime {
             },
             NodeActorIds::new(state.config.next_actor),
             state.config.clock.clone(),
+            state.config.initial_serving,
         );
         let node = match node {
             Ok(node) => Arc::new(node),
@@ -861,8 +863,13 @@ pub struct WorkerNodeRuntime {
 }
 impl WorkerNodeRuntime {
     pub fn start(config: WorkerNodeConfig) -> Result<Self, WorkerNodeStartRefusal> {
-        Self::start_observed(config, None)
+        Self::start_observed(config, None, crate::WorkerServingState::Running)
     }
+    /// Start the BE's physical owners with startup admission still closed.
+    pub fn start_prepared(config: WorkerNodeConfig) -> Result<Self, WorkerNodeStartRefusal> {
+        Self::start_observed(config, None, crate::WorkerServingState::Starting)
+    }
+
     /// The observer retains a clone and drains this same bounded capture.
     /// Driver and original ledger publish into it; the normal constructor
     /// allocates no history. Overflow marks the history incomplete and never
@@ -871,11 +878,12 @@ impl WorkerNodeRuntime {
         config: WorkerNodeConfig,
         history: novarocks_control_runtime::history::HistoryCapture,
     ) -> Result<Self, WorkerNodeStartRefusal> {
-        Self::start_observed(config, Some(history))
+        Self::start_observed(config, Some(history), crate::WorkerServingState::Running)
     }
     fn start_observed(
         config: WorkerNodeConfig,
         history: Option<novarocks_control_runtime::history::HistoryCapture>,
+        initial_serving: crate::WorkerServingState,
     ) -> Result<Self, WorkerNodeStartRefusal> {
         // Recompute from the actual original manifest rather than trusting a
         // configuration-time aggregate or accepting a supplied RuntimeLedger.
@@ -892,6 +900,7 @@ impl WorkerNodeRuntime {
         };
         let clock = config.clock;
         let original = OwnedNodeRuntime::start(NodeBootstrapConfig {
+            initial_serving,
             observation: config.observation,
             history,
             backend: config.backend,
@@ -943,6 +952,16 @@ impl WorkerNodeRuntime {
     pub fn execution_ports(&self) -> &TaskExecutionPorts {
         self.original.execution_ports()
     }
+    pub fn serving_observation(&self) -> Arc<crate::WorkerDrainState> {
+        self.original.node().serving().clone()
+    }
+
+    /// Complete the local role installation while the supervising process
+    /// still permits its final startup publication.
+    pub fn publish_ready(&self) -> bool {
+        self.original.node().publish_ready()
+    }
+
     pub fn begin_drain(&self) -> Result<(), crate::WorkerRequestError> {
         self.original.begin_drain().map_err(Into::into)
     }

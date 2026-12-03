@@ -18,7 +18,11 @@
 //! Observes the original serving admission and Host guard through a loopback listener.
 
 use super::*;
-use novarocks_http_access::ForwardedPolicy;
+use novarocks_http_access::{ForwardedPolicy, NodeInfo, NodeInfoLifecycle};
+use novarocks_query_application::serving_admission::{
+    FrontendServingAdmission, FrontendServingState,
+};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct InfoOnlyFactory;
 impl novarocks_query_application::session::QuerySessionFactory for InfoOnlyFactory {
@@ -46,7 +50,25 @@ async fn request(address: SocketAddr, path: &str, host: Option<&str>) -> String 
 async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
     let admission = FrontendServingAdmission::new();
     let access = HttpAccess::local_client(ForwardedPolicy::Reject);
-    let info = TrinoInfo::new("test-version".into(), "blue_".into(), admission.clone());
+    let started_at = Instant::now() - Duration::from_secs(5);
+    let info = NodeInfo::new(
+        "fe-blue".into(),
+        "test-version".into(),
+        "blue_".into(),
+        true,
+        started_at,
+    );
+    let lifecycle = admission.clone();
+    let routes = info.routes(access, move || {
+        let phase = lifecycle.phase();
+        NodeInfoLifecycle {
+            started: phase.ever_ready,
+            shutting_down: matches!(
+                phase.state,
+                FrontendServingState::Draining | FrontendServingState::Stopping
+            ),
+        }
+    });
     let mut listener = TrinoListener::bind_with_access(
         &TrinoListenerSettings {
             port: 0,
@@ -59,7 +81,7 @@ async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
             ),
         )),
         access,
-        info.routes(access),
+        routes,
     )
     .await
     .unwrap();
@@ -71,6 +93,17 @@ async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
     assert_eq!(body["starting"], true);
     assert_eq!(body["nodeVersion"]["version"], "test-version");
     assert_eq!(body["environment"], "blue_");
+    assert_eq!(body["nodeId"], "fe-blue");
+    assert_eq!(body["coordinator"], true);
+    assert_eq!(body["state"], "ACTIVE");
+    assert_eq!(body.as_object().unwrap().len(), 7);
+    let uptime = body["uptime"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches("ms")
+        .parse::<u64>()
+        .unwrap();
+    assert!(uptime >= 5_000);
     admission.mark_ready().unwrap();
     let ready = request(listener.bound_addr(), "/v1/info", Some("127.0.0.1:8080")).await;
     assert!(ready.contains("\"starting\":false"));

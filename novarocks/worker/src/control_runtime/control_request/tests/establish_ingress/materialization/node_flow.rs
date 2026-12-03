@@ -405,6 +405,7 @@ fn start_scenario<T: Send + 'static>(
         },
         NodeActorIds::new(NonZeroU64::new(4).unwrap()),
         clock.clone(),
+        crate::WorkerServingState::Running,
     ) {
         Ok(node) => Arc::new(node),
         Err(original) => retain_failure(

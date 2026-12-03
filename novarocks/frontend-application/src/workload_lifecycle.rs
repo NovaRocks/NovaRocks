@@ -25,8 +25,10 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+use novarocks_query_application::serving_admission::FrontendAdmissionError;
 use novarocks_query_application::serving_admission::{
-    FrontendAdmissionError, FrontendServingAdmission, FrontendServingState,
+    FrontendServingAdmission, FrontendServingPhase, FrontendServingState,
 };
 use novarocks_workload_control::{WorkClass, WorkClassTotals, WorkloadObservationHandle};
 use serde::Serialize;
@@ -159,16 +161,6 @@ pub struct FrontendServingSnapshot {
 }
 
 impl FrontendServingSnapshot {
-    fn starting() -> Self {
-        Self {
-            schema_version: 1,
-            serving_state: FrontendServingState::Starting,
-            catalog: FrontendCatalogServingSnapshot::default(),
-            workload: FrontendWorkloadServingSnapshot::default(),
-            drain: FrontendDrainServingSnapshot::default(),
-        }
-    }
-
     pub fn base_ready(&self) -> bool {
         self.serving_state == FrontendServingState::Ready && self.catalog.bootstrap_complete
     }
@@ -176,17 +168,26 @@ impl FrontendServingSnapshot {
 
 /// Read-only capability for the FE serving signal surface.
 pub trait FrontendServingSnapshotReader: Send + Sync {
+    fn frontend_serving_phase(&self) -> FrontendServingPhase;
+    fn frontend_base_ready(&self) -> bool;
     fn frontend_serving_snapshot(&self) -> FrontendServingSnapshot;
 }
 
-/// Late-bound reader used to start management observability before the full FE
-/// application has been opened. Installing an owner is one-way for the listener.
-#[derive(Default)]
+/// Observe the original lifecycle immediately. The full FE workload reader is
+/// installed once after the management listener starts.
 pub struct LateBoundFrontendServingSnapshotReader {
+    lifecycle: Arc<FrontendServingLifecycle>,
     reader: RwLock<Option<Arc<dyn FrontendServingSnapshotReader>>>,
 }
 
 impl LateBoundFrontendServingSnapshotReader {
+    pub fn new(lifecycle: Arc<FrontendServingLifecycle>) -> Self {
+        Self {
+            lifecycle,
+            reader: RwLock::new(None),
+        }
+    }
+
     pub fn install(&self, reader: Arc<dyn FrontendServingSnapshotReader>) -> Result<(), String> {
         let mut slot = self
             .reader
@@ -201,14 +202,24 @@ impl LateBoundFrontendServingSnapshotReader {
 }
 
 impl FrontendServingSnapshotReader for LateBoundFrontendServingSnapshotReader {
+    fn frontend_serving_phase(&self) -> FrontendServingPhase {
+        self.lifecycle.frontend_serving_phase()
+    }
+
+    fn frontend_base_ready(&self) -> bool {
+        self.lifecycle.frontend_base_ready()
+    }
+
     fn frontend_serving_snapshot(&self) -> FrontendServingSnapshot {
-        self.reader
+        let reader = self
+            .reader
             .read()
             .expect("frontend serving reader lock poisoned")
-            .as_ref()
-            .map_or_else(FrontendServingSnapshot::starting, |reader| {
-                reader.frontend_serving_snapshot()
-            })
+            .clone();
+        match reader {
+            Some(reader) => reader.frontend_serving_snapshot(),
+            None => self.lifecycle.frontend_serving_snapshot(),
+        }
     }
 }
 
@@ -233,6 +244,14 @@ impl FrontendServingWorkloadSnapshotReader {
 }
 
 impl FrontendServingSnapshotReader for FrontendServingWorkloadSnapshotReader {
+    fn frontend_serving_phase(&self) -> FrontendServingPhase {
+        self.lifecycle.frontend_serving_phase()
+    }
+
+    fn frontend_base_ready(&self) -> bool {
+        self.lifecycle.frontend_base_ready()
+    }
+
     fn frontend_serving_snapshot(&self) -> FrontendServingSnapshot {
         let mut serving = self.lifecycle.frontend_serving_snapshot();
         serving.workload = frontend_workload_snapshot(
@@ -326,14 +345,12 @@ impl Default for FrontendServingLifecycle {
 
 impl FrontendServingLifecycle {
     pub fn new() -> Self {
-        let lifecycle = Self {
+        Self {
             admission: FrontendServingAdmission::new(),
             shared: Arc::new(LifecycleShared {
                 inner: Mutex::new(Inner::default()),
             }),
-        };
-        lifecycle.publish_metrics();
-        lifecycle
+        }
     }
 
     /// The query application's exact session-admission owner.
@@ -361,38 +378,42 @@ impl FrontendServingLifecycle {
             snapshot,
             counts,
         };
-        drop(inner);
-        self.publish_metrics();
     }
 
     /// Transitions only from Starting to Ready after the bootstrap owner has
     /// completed its exact snapshot/materialization barrier.
+    #[cfg(test)]
     pub fn mark_ready(&self) -> Result<(), FrontendAdmissionError> {
-        self.admission.mark_ready()?;
-        self.publish_metrics();
-        Ok(())
+        self.admission.mark_ready()
     }
 
     /// Atomically closes admission and records the one-way drain deadline.
     /// Repeated calls preserve the original deadline and are idempotent.
     pub fn begin_drain(&self, timeout: Duration) -> FrontendServingState {
-        let state = self.admission.begin_drain(timeout);
-        self.publish_metrics();
-        state
+        self.admission.begin_drain(timeout)
     }
 
     /// Marks final teardown without creating a path back to Ready.
     pub fn mark_stopping(&self) {
         self.admission.mark_stopping();
-        self.publish_metrics();
-    }
-
-    fn publish_metrics(&self) {
-        crate::metrics::publish_frontend_serving_metrics(self.frontend_serving_snapshot());
     }
 }
 
 impl FrontendServingSnapshotReader for FrontendServingLifecycle {
+    fn frontend_serving_phase(&self) -> FrontendServingPhase {
+        self.admission.phase()
+    }
+
+    fn frontend_base_ready(&self) -> bool {
+        let inner = self
+            .shared
+            .inner
+            .lock()
+            .expect("frontend lifecycle lock poisoned");
+        inner.catalog.bootstrap_complete
+            && self.admission.phase().state == FrontendServingState::Ready
+    }
+
     fn frontend_serving_snapshot(&self) -> FrontendServingSnapshot {
         let inner = self
             .shared
@@ -552,18 +573,47 @@ mod tests {
     }
 
     #[test]
-    fn late_bound_reader_stays_starting_until_the_owner_is_installed() {
-        let reader = LateBoundFrontendServingSnapshotReader::default();
+    fn serving_readiness_accepts_partial_catalog_after_publication() {
+        let lifecycle = Arc::new(FrontendServingLifecycle::new());
+        let reader = LateBoundFrontendServingSnapshotReader::new(Arc::clone(&lifecycle));
+        lifecycle.publish_catalog_bootstrap(
+            FrontendCatalogSourceMode::StaticFile,
+            true,
+            None,
+            FrontendCatalogCounts {
+                desired: 2,
+                ready: 1,
+                unavailable: 1,
+            },
+        );
+        assert!(!reader.frontend_base_ready());
+        lifecycle.mark_ready().expect("publish startup");
+        assert!(reader.frontend_base_ready());
+        assert!(reader.frontend_serving_phase().ever_ready);
+        lifecycle.begin_drain(Duration::from_secs(1));
+        assert!(!reader.frontend_base_ready());
+        assert!(reader.frontend_serving_phase().ever_ready);
+    }
+
+    #[test]
+    fn late_bound_reader_observes_startup_failure_before_full_reader_installation() {
+        let lifecycle = Arc::new(FrontendServingLifecycle::new());
+        let reader = LateBoundFrontendServingSnapshotReader::new(Arc::clone(&lifecycle));
         assert_eq!(
             reader.frontend_serving_snapshot().serving_state,
             FrontendServingState::Starting
         );
-        let lifecycle = Arc::new(FrontendServingLifecycle::new());
-        lifecycle.mark_ready().expect("mark ready");
+        lifecycle.mark_stopping();
+        assert_eq!(
+            reader.frontend_serving_phase().state,
+            FrontendServingState::Stopping
+        );
+        assert!(!reader.frontend_serving_phase().ever_ready);
+        assert!(!reader.frontend_base_ready());
         reader.install(lifecycle).expect("install lifecycle reader");
         assert_eq!(
             reader.frontend_serving_snapshot().serving_state,
-            FrontendServingState::Ready
+            FrontendServingState::Stopping
         );
         assert!(
             reader

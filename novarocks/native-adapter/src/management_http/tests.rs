@@ -21,18 +21,17 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 
-use super::{MetricsHttpServer, RoleMetricsRenderer};
+use super::{ManagementWork, MetricsHttpServer, RoleMetricsRenderer};
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole};
 
 struct StaticMetrics;
 
 impl RoleMetricsRenderer for StaticMetrics {
-    fn render_prometheus(&self) -> Result<String, String> {
-        Ok("role_metric 1\n".to_string())
-    }
-
-    fn render_json(&self) -> Result<String, String> {
-        Ok("[{\"metric\":\"role_metric\"}]".to_string())
+    fn gather_metrics(&self) -> Result<Vec<prometheus::proto::MetricFamily>, String> {
+        use prometheus::core::Collector;
+        let gauge = prometheus::IntGauge::new("role_metric", "Role-local metric").unwrap();
+        gauge.set(1);
+        Ok(gauge.collect())
     }
 }
 
@@ -42,6 +41,10 @@ fn listener_reads_only_the_role_renderer() {
         "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
         HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
+        axum::Router::new(),
+        ManagementWork::default(),
+        #[cfg(novarocks_dev_controls)]
+        None,
         #[cfg(novarocks_dev_controls)]
         None,
     )
@@ -68,6 +71,10 @@ fn stopping_preserves_an_unreported_worker_failure() {
         "127.0.0.1:0".parse().unwrap(),
         HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
+        axum::Router::new(),
+        ManagementWork::default(),
+        #[cfg(novarocks_dev_controls)]
+        None,
         #[cfg(novarocks_dev_controls)]
         None,
     )
@@ -97,15 +104,18 @@ fn one_shutdown_deadline_closes_a_partially_written_management_response() {
     });
     let policy = HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true);
     let routes = policy.finish(policy.route(
-        axum::Router::new(),
+        axum::Router::new().route("/livez", get(|| async { "live" })),
         "/metrics",
         novarocks_http_access::AccessLevel::ManagementRead,
         response,
     ));
-    let server = MetricsHttpServer::start_router(
+    let (request, stop) = crate::role_stop::role_stop_channel();
+    let work = ManagementWork::default().with_role_stop(stop, || Duration::from_millis(100));
+    let server = MetricsHttpServer::start_router_with_work(
         "management-drain-test",
         "127.0.0.1:0".parse().unwrap(),
         routes,
+        work,
     )
     .unwrap();
     let address = server.bound_addr();
@@ -124,18 +134,31 @@ fn one_shutdown_deadline_closes_a_partially_written_management_response() {
     }
     assert!(started.starts_with(b"HTTP/1.1 200"));
     let shutdown = Instant::now();
-    server.begin_stop(Duration::from_millis(100));
+    request.request();
+    let mut tail = Vec::new();
+    match connection.read_to_end(&mut tail) {
+        Ok(_) => (),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+    }
+    assert!(!tail.ends_with(b"0\r\n\r\n"), "old response completed");
+
+    let mut probe = TcpStream::connect(address).unwrap();
+    probe
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    probe
+        .write_all(b"GET /livez HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut live = String::new();
+    probe.read_to_string(&mut live).unwrap();
+    assert!(live.starts_with("HTTP/1.1 200") && live.ends_with("live"));
+
     server.begin_stop(Duration::from_secs(5));
     server.stop().unwrap();
     assert!(
         shutdown.elapsed() < Duration::from_secs(2),
         "a later stop extended the original budget"
     );
-    let mut tail = Vec::new();
-    match connection.read_to_end(&mut tail) {
-        Ok(_) => (),
-        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
-    }
     let rebound = TcpListener::bind(address).unwrap();
     drop(rebound);
 }
