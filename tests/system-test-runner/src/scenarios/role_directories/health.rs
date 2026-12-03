@@ -309,7 +309,7 @@ fn verify_restart(
     let base = format!("http://{}:{port}", prepared.deployment.advertise_host);
     let output = run_probe(
         prepared,
-        "b0rev",
+        "b0r",
         "bridge",
         None,
         image,

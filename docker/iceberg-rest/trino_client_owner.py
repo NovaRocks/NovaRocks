@@ -28,6 +28,23 @@ def metric(uri, name, labels=None):
     return int(matches[0])
 
 
+def _wait_for_container_id(cidfile, child, budget):
+    while True:
+        # Docker opens the file before its create request returns a container ID.
+        try:
+            identity = cidfile.read_text().strip()
+        except FileNotFoundError:
+            identity = ""
+        if identity:
+            if not re.fullmatch("[0-9a-f]{64}", identity):
+                raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "invalid client container ID")
+            return identity
+        if child.poll() is not None:
+            raise runtime.RuntimeFailure("ContainerCreationUnknown", "Docker exited without returning an exact child identity")
+        budget.check()
+        time.sleep(0.025)
+
+
 def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=None):
     """Own one exact child through actual exit; an original guard bounds lost parents."""
     _, _, budget = fixture_run.admit(env_file)
@@ -56,14 +73,7 @@ def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=Non
             cancelled_before = metric(interrupt_metrics, "novarocks_trino_query_settlements_total", {"outcome": "client_cancel"})
         with (directory / "stdout").open("xb") as stdout, (directory / "stderr").open("xb") as stderr:
             child = subprocess.Popen(argv, stdout=stdout, stderr=stderr, env=runtime.controlled_environment(), start_new_session=True)
-            while not cidfile.is_file():
-                if child.poll() is not None:
-                    raise runtime.RuntimeFailure("ContainerCreationUnknown", "Docker exited without returning an exact child identity")
-                budget.check()
-                time.sleep(0.025)
-            identity = cidfile.read_text().strip()
-            if not re.fullmatch("[0-9a-f]{64}", identity):
-                raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "invalid client container ID")
+            identity = _wait_for_container_id(cidfile, child, budget)
             intent.update(container_id=identity, state="created")
             runtime.atomic_json(directory / "owner.json", intent)
             if interrupt_metrics:

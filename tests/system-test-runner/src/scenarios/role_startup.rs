@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use novarocks_cluster_harness::{build_novarocks_command, test_sessions::ClusterTestSessionPlan};
 use novarocks_failpoint::{
     ROLE_BEFORE_READY, ROLE_LIFECYCLE_DOMAIN,
@@ -39,6 +39,7 @@ use novarocks_failpoint::{
 use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
 use serde_json::{Value, json};
 
+use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration};
 
 const STARTUP_SQL_USER: &str = "role-startup-test";
@@ -136,20 +137,20 @@ fn info(client: &reqwest::blocking::Client, port: u16) -> Result<Value> {
         .json()?)
 }
 
-fn frontend_starting_refusal(client: &reqwest::blocking::Client, local_port: u16) -> Result<Value> {
-    let response: Value = client
-        .post(format!("http://127.0.0.1:{local_port}/v1/statement"))
-        .header("X-Trino-User", STARTUP_SQL_USER)
-        .body("SELECT 1")
-        .send()?
-        .error_for_status()?
-        .json()?;
-    let error = &response["error"];
+fn frontend_starting_refusal(local_port: u16, deadline: Instant) -> Result<Value> {
+    let mut sql = SqlSession::new(STARTUP_SQL_USER, local_port, deadline)?;
+    let error = match sql.execute("SELECT 1") {
+        Err(StatementFailure::Trino(error)) => error,
+        Err(error) => return Err(error.into()),
+        Ok(result) => bail!("FE admitted a statement before final startup publication: {result:?}"),
+    };
     ensure!(
-        error["errorCode"] == 65548 && error["errorName"] == "SERVER_STARTING_UP",
-        "FE admitted a statement before its final startup publication"
+        error.error_code == 65548
+            && error.error_name == "SERVER_STARTING_UP"
+            && error.error_type == "INTERNAL_ERROR",
+        "unexpected starting FE statement refusal: {error:?}"
     );
-    Ok(error.clone())
+    Ok(serde_json::to_value(error)?)
 }
 
 fn exercise_role(
@@ -280,7 +281,7 @@ internal-communication.shared-secret={}
         ensure!(before["nodeId"] == installation_id && before["coordinator"] == fe);
         ensure!(before["starting"] == true && before["state"] == "ACTIVE");
         let starting_refusal = fe
-            .then(|| frontend_starting_refusal(&client, local_port))
+            .then(|| frontend_starting_refusal(local_port, deadline))
             .transpose()?;
         let mut stopping_refusal = None;
         let after_ready = if startup_first {
@@ -304,7 +305,7 @@ internal-communication.shared-secret={}
                 deadline.saturating_duration_since(Instant::now()),
             )?;
             if fe {
-                stopping_refusal = Some(frontend_starting_refusal(&client, local_port)?);
+                stopping_refusal = Some(frontend_starting_refusal(local_port, deadline)?);
             }
             drop(held);
             None
