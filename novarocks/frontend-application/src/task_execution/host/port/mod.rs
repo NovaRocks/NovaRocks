@@ -24,7 +24,9 @@ pub(crate) mod requests;
 pub(crate) mod root_control;
 
 use crate::control_runtime::actor::{FrontendActor, FrontendEffect};
-use novarocks_control_runtime::actor_turn::{ActorRegistration, ActorRuntime, EffectTicket};
+use novarocks_control_runtime::actor_turn::{
+    ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket, FailedSourcePayload,
+};
 use novarocks_coordination_contract::{
     AttemptActivationIdentity,
     logical_port::{LogicalToAttempt, LogicalToAttemptBody},
@@ -33,6 +35,17 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+/// A strict standing-role claim reports a different FIFO head as a mismatch.
+/// Leave that head for its original owner when visiting sibling port roles.
+fn failed_role_head(
+    claim: Result<Option<FailedSourcePayload<FrontendActor>>, ActorTurnError>,
+) -> Result<Option<FailedSourcePayload<FrontendActor>>, ActorTurnError> {
+    match claim {
+        Err(ActorTurnError::InputAuthorMismatch) => Ok(None),
+        original => original,
+    }
+}
 
 /// Original endpoint objects for one actual registered attempt. This record
 /// contains no attempt ScopeHandle and never calls request_stop on a Scope.
@@ -156,14 +169,15 @@ impl AttemptPortEndpoints {
     pub(crate) fn abort_participation_count(&self) -> usize {
         self.abort.participation_count()
     }
-    pub(crate) fn retire_ready_abort_occurrence_after(
+    pub(crate) fn progress_abort_occurrence_after(
         &self,
         after: Option<novarocks_execution_contract::ParticipationRef>,
+        failed: bool,
     ) -> Result<
         Option<(novarocks_execution_contract::ParticipationRef, bool)>,
         novarocks_control_runtime::actor_turn::ActorTurnError,
     > {
-        self.abort.retire_ready_occurrence_after(after)
+        self.abort.progress_occurrence_after(after, failed)
     }
     pub(crate) fn abort_retirement(&self) -> abort::AbortIngressRetirement {
         self.abort.retirement()

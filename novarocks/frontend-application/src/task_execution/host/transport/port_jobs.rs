@@ -183,6 +183,7 @@ pub(super) struct OriginalPortJobs {
     abort_input_scan: RetirementScan,
     abort_input_after: Option<ParticipationRef>,
     abort_input_next: bool,
+    failed_control_started: bool,
     reader_more: bool,
     inputs: Weak<crate::control_runtime::logical::LogicalInputBank>,
     index: usize,
@@ -223,6 +224,7 @@ impl OriginalPortJobs {
             abort_input_scan: RetirementScan::default(),
             abort_input_after: None,
             abort_input_next: false,
+            failed_control_started: false,
             reader_more: true,
             inputs,
             index,
@@ -478,6 +480,9 @@ impl OriginalPortJobs {
         failed: bool,
         budget: usize,
     ) -> SourceProgress {
+        if failed {
+            return self.progress_failed_control(runtime, budget);
+        }
         if self.reader_closed || budget == 0 {
             return SourceProgress {
                 units: 0,
@@ -490,21 +495,6 @@ impl OriginalPortJobs {
                 retired: self.reader_closed,
             };
         }
-        if failed {
-            let proof = runtime
-                .failure_proof_for(self.endpoints.attempt())
-                .expect("same failed AP reader");
-            self.reader_closed = self
-                .reader
-                .close_after_failure(runtime, &proof)
-                .expect("same failed reader retirement");
-            return SourceProgress {
-                units: 1,
-                progressed: self.reader_closed,
-                more: false,
-                retired: self.reader_closed,
-            };
-        }
         let inventory = self.endpoints.abort_participation_count();
         let mut units = 0;
         let mut progressed = false;
@@ -512,16 +502,7 @@ impl OriginalPortJobs {
             let abort_due = matches!(self.abort, AbortInputRetirement::Open)
                 && self.abort_input_scan.has_work(inventory);
             if abort_due && (self.abort_input_next || !self.reader_more) {
-                let visits = self.abort_input_scan.take_visits(inventory, 1);
-                assert_eq!(visits, 1, "same dirty original Abort roster visit");
-                if let Some((participation, retired)) = self
-                    .endpoints
-                    .retire_ready_abort_occurrence_after(self.abort_input_after)
-                    .expect("same original Abort occurrence retirement")
-                {
-                    self.abort_input_after = Some(participation);
-                    progressed |= retired;
-                }
+                progressed |= self.progress_abort_input(inventory, false);
                 units += 1;
                 self.abort_input_next = false;
             } else {
@@ -547,17 +528,80 @@ impl OriginalPortJobs {
             retired: false,
         }
     }
+    fn progress_abort_input(&mut self, inventory: usize, failed: bool) -> bool {
+        assert_eq!(
+            self.abort_input_scan.take_visits(inventory, 1),
+            1,
+            "same dirty original Abort roster visit"
+        );
+        let Some((participation, progressed)) = self
+            .endpoints
+            .progress_abort_occurrence_after(self.abort_input_after, failed)
+            .expect("same original Abort occurrence retirement")
+        else {
+            return false;
+        };
+        self.abort_input_after = Some(participation);
+        if failed && progressed {
+            // Disposing a head can expose a row already visited in this pass.
+            self.abort_input_scan.request();
+        }
+        progressed
+    }
+    fn progress_failed_control(
+        &mut self,
+        runtime: &ActorRuntime<FrontendActor>,
+        budget: usize,
+    ) -> SourceProgress {
+        if !self.failed_control_started {
+            self.failed_control_started = true;
+            self.reader_more = !self.reader_closed;
+            self.abort_input_scan.request();
+        }
+        let inventory = self.endpoints.abort_participation_count();
+        let abort_due = !matches!(self.abort, AbortInputRetirement::Closed)
+            && self.abort_input_scan.has_work(inventory);
+        let reader_due = self.reader_more && !self.reader_closed;
+        let (units, progressed) = if budget == 0 {
+            (0, false)
+        } else if abort_due && (self.abort_input_next || !reader_due) {
+            self.abort_input_next = false;
+            (1, self.progress_abort_input(inventory, true))
+        } else if reader_due {
+            self.abort_input_next = true;
+            self.reader_more = false;
+            let proof = runtime
+                .failure_proof_for(self.endpoints.attempt())
+                .expect("same failed AP reader");
+            self.reader_closed = self
+                .reader
+                .close_after_failure(runtime, &proof)
+                .expect("same failed reader retirement");
+            (1, self.reader_closed)
+        } else {
+            (0, false)
+        };
+        SourceProgress {
+            units,
+            progressed,
+            more: !self.reader_closed && self.reader_more
+                || !matches!(self.abort, AbortInputRetirement::Closed)
+                    && self.abort_input_scan.has_work(inventory),
+            retired: self.reader_closed,
+        }
+    }
     /// Called after real protocol calls/pumps/sends drain. These original
     /// recipient roles must close BEFORE normal actor sealing. The failure
     /// supervisor's actual exit remains a separate producer-exit prerequisite.
     pub(super) fn close_recipient_inputs(
         &mut self,
         runtime: &ActorRuntime<FrontendActor>,
+        failed: bool,
     ) -> (bool, bool) {
         use super::super::port::abort::AbortIngressRetirementProgress;
         let mut progressed = false;
         let mut more = false;
-        if !self.reader_closed {
+        if !failed && !self.reader_closed {
             self.reader_closed = self
                 .reader
                 .close_after_exit(runtime)

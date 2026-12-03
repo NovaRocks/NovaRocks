@@ -423,6 +423,77 @@ impl Fixture {
 }
 
 #[test]
+fn failed_reader_preserves_the_logical_source_fifo_across_roles() {
+    use novarocks_control_runtime::actor_turn::FailureSourceState;
+
+    let mut f = std::mem::ManuallyDrop::new(Fixture::new());
+    let mut failure = f
+        .runtime
+        .reserve_admitted_input_for(&f.ap, f.ap.actor(), InputClass::Lifecycle, &f.ap_work)
+        .unwrap()
+        .into_standing_input()
+        .unwrap();
+    let mut sibling = f
+        .runtime
+        .reserve_admitted_input_for(&f.ap, f.lp.actor(), InputClass::Ordinary, &f.ap_work)
+        .unwrap()
+        .into_standing_input()
+        .unwrap();
+    let sibling_input = sibling.fill(FrontendInput::LogicalHostSettled).unwrap();
+    let changed = f.reader.changed.as_ref().unwrap();
+    changed
+        .notify(ChangedNotice {
+            activation: f.activation,
+            token: token(7),
+        })
+        .unwrap();
+    f.reader
+        .convergence
+        .as_ref()
+        .unwrap()
+        .notify(ConvergenceNotice {
+            activation: f.activation,
+            command: ConvergenceCommand {
+                mode: AttemptConvergenceMode::Cleanup,
+                remote_deadline: at(60),
+                computation_ready: None,
+                retain_diagnostics: false,
+            },
+        })
+        .unwrap();
+    failure
+        .fill(FrontendInput::AttemptInfrastructureFailed)
+        .unwrap();
+    f.runtime.poll_one(Tick(2)).unwrap();
+    let proof = f.runtime.failure_proof_for(&f.ap).unwrap();
+    let runtime = f.runtime.clone();
+
+    assert!(!f.reader.close_after_failure(&runtime, &proof).unwrap());
+    assert_eq!(sibling.in_flight().unwrap(), Some(sibling_input));
+    sibling
+        .take_failed_role_payload()
+        .unwrap()
+        .unwrap()
+        .dispose()
+        .unwrap();
+    assert!(sibling.retire_ready_after_exit().unwrap());
+    sibling.close_after_exit().unwrap();
+
+    assert!((0..3).any(|_| f.reader.close_after_failure(&runtime, &proof).unwrap()));
+    assert!(f.seen.lock().unwrap().is_empty());
+    let FailureSourceState::ClosedPending(supervisor) =
+        f.runtime.failure_source_state(f.ap.actor()).unwrap()
+    else {
+        panic!("same original failed attempt supervisor");
+    };
+    f.runtime.retire_input(f.ap.actor(), supervisor).unwrap();
+    assert!(failure.retire_ready_after_exit().unwrap());
+    failure.close_after_exit().unwrap();
+    drop(f.runtime.take_failure_payload(f.ap.actor()).unwrap());
+    std::mem::ManuallyDrop::into_inner(f).finish();
+}
+
+#[test]
 fn committed_controls_survive_source_failure_and_tighten_without_waiting_for_ap() {
     let mut f = Fixture::new();
     f.publish(LogicalToAttemptBody::BeginConvergence {

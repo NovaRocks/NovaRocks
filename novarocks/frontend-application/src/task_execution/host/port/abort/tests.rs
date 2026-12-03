@@ -348,6 +348,79 @@ impl Drop for Fixture {
     }
 }
 #[test]
+fn failed_abort_disposes_its_source_head_after_intake_closes() {
+    use novarocks_control_runtime::actor_turn::InputPhase;
+
+    let f = Fixture::new();
+    let ticket = f.ticket(f.lp.actor.actor(), 1);
+    let mut sibling = f
+        .runtime
+        .reserve_admitted_input_for(
+            &f.ap.actor,
+            f.lp.actor.actor(),
+            InputClass::Ordinary,
+            &f.ap.work,
+        )
+        .unwrap()
+        .into_standing_input()
+        .unwrap();
+    let head = sibling.fill(FrontendInput::LogicalHostSettled).unwrap();
+    let abort = f.ingress.deliver(&f.runtime, &ticket).unwrap();
+    f.complete(ticket);
+    let failure = f
+        .runtime
+        .reserve_input(
+            f.ap.actor.actor(),
+            f.ap.actor.actor(),
+            InputClass::Lifecycle,
+        )
+        .unwrap()
+        .fill(FrontendInput::AttemptInfrastructureFailed)
+        .unwrap();
+    f.runtime.poll_one(Tick(1)).unwrap();
+    assert!(f.runtime.failure_proof_for(&f.ap.actor).is_ok());
+    f.ingress.close_external();
+
+    assert_eq!(
+        f.ingress.progress_occurrence_after(None, true).unwrap(),
+        Some((part(11), false))
+    );
+    assert_eq!(sibling.in_flight().unwrap(), Some(head));
+    sibling
+        .take_failed_role_payload()
+        .unwrap()
+        .unwrap()
+        .dispose()
+        .unwrap();
+    assert!(sibling.retire_ready_after_exit().unwrap());
+    sibling.close_after_exit().unwrap();
+    assert_eq!(
+        f.ingress.progress_occurrence_after(None, true).unwrap(),
+        Some((part(11), true))
+    );
+    assert_eq!(
+        f.runtime
+            .input_custody(f.ap.actor.actor(), abort)
+            .unwrap()
+            .unwrap()
+            .phase,
+        InputPhase::AbandonedByOwnerFailure,
+    );
+    assert!(f.received.lock().unwrap().is_empty());
+    let FailureSourceState::ClosedPending(supervisor) =
+        f.runtime.failure_source_state(f.ap.actor.actor()).unwrap()
+    else {
+        panic!("same original failed attempt supervisor");
+    };
+    f.runtime
+        .retire_input(f.ap.actor.actor(), supervisor)
+        .unwrap();
+    f.runtime.retire_input(f.ap.actor.actor(), failure).unwrap();
+    drop(f.runtime.take_failure_payload(f.ap.actor.actor()).unwrap());
+    f.close();
+}
+
+#[test]
 fn original_lp_ticket_fills_control_synchronously_without_waiting_for_ap_consumption() {
     let f = Fixture::new();
     let ticket = f.ticket(f.lp.actor.actor(), 1);
@@ -571,7 +644,7 @@ fn normal_abort_occurrence_retirement_waits_for_real_consumption_and_effects_and
         .unwrap();
     f.complete(ticket);
     assert_eq!(
-        f.ingress.retire_ready_occurrence_after(None).unwrap(),
+        f.ingress.progress_occurrence_after(None, false).unwrap(),
         Some((part(11), false)),
         "a queued actual Abort input cannot be returned"
     );
@@ -593,13 +666,13 @@ fn normal_abort_occurrence_retirement_waits_for_real_consumption_and_effects_and
         .take_effect(f.ap.actor.actor(), input, ActionId::new(1).unwrap())
         .unwrap();
     assert_eq!(
-        f.ingress.retire_ready_occurrence_after(None).unwrap(),
+        f.ingress.progress_occurrence_after(None, false).unwrap(),
         Some((part(11), false)),
         "an actually consumed input still owes its original financial effect"
     );
     f.runtime.effect_completed(held).unwrap();
     assert_eq!(
-        f.ingress.retire_ready_occurrence_after(None).unwrap(),
+        f.ingress.progress_occurrence_after(None, false).unwrap(),
         Some((part(11), true))
     );
     assert!(
@@ -620,7 +693,7 @@ fn normal_abort_occurrence_retirement_waits_for_real_consumption_and_effects_and
     assert!(!f.ingress.closed.load(Ordering::Acquire));
     assert_eq!(
         f.ingress
-            .retire_ready_occurrence_after(Some(part(11)))
+            .progress_occurrence_after(Some(part(11)), false)
             .unwrap(),
         Some((part(11), false)),
         "an idle standing is retained without inventing retirement progress"
@@ -646,7 +719,7 @@ fn normal_abort_occurrence_retirement_waits_for_real_consumption_and_effects_and
     f.runtime.effect_completed(held).unwrap();
     assert_eq!(
         f.ingress
-            .retire_ready_occurrence_after(Some(part(11)))
+            .progress_occurrence_after(Some(part(11)), false)
             .unwrap(),
         Some((part(11), true))
     );
@@ -695,7 +768,7 @@ fn returning_the_original_abort_position_wakes_its_exhausted_retirement_pass() {
             .is_ok()
     );
     assert_eq!(
-        f.ingress.retire_ready_occurrence_after(None).unwrap(),
+        f.ingress.progress_occurrence_after(None, false).unwrap(),
         Some((part(11), false)),
         "the real ready occurrence cannot be returned while its position is loaned"
     );
@@ -716,7 +789,7 @@ fn returning_the_original_abort_position_wakes_its_exhausted_retirement_pass() {
     assert!(turn.was_notified());
     assert!(turn.registration().same_registration(&f.ap.actor));
     assert_eq!(
-        f.ingress.retire_ready_occurrence_after(None).unwrap(),
+        f.ingress.progress_occurrence_after(None, false).unwrap(),
         Some((part(11), true))
     );
     turn.release(false).unwrap();
