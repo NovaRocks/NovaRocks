@@ -18,7 +18,6 @@
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
 use novarocks_native_trust::NativeTrust;
 use novarocks_types::{NativeEndpoint, NativeReferenceHost};
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(test)]

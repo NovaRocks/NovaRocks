@@ -20,11 +20,11 @@
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use novarocks_cluster_harness::{build_novarocks_command, test_sessions::ClusterTestSessionPlan};
 use novarocks_failpoint::{
     ROLE_BEFORE_READY, ROLE_LIFECYCLE_DOMAIN,

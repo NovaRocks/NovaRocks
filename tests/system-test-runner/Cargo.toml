@@ -63,12 +63,10 @@ reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 toml.workspace = true
 tonic = { workspace = true, features = ["transport"] }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = [
