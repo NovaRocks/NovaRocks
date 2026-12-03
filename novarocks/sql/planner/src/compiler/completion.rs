@@ -53,7 +53,10 @@ use crate::planning::dml::DmlStatisticsEvidence;
 
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
-    max_rounds: 4,
+    // A query can use all six fixed phases: MV discovery, initial catalog,
+    // table changes, sequence arguments, statistics, and provider inputs.
+    // Catalog follow-ups that discover new dependencies are counted separately.
+    max_rounds: 6,
     max_distinct_needs: 4096,
     max_exchange_bytes: 32 * 1024 * 1024,
 };
