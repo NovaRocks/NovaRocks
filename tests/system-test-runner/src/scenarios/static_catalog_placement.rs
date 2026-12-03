@@ -149,20 +149,34 @@ impl Scenario for StaticCatalogPlacement {
             &[20],
         )?;
         let after_events = task_counts(context.handle())?;
+        let mut finished_roots = 0;
+        for (index, (before, after)) in before_events.iter().zip(&after_events).enumerate() {
+            ensure!(
+                before.process_id == after.process_id,
+                "BE[{index}] changed during event scan"
+            );
+            let created = after
+                .created
+                .checked_sub(before.created)
+                .context("task counter decreased")?;
+            let roots = after
+                .finished_roots
+                .checked_sub(before.finished_roots)
+                .context("root counter decreased")?;
+            finished_roots += roots;
+            // This simple projection has only the scan and its result gather.
+            // The gather is free to run on a backend with no copy of cfg_a.
+            let scans = created
+                .checked_sub(roots)
+                .context("more finished roots than admitted tasks")?;
+            ensure!(
+                (scans > 0) == (index == 0),
+                "file-event scan placement is wrong on BE[{index}]: before={before_events:?}; after={after_events:?}"
+            );
+        }
         ensure!(
-            before_events
-                .iter()
-                .zip(&after_events)
-                .enumerate()
-                .all(|(index, (before, after))| {
-                    before.0 == after.0
-                        && if index == 0 {
-                            after.1 > before.1
-                        } else {
-                            after.1 == before.1
-                        }
-                }),
-            "file events must dispatch only to the backend with the exact catalog: before={before_events:?}; after={after_events:?}"
+            finished_roots == 1,
+            "expected one finished event-query root, got {finished_roots}"
         );
         context.action(format!(
             "Event task admissions: before={before_events:?}; after={after_events:?}"
@@ -196,7 +210,7 @@ impl Scenario for StaticCatalogPlacement {
                         .all(|catalog| error.message.contains(*catalog))
                     && after_events
                         .iter()
-                        .all(|(process_id, _)| error.message.contains(process_id)),
+                        .all(|be| error.message.contains(&be.process_id)),
                 "catalog placement did not identify the unmatched catalogs and exact processes: {error:?}"
             );
         }
@@ -345,16 +359,38 @@ fn one_integer(session: &mut SqlSession, query: String) -> Result<i64> {
     Ok(rows[0])
 }
 
-fn task_counts(handle: &CrossProcessCluster) -> Result<Vec<(String, f64)>> {
+#[derive(Debug, PartialEq, Eq)]
+struct BackendTaskCounts {
+    process_id: String,
+    created: u64,
+    finished_roots: u64,
+}
+
+fn task_counts(handle: &CrossProcessCluster) -> Result<Vec<BackendTaskCounts>> {
     handle
         .launched_backend_topology()?
         .into_iter()
         .enumerate()
         .map(|(index, row)| {
-            Ok((
-                row.process_id,
-                handle.backend_task_execution_tasks_created(index)?,
-            ))
+            let text = handle.backend_prometheus_text(index)?;
+            let sample = |prefix: &str| -> Result<Option<u64>> {
+                let mut values = text.lines().filter_map(|line| line.strip_prefix(prefix));
+                let value = values.next().map(str::parse).transpose()?;
+                ensure!(
+                    values.next().is_none(),
+                    "duplicate BE[{index}] sample {prefix}"
+                );
+                Ok(value)
+            };
+            Ok(BackendTaskCounts {
+                process_id: row.process_id,
+                created: sample("novarocks_backend_task_execution_tasks_created_total ")?
+                    .with_context(|| format!("BE[{index}] omitted the task admission counter"))?,
+                finished_roots: sample(
+                    "novarocks_backend_task_result_terminals_total{terminal=\"finished\"} ",
+                )?
+                .unwrap_or_default(),
+            })
         })
         .collect()
 }
