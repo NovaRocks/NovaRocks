@@ -89,15 +89,10 @@ impl MetricsHttpServer {
         Self::start_router_with_work("backend-management-http", bind_addr, app, work)
     }
 
-    #[cfg(test)]
-    fn start_router(
-        thread_name: &'static str,
-        bind_addr: SocketAddr,
-        app: Router,
-    ) -> Result<Self, String> {
-        Self::start_router_with_work(thread_name, bind_addr, app, ManagementWork::default())
-    }
-
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The management listener joins its dedicated service worker."
+    )]
     pub fn start_router_with_work(
         thread_name: &'static str,
         bind_addr: SocketAddr,
