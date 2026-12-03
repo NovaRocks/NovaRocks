@@ -21,14 +21,13 @@
 //! while it drives authenticated announcement over the Native process boundary;
 //! it does not own membership, task admission, or any Worker lifecycle state.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use novarocks_execution_contract::{BackendProcessDescriptor, BackendReportedState};
 use novarocks_proto_codec::membership::{BackendAnnounceRequest, BackendAnnounceResult};
 use novarocks_types::NativeEndpoint;
-use novarocks_worker::WorkerDrainState;
+use novarocks_worker::{WorkerDrainState, WorkerServingState};
 
 use crate::{BackendDataRuntime, NativeRpcClient};
 
@@ -36,12 +35,30 @@ const ANNOUNCE_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The Native transport supervisor for one immutable Backend process descriptor.
 pub struct BackendAnnounceSupervisor {
-    stop: Arc<AtomicBool>,
-    wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    wake: Arc<(Mutex<AnnounceControl>, Condvar)>,
     join: Option<std::thread::JoinHandle<()>>,
-    data_runtime: BackendDataRuntime,
-    frontend_endpoint: NativeEndpoint,
-    descriptor: BackendProcessDescriptor,
+}
+
+#[derive(Default)]
+struct AnnounceControl {
+    changed: bool,
+    stop: bool,
+}
+
+impl AnnounceControl {
+    fn next_report(
+        &self,
+        state: WorkerServingState,
+        sent_drain: bool,
+    ) -> Option<BackendReportedState> {
+        match state {
+            WorkerServingState::Running if !self.stop => Some(BackendReportedState::Running),
+            WorkerServingState::Draining if !self.stop || !sent_drain => {
+                Some(BackendReportedState::Draining)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl BackendAnnounceSupervisor {
@@ -53,42 +70,61 @@ impl BackendAnnounceSupervisor {
         data_runtime: BackendDataRuntime,
         frontend_endpoint: NativeEndpoint,
         descriptor: BackendProcessDescriptor,
-        drain: Arc<WorkerDrainState>,
+        serving: Arc<WorkerDrainState>,
         interval: Duration,
         initial_backoff: Duration,
         max_backoff: Duration,
-    ) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let wake = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-        let thread_stop = Arc::clone(&stop);
+        #[cfg(novarocks_dev_controls)] observe_startup: bool,
+    ) -> std::io::Result<Self> {
+        let wake = Arc::new((Mutex::new(AnnounceControl::default()), Condvar::new()));
         let thread_wake = Arc::clone(&wake);
-        let thread_runtime = data_runtime.clone();
-        let thread_frontend_endpoint = frontend_endpoint.clone();
-        let thread_descriptor = descriptor.clone();
         let join = std::thread::Builder::new()
             .name("backend-announce".to_string())
             .spawn(move || {
                 novarocks_memory::attribution::roles::enter_registered_thread_role("native_rpc");
-                let client = NativeRpcClient::new_membership_endpoint(
-                    thread_runtime,
-                    thread_frontend_endpoint,
-                );
+                let client =
+                    NativeRpcClient::new_membership_endpoint(data_runtime, frontend_endpoint);
                 let initial_backoff = initial_backoff.max(Duration::from_millis(1));
                 let max_backoff = max_backoff.max(initial_backoff);
                 let mut retry_delay = initial_backoff;
-                while !thread_stop.load(Ordering::Acquire) {
-                    let reported_state = if drain.is_draining() {
-                        BackendReportedState::Draining
-                    } else {
-                        BackendReportedState::Running
+                let mut sent_drain = false;
+                #[cfg(novarocks_dev_controls)]
+                let mut observed_running = false;
+                let (control, signal) = &*thread_wake;
+                loop {
+                    let reported_state = {
+                        let mut control = control.lock().expect("backend announce wake lock");
+                        loop {
+                            if let Some(state) = control.next_report(serving.snapshot(), sent_drain)
+                            {
+                                control.changed = false;
+                                break state;
+                            }
+                            if control.stop {
+                                return;
+                            }
+                            control = signal.wait(control).expect("backend announce wake wait");
+                        }
                     };
                     let request = BackendAnnounceRequest::new(
                         novarocks_proto_codec::membership::BackendProcessDescriptor::from_contract(
-                            thread_descriptor.clone(),
+                            descriptor.clone(),
                         ),
                         reported_state,
                     )
                     .expect("backend process descriptor remains validated");
+                    #[cfg(novarocks_dev_controls)]
+                    if observe_startup
+                        && !observed_running
+                        && reported_state == BackendReportedState::Running
+                    {
+                        observed_running = true;
+                        println!(
+                            "{} pid={}",
+                            novarocks_failpoint::observation_marker::BACKEND_FIRST_RUNNING_ANNOUNCE,
+                            std::process::id(),
+                        );
+                    }
                     let next_delay = announce_once(
                         &client,
                         request,
@@ -97,65 +133,41 @@ impl BackendAnnounceSupervisor {
                         max_backoff,
                         &mut retry_delay,
                     );
-                    let (pending, signal) = &*thread_wake;
-                    let mut pending = pending.lock().expect("backend announce wake lock");
-                    if !*pending && !thread_stop.load(Ordering::Acquire) {
-                        let (next, _) = signal
-                            .wait_timeout(pending, next_delay)
-                            .expect("backend announce wake wait");
-                        pending = next;
+                    sent_drain |= reported_state == BackendReportedState::Draining;
+                    let control = control.lock().expect("backend announce wake lock");
+                    if !control.changed && !control.stop {
+                        drop(
+                            signal
+                                .wait_timeout_while(control, next_delay, |control| {
+                                    !control.changed && !control.stop
+                                })
+                                .expect("backend announce wake wait"),
+                        );
                     }
-                    *pending = false;
                 }
-            })
-            .expect("spawn backend announce task");
-        Self {
-            stop,
+            })?;
+        Ok(Self {
             wake,
             join: Some(join),
-            data_runtime,
-            frontend_endpoint,
-            descriptor,
-        }
+        })
     }
 
-    /// Reports the drain the process has already entered before waking the loop.
-    pub fn announce_drain(&self) {
-        let client = NativeRpcClient::new_membership_endpoint(
-            self.data_runtime.clone(),
-            self.frontend_endpoint.clone(),
-        );
-        let request = BackendAnnounceRequest::new(
-            novarocks_proto_codec::membership::BackendProcessDescriptor::from_contract(
-                self.descriptor.clone(),
-            ),
-            BackendReportedState::Draining,
-        )
-        .expect("backend process descriptor remains validated");
-        match announce_request(&client, request) {
-            Ok(BackendAnnounceResult::Accepted { .. }) => {}
-            Ok(BackendAnnounceResult::Rejected {
-                reason,
-                safe_detail,
-            }) => {
-                tracing::error!(?reason, %safe_detail, "backend drain announce rejected by frontend");
-            }
-            Err(error) => {
-                tracing::warn!(%error, "backend drain announce attempt failed");
-            }
-        }
-        let (pending, signal) = &*self.wake;
-        *pending.lock().expect("backend announce wake lock") = true;
+    /// The role publishes the Worker fact before waking this transport.
+    pub fn serving_changed(&self) {
+        let (control, signal) = &*self.wake;
+        control.lock().expect("backend announce wake lock").changed = true;
         signal.notify_one();
     }
 
-    pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let (_, signal) = &*self.wake;
+    pub fn stop(&mut self) -> Result<(), String> {
+        let (control, signal) = &*self.wake;
+        control.lock().expect("backend announce wake lock").stop = true;
         signal.notify_one();
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            join.join()
+                .map_err(|_| "backend announce thread panicked".to_owned())?;
         }
+        Ok(())
     }
 }
 
@@ -200,4 +212,49 @@ fn announce_request(
             BackendAnnounceResult::from_proto(response)
                 .map_err(|error| format!("announce_backend response invalid: {error}"))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnnounceControl, BackendReportedState, WorkerServingState};
+
+    #[test]
+    fn no_first_announce_without_startup_publication() {
+        let mut control = AnnounceControl::default();
+        assert_eq!(
+            control.next_report(WorkerServingState::Starting, false),
+            None
+        );
+        assert_eq!(
+            control.next_report(WorkerServingState::StoppingBeforeReady, false),
+            None
+        );
+        control.stop = true;
+        assert_eq!(
+            control.next_report(WorkerServingState::StoppingBeforeReady, false),
+            None
+        );
+    }
+
+    #[test]
+    fn joined_announce_reports_an_unreported_drain_from_a_started_worker_once() {
+        let mut control = AnnounceControl::default();
+        assert_eq!(
+            control.next_report(WorkerServingState::Running, false),
+            Some(BackendReportedState::Running)
+        );
+        control.stop = true;
+        assert_eq!(
+            control.next_report(WorkerServingState::Running, false),
+            None
+        );
+        assert_eq!(
+            control.next_report(WorkerServingState::Draining, false),
+            Some(BackendReportedState::Draining)
+        );
+        assert_eq!(
+            control.next_report(WorkerServingState::Draining, true),
+            None
+        );
+    }
 }

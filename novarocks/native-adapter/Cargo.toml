@@ -45,7 +45,7 @@ arrow-buffer.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 bytes.workspace = true
-hyper.workspace = true
+hyper = { workspace = true, features = ["http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 libc.workspace = true
 prost.workspace = true
@@ -54,7 +54,7 @@ prometheus.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 tokio-stream.workspace = true
 tonic = { workspace = true, features = ["transport"] }
 tower = { workspace = true, features = ["util"] }

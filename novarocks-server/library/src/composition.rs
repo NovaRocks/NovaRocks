@@ -397,6 +397,7 @@ pub(crate) fn compose_backend_server_config(
     build: &crate::build_information::BuildInformation,
     native_trust: &NativeTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
+    started_at: std::time::Instant,
     native_compatibility_id: NativeCompatibilityId,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
@@ -462,6 +463,8 @@ pub(crate) fn compose_backend_server_config(
     };
     Ok(BackendServerConfig {
         build_identity: build.native_build_identity.to_owned(),
+        server_version: build.short_version.to_owned(),
+        started_at,
         catalog_deployment: Some(catalog_deployment),
         #[cfg(novarocks_dev_controls)]
         test_session: test_session.map(|prepared| {
@@ -611,6 +614,7 @@ pub(crate) fn compose_frontend_role_config(
     build: &crate::build_information::BuildInformation,
     native_trust: &NativeTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
+    started_at: std::time::Instant,
     native_compatibility_id: NativeCompatibilityId,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -774,6 +778,7 @@ pub(crate) fn compose_frontend_role_config(
             installation_id: http.installation_id.clone(),
             environment: http.environment.clone(),
             server_version: build.short_version.to_owned(),
+            started_at,
             forwarded: http.forwarded,
             management_read_enabled: http.management_read_enabled,
             http_port: config.server.http_port,

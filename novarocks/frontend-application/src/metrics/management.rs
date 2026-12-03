@@ -22,8 +22,8 @@ use novarocks_memory::MemoryAuthority;
 
 use axum::extract::{Query, State};
 #[cfg(novarocks_dev_controls)]
-use axum::http::HeaderMap;
-use axum::http::{StatusCode, header};
+use axum::http::header;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
 use novarocks_http_access::{AccessLevel, HttpAccess};
@@ -38,11 +38,14 @@ use crate::workload_lifecycle::{
 use axum::routing::post;
 use novarocks_query_application::serving_admission::FrontendServingState;
 
-use super::{FrontendMetricsRegistry, render_metrics, render_metrics_json};
+use novarocks_native_adapter::management_http::ManagementWork;
+
+use super::FrontendMetricsRegistry;
 
 #[derive(Clone)]
 struct FrontendManagementState {
     registry: Arc<FrontendMetricsRegistry>,
+    work: ManagementWork,
     serving_reader: Arc<dyn FrontendServingSnapshotReader>,
     island_reader: Arc<dyn BackendIslandSnapshotReader>,
     memory_authority: Arc<MemoryAuthority>,
@@ -84,14 +87,18 @@ struct FrontendBackendsSnapshot {
 async fn frontend_backends(
     State(state): State<FrontendManagementState>,
 ) -> axum::response::Response {
-    match state.island_reader.backend_rows() {
-        Ok(backends) => Json(FrontendBackendsSnapshot {
-            schema_version: 1,
-            backends,
+    state
+        .work
+        .clone()
+        .observe(move || match state.island_reader.backend_rows() {
+            Ok(backends) => Json(FrontendBackendsSnapshot {
+                schema_version: 1,
+                backends,
+            })
+            .into_response(),
+            Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
         })
-        .into_response(),
-        Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
-    }
+        .await
 }
 
 impl FrontendManagementSnapshot {
@@ -236,10 +243,16 @@ impl MemoryAuthorityManagementSnapshot {
 async fn memory_authority_snapshot(
     State(state): State<FrontendManagementState>,
 ) -> axum::response::Response {
-    axum::Json(MemoryAuthorityManagementSnapshot::of(
-        &state.memory_authority,
-    ))
-    .into_response()
+    state
+        .work
+        .clone()
+        .observe(move || {
+            axum::Json(MemoryAuthorityManagementSnapshot::of(
+                &state.memory_authority,
+            ))
+            .into_response()
+        })
+        .await
 }
 
 #[derive(serde::Serialize)]
@@ -262,79 +275,87 @@ struct CatalogActivityManagementSnapshot {
 async fn catalog_activity_snapshot(
     State(state): State<FrontendManagementState>,
 ) -> axum::response::Response {
-    let sources = {
-        let Some(reader) = state.catalog_activity.as_ref().and_then(Weak::upgrade) else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Catalog activity observation is unavailable",
-            )
-                .into_response();
-        };
-        match reader.catalog_activity_sources() {
-            Ok(sources) => sources,
-            Err(_) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Catalog activity observation is unavailable",
-                )
-                    .into_response();
-            }
-        }
-    };
-    let mut phases = novarocks_spi::connector::CatalogActivityPhase::ALL
-        .into_iter()
-        .map(|phase| novarocks_spi::connector::CatalogPhaseActivity {
-            phase,
-            inflight: 0,
-            started: 0,
-            exited: 0,
-            elapsed_count: 0,
-            elapsed_sum_ns: 0,
-            elapsed_max_ns: 0,
-        })
-        .collect::<Vec<_>>();
-    let mut unsupported_catalogs = 0;
-    // Provider snapshots run after the Catalog Application owner lock is released.
-    let catalogs = sources
-        .into_iter()
-        .map(|source| {
-            let observation = source.reader.map(|reader| reader.snapshot());
-            if let Some(observation) = &observation {
-                for phase in &observation.phases {
-                    let total = &mut phases[phase.phase as usize];
-                    total.inflight = total.inflight.saturating_add(phase.inflight);
-                    total.started = total.started.saturating_add(phase.started);
-                    total.exited = total.exited.saturating_add(phase.exited);
-                    total.elapsed_count = total.elapsed_count.saturating_add(phase.elapsed_count);
-                    total.elapsed_sum_ns =
-                        total.elapsed_sum_ns.saturating_add(phase.elapsed_sum_ns);
-                    total.elapsed_max_ns = total.elapsed_max_ns.max(phase.elapsed_max_ns);
+    state
+        .work
+        .clone()
+        .observe(move || {
+            let sources = {
+                let Some(reader) = state.catalog_activity.as_ref().and_then(Weak::upgrade) else {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Catalog activity observation is unavailable",
+                    )
+                        .into_response();
+                };
+                match reader.catalog_activity_sources() {
+                    Ok(sources) => sources,
+                    Err(_) => {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "Catalog activity observation is unavailable",
+                        )
+                            .into_response();
+                    }
                 }
-            } else {
-                unsupported_catalogs += 1;
-            }
-            CatalogActivityManagementRow {
-                provider_id: source.identity.provider_id().as_str().into(),
-                catalog: source.identity.instance_id().as_str().into(),
-                source_entry_id: source.identity.source_entry_id(),
-                current: source.current,
-                observation,
-            }
+            };
+            let mut phases = novarocks_spi::connector::CatalogActivityPhase::ALL
+                .into_iter()
+                .map(|phase| novarocks_spi::connector::CatalogPhaseActivity {
+                    phase,
+                    inflight: 0,
+                    started: 0,
+                    exited: 0,
+                    elapsed_count: 0,
+                    elapsed_sum_ns: 0,
+                    elapsed_max_ns: 0,
+                })
+                .collect::<Vec<_>>();
+            let mut unsupported_catalogs = 0;
+            // Provider snapshots run after the Catalog Application owner lock is released.
+            let catalogs = sources
+                .into_iter()
+                .map(|source| {
+                    let observation = source.reader.map(|reader| reader.snapshot());
+                    if let Some(observation) = &observation {
+                        for phase in &observation.phases {
+                            let total = &mut phases[phase.phase as usize];
+                            total.inflight = total.inflight.saturating_add(phase.inflight);
+                            total.started = total.started.saturating_add(phase.started);
+                            total.exited = total.exited.saturating_add(phase.exited);
+                            total.elapsed_count =
+                                total.elapsed_count.saturating_add(phase.elapsed_count);
+                            total.elapsed_sum_ns =
+                                total.elapsed_sum_ns.saturating_add(phase.elapsed_sum_ns);
+                            total.elapsed_max_ns = total.elapsed_max_ns.max(phase.elapsed_max_ns);
+                        }
+                    } else {
+                        unsupported_catalogs += 1;
+                    }
+                    CatalogActivityManagementRow {
+                        provider_id: source.identity.provider_id().as_str().into(),
+                        catalog: source.identity.instance_id().as_str().into(),
+                        source_entry_id: source.identity.source_entry_id(),
+                        current: source.current,
+                        observation,
+                    }
+                })
+                .collect();
+            Json(CatalogActivityManagementSnapshot {
+                schema_version: 1,
+                catalogs,
+                phases,
+                unsupported_catalogs,
+            })
+            .into_response()
         })
-        .collect();
-    Json(CatalogActivityManagementSnapshot {
-        schema_version: 1,
-        catalogs,
-        phases,
-        unsupported_catalogs,
-    })
-    .into_response()
+        .await
 }
 
 /// Builds the management surface from late-bindable, read-only capabilities.
 /// No route in this router can mutate the serving lifecycle.
 pub(crate) fn frontend_management_router_with_readers(
     registry: Arc<FrontendMetricsRegistry>,
+    work: ManagementWork,
     serving_reader: Arc<dyn FrontendServingSnapshotReader>,
     island_reader: Arc<dyn BackendIslandSnapshotReader>,
     #[cfg(novarocks_dev_controls)] convergence_reader: Option<
@@ -349,6 +370,7 @@ pub(crate) fn frontend_management_router_with_readers(
 ) -> Router {
     let state = FrontendManagementState {
         registry,
+        work,
         serving_reader,
         island_reader,
         memory_authority,
@@ -509,75 +531,76 @@ fn preparation_diagnostic_authorized(
 async fn handle_management_metrics(
     State(state): State<FrontendManagementState>,
     Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> axum::response::Response {
-    let snapshot = management_snapshot(&state);
-    super::publish_frontend_island_metrics(
-        snapshot.island.ready,
-        snapshot.island.compatible_eligible_backend_count,
-    );
-    if params
-        .get("type")
-        .is_some_and(|value| value.eq_ignore_ascii_case("json"))
-    {
-        return match render_metrics_json(state.registry.as_ref()) {
-            Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
-            Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-        };
-    }
-    match render_metrics(state.registry.as_ref()) {
-        Ok(body) => ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-    }
+    state
+        .work
+        .clone()
+        .render_metrics(
+            &headers,
+            params.get("type").map(String::as_str),
+            move || {
+                let serving = state.serving_reader.frontend_serving_snapshot();
+                let eligible = state
+                    .island_reader
+                    .backend_island_snapshot()
+                    .compatible_eligible_backend_count();
+                let island_ready = serving.base_ready() && eligible > 0;
+                let mut families = state.registry.gather();
+                families.extend(super::serving::serving_families(
+                    serving,
+                    island_ready,
+                    eligible,
+                ));
+                families.sort_by(|left, right| left.get_name().cmp(right.get_name()));
+                Ok(families)
+            },
+        )
+        .await
 }
 
-async fn livez(State(state): State<FrontendManagementState>) -> axum::response::Response {
-    if state
-        .serving_reader
-        .frontend_serving_snapshot()
-        .serving_state
-        == FrontendServingState::Stopping
-    {
-        StatusCode::SERVICE_UNAVAILABLE.into_response()
+async fn livez(State(state): State<FrontendManagementState>) -> StatusCode {
+    if state.serving_reader.frontend_serving_phase().state == FrontendServingState::Stopping {
+        StatusCode::SERVICE_UNAVAILABLE
     } else {
-        StatusCode::OK.into_response()
+        StatusCode::OK
     }
 }
 
-async fn readyz(State(state): State<FrontendManagementState>) -> axum::response::Response {
-    if state
-        .serving_reader
-        .frontend_serving_snapshot()
-        .base_ready()
+async fn readyz(State(state): State<FrontendManagementState>) -> StatusCode {
+    if state.serving_reader.frontend_base_ready() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+async fn frontend_state(State(state): State<FrontendManagementState>) -> axum::response::Response {
+    state
+        .work
+        .clone()
+        .observe(move || {
+            Json(FrontendManagementSnapshot::compose(
+                state.serving_reader.frontend_serving_snapshot(),
+                state.island_reader.backend_island_snapshot(),
+            ))
+            .into_response()
+        })
+        .await
+}
+
+async fn island_readyz(State(state): State<FrontendManagementState>) -> StatusCode {
+    if state.serving_reader.frontend_base_ready()
+        && state
+            .island_reader
+            .backend_island_snapshot()
+            .compatible_eligible_backend_count()
+            > 0
     {
-        StatusCode::OK.into_response()
+        StatusCode::OK
     } else {
-        StatusCode::SERVICE_UNAVAILABLE.into_response()
+        StatusCode::SERVICE_UNAVAILABLE
     }
-}
-
-async fn frontend_state(
-    State(state): State<FrontendManagementState>,
-) -> Json<FrontendManagementSnapshot> {
-    Json(management_snapshot(&state))
-}
-
-async fn island_readyz(State(state): State<FrontendManagementState>) -> axum::response::Response {
-    let snapshot = management_snapshot(&state);
-    super::publish_frontend_island_metrics(
-        snapshot.island.ready,
-        snapshot.island.compatible_eligible_backend_count,
-    );
-    if snapshot.island.ready {
-        StatusCode::OK.into_response()
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE.into_response()
-    }
-}
-
-fn management_snapshot(state: &FrontendManagementState) -> FrontendManagementSnapshot {
-    let serving = state.serving_reader.frontend_serving_snapshot();
-    super::publish_frontend_serving_metrics(serving.clone());
-    FrontendManagementSnapshot::compose(serving, state.island_reader.backend_island_snapshot())
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -696,6 +719,7 @@ mod tests {
     ) -> axum::Router {
         frontend_management_router_with_readers(
             FrontendMetricsRegistry::new().expect("create frontend metrics registry"),
+            ManagementWork::default(),
             lifecycle,
             island,
             #[cfg(novarocks_dev_controls)]
@@ -742,6 +766,7 @@ mod tests {
             serde_json::to_value(service.backend_rows().expect("typed topology rows")).unwrap();
         let app = frontend_management_router_with_readers(
             FrontendMetricsRegistry::new().unwrap(),
+            ManagementWork::default(),
             Arc::new(FrontendServingLifecycle::new()),
             service.clone(),
             #[cfg(novarocks_dev_controls)]
@@ -810,11 +835,8 @@ mod tests {
 
         struct BackendMetrics;
         impl RoleMetricsRenderer for BackendMetrics {
-            fn render_prometheus(&self) -> Result<String, String> {
-                Ok(String::new())
-            }
-            fn render_json(&self) -> Result<String, String> {
-                Ok("{}".to_string())
+            fn gather_metrics(&self) -> Result<Vec<prometheus::proto::MetricFamily>, String> {
+                Ok(Vec::new())
             }
         }
         let server = MetricsHttpServer::start(
@@ -825,6 +847,9 @@ mod tests {
                 true,
             ),
             Arc::new(BackendMetrics),
+            Router::new(),
+            #[cfg(novarocks_dev_controls)]
+            None,
             #[cfg(novarocks_dev_controls)]
             None,
         )
@@ -848,6 +873,7 @@ mod tests {
     async fn management_backend_projection_reports_uninstalled_owner() {
         let app = frontend_management_router_with_readers(
             FrontendMetricsRegistry::new().unwrap(),
+            ManagementWork::default(),
             Arc::new(FrontendServingLifecycle::new()),
             Arc::new(crate::topology::LateBoundBackendIslandSnapshotReader::new(
                 novarocks_types::NativeCompatibilityId::new([0x71; 32]),
@@ -976,6 +1002,7 @@ mod tests {
             Arc::new(ActivityCatalogPort { sources });
         let app = frontend_management_router_with_readers(
             FrontendMetricsRegistry::new().unwrap(),
+            ManagementWork::default(),
             lifecycle,
             island,
             #[cfg(novarocks_dev_controls)]

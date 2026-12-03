@@ -29,6 +29,9 @@ use crate::scenario::{
     ScenarioLaunchConfig,
 };
 
+mod health;
+pub(super) use health::RoleHealthTrino484;
+
 const INSTANCES: [&str; 4] = ["fe", "be0", "be1", "be2"];
 const STOCK_RECEIPT: &str = "trino-cluster.json";
 const NOVA_ROLE_MOUNT: &str = "NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT";
@@ -64,43 +67,7 @@ impl Scenario for RoleDirectories {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module(
-            "role_directories",
-            self.name(),
-            self.is_explicit_stage(),
-            false,
-        );
-        declaration.reference_inputs = self.reference_inputs().to_vec();
-        declaration.env_inputs = vec![
-            ScenarioEnvironmentInput {
-                name: "NOVA_ENV_REST_ENV_FILE",
-                kind: "file-content",
-            },
-            ScenarioEnvironmentInput {
-                name: "NOVA_ENV_MANIFEST",
-                kind: "file-content",
-            },
-            ScenarioEnvironmentInput {
-                name: NOVA_ROLE_MOUNT,
-                kind: "value",
-            },
-            ScenarioEnvironmentInput {
-                name: "DOCKER_HOST",
-                kind: "value",
-            },
-            ScenarioEnvironmentInput {
-                name: "DOCKER_CONTEXT",
-                kind: "value",
-            },
-        ];
-        declaration.basis = Some(
-            "One fixed publication, distinct role processes, and a fresh fixture-run namespace.",
-        );
-        declaration.heavy = Some(ScenarioHeavyReason {
-            reason: "external-programs",
-            detail: "Requires a pinned Trino 484 image, the shared Docker REST and object-store publication, and network access between the host and fixture containers.",
-        });
-        declaration
+        role_declaration(self.name(), self.reference_inputs())
     }
 
     fn launch_config_with_fixture_run(
@@ -281,7 +248,8 @@ impl Scenario for RoleDirectories {
             "stock cluster receipt is incomplete"
         );
         let native_mounts = verify_instances(prepared, context, &stock)?;
-        verify_primary_from_container(prepared, &stock)?;
+        let versions = observed_versions(context)?;
+        verify_primary_from_container(prepared, &stock, &versions)?;
         context.action("Verified role-local Native readiness and primary HTTP policies from the stock container network");
 
         let deadline = context.deadline();
@@ -530,6 +498,43 @@ impl Scenario for RoleDirectories {
     }
 }
 
+fn role_declaration(
+    name: &'static str,
+    reference_inputs: &[ReferenceInput],
+) -> ScenarioDeclaration {
+    let mut declaration = super::declarations::for_module("role_directories", name, true, false);
+    declaration.reference_inputs = reference_inputs.to_vec();
+    declaration.env_inputs = vec![
+        ScenarioEnvironmentInput {
+            name: "NOVA_ENV_REST_ENV_FILE",
+            kind: "file-content",
+        },
+        ScenarioEnvironmentInput {
+            name: "NOVA_ENV_MANIFEST",
+            kind: "file-content",
+        },
+        ScenarioEnvironmentInput {
+            name: NOVA_ROLE_MOUNT,
+            kind: "value",
+        },
+        ScenarioEnvironmentInput {
+            name: "DOCKER_HOST",
+            kind: "value",
+        },
+        ScenarioEnvironmentInput {
+            name: "DOCKER_CONTEXT",
+            kind: "value",
+        },
+    ];
+    declaration.basis =
+        Some("One fixed publication, distinct role processes, and a fresh fixture-run namespace.");
+    declaration.heavy = Some(ScenarioHeavyReason {
+        reason: "external-programs",
+        detail: "Requires a pinned Trino 484 image, the shared Docker REST and object-store publication, and network access between the host and fixture containers.",
+    });
+    declaration
+}
+
 fn verify_instances(prepared: &Prepared, context: &ScenarioContext, stock: &Value) -> Result<bool> {
     let identities = context.recheck_live_process_launch_identities()?;
     ensure!(
@@ -598,22 +603,121 @@ fn read_only_mount(path: &Path) -> Result<bool> {
     Ok(info.f_flag & libc::ST_RDONLY != 0)
 }
 
-fn verify_primary_from_container(prepared: &Prepared, stock: &Value) -> Result<()> {
+fn observed_versions(context: &mut ScenarioContext) -> Result<BTreeMap<&'static str, String>> {
+    let captures = context.handle().build_information_evidence()?;
+    let captures = captures
+        .as_array()
+        .context("role build-information evidence was not an array")?;
+    INSTANCES
+        .into_iter()
+        .enumerate()
+        .map(|(index, instance)| {
+            let launch = if index == 0 {
+                "fe.build-info.json".to_owned()
+            } else {
+                format!("be-{}.build-info.json", index - 1)
+            };
+            let capture = captures
+                .iter()
+                .find(|capture| capture["launch_capture"] == launch)
+                .with_context(|| format!("missing original {instance} build information"))?;
+            let build = &capture["build_info"];
+            let version = match build["source_commit"].as_str() {
+                Some(commit) => {
+                    ensure!(
+                        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                        "invalid {instance} executable source identity"
+                    );
+                    &commit[..8]
+                }
+                None => required_text(build, "native_build_identity")?,
+            };
+            Ok((instance, format!("novarocks-{version}")))
+        })
+        .collect()
+}
+
+fn primary_ports(runtime: &CrossProcessRuntime) -> impl Iterator<Item = u16> + '_ {
+    std::iter::once(runtime.fe_http_port).chain(runtime.be.iter().map(|be| be.http))
+}
+
+fn verify_info(
+    prepared: &Prepared,
+    versions: &BTreeMap<&str, String>,
+    instance: &str,
+    body: &str,
+) -> Result<u128> {
+    verify_info_fields(
+        body,
+        &prepared.installation_ids[instance],
+        &versions[instance],
+        &prepared.deployment.environment,
+        instance == "fe",
+    )
+    .with_context(|| format!("verify node info for {instance}"))
+}
+
+fn verify_info_fields(
+    body: &str,
+    installation_id: &str,
+    version: &str,
+    environment: &str,
+    coordinator: bool,
+) -> Result<u128> {
+    let info: Value = serde_json::from_str(body)?;
+    ensure!(
+        info.as_object().is_some_and(|fields| fields.len() == 7)
+            && info["nodeVersion"]
+                .as_object()
+                .is_some_and(|version| version.len() == 1)
+            && info["nodeVersion"]["version"] == version
+            && info["environment"] == environment
+            && info["nodeId"] == installation_id
+            && info["coordinator"] == coordinator
+            && info["starting"] == false
+            && info["state"] == "ACTIVE",
+        "node did not return the seven expected role-local info fields: {info}"
+    );
+    required_text(&info, "uptime")?
+        .strip_suffix("ms")
+        .context("node uptime does not use Airlift Duration milliseconds")?
+        .parse()
+        .context("node uptime is not a nonnegative duration")
+}
+
+fn split_http(response: &str, expected: u16) -> Result<(&str, &str)> {
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .context("HTTP response separator")?;
+    ensure!(
+        headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_ascii_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            == Some(expected),
+        "unexpected HTTP status; expected {expected}, observed {:?}",
+        headers.lines().next()
+    );
+    Ok((headers, body))
+}
+
+fn verify_primary_from_container(
+    prepared: &Prepared,
+    stock: &Value,
+    versions: &BTreeMap<&str, String>,
+) -> Result<()> {
     let id = required_text(&stock["instances"]["fe"], "container_id")?;
-    let runtime = &prepared.deployment.runtime;
-    let ports = std::iter::once(runtime.fe_http_port).chain(runtime.be.iter().map(|be| be.http));
-    for (instance, port) in INSTANCES.into_iter().zip(ports) {
+    for (instance, port) in INSTANCES
+        .into_iter()
+        .zip(primary_ports(&prepared.deployment.runtime))
+    {
         let base = format!("http://{}:{port}", prepared.deployment.advertise_host);
         for (case, method, path, user, expected) in [
             ("metrics-anonymous", "HEAD", "/metrics", false, 401),
             ("metrics-user", "HEAD", "/metrics", true, 200),
-            (
-                "info-anonymous",
-                "GET",
-                "/v1/info",
-                false,
-                if instance == "fe" { 200 } else { 404 },
-            ),
+            ("info-anonymous", "GET", "/v1/info", false, 200),
+            ("info-head-anonymous", "HEAD", "/v1/info", false, 200),
             (
                 "statement",
                 "HEAD",
@@ -624,7 +728,17 @@ fn verify_primary_from_container(prepared: &Prepared, stock: &Value) -> Result<(
         ] {
             let url = format!("{base}{path}");
             let mut arguments = vec!["--container", id, "--", "--max-time", "3"];
-            if method == "HEAD" {
+            if method == "HEAD" && path == "/v1/info" {
+                // Read bytes to actual EOF rather than suppressing any HEAD
+                // body with curl's --head response mode.
+                arguments.extend([
+                    "--request",
+                    "HEAD",
+                    "--ignore-content-length",
+                    "--header",
+                    "Connection: close",
+                ]);
+            } else if method == "HEAD" {
                 arguments.push("--head");
             }
             if user {
@@ -639,21 +753,20 @@ fn verify_primary_from_container(prepared: &Prepared, stock: &Value) -> Result<(
                 &arguments,
                 false,
             )?;
-            ensure!(
-                response.lines().next().is_some_and(
-                    |line| line.split_ascii_whitespace().nth(1) == Some(&expected.to_string())
-                ),
-                "unexpected {instance} {case} status from the external namespace"
-            );
-            if instance == "fe" && path == "/v1/info" {
-                let (_, body) = response
-                    .split_once("\r\n\r\n")
-                    .context("Trino info response separator")?;
+            let (headers, body) =
+                split_http(&response, expected).with_context(|| format!("{instance} {case}"))?;
+            if path == "/v1/info" {
                 ensure!(
-                    serde_json::from_str::<Value>(body)?["environment"]
-                        == prepared.deployment.environment,
-                    "FE info lost the original environment"
+                    headers
+                        .lines()
+                        .any(|line| line.eq_ignore_ascii_case("content-type: application/json")),
+                    "{instance} {case} did not return JSON content metadata"
                 );
+                if method == "HEAD" {
+                    ensure!(body.is_empty(), "{instance} sent a HEAD response body");
+                } else {
+                    verify_info(prepared, versions, instance, body)?;
+                }
             }
         }
     }

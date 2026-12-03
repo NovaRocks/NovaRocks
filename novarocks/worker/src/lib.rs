@@ -171,7 +171,7 @@ pub use domain::{
     DomainPolicyRejection, ParticipationDomains, TaskDomains, commit_task_domain_updates,
     plan_task_domain_updates, task_domain_reaches_execution, validate_task_domain_membership,
 };
-pub use drain::WorkerDrainState;
+pub use drain::{WorkerDrainState, WorkerServingState};
 #[cfg(novarocks_dev_controls)]
 pub use host::TestTaskUpdateConsumptionReservation;
 pub use host::{

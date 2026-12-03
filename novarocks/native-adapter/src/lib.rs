@@ -60,6 +60,7 @@ pub mod exchange_data_plane;
 mod exchange_grant_subscription;
 pub mod exchange_transmitter;
 pub mod management_http;
+pub mod metrics_encoding;
 mod native_channel_cache;
 mod native_channel_identity;
 pub mod native_client;
@@ -67,6 +68,9 @@ mod native_connection_key_capacity;
 pub mod native_fd_capacity;
 mod native_incoming_key_capacity;
 pub mod native_lane;
+pub mod role_stop;
+#[cfg(novarocks_dev_controls)]
+pub mod role_test_control;
 mod root_producer_pool;
 pub mod root_record_assembly;
 pub mod root_result_reader;

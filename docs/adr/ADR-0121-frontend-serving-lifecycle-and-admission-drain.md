@@ -40,14 +40,14 @@ code-anchors:
 
 ## 裁决
 
-- FE serving state 单调为 `Starting -> Ready -> Draining -> Stopping`。只有 startup bootstrap 可进入 Ready；首次 `SIGTERM` 或 `SIGINT` 使 Ready 单向进入 Draining，重复 signal 不恢复 Ready。
+- FE 完成所有必需的本地启动步骤后，在普通 Root 和会话准入开放时一次发布 Ready 及曾启动位。发布与角色受理的停止在同一顺序中决定。停止先到或启动失败时，从 Starting 直接进入最终清理并保留未启动事实。已经启动的 FE 收到首次 `SIGTERM` 或 `SIGINT` 后单向进入 Draining，再进入 Stopping。
 - `try_admit(kind)` 和 `begin_drain()` 在一个同步域内线性化。先取得 lease 的 statement/background attempt 可在内部 drain deadline 前继续；先观察到 Draining 的请求在 parse、session mutation、planning、catalog materialization 或外部 effect 前收到 typed、可重试的 `FRONTEND_DRAINING` 拒绝。
 - statement lease 覆盖每条 SQL statement，而不是整个 MySQL connection 或 multi-statement batch。idle session 不计 active attempt；drain 在线性化后拒绝它的下一条 statement。每条 batch statement 保持既有独立 autocommit 语义。
 - FE background dispatcher 在创建 effect-capable attempt 前取得同类 lease。drain 后 timer、queue 与 reconciliation control work 可以存在，但不得转化为新的 attempt；已经有 lease 的 attempt 仍按既有 cancellation/publication contract 收敛。
 - drain 立即使 base readiness 为 false，停止 MySQL accept 与 session registration；liveness、只读 management、Native lifecycle/report ingress、connector/catalog runtime 和 topology 保持到 active leases 清零或 deadline 到达。
 - deadline 到达后，FE 以 typed drain-deadline source 取消仍存活的 attempts，再按有界 cleanup 完成协议连接终止和依赖逆序 release。该取消不改变 lake publication 的 KnownUncommitted / CommitUnknown / KnownCommitted 语义，也不自动重试、迁移或接管旧 attempt。
 - all-in-one 收到终止 signal 时先 drain FE，FE 完成后才停止本地 BE；不得为此增加 direct-call execution 或单节点例外。外部 LB/Gateway 的 deactivate 与本地 drain 分别由其自身 owner 管理。
-- management HTTP 只暴露 live、base readiness、serving state、sanitized bootstrap/catalog 计数、active lease 和 drain metric；v1 不提供 mutating drain API。
+- FE 主监听与本机 SQL 入口在角色访问策略下共享七字段 `/v1/info`。首次启动完成后 `starting` 保持 false，Draining 与 Stopping 投影为 `SHUTTING_DOWN`。主监听在排空期间继续受理探针及授权管理读取，已有响应的绝对写出期限从第一项停止决定算起。存活、基础就绪、island 就绪和详细状态保留各自的读取契约。
 
 ## 接受的妥协（诚实记录）
 

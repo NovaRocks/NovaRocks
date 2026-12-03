@@ -188,6 +188,7 @@ enum StatementRefinement {
     RemoteWriterSender(usize),
     MarkJoinBuild(usize),
     TerminalSplitReplay(usize),
+    WorkerDrain(usize),
 }
 impl SqlIntentOwner {
     pub fn freeze(
@@ -199,6 +200,26 @@ impl SqlIntentOwner {
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         self.freeze_internal(specs, replacements, cluster_size, binary, deadline, None)
+    }
+
+    /// Grants the target backend's first coordinated drain while the selected
+    /// SQL uses its original finite post-Establish rendezvous.
+    pub fn freeze_worker_drain(
+        &self,
+        spec: StatementSpec,
+        backend: usize,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        self.freeze_internal(
+            vec![spec],
+            &[backend],
+            cluster_size,
+            binary,
+            deadline,
+            Some(StatementRefinement::WorkerDrain(backend)),
+        )
     }
 
     /// Retain the original FE NativeTrust identity through its existing finite
@@ -391,6 +412,16 @@ impl SqlIntentOwner {
                 "Native SQL submission must be complete"
             );
             let token = plan.fresh_domain_secret()?;
+            if let Some(StatementRefinement::WorkerDrain(backend)) = refinement {
+                let launch = launches
+                    .get_mut(&RoleSlot::Backend(backend))
+                    .context("Worker drain target is not in the selected topology")?;
+                add(
+                    launch,
+                    novarocks_failpoint::ROLE_LIFECYCLE_DOMAIN,
+                    json!({"point": novarocks_failpoint::ROLE_AFTER_WORKER_DRAIN, "token": token}),
+                );
+            }
             if matches!(refinement, Some(StatementRefinement::BeforeSchemaFailure))
                 && statement_index == 0
             {

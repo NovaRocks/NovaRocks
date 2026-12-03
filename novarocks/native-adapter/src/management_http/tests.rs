@@ -27,12 +27,11 @@ use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole};
 struct StaticMetrics;
 
 impl RoleMetricsRenderer for StaticMetrics {
-    fn render_prometheus(&self) -> Result<String, String> {
-        Ok("role_metric 1\n".to_string())
-    }
-
-    fn render_json(&self) -> Result<String, String> {
-        Ok("[{\"metric\":\"role_metric\"}]".to_string())
+    fn gather_metrics(&self) -> Result<Vec<prometheus::proto::MetricFamily>, String> {
+        use prometheus::core::Collector;
+        let gauge = prometheus::IntGauge::new("role_metric", "Role-local metric").unwrap();
+        gauge.set(1);
+        Ok(gauge.collect())
     }
 }
 
@@ -42,6 +41,9 @@ fn listener_reads_only_the_role_renderer() {
         "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
         HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
+        axum::Router::new(),
+        #[cfg(novarocks_dev_controls)]
+        None,
         #[cfg(novarocks_dev_controls)]
         None,
     )
@@ -68,6 +70,9 @@ fn stopping_preserves_an_unreported_worker_failure() {
         "127.0.0.1:0".parse().unwrap(),
         HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
+        axum::Router::new(),
+        #[cfg(novarocks_dev_controls)]
+        None,
         #[cfg(novarocks_dev_controls)]
         None,
     )

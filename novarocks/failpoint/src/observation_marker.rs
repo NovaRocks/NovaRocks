@@ -100,6 +100,12 @@ use ObservationAction::{
 };
 
 marker_registry! {
+    BACKEND_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_BACKEND_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
+    MANAGEMENT_HTTP_WRITE_EXPIRED => ("NOVAROCKS_MANAGEMENT_HTTP_WRITE_EXPIRED", Process, Unconditional, ["peer_port", "pid"]),
+    ROLE_LIFECYCLE_HELD => ("NOVAROCKS_ROLE_LIFECYCLE_HELD", Process, FaultInjection, ["pid", "point"]),
+    ROLE_TERMINATION_OBSERVED => ("NOVAROCKS_ROLE_TERMINATION_OBSERVED", Process, Unconditional, ["pid"]),
+    WORKER_DRAIN_ACQUIRE_REFUSED => ("NOVAROCKS_WORKER_DRAIN_ACQUIRE_REFUSED", Process, FaultInjection, ["process_id", "operation_id", "cause"]),
+    WORKER_DRAIN_ESTABLISH_DELIVERY => ("NOVAROCKS_WORKER_DRAIN_ESTABLISH_DELIVERY", Process, FaultInjection, ["process_id", "execution_id", "operation_id", "outcome"]),
     TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
     MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),
     MEM_1_M07_HELD_LIVE_LOG_OWNER => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_LOG_OWNER", Fixture, Unconditional, ["role", "dev", "ino"]),

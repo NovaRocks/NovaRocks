@@ -29,8 +29,8 @@ use super::{
     service::ParticipationDirectory,
 };
 use crate::{
-    ParticipationHostFactory, control_admission::AdmissionStorage,
-    control_runtime_policy::ControlRuntimePolicy,
+    ParticipationHostFactory, WorkerDrainState, WorkerServingState,
+    control_admission::AdmissionStorage, control_runtime_policy::ControlRuntimePolicy,
 };
 use novarocks_control_runtime::{
     actor_turn::{
@@ -51,7 +51,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -184,6 +184,27 @@ impl std::fmt::Debug for NodeHostRefusal {
     }
 }
 impl NodeHostRefusal {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn root_work_scope_closed(&self) -> bool {
+        use super::control_request::{ControlRequestAdmissionRefusal, ControlRequestError};
+        use novarocks_control_runtime::transaction::RuntimeError;
+        use novarocks_control_runtime_core::{capacity::CapacityError, scope::ScopeError};
+
+        self.original
+            .downcast_ref::<(ControlRequestAdmissionRefusal, ControlInput)>()
+            .is_some_and(|(admission, command)| {
+                matches!(command, ControlInput::Acquire { .. })
+                    && admission.partial.is_none()
+                    && matches!(
+                        &admission.error,
+                        ControlRequestError::Runtime(
+                            RuntimeError::Scope(ScopeError::Closed)
+                                | RuntimeError::Capacity(CapacityError::Scope(ScopeError::Closed))
+                        )
+                    )
+            })
+    }
+
     fn new<T: Any + Send>(operation: &'static str, original: T) -> Self {
         Self {
             operation,
@@ -243,7 +264,7 @@ pub(crate) struct WorkerNodeHost {
     metrics_ledger: novarocks_control_runtime::transaction::RuntimeLedger,
     poller_observation: OnceLock<PollerObservation>,
     root_ready_scan: AtomicUsize,
-    draining: AtomicBool,
+    serving: Arc<WorkerDrainState>,
     directory: ParticipationDirectory,
     requests: ControlRequestReady,
     participations: ParticipationExecutorHandles,
@@ -771,7 +792,7 @@ impl WorkerNodeHost {
     ) -> Result<super::participation_host::TaskRequestHandle, NodeRequestRefusal> {
         use super::participation_host::requests::ParticipationRequestError;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
-        if self.draining.load(Ordering::Acquire) || !self.tasks.intake_open() {
+        if self.serving.is_draining() || !self.tasks.intake_open() {
             return Err(
                 NodeHostRefusal::new("Task domain intake is closed", (original, ingress)).into(),
             );
@@ -983,7 +1004,7 @@ impl WorkerNodeHost {
     ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
         use super::participation_host::requests::ParticipationRequestError;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
-        if self.draining.load(Ordering::Acquire) || !self.tasks.intake_open() {
+        if self.serving.is_draining() || !self.tasks.intake_open() {
             return Err(NodeHostRefusal::new(
                 "Participation domain intake is closed",
                 (original, ingress),
@@ -1276,6 +1297,7 @@ impl WorkerNodeHost {
         config: NodeParticipationConfig,
         actor_ids: NodeActorIds,
         clock: Arc<dyn Clock>,
+        initial_serving: WorkerServingState,
     ) -> Result<Self, NodeHostRefusal> {
         if config.max_live_tasks != config.core.max_tasks
             || config.core.step_budget != ParticipationCore::MAX_STEP_WORK
@@ -1362,7 +1384,7 @@ impl WorkerNodeHost {
             poller_observation: OnceLock::new(),
             control: ControlHostCell::new(root),
             root_ready_scan: AtomicUsize::new(0),
-            draining: AtomicBool::new(false),
+            serving: Arc::new(WorkerDrainState::with_state(initial_serving)),
             participations,
             tasks,
             establish,
@@ -1383,15 +1405,19 @@ impl WorkerNodeHost {
             .get(&participation)
             .map(|row| row.route.clone())
     }
+    pub(crate) fn serving(&self) -> &Arc<WorkerDrainState> {
+        &self.serving
+    }
+    pub(crate) fn publish_ready(&self) -> bool {
+        let _root = self.control.lock();
+        self.serving.publish_ready()
+    }
     pub(crate) fn begin_drain(&self) -> Result<(), NodeHostRefusal> {
-        self.control
-            .lock()
-            .begin_drain()
+        let mut root = self.control.lock();
+        root.begin_drain()
             .map_err(|original| NodeHostRefusal::new("Root admission drain", original))?;
-        self.draining.store(true, Ordering::Release);
-        self.runtime
-            .notify_host_actor(&self.root_registration)
-            .map_err(|original| NodeHostRefusal::new("Root drain wake", original))
+        self.serving.publish_drain();
+        Ok(())
     }
     pub(crate) fn confirm_ingress_closed(&self) -> Result<(), NodeHostRefusal> {
         // The original owner publishes and wakes under this same lock. A
@@ -1641,7 +1667,7 @@ impl WorkerNodeHost {
             ParticipationCreationInspectionRefusal, ParticipationRequestError,
         };
         use super::process_control::rejected_ingress::RejectedIngressPayload;
-        if self.draining.load(Ordering::Acquire) || !self.tasks.intake_open() {
+        if self.serving.is_draining() || !self.tasks.intake_open() {
             return Err(NodeHostRefusal::new("Task intake is not open", (payload, ingress)).into());
         }
         let participation = payload.request.participation();
@@ -1959,7 +1985,7 @@ impl WorkerNodeHost {
                         .expect("original Participation route rows")
                         .participations
                         .is_empty();
-                    if self.draining.load(Ordering::Acquire) && rows_empty {
+                    if self.serving.is_draining() && rows_empty {
                         let drain = self.control.lock().advance_drain().map_err(|original| {
                             NodeHostRefusal::new("Root metadata drain", original)
                         })?;

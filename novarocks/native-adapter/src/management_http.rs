@@ -24,17 +24,22 @@
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::{Router, routing::get};
 use tokio::net::TcpListener as TokioTcpListener;
 use tokio::sync::watch;
+
+mod metrics;
+mod transport;
+
+pub use metrics::ManagementWork;
+pub use metrics::encode_metrics_json;
 
 #[cfg(novarocks_dev_controls)]
 mod response_observation;
@@ -44,21 +49,18 @@ pub use response_observation::{MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObs
 /// Role-local metrics exposed through the read-only management surface.
 ///
 /// The adapter never registers, mutates, or retains a metric family. The
-/// owning role provides the two already-rendered representations at request
-/// time, preserving all-in-one role isolation.
+/// owning role produces one sample for the requested representation.
 pub trait RoleMetricsRenderer: Send + Sync {
-    fn render_prometheus(&self) -> Result<String, String>;
-
-    fn render_json(&self) -> Result<String, String>;
+    fn gather_metrics(&self) -> Result<Vec<prometheus::proto::MetricFamily>, String>;
 }
 
 /// Dedicated HTTP listener for one role's management metrics.
 pub struct MetricsHttpServer {
     bound_addr: SocketAddr,
-    shutdown_tx: watch::Sender<Option<Instant>>,
+    shutdown_tx: watch::Sender<transport::Stop>,
     failure_rx: mpsc::Receiver<String>,
     join_handle: Option<JoinHandle<()>>,
-    stop_requested: Arc<AtomicBool>,
+    work: ManagementWork,
 }
 
 impl MetricsHttpServer {
@@ -66,8 +68,13 @@ impl MetricsHttpServer {
         bind_addr: SocketAddr,
         access: novarocks_http_access::HttpAccess,
         metrics: Arc<dyn RoleMetricsRenderer>,
+        additional_routes: Router,
         #[cfg(novarocks_dev_controls)] observation: Option<ManagementResponseObservation>,
+        #[cfg(novarocks_dev_controls)] test_scope: Option<novarocks_failpoint::scope::SessionScope>,
     ) -> Result<Self, String> {
+        let work = ManagementWork::default();
+        #[cfg(novarocks_dev_controls)]
+        let work = work.with_test_scope(test_scope);
         let app = access
             .route(
                 Router::new(),
@@ -75,21 +82,27 @@ impl MetricsHttpServer {
                 novarocks_http_access::AccessLevel::ManagementRead,
                 get(handle_metrics),
             )
-            .with_state(metrics);
-        let app = access.finish(app);
+            .with_state((metrics, work.clone()));
+        let app = access.finish(app.merge(additional_routes));
         #[cfg(novarocks_dev_controls)]
         let app = ManagementResponseObservation::install(observation, app);
-        Self::start_router("backend-management-http", bind_addr, app)
+        Self::start_router_with_work("backend-management-http", bind_addr, app, work)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "The management listener owns its service worker; see ADR-0218."
-    )]
-    pub fn start_router(
+    #[cfg(test)]
+    fn start_router(
         thread_name: &'static str,
         bind_addr: SocketAddr,
         app: Router,
+    ) -> Result<Self, String> {
+        Self::start_router_with_work(thread_name, bind_addr, app, ManagementWork::default())
+    }
+
+    pub fn start_router_with_work(
+        thread_name: &'static str,
+        bind_addr: SocketAddr,
+        app: Router,
+        work: ManagementWork,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(bind_addr).map_err(|error| {
             format!("bind metrics HTTP listener on {bind_addr} failed: {error}")
@@ -100,13 +113,12 @@ impl MetricsHttpServer {
         listener.set_nonblocking(true).map_err(|error| {
             format!("configure metrics HTTP listener on {bind_addr} failed: {error}")
         })?;
-        let (shutdown_tx, shutdown_rx) = watch::channel(None);
-        let graceful_rx = shutdown_rx.clone();
+        let (shutdown_tx, shutdown_rx) = watch::channel(transport::Stop::default());
+        let thread_stop = shutdown_rx.clone();
+        let thread_work = work.clone();
         let (failure_tx, failure_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let ready_success_tx = ready_tx.clone();
-        let stop_requested = Arc::new(AtomicBool::new(false));
-        let thread_stop_requested = Arc::clone(&stop_requested);
         let join_handle = std::thread::Builder::new()
             .name(thread_name.to_owned())
             .spawn(move || {
@@ -116,6 +128,11 @@ impl MetricsHttpServer {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
+                        .on_thread_start(|| {
+                            novarocks_memory::attribution::roles::enter_registered_thread_role(
+                                "management_http",
+                            );
+                        })
                         .build()
                         .map_err(|error| {
                             format!("build backend management HTTP runtime: {error}")
@@ -125,23 +142,14 @@ impl MetricsHttpServer {
                             format!("create Tokio backend management HTTP listener: {error}")
                         })?;
                         let _ = ready_success_tx.send(Ok(()));
-                        let serving = axum::serve(listener, app)
-                            .with_graceful_shutdown(async move {
-                                let _ = shutdown_deadline(graceful_rx).await;
-                            });
-                        tokio::select! {
-                            biased;
-                            outcome = serving => outcome.map_err(|error| format!("management HTTP serve failed: {error}")),
-                            _ = async {
-                                if let Some(deadline) = shutdown_deadline(shutdown_rx).await {
-                                    tokio::time::sleep_until(deadline.into()).await;
-                                }
-                            } => Ok(()),
-                        }
+                        let result = transport::serve(listener, app, shutdown_rx).await;
+                        thread_work.close();
+                        thread_work.wait().await;
+                        result.map_err(|error| format!("management HTTP serve failed: {error}"))
                     })
                 }));
                 let error = match outcome {
-                    Ok(Ok(())) if thread_stop_requested.load(Ordering::Acquire) => return,
+                    Ok(Ok(())) if thread_stop.borrow().closing => return,
                     Ok(Ok(())) => "management HTTP server exited unexpectedly".to_string(),
                     Ok(Err(error)) => error,
                     Err(payload) => payload
@@ -165,8 +173,11 @@ impl MetricsHttpServer {
                 return Err(error);
             }
             Err(error) => {
-                stop_requested.store(true, Ordering::Release);
-                let _ = shutdown_tx.send(Some(Instant::now()));
+                work.close();
+                let _ = shutdown_tx.send(transport::Stop {
+                    write_deadline: Some(Instant::now()),
+                    closing: true,
+                });
                 let _ = join_handle.join();
                 return Err(format!("wait for metrics HTTP listener readiness: {error}"));
             }
@@ -176,7 +187,7 @@ impl MetricsHttpServer {
             shutdown_tx,
             failure_rx,
             join_handle: Some(join_handle),
-            stop_requested,
+            work,
         })
     }
 
@@ -191,21 +202,29 @@ impl MetricsHttpServer {
         }
     }
 
-    /// Freeze the common deadline once, at the role's first stop decision.
-    pub fn begin_stop(&self, timeout: Duration) {
-        self.stop_requested.store(true, Ordering::Release);
-        let now = Instant::now();
-        self.shutdown_tx.send_if_modified(|deadline| {
-            if deadline.is_some() {
+    /// Freeze the common write deadline at the original stop decision.
+    pub fn begin_drain_at(&self, requested_at: Instant, timeout: Duration) {
+        self.shutdown_tx.send_if_modified(|state| {
+            if state.write_deadline.is_some() {
                 return false;
             }
-            *deadline = Some(now.checked_add(timeout).unwrap_or(now));
+            state.write_deadline = Some(requested_at.checked_add(timeout).unwrap_or(requested_at));
             true
         });
     }
 
-    pub fn stop(mut self) -> Result<(), String> {
+    pub fn begin_stop(&self, timeout: Duration) {
+        self.begin_drain_at(Instant::now(), timeout);
+    }
+
+    fn close(&self) {
         self.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+        self.work.close();
+        self.shutdown_tx.send_modify(|state| state.closing = true);
+    }
+
+    pub fn stop(mut self) -> Result<(), String> {
+        self.close();
         self.join()
     }
 
@@ -226,38 +245,22 @@ impl MetricsHttpServer {
 
 impl Drop for MetricsHttpServer {
     fn drop(&mut self) {
-        self.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+        self.close();
         let _ = self.join();
     }
 }
 
-async fn shutdown_deadline(mut receiver: watch::Receiver<Option<Instant>>) -> Option<Instant> {
-    while receiver.borrow().is_none() {
-        if receiver.changed().await.is_err() {
-            return None;
-        }
-    }
-    *receiver.borrow()
-}
-
 async fn handle_metrics(
-    State(metrics): State<Arc<dyn RoleMetricsRenderer>>,
+    State((metrics, work)): State<(Arc<dyn RoleMetricsRenderer>, ManagementWork)>,
     Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
-    if params
-        .get("type")
-        .is_some_and(|value| value.eq_ignore_ascii_case("json"))
-    {
-        return match metrics.render_json() {
-            Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
-            Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-        };
-    }
-
-    match metrics.render_prometheus() {
-        Ok(body) => ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-    }
+    work.render_metrics(
+        &headers,
+        params.get("type").map(String::as_str),
+        move || metrics.gather_metrics(),
+    )
+    .await
 }
 
 #[cfg(test)]

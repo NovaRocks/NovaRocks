@@ -15,46 +15,113 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One-way process drain state for a Worker role.
+//! Read-only publication of the Worker process's own admission transitions.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// The single drain fact for one Worker process.
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum WorkerServingState {
+    Starting,
+    Running,
+    StoppingBeforeReady,
+    Draining,
+}
+
+impl WorkerServingState {
+    pub const fn started(self) -> bool {
+        matches!(self, Self::Running | Self::Draining)
+    }
+
+    pub const fn is_draining(self) -> bool {
+        matches!(self, Self::StoppingBeforeReady | Self::Draining)
+    }
+}
+
+/// One observation for the Worker process; only that process owner publishes.
+#[derive(Debug)]
 pub struct WorkerDrainState {
-    draining: AtomicBool,
+    state: AtomicU8,
+}
+
+impl Default for WorkerDrainState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WorkerDrainState {
+    /// A standalone Worker whose application composition is already complete.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_state(WorkerServingState::Running)
     }
 
-    /// Draining is irreversible for one process generation.
-    pub fn begin_drain(&self) {
-        self.draining.store(true, Ordering::Release);
+    pub(crate) fn with_state(state: WorkerServingState) -> Self {
+        Self {
+            state: AtomicU8::new(state as u8),
+        }
+    }
+
+    pub fn snapshot(&self) -> WorkerServingState {
+        match self.state.load(Ordering::Acquire) {
+            value if value == WorkerServingState::Starting as u8 => WorkerServingState::Starting,
+            value if value == WorkerServingState::Running as u8 => WorkerServingState::Running,
+            value if value == WorkerServingState::StoppingBeforeReady as u8 => {
+                WorkerServingState::StoppingBeforeReady
+            }
+            value if value == WorkerServingState::Draining as u8 => WorkerServingState::Draining,
+            _ => unreachable!("Worker serving state is only written by its owner"),
+        }
+    }
+
+    // Both transitions are called under the original Node control owner lock.
+    pub(crate) fn publish_ready(&self) -> bool {
+        if self.snapshot() != WorkerServingState::Starting {
+            return false;
+        }
+        self.state
+            .store(WorkerServingState::Running as u8, Ordering::Release);
+        true
+    }
+
+    pub(crate) fn publish_drain(&self) {
+        let state = if self.snapshot().started() {
+            WorkerServingState::Draining
+        } else {
+            WorkerServingState::StoppingBeforeReady
+        };
+        self.state.store(state as u8, Ordering::Release);
     }
 
     pub fn is_draining(&self) -> bool {
-        self.draining.load(Ordering::Acquire)
+        self.snapshot().is_draining()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::WorkerDrainState;
+    use super::{WorkerDrainState, WorkerServingState};
 
     #[test]
-    fn a_fresh_process_is_not_draining() {
-        assert!(!WorkerDrainState::new().is_draining());
+    fn drain_before_ready_cannot_publish_running() {
+        let state = WorkerDrainState::with_state(WorkerServingState::Starting);
+        assert!(!state.is_draining());
+        state.publish_drain();
+        assert_eq!(state.snapshot(), WorkerServingState::StoppingBeforeReady);
+        assert!(!state.publish_ready());
+        state.publish_drain();
+        assert_eq!(state.snapshot(), WorkerServingState::StoppingBeforeReady);
     }
 
     #[test]
-    fn draining_is_one_way_and_visible_to_every_reader() {
-        let state = WorkerDrainState::new();
-        state.begin_drain();
-        assert!(state.is_draining());
-        state.begin_drain();
-        assert!(state.is_draining());
+    fn drain_preserves_successful_startup() {
+        let state = WorkerDrainState::with_state(WorkerServingState::Starting);
+        assert!(state.publish_ready());
+        assert!(!state.publish_ready());
+        assert_eq!(state.snapshot(), WorkerServingState::Running);
+        state.publish_drain();
+        state.publish_drain();
+        assert_eq!(state.snapshot(), WorkerServingState::Draining);
+        assert!(!state.publish_ready());
     }
 }

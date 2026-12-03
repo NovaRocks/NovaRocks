@@ -2373,7 +2373,7 @@ fn scrape_prometheus_metrics(port: u16) -> Result<String> {
         .set_write_timeout(Some(TOPOLOGY_IO_TIMEOUT_CAP))
         .context("set metrics write timeout")?;
     stream
-        .write_all(b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Trino-User: novarocks-test\r\nConnection: close\r\n\r\n")
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/plain; version=0.0.4\r\nX-Trino-User: novarocks-test\r\nConnection: close\r\n\r\n")
         .context("request /metrics")?;
     let mut response = String::new();
     stream
@@ -2487,6 +2487,7 @@ fn assert_role_scoped_metrics(
                     .min(TOPOLOGY_IO_TIMEOUT_CAP);
                 Ok(reqwest::blocking::Client::new()
                     .get(format!("http://127.0.0.1:{port}/metrics"))
+                    .header("Accept", "text/plain; version=0.0.4")
                     .header("X-Trino-User", "novarocks-test")
                     .timeout(timeout)
                     .send()?

@@ -23,6 +23,7 @@ use novarocks_failpoint::target_binding::{StatementInputNomination, StatementWor
 use novarocks_native_adapter::management_http::{
     MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation,
 };
+use novarocks_native_adapter::role_test_control;
 use novarocks_types::FrontendProcessId;
 use std::sync::Arc;
 
@@ -77,6 +78,7 @@ impl FrontendTestSessionConfig {
             "root-observation",
             "table-maintenance",
             MANAGEMENT_RESPONSE_DOMAIN,
+            role_test_control::DOMAIN,
         ];
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported FE test-session domain".into());
