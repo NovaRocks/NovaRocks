@@ -17,7 +17,6 @@
 import org.apache.iceberg.{BaseTable, DataFile, TableOperations}
 import org.apache.iceberg.data.Record
 import org.apache.iceberg.data.parquet.GenericParquetReaders
-import org.apache.iceberg.deletes.PositionDelete
 import org.apache.iceberg.expressions.Expressions
 import org.apache.iceberg.parquet.Parquet
 import org.apache.iceberg.types.Types
@@ -82,7 +81,7 @@ object TableChangesFixture {
   def normal(spark: SparkSession, name: String): Unit = {
     spark.sql(s"CREATE NAMESPACE IF NOT EXISTS ${name.split("\\.").dropRight(1).mkString(".")}")
     spark.sql(s"CREATE TABLE $name (order_id BIGINT, _change_type STRING) USING iceberg " +
-      "TBLPROPERTIES ('format-version'='2', 'commit.manifest-merge.enabled'='false')")
+      "TBLPROPERTIES ('format-version'='3', 'commit.manifest-merge.enabled'='false')")
     val t = Iru5SparkCommitInterop.table(spark, name)
     fixed(t, 101).newFastAppend().appendFile(file(t, "start", Seq.empty)).commit()
     observed(t, 101, None, "append")
@@ -97,6 +96,8 @@ object TableChangesFixture {
     fixed(t, 104).newDelete().deleteFile(rewritten).commit()
     val deleted = observed(t, 104, Some(103L), "delete")
     require(deleted.removedDataFiles(t.io()).asScala.map(_.location()).toSeq == Seq(rewritten.location()))
+    require(deleted.firstRowId() != null && deleted.addedRows() == Long.box(0L),
+      "The empty current snapshot must carry v3 row lineage for the aggregate MV")
     for (dataFile <- Seq(inserted, rewritten)) {
       val actual = rows(t, dataFile, t.schema()) { row =>
         (row.get(0, classOf[java.lang.Long]).longValue(), row.getField("_change_type").toString)
@@ -154,13 +155,16 @@ object TableChangesFixture {
     fixed(t, 190).newFastAppend().toBranch("trc10_branch")
       .appendFile(file(t, "branch", Seq(99))).commit()
     observed(t, 190, Some(170L), "append")
-    val writer = new GenericAppenderFactory(t.schema(), t.spec())
-      .newPosDeleteWriter(EncryptedFiles.plainAsEncryptedOutput(
-        Iru5SparkCommitInterop.output(t, "position-delete", ".parquet")),
-        FileFormat.PARQUET, new PartitionData(t.spec().partitionType()))
-    try writer.write(PositionDelete.create[Record]().set(current.location(), 0L))
+    val writer = new BaseDVFileWriter(new java.util.function.Supplier[OutputFile] {
+      override def get(): OutputFile = Iru5SparkCommitInterop.output(t, "deletion-vector", ".puffin")
+    }, new java.util.function.Function[String, PositionDeleteIndex] {
+      override def apply(path: String): PositionDeleteIndex = null
+    })
+    try writer.delete(current.location(), 0L, t.spec(), current.partition())
     finally writer.close()
-    fixed(t, 182).newRowDelta().addDeletes(writer.toDeleteFile()).commit()
+    val deletes = writer.result().deleteFiles().asScala.toVector
+    require(deletes.size == 1 && deletes.head.referencedDataFile() == current.location())
+    fixed(t, 182).newRowDelta().addDeletes(deletes.head).commit()
     val snapshot = observed(t, 182, Some(181L), "delete")
     require(!snapshot.deleteManifests(t.io()).isEmpty)
   }
