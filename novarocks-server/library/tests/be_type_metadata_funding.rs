@@ -148,7 +148,7 @@ fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
     // SAFETY: this target links Server's GLOBAL. The live Rust String has an
     // initialized eight-byte tag immediately after its original capacity.
-    unsafe { RecordRef::read(value.as_ptr().add(value.capacity())) }
+    unsafe { RecordRef::read_allocation_owner(value.as_ptr().add(value.capacity())) }
 }
 
 #[test]

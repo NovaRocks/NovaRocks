@@ -348,21 +348,25 @@ fn compile_json_path_root(
         installed_builtin_owner_catalogue, sql_source_with_declared_fields,
     };
     use novarocks_test_compile_to_execute::{
-        compiler_results::compiler_results, programs::compiled_roots,
+        compiler_results::compiler_results_with_declared_read_fields, programs::compiled_roots,
     };
 
     let source = sql_source_with_declared_fields(sql, fields);
-    compiler_results(&source, &installed_builtin_owner_catalogue())
-        .into_values()
-        .map(Result::unwrap)
-        .find_map(|program| {
-            let site = compiled_roots(&program).find_map(|(site, unit, root)| {
-                let call = unit.calls().get(&root.use_id)?.call_contract();
-                (call.function_id().as_str() == function).then_some(site)
-            })?;
-            Some((Arc::new(program), site))
-        })
-        .expect("real SQL/JSON path program")
+    compiler_results_with_declared_read_fields(
+        &source,
+        fields,
+        &installed_builtin_owner_catalogue(),
+    )
+    .into_values()
+    .map(Result::unwrap)
+    .find_map(|program| {
+        let site = compiled_roots(&program).find_map(|(site, unit, root)| {
+            let call = unit.calls().get(&root.use_id)?.call_contract();
+            (call.function_id().as_str() == function).then_some(site)
+        })?;
+        Some((Arc::new(program), site))
+    })
+    .expect("real SQL/JSON path program")
 }
 
 fn path_text_input(ty: &DataType, inputs: Vec<Option<&str>>) -> ArrayRef {
@@ -706,13 +710,18 @@ impl novarocks_type_contract::PureCompileControl for PlanControl {
 }
 
 fn closed_path_package(sql: &str) -> Vec<u8> {
-    use novarocks_physical_plan::NodeKind;
+    use novarocks_physical_plan::{FragmentSink, NodeKind};
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
-    use novarocks_proto::physical_package_v2::fragment_sink;
+    use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
     use prost::Message;
 
-    let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8);
+    let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8)
+        .with_root_output(RootOutputContract::new(
+            RootProfileId::V1,
+            FrozenRootOutput::CountOnly,
+        ))
+        .unwrap();
     let candidate = source_packages(&source)
         .into_values()
         .find(|package| {
@@ -725,6 +734,7 @@ fn closed_path_package(sql: &str) -> Vec<u8> {
                 })
             });
             expression
+                && matches!(fragment.sink(), FragmentSink::RootResult(_))
                 && fragment.nodes().values().all(|node| {
                     !matches!(
                         node.kind,
@@ -733,20 +743,9 @@ fn closed_path_package(sql: &str) -> Vec<u8> {
                 })
         })
         .expect("a locally computable original SQL fragment");
-    let mut frozen = encode_fragment_package(&candidate, &PlanControl).unwrap();
-    // Retain the actual SQL-authored local graph with a closed Noop sink.
-    // The fixture observes preparation custody without opening a Root result.
-    frozen
-        .fragment
-        .as_mut()
+    encode_fragment_package(&candidate, &PlanControl)
         .unwrap()
-        .sink
-        .as_mut()
-        .unwrap()
-        .kind = Some(fragment_sink::Kind::Noop(Default::default()));
-    frozen.cuts.as_mut().unwrap().outbound.clear();
-    frozen.result = None;
-    frozen.encode_to_vec()
+        .encode_to_vec()
 }
 
 fn observe_preparation(
@@ -774,8 +773,13 @@ fn observe_preparation(
     ));
     let runtime = runtime_for_names(binding, functions);
     let minted = binding.authority().funding_domains_created();
-    let observation =
-        observe_original_native_preparation(binding, runtime.clone(), compiler, package);
+    let observation = observe_original_native_preparation(
+        binding,
+        runtime.clone(),
+        compiler,
+        package,
+        novarocks_execution_contract::ExchangeTopology::default(),
+    );
     assert_eq!(binding.authority().funding_domains_created(), minted);
     runtime.shutdown_driver_execution().unwrap();
     observation

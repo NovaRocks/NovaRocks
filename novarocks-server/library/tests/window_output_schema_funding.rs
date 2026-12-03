@@ -395,7 +395,7 @@ fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
     // SAFETY: this isolated target links Server's sole GLOBAL wrapper. The
     // initialized tag immediately follows this live original String backing.
-    unsafe { RecordRef::read(value.as_ptr().add(value.capacity())) }
+    unsafe { RecordRef::read_allocation_owner(value.as_ptr().add(value.capacity())) }
 }
 fn observed_original_facts(journal: &ProjectMetadataJournal) {
     assert!(journal.phase.is_some());

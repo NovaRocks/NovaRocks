@@ -99,16 +99,16 @@ fn json() -> FunctionValueType {
     FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, ValueLogicalType::Json)
         .unwrap()
 }
-fn nested() -> FunctionValueType {
+fn nested(name_repetitions: usize) -> FunctionValueType {
     let storage = ValueTypeStorageLifetime::pure();
     let json = json();
     let mut fields = vec![ValueField::new(
-        "child_".repeat(100),
+        "child_".repeat(name_repetitions),
         json.value_type().clone(),
         storage.clone(),
     )];
     let mut physical = vec![Arc::new(Field::new(
-        "child_".repeat(100),
+        "child_".repeat(name_repetitions),
         json.data_type().clone(),
         json.nullable(),
     ))];
@@ -130,7 +130,11 @@ fn nested() -> FunctionValueType {
 }
 // A legal zero-row Values input and a computing Project value root. No data
 // calculation is necessary to exercise the original immutable metadata births.
-fn source(ty: FunctionValueType, label_bytes: usize) -> Vec<u8> {
+fn source(
+    ty: FunctionValueType,
+    label_bytes: usize,
+    outbound: Option<(EdgeId, NodeId)>,
+) -> Vec<u8> {
     let values = NodeId::new(1);
     let project = NodeId::new(2);
     let mut builder = FragmentBuilder::new(FragmentId::new(57));
@@ -184,10 +188,41 @@ fn source(ty: FunctionValueType, label_bytes: usize) -> Vec<u8> {
         .unwrap();
     work.finish().unwrap();
     builder.install_unit(project, Arc::new(unit)).unwrap();
+    let mut cuts = FragmentCuts::default();
+    let sink = if let Some((edge, destination_node)) = outbound {
+        let projection = CutValue {
+            value: output,
+            ty: ty.clone(),
+        };
+        cuts.outbound = Box::from([OutboundFragmentCut {
+            edge,
+            kind: EdgeKind::Stream,
+            destination_fragment: FragmentId::new(58),
+            destination_node,
+            projection: Box::from([projection.clone()]),
+            destination_imports: Box::from([CutImport {
+                source: projection,
+                destination: ValueId::new(0),
+            }]),
+            partitioning: EdgePartitioning {
+                source: Distribution::Singleton,
+                source_multiplicity: RowMultiplicity::SingleCopy,
+                destination: Distribution::Singleton,
+                destination_multiplicity: RowMultiplicity::SingleCopy,
+                routing_only: Box::default(),
+            },
+            source_port: FragmentOutputPort::Root,
+            payload: ExchangePayloadContract::Relational,
+            delivery: DeliveryRequirement::DemandDriven,
+        }]);
+        FragmentSink::Stream { edge }
+    } else {
+        FragmentSink::Result
+    };
     let fragment = builder
         .finish_definition(
             project,
-            FragmentSink::Result,
+            sink,
             PipelineDopDomain {
                 min: 1,
                 max: 1,
@@ -196,7 +231,7 @@ fn source(ty: FunctionValueType, label_bytes: usize) -> Vec<u8> {
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let result = ResultPort {
+    let result = outbound.is_none().then(|| ResultPort {
         scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&project].output.clone(),
@@ -211,7 +246,7 @@ fn source(ty: FunctionValueType, label_bytes: usize) -> Vec<u8> {
             value: output,
             ty,
         }]),
-    };
+    });
     let id = fragment.id();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
@@ -221,8 +256,8 @@ fn source(ty: FunctionValueType, label_bytes: usize) -> Vec<u8> {
             constants: ConstantPools::empty(),
 
             pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
-            cuts: FragmentCuts::default(),
-            result: Some(result),
+            cuts,
+            result,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
@@ -285,7 +320,7 @@ fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
     // SAFETY: this isolated target links Server's sole GLOBAL wrapper. The
     // initialized tag immediately follows this live original String backing.
-    unsafe { RecordRef::read(value.as_ptr().add(value.capacity())) }
+    unsafe { RecordRef::read_allocation_owner(value.as_ptr().add(value.capacity())) }
 }
 fn observed_original_facts(journal: &ProjectMetadataJournal) {
     assert!(journal.phase.is_some());
@@ -294,10 +329,10 @@ fn observed_original_facts(journal: &ProjectMetadataJournal) {
 #[test]
 fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_thread_last_free() {
     let _ = novarocks_server_application::memory_observation::snapshot();
-    for ty in [json(), nested()] {
+    for ty in [json(), nested(100)] {
         let binding = binding(64 << 20);
         let tracker = construction_tracker();
-        let bytes = source(ty.clone(), 512);
+        let bytes = source(ty.clone(), 512, None);
         let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
@@ -399,10 +434,27 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
     };
+    use novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder;
+    use novarocks_execution_contract::task_execution::descriptor::{
+        DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
+        RuntimeEndpoint,
+    };
+    use novarocks_execution_contract::{ExchangeEdgeId, FragmentNodeId};
     use novarocks_native_adapter::backend_task_execution::observe_original_native_preparation;
+    use novarocks_types::{
+        UniqueId,
+        identity::{BackendProcessId, StageId, TaskId},
+    };
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     const LIMIT: u64 = 16 << 10;
     let binding = binding_with_limit(64 << 20, LIMIT);
+    let mut runtime_functions = ExecutionFunctionSetBuilder::new();
+    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let rand = actual.definition("rand", FunctionKind::Scalar).unwrap();
+    runtime_functions
+        .catalog_builder_mut()
+        .register(rand.clone())
+        .unwrap();
     let runtime = Arc::new(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
@@ -417,21 +469,49 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
-            Arc::new(
-                novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new()
-                    .seal()
-                    .unwrap(),
-            ),
+            Arc::new(runtime_functions.seal().unwrap()),
             binding.authority().clone(),
         )
         .unwrap(),
     );
+    // A stream needs no prepaid Root backing before publication. The fixture
+    // stops the dormant task before it can send to this declared peer.
+    let edge = ExchangeEdgeId::new(1).unwrap();
+    let destination_node = FragmentNodeId::new(11);
+    let destination_task = novarocks_execution_contract::TaskIdentity::new(
+        binding.execution(),
+        StageId::new(2).unwrap(),
+        TaskId::new(2).unwrap(),
+        BackendProcessId::new_v7(),
+    );
+    let outbound = ExchangeEdge::try_new(
+        edge,
+        destination_node,
+        DataStreamPartitionType::Unpartitioned,
+        vec![ExchangeDestination::new(
+            destination_task,
+            UniqueId::new(1, 3),
+            RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),
+            destination_node,
+        )],
+        0,
+        std::num::NonZeroU32::MIN,
+    )
+    .unwrap();
     let domains = binding.authority().funding_domains_created();
     let result = observe_original_native_preparation(
         &binding,
         runtime.clone(),
         Arc::new(interpreter()),
-        source(nested(), 64 << 10),
+        source(
+            nested(8 << 10),
+            0,
+            Some((
+                EdgeId::new(edge.get()),
+                NodeId::new(u32::try_from(destination_node.get()).unwrap()),
+            )),
+        ),
+        ExchangeTopology::try_new(vec![outbound], vec![]).unwrap(),
     );
     assert!(!result.installed);
     assert!(result.program.is_none());

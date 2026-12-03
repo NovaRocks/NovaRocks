@@ -91,6 +91,18 @@ impl RecordRef {
         // SAFETY: the caller supplies initialized token bytes.
         unsafe { tail.cast::<Self>().read_unaligned() }
     }
+
+    /// Reads the source record identity from a live allocation footer.
+    ///
+    /// # Safety
+    /// `tail` must point to the initialized footer of a live allocation
+    /// made by the attribution allocator.
+    #[cfg(not(loom))]
+    #[doc(hidden)]
+    pub unsafe fn read_allocation_owner(tail: *const u8) -> Self {
+        // SAFETY: the caller supplies the original initialized footer bytes.
+        unsafe { Self::read(tail) }.split_footer().0
+    }
 }
 const _: () = assert!(std::mem::size_of::<RecordRef>() == 8);
 

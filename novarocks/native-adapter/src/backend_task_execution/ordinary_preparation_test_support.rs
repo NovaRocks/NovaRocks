@@ -192,13 +192,15 @@ pub struct NativePreparationMemoryObservation {
     pub committed_at_return: u64,
 }
 
-/// Runs the actual Worker admission and Native install entry over a closed,
-/// locally computable package. The saved program is the actual installed Arc.
+/// Runs Worker admission and Native installation for a locally computable
+/// package and its exact output topology. The saved Arc is the installed
+/// program. The fixture stops the dormant task before submission.
 pub fn observe_original_native_preparation(
     binding: &QueryMemoryBinding,
     runtime: Arc<ExecutionRuntime>,
     compiler: Arc<dyn CompiledPackageCompiler>,
     package: Vec<u8>,
+    topology: ExchangeTopology,
 ) -> NativePreparationMemoryObservation {
     let authority = Arc::clone(binding.authority());
     let work_limit = binding
@@ -263,19 +265,20 @@ pub fn observe_original_native_preparation(
         TaskId::new(1).unwrap(),
         BackendProcessId::new_v7(),
     );
+    let sink_edge_ids = topology.edge_ids().map(|edge| edge.get()).collect();
     let descriptor = TaskDescriptor::try_new(
         identity,
         UniqueId::new(1, 2),
         NonZeroUsize::MIN,
         Vec::new(),
-        ExchangeTopology::default(),
+        topology,
     )
     .unwrap();
     let assignment = novarocks_task_codec::creation::decode_task_assignment(
         proto::TaskAssignment {
             instance_ordinal: 0,
             initial_scan_ranges: Vec::new(),
-            sink_edge_ids: Vec::new(),
+            sink_edge_ids,
         },
         &descriptor,
         FieldPath::root("assignment"),

@@ -152,7 +152,7 @@ pub(super) unsafe fn original_primitive_tag(buffer: &Buffer) -> RecordRef {
     // SAFETY: caller supplies live original primitive shift output or original
     // Vec input from this GLOBAL-only target. The standard producer requests
     // capacity bytes; GLOBAL initializes its 8-byte tail at the SAME base.
-    unsafe { RecordRef::read(buffer.data_ptr().as_ptr().add(buffer.capacity())) }
+    unsafe { RecordRef::read_allocation_owner(buffer.data_ptr().as_ptr().add(buffer.capacity())) }
 }
 
 pub(super) fn assert_origin(reference: RecordRef, binding: &QueryMemoryBinding) {
