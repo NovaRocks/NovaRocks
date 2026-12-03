@@ -1881,7 +1881,13 @@ fn require_unknown_route_refusal(
     use super::native_rpc::{authorization_header, raw_unary};
     use bytes::Bytes;
     use novarocks_proto_models::novarocks as proto;
-    let endpoint = context.handle().native_be_endpoint(2)?;
+    // This fixture has a signed BE identity outside the replay proxy's live
+    // roster. Exercise the original BE Data listener's route validation.
+    let advertised = context.handle().native_be_endpoint(2)?;
+    let data_port = context.handle().runtime().be[2].grpc;
+    let endpoint = novarocks_types::NativeEndpoint::from_host_port(advertised.host(), data_port)
+        .map_err(anyhow::Error::msg)
+        .context("construct the route probe's BE Data listener endpoint")?;
     let mode = context.handle().native_trust_mode();
     let connector = context.handle().native_probe_connector(endpoint, mode)?;
     let trust = context.handle().native_backend_probe_trust()?;

@@ -2005,6 +2005,9 @@ pub struct BackendTopologyRow {
 impl BackendTopologyRow {
     pub fn is_eligible_live(&self) -> bool {
         self.alive
+            && self.state == "Live"
+            && !self.build_identity.is_empty()
+            && self.status_detail.is_empty()
     }
 }
 
@@ -2190,7 +2193,7 @@ fn validate_live_backend_topology(
     configured_ports.sort_unstable();
     let mut observed_ports = rows
         .iter()
-        .filter(|row| row.is_eligible_live())
+        .filter(|row| row.alive)
         .map(|row| row.grpc_port)
         .collect::<Vec<_>>();
     let live = observed_ports.len();
@@ -2325,7 +2328,7 @@ fn wait_for_live_backend_topology(
         .collect::<BTreeSet<_>>();
     println!(
         "cross-process topology barrier PASS: frontend backend topology {}/{} Live; build_identities={build_identities:?}; node_versions={node_versions:?}; status_details={status_details:?}; {}",
-        rows.iter().filter(|row| row.is_eligible_live()).count(),
+        rows.iter().filter(|row| row.alive).count(),
         expected,
         diagnostics
     );
