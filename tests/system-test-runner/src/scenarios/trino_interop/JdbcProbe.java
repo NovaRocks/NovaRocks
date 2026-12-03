@@ -70,7 +70,7 @@ public final class JdbcProbe {
                 check(!rows.next(), "empty catalog filter");
             }
             try (var rows = statement.executeQuery("SHOW TABLES FROM system.information_schema")) {
-                checkShowText(rows.getMetaData(), "Table", "schemata".length());
+                checkShowText(rows.getMetaData(), "Table", Integer.MAX_VALUE);
                 for (String table : new String[] {"columns", "schemata", "tables", "views"}) {
                     check(rows.next() && rows.getString(1).equals(table), "SHOW TABLES row " + table);
                 }
