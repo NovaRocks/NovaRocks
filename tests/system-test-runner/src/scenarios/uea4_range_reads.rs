@@ -49,6 +49,7 @@ const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_SECRET_ACCESS_KEY";
 const CATALOG: &str = "range_fixture";
 const SECOND_EVENT_CATALOG: &str = "range_event_right";
+const EVENT_WRITER_CATALOG: &str = "range_event_writer";
 const NAMESPACE: &str = "range_source";
 const TABLE: &str = "sample_data";
 const MULTI_ROWS: u64 = 768;
@@ -312,6 +313,15 @@ impl Scenario for RangeFunctional {
                 (ACCESS_KEY_ENV, SECRET_KEY_ENV),
                 Default::default(),
             ));
+            // Seed the same tables in MinIO before arming either read-only proxy.
+            catalogs.push(role_local_rest_catalog(
+                EVENT_WRITER_CATALOG,
+                &endpoints.rest_uri,
+                &endpoints.rest_warehouse,
+                &endpoints.minio_endpoint,
+                (ACCESS_KEY_ENV, SECRET_KEY_ENV),
+                Default::default(),
+            ));
         }
         let identity = fixture.rest.static_s3_identity();
         let mut child = CrossProcessChildEnvironment::default();
@@ -554,14 +564,14 @@ struct EventWindow {
 
 fn prepare_event_window(
     session: &mut SqlSession,
-    catalog: &str,
+    read_catalog: &str,
     table: &str,
     id: u64,
 ) -> Result<EventWindow> {
-    let full_name = format!("{catalog}.{NAMESPACE}.{table}");
-    let snapshots = format!("{catalog}.{NAMESPACE}.\"{table}$snapshots\"");
-    let manifests = format!("{catalog}.{NAMESPACE}.\"{table}$manifests\"");
-    let files = format!("{catalog}.{NAMESPACE}.\"{table}$files\"");
+    let full_name = format!("{EVENT_WRITER_CATALOG}.{NAMESPACE}.{table}");
+    let snapshots = format!("{EVENT_WRITER_CATALOG}.{NAMESPACE}.\"{table}$snapshots\"");
+    let manifests = format!("{EVENT_WRITER_CATALOG}.{NAMESPACE}.\"{table}$manifests\"");
+    let files = format!("{EVENT_WRITER_CATALOG}.{NAMESPACE}.\"{table}$files\"");
     session.execute(format!("CREATE TABLE {full_name} (id BIGINT)"))?;
     session.execute(format!("INSERT INTO {full_name} VALUES (0)"))?;
     let start = single_snapshot(session, format!("SELECT snapshot_id FROM {snapshots}"))?;
@@ -584,7 +594,7 @@ fn prepare_event_window(
     };
     Ok(EventWindow {
         sql: format!(
-            "SELECT id FROM TABLE({catalog}.system.table_changes('{NAMESPACE}', '{table}', {start}, {end}))"
+            "SELECT id FROM TABLE({read_catalog}.system.table_changes('{NAMESPACE}', '{table}', {start}, {end}))"
         ),
         manifest: proxy_object_path(manifest)?,
         data_file: proxy_object_path(data_file)?,

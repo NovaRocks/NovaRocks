@@ -11,7 +11,7 @@ use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
-use novarocks_cluster_harness::{BackendTopologyRow, TestClusterOwner};
+use novarocks_cluster_harness::{BackendTopologyRow, CrossProcessCluster, TestClusterOwner};
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 #[derive(Default)]
@@ -140,7 +140,7 @@ impl Scenario for StaticCatalogPlacement {
             &mut session,
             format!("SELECT snapshot_id FROM {snapshots} WHERE parent_id = {start}"),
         )?;
-        let before_events = context.handle().launched_backend_topology()?;
+        let before_events = task_counts(context.handle())?;
         assert_rows(
             &mut session,
             &format!(
@@ -148,24 +148,26 @@ impl Scenario for StaticCatalogPlacement {
             ),
             &[20],
         )?;
-        let after_events = context.handle().launched_backend_topology()?;
+        let after_events = task_counts(context.handle())?;
         ensure!(
             before_events
                 .iter()
                 .zip(&after_events)
                 .enumerate()
                 .all(|(index, (before, after))| {
-                    before.process_id == after.process_id
+                    before.0 == after.0
                         && if index == 0 {
-                            after.scheduled_fragments > before.scheduled_fragments
+                            after.1 > before.1
                         } else {
-                            after.scheduled_fragments == before.scheduled_fragments
+                            after.1 == before.1
                         }
                 }),
             "file events must dispatch only to the backend with the exact catalog: before={before_events:?}; after={after_events:?}"
         );
+        context.action(format!(
+            "Event task admissions: before={before_events:?}; after={after_events:?}"
+        ));
 
-        let before = context.handle().launched_backend_topology()?;
         let missing_event_catalog = format!(
             "SELECT id FROM TABLE(cfg_absent.system.table_changes('ns', 'events', {start}, {end}))"
         );
@@ -192,18 +194,19 @@ impl Scenario for StaticCatalogPlacement {
                     && catalogs
                         .iter()
                         .all(|catalog| error.message.contains(*catalog))
-                    && before
+                    && after_events
                         .iter()
-                        .all(|be| error.message.contains(&be.process_id)),
+                        .all(|(process_id, _)| error.message.contains(process_id)),
                 "catalog placement did not identify the unmatched catalogs and exact processes: {error:?}"
             );
         }
-        let after = context.handle().launched_backend_topology()?;
+        let after = task_counts(context.handle())?;
         ensure!(
-            dispatches(&before) == dispatches(&after),
-            "an impossible catalog placement dispatched work: before={before:?}; after={after:?}"
+            after_events == after,
+            "an impossible catalog placement admitted tasks: before={after_events:?}; after={after:?}"
         );
 
+        let before = context.handle().launched_backend_topology()?;
         let deadline = context.deadline();
         context.handle().restart_be_until(0, deadline)?;
         let replacement = context.handle().launched_backend_topology()?;
@@ -342,8 +345,16 @@ fn one_integer(session: &mut SqlSession, query: String) -> Result<i64> {
     Ok(rows[0])
 }
 
-fn dispatches(rows: &[BackendTopologyRow]) -> Vec<(&str, u64)> {
-    rows.iter()
-        .map(|row| (row.process_id.as_str(), row.scheduled_fragments))
+fn task_counts(handle: &CrossProcessCluster) -> Result<Vec<(String, f64)>> {
+    handle
+        .launched_backend_topology()?
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            Ok((
+                row.process_id,
+                handle.backend_task_execution_tasks_created(index)?,
+            ))
+        })
         .collect()
 }
