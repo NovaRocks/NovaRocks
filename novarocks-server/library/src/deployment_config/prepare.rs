@@ -27,11 +27,8 @@ use novarocks_types::ClusterRole;
 use super::declarations::{
     DeclarationRegistry, DefaultPolicy, Domain, InventoryKey, KeyKind, Policy, PropertyDeclaration,
 };
-use super::properties::{PropertyErrorKind, RawProperty};
-use super::references::{
-    EnvNamespaces, NamespaceErrorKind, ReferenceShape, References, ResolveError,
-    WholeReferenceIdentity,
-};
+use super::properties::RawProperty;
+use super::references::{EnvNamespaces, ReferenceShape, References, WholeReferenceIdentity};
 use super::report::*;
 use super::resource::ResourceProtectionOwner;
 use super::value::{OwnerValue, PreparedProperty, ResolvedText};
@@ -211,20 +208,7 @@ impl DeclarationRegistry {
                                 let mut origin = source(file);
                                 origin.line = Some(error.line);
                                 origin.key = error.key;
-                                let failure = match error.kind {
-                                    PropertyErrorKind::MalformedUnicodeEscape => {
-                                        PropertiesFailure::MalformedUnicodeEscape
-                                    }
-                                    PropertyErrorKind::UnpairedSurrogate => {
-                                        PropertiesFailure::UnpairedSurrogate
-                                    }
-                                    PropertyErrorKind::NonUtf8Key => PropertiesFailure::NonUtf8Key,
-                                };
-                                preparation.reject(
-                                    origin,
-                                    DiagnosticKind::InvalidProperties(failure),
-                                    None,
-                                );
+                                preparation.reject(origin, error.kind.into(), None);
                             }
                         }
                         inspected_server |= purpose == FilePurpose::Server;
@@ -239,17 +223,7 @@ impl DeclarationRegistry {
                 let mut origin =
                     source(secrets.expect("only a supplied namespace file can fail").0);
                 origin.line = Some(error.line);
-                let kind = match error.kind {
-                    NamespaceErrorKind::InvalidToml | NamespaceErrorKind::InvalidDeclaration => {
-                        DiagnosticKind::InvalidSecrets
-                    }
-                    NamespaceErrorKind::InvalidNamespace => DiagnosticKind::InvalidNamespace,
-                    NamespaceErrorKind::DuplicateNamespace => DiagnosticKind::DuplicateNamespace,
-                    NamespaceErrorKind::UnsupportedProvider => {
-                        DiagnosticKind::UnsupportedSecretProvider
-                    }
-                };
-                preparation.reject(origin, kind, None);
+                preparation.reject(origin, error.kind.into(), None);
             }
         }
         preparation.report.properties.sort_by(|a, b| {
@@ -341,15 +315,9 @@ impl<'a> Entry<'a> {
     ) -> Result<ResolvedText<'a>, DiagnosticKind> {
         let text = self.text.ok_or(DiagnosticKind::NonUtf8Value)?;
         let resolved = match &self.references {
-            Some(references) => {
-                references
-                    .resolve(namespaces, lookup)
-                    .map_err(|error| match error {
-                        ResolveError::UndeclaredNamespace => DiagnosticKind::UndeclaredNamespace,
-                        ResolveError::MissingEnvironment => DiagnosticKind::MissingEnvironment,
-                        ResolveError::NonUtf8Environment => DiagnosticKind::NonUtf8Environment,
-                    })?
-            }
+            Some(references) => references
+                .resolve(namespaces, lookup)
+                .map_err(DiagnosticKind::from)?,
             None => Cow::Borrowed(text),
         };
         Ok(ResolvedText::new(
@@ -858,12 +826,7 @@ impl Preparation<'_> {
             let mut row = property_report(key, entry.source.clone(), None, None, "Logger level");
             row.reference = Some(ReferenceUse::Literal);
             row.status = PropertyStatus::Supported;
-            let level = entry.text.map(str::to_uppercase).filter(|value| {
-                matches!(
-                    value.as_str(),
-                    "OFF" | "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
-                )
-            });
+            let level = entry.text.and_then(super::properties::logger_level);
             if let Some(level) = level {
                 let value =
                     PreparedProperty::new(entry.source, None, None, false, OwnerValue::Text(level));
@@ -887,7 +850,7 @@ type BoundEntries<'a> =
     BTreeMap<String, Option<(&'a str, &'a Entry<'a>, Option<&'static InventoryKey>)>>;
 
 impl DeclarationRegistry {
-    fn bind_key(
+    pub(super) fn bind_key(
         &self,
         purpose: FilePurpose,
         profile: &str,
@@ -967,7 +930,7 @@ fn policy_of(
     )
 }
 
-fn property_report(
+pub(super) fn property_report(
     property: &str,
     source: Source,
     declaration: Option<PropertyDeclaration>,

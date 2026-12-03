@@ -1,0 +1,141 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Observes the management listener socket and worker ownership through physical exit.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+
+use super::{MetricsHttpServer, RoleMetricsRenderer};
+use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole};
+
+struct StaticMetrics;
+
+impl RoleMetricsRenderer for StaticMetrics {
+    fn render_prometheus(&self) -> Result<String, String> {
+        Ok("role_metric 1\n".to_string())
+    }
+
+    fn render_json(&self) -> Result<String, String> {
+        Ok("[{\"metric\":\"role_metric\"}]".to_string())
+    }
+}
+
+#[test]
+fn listener_reads_only_the_role_renderer() {
+    let server = MetricsHttpServer::start(
+        "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+        HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
+        Arc::new(StaticMetrics),
+        #[cfg(novarocks_dev_controls)]
+        None,
+    )
+    .expect("start listener");
+    let mut stream = TcpStream::connect(server.bound_addr()).expect("connect listener");
+    stream
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nX-Trino-User: observer\r\nConnection: close\r\n\r\n")
+        .expect("write metrics request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .expect("read metrics response");
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "response: {response:?}"
+    );
+    assert!(response.contains("role_metric 1"));
+    server.stop().expect("stop listener");
+}
+
+#[test]
+fn stopping_preserves_an_unreported_worker_failure() {
+    let mut server = MetricsHttpServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
+        Arc::new(StaticMetrics),
+        #[cfg(novarocks_dev_controls)]
+        None,
+    )
+    .unwrap();
+    let (failure, received) = std::sync::mpsc::channel();
+    server.failure_rx = received;
+    assert!(server.poll_failure().unwrap().is_none());
+    server.begin_stop(std::time::Duration::ZERO);
+    failure.send("late management failure".to_owned()).unwrap();
+    assert_eq!(server.stop().unwrap_err(), "late management failure");
+}
+
+#[test]
+fn one_shutdown_deadline_closes_a_partially_written_management_response() {
+    use axum::body::{Body, Bytes};
+    use axum::routing::get;
+    use futures::StreamExt;
+    use std::convert::Infallible;
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let response = get(|| async {
+        let first = futures::stream::once(async {
+            Ok::<_, Infallible>(Bytes::from_static(b"body-started"))
+        });
+        Body::from_stream(first.chain(futures::stream::pending()))
+    });
+    let policy = HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true);
+    let routes = policy.finish(policy.route(
+        axum::Router::new(),
+        "/metrics",
+        novarocks_http_access::AccessLevel::ManagementRead,
+        response,
+    ));
+    let server = MetricsHttpServer::start_router(
+        "management-drain-test",
+        "127.0.0.1:0".parse().unwrap(),
+        routes,
+    )
+    .unwrap();
+    let address = server.bound_addr();
+    let mut connection = TcpStream::connect(address).unwrap();
+    connection
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    connection
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nX-Trino-User: observer\r\n\r\n")
+        .unwrap();
+    let mut started = Vec::new();
+    while !started.ends_with(b"body-started") {
+        let mut byte = [0];
+        connection.read_exact(&mut byte).unwrap();
+        started.push(byte[0]);
+    }
+    assert!(started.starts_with(b"HTTP/1.1 200"));
+    let shutdown = Instant::now();
+    server.begin_stop(Duration::from_millis(100));
+    server.begin_stop(Duration::from_secs(5));
+    server.stop().unwrap();
+    assert!(
+        shutdown.elapsed() < Duration::from_secs(2),
+        "a later stop extended the original budget"
+    );
+    let mut tail = Vec::new();
+    match connection.read_to_end(&mut tail) {
+        Ok(_) => (),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+    }
+    let rebound = TcpListener::bind(address).unwrap();
+    drop(rebound);
+}

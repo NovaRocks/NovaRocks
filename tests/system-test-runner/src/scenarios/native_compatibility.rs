@@ -563,7 +563,7 @@ fn admission_observation(
     sample_index: &mut usize,
 ) -> Result<Option<AdmissionObservation>> {
     let url = format!("http://127.0.0.1:{port}/metrics?type=json");
-    let response = client.get(&url).send()?;
+    let response = client.get(&url).header("X-Trino-User", "observer").send()?;
     let status = response.status();
     let body = response.bytes()?;
     let stem = format!("admission-owner-sample-{:04}", *sample_index);

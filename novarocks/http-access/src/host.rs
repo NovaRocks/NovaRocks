@@ -15,15 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use axum::{
-    extract::Request,
-    http::{StatusCode, header::HOST},
-    middleware::Next,
-    response::Response,
-};
-
 /// The accepted authority yields a bounded URI after canonicalizing its numeric port.
-pub(crate) fn base_uri(value: &str) -> Option<String> {
+pub(super) fn base_uri(value: &str) -> Option<String> {
     let (name, port) = if let Some(rest) = value.strip_prefix('[') {
         let end = rest.find(']')?;
         let name = &value[..end + 2];
@@ -48,26 +41,6 @@ pub(crate) fn base_uri(value: &str) -> Option<String> {
         Some(_) => None,
         None => Some(format!("http://{name}")),
     }
-}
-
-pub(crate) async fn require_local_host(
-    request: Request,
-    next: Next,
-) -> Result<Response, (StatusCode, &'static str)> {
-    let mut hosts = request.headers().get_all(HOST).iter();
-    if !hosts
-        .next()
-        .and_then(|h| h.to_str().ok())
-        .and_then(base_uri)
-        .is_some()
-        || hosts.next().is_some()
-    {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Host must name localhost, 127.0.0.1, or [::1]",
-        ));
-    }
-    Ok(next.run(request).await)
 }
 
 #[cfg(test)]

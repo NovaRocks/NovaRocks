@@ -54,7 +54,7 @@ pub(crate) fn launch_server(
     mode: ClusterMode,
     cluster_size: usize,
     repo_root: &Path,
-    runner_config: &RunnerConfig,
+    _runner_config: &RunnerConfig,
     launch_profile: LaunchProfile,
     test_sessions: Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>,
     budget: &novarocks_cluster_harness::fixture_run::RunBudget,
@@ -78,7 +78,7 @@ pub(crate) fn launch_server(
                 fe_binary: None,
                 be_binaries: Vec::new(),
                 expected_eligible_backend_count: None,
-                base_config_path: resolve_base_frontend_config_path(repo_root, runner_config)?,
+                base_config_path: resolve_cluster_settings(repo_root)?,
                 runtime_root: repo_root
                     .join("tests/sql/.runtime/cluster")
                     .join(&budget.identity().run_id),
@@ -144,32 +144,14 @@ pub(crate) fn discover_novarocks_binary_with_override(
     )
 }
 
-pub(crate) fn resolve_base_frontend_config_path(
-    repo_root: &Path,
-    runner_config: &RunnerConfig,
-) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("NOVAROCKS_FE_CONFIG") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-        bail!(
-            "NOVAROCKS_FE_CONFIG points to {}, but the file does not exist",
-            path.display()
-        );
-    }
-
-    if let Some(path) = runner_config.path.as_ref() {
-        let sibling = path.with_extension("toml");
-        if sibling.is_file() {
-            return Ok(sibling);
-        }
-    }
-
-    bail!(
-        "failed to locate frontend config for cross-process mode under {}",
-        repo_root.display()
-    )
+pub(crate) fn resolve_cluster_settings(repo_root: &Path) -> Result<PathBuf> {
+    let settings = repo_root.join("tools/ci/fixtures/system-scenarios-base.toml");
+    anyhow::ensure!(
+        settings.is_file(),
+        "missing cluster harness settings {}",
+        settings.display()
+    );
+    Ok(settings)
 }
 
 pub(crate) fn startup_timeout() -> Duration {

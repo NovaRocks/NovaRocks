@@ -189,7 +189,7 @@ fn idle_snapshot(
     let mut backends = Vec::new();
     for (index, port) in ports.into_iter().enumerate() {
         let url = format!("http://127.0.0.1:{port}/metrics?type=json");
-        let response = client.get(&url).send()?;
+        let response = client.get(&url).header("X-Trino-User", "observer").send()?;
         let status = response.status();
         let body = response.bytes()?;
         // Preserve the actual HTTP body before status/JSON/field validation.
@@ -356,6 +356,7 @@ async fn http_json(port: u16, path: &str, deadline: Instant) -> Result<Value> {
             .build()?;
         let mut response = client
             .get(format!("http://127.0.0.1:{port}{path}"))
+            .header("X-Trino-User", "observer")
             .send()
             .await?
             .error_for_status()?;

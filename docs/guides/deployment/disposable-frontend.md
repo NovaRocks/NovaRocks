@@ -4,23 +4,20 @@
 
 ## 静态起步配置
 
-复制 `novarocks-fe.toml.example` 与 `novarocks-be.toml.example` 到各自角色的部署目录，为参与同一 catalog 的角色准备相同声明模板，并在每个角色配置目录旁安装 `catalog/`。
+从 `novarocks-fe.example/` 与 `novarocks-be.example/` 复制角色配置目录，
+为参与同一 catalog 的角色安装声明模板到各自的 `catalog/`。公共配置中的
+`catalog.management` 缺省为 `static`。FE 的关闭配置写入 `novarocks.properties`。
 
-```toml
-[catalog]
-management = "static"
-config_dir = "catalog"
-
-[server]
-frontend_drain_timeout_ms = 300000
-frontend_cleanup_timeout_ms = 30000
+```properties
+novarocks.server.frontend-drain-timeout-ms=300000
+novarocks.server.frontend-cleanup-timeout-ms=30000
 ```
 
 Kubernetes 可将目录作为只读 ConfigMap/Secret volume 挂载。SQLite carrier 可放在 `emptyDir`，新进程从角色属性重建 catalog，FE 的其它本地 accelerator 状态按原 owner 重建。迁移现有 v3 快照时按[角色本地 catalog 部署](catalogs.md)转换目录和物理授权。
 
 ## Probes 与蓝绿 drain
 
-使用 management HTTP 而不是 Native gRPC port：`GET /livez` 表示 process 可响应，`GET /readyz`
+在主 HTTP 监听访问健康探针。`GET /livez` 表示 process 可响应，`GET /readyz`
 只有 catalog bootstrap 完成且 FE 接收新 workload 时才返回 200。每个 catalog 的局部不可用不必让
 base readiness 失败，应从 state/metrics 另行观测。
 

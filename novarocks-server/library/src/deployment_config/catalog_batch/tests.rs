@@ -1,0 +1,542 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Observes catalog preflight lookup order and prepared role-local inputs before Provider installation.
+
+use std::fs;
+
+use super::*;
+
+fn write(root: &Path, relative: &str, properties: &str) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, properties).unwrap();
+}
+
+#[test]
+fn prepares_both_roles_from_one_set_of_catalog_definitions() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let rest = concat!(
+        "connector.name=iceberg\n",
+        "iceberg.catalog.type=REST\n",
+        "iceberg.rest-catalog.uri=${ENV:ENDPOINT}\n",
+    );
+    write(dir, "catalog/a.properties", rest);
+    write(dir, "catalog/b.properties", rest);
+    write(
+        dir,
+        "novarocks/catalog/lake.properties",
+        "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=${ENV:PAUSED}\n",
+    );
+    let config = CatalogDeploymentConfig::default();
+    let mut lookups = Vec::new();
+    let fe = config
+        .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |key| {
+            lookups.push(key.to_owned());
+            Some("https://rest.example".into())
+        })
+        .unwrap();
+    assert_eq!(lookups, ["ENDPOINT"]);
+    let be = config
+        .prepare_with_env(ClusterRole::Be, &dir.join("be.toml"), None, |_| {
+            panic!("data-only BE opened a REST or paused Paimon input")
+        })
+        .unwrap();
+    assert_eq!(fe.mode(), CatalogManagementMode::Static);
+    let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
+    let public = snapshot.catalog_properties().unwrap();
+    assert_eq!(public.len(), 3);
+    assert!(public.iter().all(|entry| {
+        entry.execution_properties().is_empty() && entry.credential_bindings().is_empty()
+    }));
+    let public_manifest =
+        CatalogManifest::try_from_handles(public.into_iter().map(|entry| entry.handle().clone()))
+            .unwrap();
+    assert_eq!(public_manifest.root(), be.manifest().unwrap().root());
+    let (PreparedCatalogDeployment::Static(fe), PreparedCatalogDeployment::Static(be)) = (fe, be)
+    else {
+        panic!("expected static catalogs")
+    };
+    assert_eq!(
+        fe.values()
+            .map(PreparedRoleCatalog::handle)
+            .collect::<Vec<_>>(),
+        be.values()
+            .map(PreparedRoleCatalog::handle)
+            .collect::<Vec<_>>()
+    );
+    let name = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let PreparedRoleCatalog::PausedPaimon { configuration, .. } = &fe[&name] else {
+        panic!("expected the paused catalog")
+    };
+    assert_eq!(configuration.warehouse(), "${ENV:PAUSED}");
+}
+
+#[test]
+fn rejects_the_batch_before_a_valid_hadoop_definition_can_create_its_warehouse() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let warehouse = dir.join("warehouse");
+    write(
+        dir,
+        "novarocks/catalog/a.properties",
+        &format!(
+            "connector.name=iceberg\niceberg.catalog.type=hadoop\niceberg.catalog.warehouse={}\n",
+            warehouse.display()
+        ),
+    );
+    write(
+        dir,
+        "catalog/z.properties",
+        "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=invalid\n",
+    );
+    let error = CatalogDeploymentConfig::default()
+        .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |_| {
+            panic!("literal configuration must not look up environment")
+        })
+        .err()
+        .unwrap();
+    let error = format!("{error:#}");
+    assert!(error.contains("z.properties"));
+    assert!(error.contains("iceberg.rest-catalog.uri"));
+    assert!(!warehouse.exists());
+}
+
+#[test]
+fn public_paimon_files_are_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    write(
+        dir,
+        "catalog/lake.properties",
+        "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=file:///warehouse\n",
+    );
+    let failure = CatalogDeploymentConfig::default()
+        .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |_| None)
+        .err()
+        .unwrap();
+    assert!(format!("{failure:#}").contains("Paimon requires a NovaRocks catalog file"));
+}
+fn role_directory(
+    root: &Path,
+    role: ClusterRole,
+    extra_config: &str,
+    development_controls: bool,
+    lookup: impl FnMut(&str) -> Option<OsString> + 'static,
+) -> Result<RoleDirectory> {
+    write(
+        root,
+        "role/config.properties",
+        &format!(
+            "coordinator={}\nnode.environment=blue_\n{extra_config}",
+            role == ClusterRole::Fe,
+        ),
+    );
+    RoleDirectory::read_with_env(
+        Path::new("role"),
+        root,
+        root,
+        role,
+        development_controls,
+        lookup,
+    )
+}
+
+fn missing(_: &str) -> Option<OsString> {
+    None
+}
+
+#[test]
+fn role_directory_distinguishes_default_absence_explicit_paths_and_alias_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut default = role_directory(root, ClusterRole::Fe, "", true, missing).unwrap();
+    assert!(matches!(
+        prepare_role_catalogs(&mut default).unwrap(),
+        PreparedCatalogDeployment::Static(entries) if entries.is_empty()
+    ));
+
+    for key in ["catalog.config-dir", "plugin.config-dir"] {
+        let config = format!("{key}=etc/catalog\n");
+        let mut explicit = role_directory(root, ClusterRole::Fe, &config, true, missing).unwrap();
+        let error = prepare_role_catalogs(&mut explicit).err().unwrap();
+        let visible = format!("{error:#}");
+        assert!(visible.contains(key), "{visible}");
+        assert!(visible.contains("NotFound"), "{visible}");
+    }
+
+    let error = role_directory(
+        root,
+        ClusterRole::Fe,
+        "catalog.config-dir=etc/catalog\nplugin.config-dir=elsewhere\n",
+        true,
+        missing,
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("AliasConflict"));
+}
+
+#[test]
+fn role_directory_resolves_catalog_roots_and_matches_literal_skip_names() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, "role/node.properties", "node.data-dir=data\n");
+    write(
+        root,
+        "role/novarocks.properties",
+        concat!(
+            r#"novarocks.catalog.skip-catalogs=["lake,archive"," north ", "${ENV:IGNORE}"]"#,
+            "\n"
+        ),
+    );
+    for name in ["lake,archive", " north ", "${ENV:IGNORE}", "disabled"] {
+        write(
+            root,
+            &format!("data/projected/{name}.properties"),
+            "connector.name=${ENV:MUST_NOT_LOOK_UP}\n",
+        );
+        write(
+            root,
+            &format!("role/novarocks/catalog-extensions/{name}.properties"),
+            "s3.session-token=${ENV:MUST_NOT_LOOK_UP}\n",
+        );
+    }
+    let rest = concat!(
+        "connector.name=iceberg\n",
+        "iceberg.catalog.type=REST\n",
+        "iceberg.rest-catalog.uri=https://rest.example\n",
+        "fs.s3.enabled=true\n",
+        "s3.endpoint=https://s3.example\n",
+        "s3.region=us-east-1\n",
+    );
+    write(root, "data/projected/lake.properties", rest);
+    write(
+        root,
+        "role/novarocks/catalog-extensions/lake.properties",
+        "s3.credential-source=aliyun-ecs-ram-role\ns3.role-name=test-role\ns3.metadata.scope-prefixes-file=scopes/metadata.json\ns3.data.scope-prefixes-file=scopes/data.json\nnovarocks.publication.evidence-timeout-ms=8123\n",
+    );
+    write(
+        root,
+        "role/novarocks/catalog-extensions/scopes/metadata.json",
+        r#"["s3://lake/metadata/"]"#,
+    );
+    write(
+        root,
+        "role/novarocks/catalog-extensions/scopes/data.json",
+        r#"["s3://lake/data/"]"#,
+    );
+    write(
+        root,
+        "role/novarocks/catalog/paused.properties",
+        "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=file:///unused\n",
+    );
+
+    let mut directory = role_directory(
+        root,
+        ClusterRole::Fe,
+        "plugin.config-dir=projected\ncatalog.disabled-catalogs=disabled\n",
+        true,
+        |key| panic!("unexpected lookup for {key}"),
+    )
+    .unwrap();
+    let PreparedCatalogDeployment::Static(prepared) =
+        prepare_role_catalogs(&mut directory).unwrap()
+    else {
+        panic!("expected static catalogs");
+    };
+    assert_eq!(
+        prepared.keys().map(|id| id.as_str()).collect::<Vec<_>>(),
+        ["lake", "paused"],
+    );
+    let path = directory
+        .report_mut()
+        .properties
+        .iter()
+        .find(|row| row.property == "catalog.config-dir")
+        .unwrap();
+    assert_eq!(path.source.key.as_deref(), Some("plugin.config-dir"));
+    assert!(path.legacy_alias);
+    let lake = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let PreparedRoleCatalog::Iceberg(iceberg) = &prepared[&lake] else {
+        panic!("expected Iceberg");
+    };
+    assert!(iceberg.storage.is_some());
+    let RoleIcebergCatalog::Rest(rest) = &iceberg.catalog else {
+        panic!("expected REST");
+    };
+    assert!(
+        rest.catalog.properties.iter().any(|(key, value)| key
+            == "novarocks.publication.evidence-timeout-ms"
+            && value == "8123")
+    );
+
+    write(
+        root,
+        "data/projected/system.properties",
+        "connector.name=iceberg\n",
+    );
+    write(
+        root,
+        "role/novarocks.properties",
+        "novarocks.catalog.skip-catalogs=[\"system\"]\n",
+    );
+    let mut reserved = role_directory(
+        root,
+        ClusterRole::Fe,
+        "catalog.config-dir=projected\n",
+        true,
+        missing,
+    )
+    .unwrap();
+    assert!(
+        format!("{:#}", prepare_role_catalogs(&mut reserved).err().unwrap())
+            .contains("reserved catalog name")
+    );
+}
+
+#[test]
+fn role_directory_rejects_invalid_skip_and_redacts_the_entire_private_directory_error() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for invalid in ["one,two", "[1]", "{}"] {
+        write(
+            root,
+            "role/novarocks.properties",
+            &format!("novarocks.catalog.skip-catalogs={invalid}\n"),
+        );
+        let mut directory = role_directory(root, ClusterRole::Fe, "", true, missing).unwrap();
+        let error = prepare_role_catalogs(&mut directory).err().unwrap();
+        assert!(error.to_string().contains("JSON string array"), "{error:#}");
+    }
+
+    write(root, "role/novarocks.properties", "");
+    write(root, "private-directory-canary", "");
+    let path = root
+        .join("private-directory-canary/catalog")
+        .into_os_string();
+    let mut directory = role_directory(
+        root,
+        ClusterRole::Fe,
+        "catalog.config-dir=${ENV:CATALOG_DIR}\n",
+        true,
+        move |key| {
+            assert_eq!(key, "CATALOG_DIR");
+            Some(path.clone())
+        },
+    )
+    .unwrap();
+    let error = prepare_role_catalogs(&mut directory).err().unwrap();
+    let visible = format!("{error:#} {error:?}");
+    for fragment in ["catalog.config-dir", "config.properties", "NotADirectory"] {
+        assert!(visible.contains(fragment), "{visible}");
+    }
+    assert!(!visible.contains("private-directory-canary"), "{visible}");
+    assert!(!visible.contains("CATALOG_DIR"), "{visible}");
+}
+
+#[test]
+fn role_directory_freezes_declarations_before_using_one_role_reference_cache() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let definition = concat!(
+        "connector.name=iceberg\n",
+        "iceberg.catalog.type=REST\n",
+        "iceberg.rest-catalog.uri=https://rest.example\n",
+        "iceberg.rest-catalog.security=OAUTH2\n",
+        "iceberg.rest-catalog.oauth2.token=${SITE:OAUTH}\n",
+    );
+    write(
+        root,
+        "role/secrets.toml",
+        "[site]\nsecrets-provider.name=\"env\"\n",
+    );
+    write(root, "role/catalog/a.properties", definition);
+    write(root, "role/catalog/b.properties", "connector.name=broken\n");
+    let mut invalid = role_directory(root, ClusterRole::Fe, "", true, |_| {
+        panic!("lookup before all definitions are frozen")
+    })
+    .unwrap();
+    let error = prepare_role_catalogs(&mut invalid).err().unwrap();
+    assert!(format!("{error:#}").contains("not a supported catalog provider"));
+
+    let vended = format!(
+        "{definition}iceberg.rest-catalog.vended-credentials-enabled=true\nfs.s3.enabled=true\ns3.endpoint=https://s3.example\ns3.region=us-east-1\n"
+    );
+    write(root, "role/catalog/b.properties", &vended);
+    let names = [
+        (ClusterRole::Fe, "dev-private-fe-canary"),
+        (ClusterRole::Be, "dev-private-be-canary"),
+    ];
+    let mut roots = Vec::new();
+    for (role, value) in names {
+        let count = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&count);
+        let mut directory = role_directory(root, role, "", true, move |key| {
+            assert_eq!(key, "OAUTH");
+            counter.set(counter.get() + 1);
+            Some(value.into())
+        })
+        .unwrap();
+        let prepared = prepare_role_catalogs(&mut directory).unwrap();
+        assert_eq!(count.get(), 1);
+        assert!(!format!("{:?}", directory.report_mut()).contains(value));
+        roots.push(prepared.manifest().unwrap().root());
+    }
+    assert_eq!(roots[0], roots[1]);
+
+    let mut vended_missing = role_directory(root, ClusterRole::Be, "", true, missing).unwrap();
+    let error = prepare_role_catalogs(&mut vended_missing).err().unwrap();
+    let visible = format!("{error:#}");
+    assert!(
+        visible.contains("b.properties") && visible.contains("MissingEnvironment"),
+        "{visible}"
+    );
+    assert!(!visible.contains("SITE:OAUTH"), "{visible}");
+    fs::remove_file(root.join("role/catalog/b.properties")).unwrap();
+    let mut non_vended_missing = role_directory(root, ClusterRole::Be, "", true, |_| {
+        panic!("non-vended BE read a REST credential")
+    })
+    .unwrap();
+    assert!(prepare_role_catalogs(&mut non_vended_missing).is_ok());
+}
+
+#[test]
+fn role_directory_opens_memory_store_only_for_dynamic_frontend_and_resolves_winners() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dynamic = "catalog.management=dynamic\n";
+    let memory = "catalog.management=dynamic\ncatalog.store=memory\n";
+    for content in [
+        None,
+        Some(""),
+        Some("# Comment\n  \n"),
+        Some("x=1\n"),
+        Some("x=${ENV:BAD}\nx=1\n"),
+    ] {
+        if let Some(content) = content {
+            write(root, "role/catalog-store.properties", content);
+        }
+        let mut role = role_directory(root, ClusterRole::Fe, memory, true, |_| {
+            panic!("there is no winning reference")
+        })
+        .unwrap();
+        assert_eq!(
+            prepare_role_catalogs(&mut role).unwrap().mode(),
+            CatalogManagementMode::DevMemory
+        );
+    }
+
+    write(
+        root,
+        "role/catalog-store.properties",
+        "x=1\nx=${ENV:STORE_CANARY}\n",
+    );
+    let mut role = role_directory(root, ClusterRole::Fe, memory, true, missing).unwrap();
+    let error = prepare_role_catalogs(&mut role).err().unwrap();
+    let visible = format!("{error:#}");
+    assert!(
+        visible.contains("MissingEnvironment") && visible.contains("line 2"),
+        "{visible}"
+    );
+    assert!(!visible.contains("STORE_CANARY"), "{visible}");
+
+    fs::remove_file(root.join("role/catalog-store.properties")).unwrap();
+    fs::create_dir(root.join("role/catalog-store.properties")).unwrap();
+    let mut role = role_directory(root, ClusterRole::Fe, memory, true, missing).unwrap();
+    let error = prepare_role_catalogs(&mut role).err().unwrap();
+    assert!(error.to_string().contains("IsADirectory"), "{error:#}");
+    for (role, config, expected) in [
+        (ClusterRole::Fe, "", CatalogManagementMode::Static),
+        (ClusterRole::Be, "", CatalogManagementMode::Static),
+        (ClusterRole::Be, dynamic, CatalogManagementMode::DevMemory),
+    ] {
+        let mut role = role_directory(root, role, config, true, missing).unwrap();
+        assert_eq!(prepare_role_catalogs(&mut role).unwrap().mode(), expected);
+    }
+
+    for (role, config, development_controls) in [
+        (ClusterRole::Fe, "catalog.store=memory\n", true),
+        (ClusterRole::Fe, dynamic, true),
+        (ClusterRole::Be, memory, true),
+        (ClusterRole::Fe, memory, false),
+        (ClusterRole::Be, dynamic, false),
+        (
+            ClusterRole::Fe,
+            "catalog.management=dynamic\ncatalog.store=memory\ncatalog.config-dir=${ENV:MUST_NOT_LOOK_UP}\n",
+            true,
+        ),
+    ] {
+        let error = role_directory(root, role, config, development_controls, |_| {
+            panic!("reference resolved before control settings were admitted")
+        })
+        .err()
+        .unwrap();
+        assert!(
+            error.to_string().contains("catalog.")
+                || error.to_string().contains("plugin.config-dir")
+        );
+    }
+}
+
+#[test]
+fn role_directory_observes_default_and_explicit_plugin_selection_without_password_io() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::create_dir_all(root.join("role/password-authenticator.properties")).unwrap();
+    let mut unselected = role_directory(root, ClusterRole::Fe, "", true, missing).unwrap();
+    assert!(prepare_role_catalogs(&mut unselected).is_ok());
+
+    write(
+        root,
+        "role/access-control.properties",
+        "access-control.name=example\n",
+    );
+    let mut default = role_directory(root, ClusterRole::Fe, "", true, missing).unwrap();
+    let error = prepare_role_catalogs(&mut default).err().unwrap();
+    assert!(
+        error.to_string().contains("UnsupportedPlugin(Security)"),
+        "{error:#}"
+    );
+
+    let config = "access-control.config-files=etc/alternative.properties\n";
+    let mut explicit = role_directory(root, ClusterRole::Fe, config, true, missing).unwrap();
+    let error = prepare_role_catalogs(&mut explicit).err().unwrap();
+    let visible = error.to_string();
+    assert!(
+        visible.contains("alternative.properties") && visible.contains("MissingFile"),
+        "{visible}"
+    );
+    assert!(!visible.contains("access-control.properties"), "{visible}");
+
+    write(
+        root,
+        "role/alternative.properties",
+        "access-control.name=example\n",
+    );
+    let mut explicit = role_directory(root, ClusterRole::Fe, config, true, missing).unwrap();
+    let error = prepare_role_catalogs(&mut explicit).err().unwrap();
+    let visible = error.to_string();
+    assert!(
+        visible.contains("alternative.properties") && visible.contains("UnsupportedPlugin"),
+        "{visible}"
+    );
+}

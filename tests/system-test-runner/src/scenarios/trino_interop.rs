@@ -223,8 +223,7 @@ impl Scenario for TrinoInterop {
             },
             env_inputs: [
                 ("NOVA_ENV_REST_ENV_FILE", "file-content"),
-                ("NOVAROCKS_FE_CONFIG", "file-content"),
-                ("NOVAROCKS_BE_CONFIG", "file-content"),
+                ("NOVA_ENV_MANIFEST", "file-content"),
                 (S3_CREDENTIAL_ENV[0], "value"),
                 (S3_CREDENTIAL_ENV[1], "value"),
                 ("DOCKER_HOST", "value"),

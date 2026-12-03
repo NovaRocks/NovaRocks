@@ -574,6 +574,7 @@ fn census(
                 .timeout(timeout)
                 .build()?
                 .get(format!("http://127.0.0.1:{port}/metrics?type=json"))
+                .header("X-Trino-User", "observer")
                 .send()?
                 .error_for_status()?
                 .json()?;

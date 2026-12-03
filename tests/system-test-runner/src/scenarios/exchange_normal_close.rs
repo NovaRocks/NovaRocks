@@ -1039,6 +1039,7 @@ fn fetch_rows(
         let remaining = context.remaining("observe the original acknowledged Context Root")?;
         let metrics: serde_json::Value = client
             .get(format!("http://127.0.0.1:{port}/metrics?type=json"))
+            .header("X-Trino-User", "observer")
             .timeout(remaining.min(Duration::from_secs(1)))
             .send()?
             .error_for_status()?

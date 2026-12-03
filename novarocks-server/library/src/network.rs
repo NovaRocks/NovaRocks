@@ -28,9 +28,9 @@ struct Cidr {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct LocalAddress {
-    ip: IpAddr,
-    is_loopback: bool,
+pub(super) struct LocalAddress {
+    pub(super) ip: IpAddr,
+    pub(super) is_loopback: bool,
 }
 
 pub fn standalone_advertise_endpoint(
@@ -179,7 +179,7 @@ fn choose_default_candidate(candidates: &[LocalAddress]) -> Result<String, Strin
     Err("failed to discover any local IP address".to_string())
 }
 
-fn local_address_candidates() -> Result<Vec<LocalAddress>, String> {
+pub(super) fn local_address_candidates() -> Result<Vec<LocalAddress>, String> {
     let mut ifaddrs: *mut libc::ifaddrs = ptr::null_mut();
     let rc = unsafe { libc::getifaddrs(&mut ifaddrs) };
     if rc != 0 {

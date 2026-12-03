@@ -58,11 +58,13 @@ workspace = true
 
 # Native runner tests read the checked-in SQL corpus at runtime.
 [package.metadata.novarocks.test]
-runtime-inputs = ["tests/sql/correctness/**", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
+runtime-inputs = ["tests/sql/correctness/**", "tools/ci/fixtures/system-scenarios-base.toml", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
 env-inputs = [
   { name = "NOVAROCKS_BIN", kind = "file-content" },
-  { name = "NOVAROCKS_FE_CONFIG", kind = "file-content" },
-  { name = "NOVAROCKS_BE_CONFIG", kind = "file-content" },
+  { name = "NOVAROCKS_FE_ETC_DIR", kind = "value" },
+  { name = "NOVAROCKS_BE_ETC_DIR", kind = "value" },
+  { name = "NOVAROCKS_BE1_ETC_DIR", kind = "value" },
+  { name = "NOVAROCKS_BE2_ETC_DIR", kind = "value" },
   { name = "NOVAROCKS_SQL_TEST_CONFIG", kind = "file-content" },
   { name = "NOVAROCKS_STARTUP_TIMEOUT_SECS", kind = "value" },
   { name = "NOVAROCKS_SQL_TEST_TIMEOUT", kind = "value" },

@@ -29,11 +29,10 @@ use novarocks_fs::{
     ObjectStoreProviderPoolOptions,
 };
 use novarocks_server_application::{
-    app_config::NovaRocksConfig,
     deployment_config::{PreparedCatalogDeployment, PreparedRoleCatalog},
+    launch::{ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch},
 };
 use novarocks_spi::connector::{ConnectorInstanceId, StorageAccessDomainId};
-use novarocks_types::ClusterRole;
 
 #[derive(Clone, Debug)]
 struct ParquetProbe {
@@ -116,15 +115,15 @@ fn probe_parquet_bytes(path: &str, bytes: Bytes) -> Result<ParquetProbe> {
 async fn main() -> Result<()> {
     novarocks_server_application::logging::init();
     let mut args = std::env::args().skip(1);
-    let mut config_path: Option<String> = None;
+    let mut etc_dir: Option<String> = None;
     let mut prefix: String = String::new();
     let mut catalog_name: Option<String> = None;
     let mut access_domain: Option<String> = None;
     let mut max_files: usize = 5;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--config" | "-c" => {
-                config_path = Option::from(args.next().context("missing value for --config/-c")?);
+            "--etc-dir" => {
+                etc_dir = Some(args.next().context("missing value for --etc-dir")?);
             }
             "--prefix" => {
                 prefix = args.next().context("missing value for --prefix")?;
@@ -147,9 +146,8 @@ async fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: oss_parquet_probe [--config <path>] --prefix <s3://bucket/prefix> --catalog <name> --access-domain <64-hex> [--max-files <n>]"
+                    "Usage: oss_parquet_probe --etc-dir <BE-directory> --prefix <s3://bucket/prefix> --catalog <name> --access-domain <64-hex> [--max-files <n>]"
                 );
-                eprintln!("  Default config path: $NOVAROCKS_CONFIG or ./novarocks.toml");
                 std::process::exit(0);
             }
             other => anyhow::bail!("unknown arg: {other} (try --help)"),
@@ -168,20 +166,21 @@ async fn main() -> Result<()> {
             .as_deref()
             .context("missing required --access-domain")?,
     )?;
-    let config_path = config_path
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("NOVAROCKS_CONFIG")
-                .filter(|value| !value.is_empty())
-                .map_or_else(|| "novarocks.toml".into(), std::path::PathBuf::from)
-        });
-    let config = NovaRocksConfig::load_deployable_from_file(&config_path)
-        .context("load deployed BE catalog configuration")?;
-    anyhow::ensure!(
-        config.cluster.role == ClusterRole::Be,
-        "the probe requires BE configuration"
-    );
-    let PreparedCatalogDeployment::Static(catalogs) = config.require_prepared_catalogs()? else {
+    let launch = parse_standalone_launch_args(&[
+        "--role".to_owned(),
+        "be".to_owned(),
+        "--etc-dir".to_owned(),
+        etc_dir.context("missing required --etc-dir")?,
+    ])
+    .map_err(anyhow::Error::msg)?
+    .context("BE role launch arguments")?;
+    let ResolvedServerLaunch::Be(role) =
+        resolve_server_launch(launch).context("prepare deployed BE catalog configuration")?
+    else {
+        anyhow::bail!("the probe requires a BE role directory");
+    };
+    let PreparedCatalogDeployment::Static(catalogs) = role.config.require_prepared_catalogs()?
+    else {
         anyhow::bail!("the probe requires a deployed static catalog");
     };
     let Some(PreparedRoleCatalog::Iceberg(catalog)) = catalogs.get(&name) else {

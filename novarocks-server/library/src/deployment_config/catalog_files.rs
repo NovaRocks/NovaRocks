@@ -22,10 +22,16 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use novarocks_connector_contract::{CatalogManagementMode, ConnectorInstanceId};
-use novarocks_types::{ClusterRole, naming};
+#[cfg(test)]
+use novarocks_connector_contract::CatalogManagementMode;
+use novarocks_connector_contract::ConnectorInstanceId;
+#[cfg(test)]
+use novarocks_types::ClusterRole;
+use novarocks_types::naming;
+#[cfg(test)]
 use serde::Deserialize;
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CatalogDeploymentConfig {
@@ -36,6 +42,7 @@ pub struct CatalogDeploymentConfig {
     store: Option<DeploymentStore>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum DeploymentManagement {
@@ -44,6 +51,7 @@ enum DeploymentManagement {
     Dynamic,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum DeploymentStore {
@@ -51,12 +59,14 @@ enum DeploymentStore {
     Memory,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub enum CatalogDeploymentFiles {
     Static(BTreeMap<ConnectorInstanceId, CatalogFiles>),
     DevMemory,
 }
 
+#[cfg(test)]
 impl CatalogDeploymentFiles {
     pub fn mode(&self) -> CatalogManagementMode {
         match self {
@@ -66,6 +76,7 @@ impl CatalogDeploymentFiles {
     }
 }
 
+#[cfg(test)]
 impl CatalogDeploymentConfig {
     /// Resolve the source before reading catalog properties or starting a role.
     pub fn preflight(&self, role: ClusterRole, role_toml: &Path) -> Result<CatalogDeploymentFiles> {
@@ -128,6 +139,7 @@ impl CatalogFiles {
     }
 }
 
+#[cfg(test)]
 fn discover(
     root: &Path,
     config_dir: Option<&Path>,
@@ -135,8 +147,24 @@ fn discover(
     skip_catalogs: &[String],
 ) -> Result<BTreeMap<ConnectorInstanceId, CatalogFiles>> {
     let public_dir = root.join(config_dir.unwrap_or_else(|| Path::new("catalog")));
+    discover_static(
+        root,
+        &public_dir,
+        config_dir.is_some(),
+        disabled_catalogs,
+        skip_catalogs,
+    )
+}
+
+pub(super) fn discover_static(
+    root: &Path,
+    public_dir: &Path,
+    public_explicit: bool,
+    disabled_catalogs: &[String],
+    skip_catalogs: &[String],
+) -> Result<BTreeMap<ConnectorInstanceId, CatalogFiles>> {
     let private_root = root.join("novarocks");
-    let public = property_files(&public_dir, config_dir.is_none())?;
+    let public = property_files(public_dir, !public_explicit)?;
     let mut extensions = property_files(&private_root.join("catalog-extensions"), true)?;
     let private = property_files(&private_root.join("catalog"), true)?;
 

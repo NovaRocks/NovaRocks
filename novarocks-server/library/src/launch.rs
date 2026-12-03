@@ -18,18 +18,26 @@
 //! Pure server launch resolution. This module performs no logging, runtime,
 //! StateStore, directory, or listener side effect.
 
-use std::net::{SocketAddr, ToSocketAddrs};
-use std::path::{Path, PathBuf};
+mod role_inputs;
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use novarocks_types::ClusterRole;
 
 use crate::{
-    app_config::NovaRocksConfig,
+    app_config::{NovaRocksConfig, role_settings::apply_runtime_and_state},
+    deployment_config::{EffectiveReport, RoleDirectory},
+    logging::LoggingSettings,
     native_trust::{
-        NativeTrustSnapshot, build_role_native_trust_snapshot, ensure_all_in_one_trust_homogeneous,
+        NativeTrustSnapshot, build_directory_native_trust_snapshot,
+        ensure_all_in_one_trust_homogeneous,
     },
 };
+pub(crate) use role_inputs::RoleHttpConfig;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServerLaunchMode {
@@ -62,9 +70,9 @@ impl ServerLaunchMode {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StandaloneLaunchArgs {
     pub mode: ServerLaunchMode,
-    pub config_path: Option<PathBuf>,
-    pub fe_config_path: Option<PathBuf>,
-    pub be_config_path: Option<PathBuf>,
+    pub etc_dir: Option<PathBuf>,
+    pub fe_etc_dir: Option<PathBuf>,
+    pub be_etc_dir: Option<PathBuf>,
     #[cfg(novarocks_dev_controls)]
     pub test_session_paths: Vec<PathBuf>,
 }
@@ -74,9 +82,9 @@ pub fn parse_standalone_launch_args(
 ) -> Result<Option<StandaloneLaunchArgs>, String> {
     let mut index = 0;
     let mut mode = None;
-    let mut config_path = None;
-    let mut fe_config_path = None;
-    let mut be_config_path = None;
+    let mut etc_dir = None;
+    let mut fe_etc_dir = None;
+    let mut be_etc_dir = None;
     #[cfg(novarocks_dev_controls)]
     let mut test_session_paths = Vec::new();
 
@@ -91,31 +99,34 @@ pub fn parse_standalone_launch_args(
                     return Err("--role may only be supplied once".to_string());
                 }
             }
-            "--config" => {
+            "--etc-dir" => {
                 index += 1;
                 let value = args
                     .get(index)
-                    .ok_or_else(|| "missing value for --config".to_string())?;
-                if config_path.replace(PathBuf::from(value)).is_some() {
-                    return Err("--config may only be supplied once".to_string());
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .ok_or_else(|| "missing value for --etc-dir".to_string())?;
+                if etc_dir.replace(PathBuf::from(value)).is_some() {
+                    return Err("--etc-dir may only be supplied once".to_string());
                 }
             }
-            "--fe-config" => {
+            "--fe-etc-dir" => {
                 index += 1;
                 let value = args
                     .get(index)
-                    .ok_or_else(|| "missing value for --fe-config".to_string())?;
-                if fe_config_path.replace(PathBuf::from(value)).is_some() {
-                    return Err("--fe-config may only be supplied once".to_string());
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .ok_or_else(|| "missing value for --fe-etc-dir".to_string())?;
+                if fe_etc_dir.replace(PathBuf::from(value)).is_some() {
+                    return Err("--fe-etc-dir may only be supplied once".to_string());
                 }
             }
-            "--be-config" => {
+            "--be-etc-dir" => {
                 index += 1;
                 let value = args
                     .get(index)
-                    .ok_or_else(|| "missing value for --be-config".to_string())?;
-                if be_config_path.replace(PathBuf::from(value)).is_some() {
-                    return Err("--be-config may only be supplied once".to_string());
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .ok_or_else(|| "missing value for --be-etc-dir".to_string())?;
+                if be_etc_dir.replace(PathBuf::from(value)).is_some() {
+                    return Err("--be-etc-dir may only be supplied once".to_string());
                 }
             }
             #[cfg(novarocks_dev_controls)]
@@ -131,7 +142,7 @@ pub fn parse_standalone_launch_args(
             "--help" | "-h" => return Ok(None),
             "--port" | "-c" => {
                 return Err(format!(
-                    "{arg} is not supported; use the explicit NWT-2 standalone command shape"
+                    "{arg} is not supported; use standalone --role and the role etc directory"
                 ));
             }
             other => return Err(format!("unknown standalone arg: {other}")),
@@ -142,23 +153,23 @@ pub fn parse_standalone_launch_args(
     let mode = mode.ok_or_else(|| "missing required --role <fe|be|all-in-one>".to_string())?;
     match mode {
         ServerLaunchMode::Fe | ServerLaunchMode::Be => {
-            if config_path.is_none() {
-                return Err("role=fe|be requires --config <path>".to_string());
+            if etc_dir.is_none() {
+                return Err("role=fe|be requires --etc-dir <path>".to_string());
             }
-            if fe_config_path.is_some() || be_config_path.is_some() {
-                return Err("role=fe|be accepts only --config <path>".to_string());
+            if fe_etc_dir.is_some() || be_etc_dir.is_some() {
+                return Err("role=fe|be accepts only --etc-dir <path>".to_string());
             }
         }
         ServerLaunchMode::AllInOne => {
-            if config_path.is_some() {
+            if etc_dir.is_some() {
                 return Err(
-                    "role=all-in-one does not accept --config; use --fe-config and --be-config"
+                    "role=all-in-one does not accept --etc-dir; use --fe-etc-dir and --be-etc-dir"
                         .to_string(),
                 );
             }
-            if fe_config_path.is_none() || be_config_path.is_none() {
+            if fe_etc_dir.is_none() || be_etc_dir.is_none() {
                 return Err(
-                    "role=all-in-one requires both --fe-config <path> and --be-config <path>"
+                    "role=all-in-one requires both --fe-etc-dir <path> and --be-etc-dir <path>"
                         .to_string(),
                 );
             }
@@ -167,9 +178,9 @@ pub fn parse_standalone_launch_args(
 
     Ok(Some(StandaloneLaunchArgs {
         mode,
-        config_path,
-        fe_config_path,
-        be_config_path,
+        etc_dir,
+        fe_etc_dir,
+        be_etc_dir,
         #[cfg(novarocks_dev_controls)]
         test_session_paths,
     }))
@@ -181,6 +192,9 @@ pub struct RoleConfig {
     pub path: PathBuf,
     pub config: NovaRocksConfig,
     pub native_trust: NativeTrustSnapshot,
+    pub(crate) http: RoleHttpConfig,
+    pub(crate) logging: LoggingSettings,
+    pub(crate) report: EffectiveReport,
     #[cfg(novarocks_dev_controls)]
     pub test_session: Option<novarocks_failpoint::liveness::PreparedRoleSession>,
     endpoints: Vec<BindEndpoint>,
@@ -203,25 +217,25 @@ pub fn resolve_server_launch(args: StandaloneLaunchArgs) -> Result<ResolvedServe
     let resolved: Result<ResolvedServerLaunch> = match args.mode {
         ServerLaunchMode::Fe => Ok(ResolvedServerLaunch::Fe(load_role_config(
             ServerLaunchMode::Fe,
-            args.config_path.expect("validated --config"),
+            args.etc_dir.expect("validated --etc-dir"),
         )?)),
         ServerLaunchMode::Be => Ok(ResolvedServerLaunch::Be(load_role_config(
             ServerLaunchMode::Be,
-            args.config_path.expect("validated --config"),
+            args.etc_dir.expect("validated --etc-dir"),
         )?)),
         ServerLaunchMode::AllInOne => {
             let fe = load_role_config(
                 ServerLaunchMode::Fe,
-                args.fe_config_path.expect("validated --fe-config"),
+                args.fe_etc_dir.expect("validated --fe-etc-dir"),
             )?;
             let be = load_role_config(
                 ServerLaunchMode::Be,
-                args.be_config_path.expect("validated --be-config"),
+                args.be_etc_dir.expect("validated --be-etc-dir"),
             )?;
             ensure_no_endpoint_overlap(&fe.endpoints, &be.endpoints)?;
-            if fe.process != be.process {
+            if fe.process != be.process || fe.logging != be.logging {
                 bail!(
-                    "all-in-one process configuration mismatch between {} and {}: logging and data runtime sizing must match",
+                    "all-in-one process configuration mismatch between {} and {}: logging, process memory and data runtime sizing must match",
                     fe.path.display(),
                     be.path.display()
                 );
@@ -279,18 +293,27 @@ fn assign_test_sessions(resolved: &mut ResolvedServerLaunch, paths: Vec<PathBuf>
 }
 
 fn load_role_config(mode: ServerLaunchMode, path: PathBuf) -> Result<RoleConfig> {
+    #[cfg(not(debug_assertions))]
+    crate::app_config::reject_fault_injection_environment()?;
     let expected = mode.expected_cluster_role().expect("role config mode");
-    let config = NovaRocksConfig::load_deployable_from_file(&path)
-        .with_context(|| format!("load {mode:?} config {}", path.display()))?;
-    if config.cluster.role != expected {
-        bail!(
-            "{mode:?} launch requires [cluster].role={}, but {} declares {}",
-            role_name(expected),
-            path.display(),
-            role_name(config.cluster.role)
-        );
-    }
-    let endpoints = role_bind_endpoints(expected, &config, &path)?;
+    let cwd = std::env::current_dir().context("observe the process startup directory")?;
+    let executable = std::env::current_exe().context("identify the NovaRocks installation")?;
+    let binary_dir = executable
+        .parent()
+        .context("the NovaRocks executable has no directory")?;
+    let install_root = match (binary_dir.file_name(), binary_dir.parent()) {
+        (Some(name), Some(parent)) if name == "bin" => parent,
+        _ => binary_dir,
+    };
+    let mut input = RoleDirectory::read(&path, &cwd, install_root, expected)?;
+    let path = input.etc_dir().to_owned();
+    let mut config = NovaRocksConfig::default();
+    config.cluster.role = expected;
+    let role_addresses = role_inputs::apply_endpoints(&mut input, &mut config)?;
+    let endpoints = role_bind_endpoints(expected, &config, role_addresses.http.bind_ip)?;
+    config.cluster.validate().map_err(anyhow::Error::msg)?;
+    apply_runtime_and_state(&mut input, &mut config)?;
+    let logging = LoggingSettings::prepare(&mut input)?;
     ensure_no_endpoint_overlap(&endpoints, &[])?;
     // The frozen Native transport geometry is refused before any startup
     // side effect if its counts and sizes are inconsistent or overflow.
@@ -314,14 +337,29 @@ fn load_role_config(mode: ServerLaunchMode, path: PathBuf) -> Result<RoleConfig>
             path.display()
         )
     })?;
-    let native_trust = build_role_native_trust_snapshot(expected, &config)
-        .with_context(|| format!("construct {mode:?} native trust {}", path.display()))?;
+    let native_trust = build_directory_native_trust_snapshot(
+        expected,
+        config
+            .native_trust
+            .as_ref()
+            .expect("prepared Native trust inputs"),
+        &role_addresses.native,
+        role_addresses.control.as_ref(),
+        &role_addresses.pem_sources,
+    )
+    .with_context(|| format!("prepare {mode:?} Native trust for {}", path.display()))?;
+    config.prepared_catalogs = Some(crate::deployment_config::prepare_role_catalogs(&mut input)?);
+    let report = input.finish()?;
+    let process = ProcessCompatibilityProjection::from_config(&config)?;
     Ok(RoleConfig {
         role: expected,
         path,
-        process: ProcessCompatibilityProjection::from_config(&config),
+        process,
         config,
         native_trust,
+        http: role_addresses.http,
+        logging,
+        report,
         #[cfg(novarocks_dev_controls)]
         test_session: None,
         endpoints,
@@ -337,36 +375,30 @@ fn role_name(role: ClusterRole) -> &'static str {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ProcessCompatibilityProjection {
-    log_filter: String,
-    log_dir: String,
-    log_roll_mode: String,
-    log_roll_num: usize,
+    process_bound_bytes: u64,
+    governed_capacity_bytes: u64,
+    headroom_bytes: u64,
+    control_bytes: u64,
+    work_reservation_slots: usize,
     data_runtime_worker_threads: usize,
     data_runtime_max_blocking_threads: usize,
 }
 
 impl ProcessCompatibilityProjection {
-    fn from_config(config: &NovaRocksConfig) -> Self {
-        let log_filter =
-            config
-                .log_filter
-                .clone()
-                .unwrap_or_else(|| match config.log_level.as_str() {
-                    "debug" => "info,novarocks=debug".to_string(),
-                    "trace" => "info,novarocks=trace".to_string(),
-                    other => other.to_string(),
-                });
-        Self {
-            log_filter,
-            log_dir: config.sys_log_dir.clone(),
-            log_roll_mode: config.sys_log_roll_mode.clone(),
-            log_roll_num: config.sys_log_roll_num,
+    fn from_config(config: &NovaRocksConfig) -> Result<Self> {
+        let authority = config.runtime.effective_authority_config()?;
+        Ok(Self {
+            process_bound_bytes: authority.process_bound_bytes,
+            governed_capacity_bytes: authority.capacity_bytes,
+            headroom_bytes: authority.headroom_budget_bytes,
+            control_bytes: config.runtime.memory.control_bytes,
+            work_reservation_slots: authority.work_reservation_slots.get(),
             data_runtime_worker_threads: config.runtime.actual_data_runtime_threads().max(1),
             data_runtime_max_blocking_threads: config
                 .runtime
                 .data_runtime_max_blocking_threads
                 .max(1),
-        }
+        })
     }
 }
 
@@ -374,113 +406,83 @@ impl ProcessCompatibilityProjection {
 struct BindEndpoint {
     role: ClusterRole,
     kind: &'static str,
-    addresses: Vec<SocketAddr>,
+    address: SocketAddr,
+    ipv6_only: bool,
+}
+
+impl BindEndpoint {
+    fn observe(role: ClusterRole, kind: &'static str, address: SocketAddr) -> Result<Self> {
+        let ipv6_only = if address.is_ipv6() {
+            socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None)
+                .and_then(|socket| socket.only_v6())
+                .with_context(|| format!("observe IPv6 socket coverage for {kind}"))?
+        } else {
+            false
+        };
+        Ok(Self {
+            role,
+            kind,
+            address,
+            ipv6_only,
+        })
+    }
+
+    fn ipv4_coverage(&self) -> Option<Ipv4Addr> {
+        match self.address.ip() {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(ip) if !self.ipv6_only => {
+                if ip.is_unspecified() {
+                    Some(Ipv4Addr::UNSPECIFIED)
+                } else {
+                    ip.to_ipv4_mapped()
+                }
+            }
+            IpAddr::V6(_) => None,
+        }
+    }
 }
 
 fn role_bind_endpoints(
     role: ClusterRole,
     config: &NovaRocksConfig,
-    path: &Path,
+    http_bind: IpAddr,
 ) -> Result<Vec<BindEndpoint>> {
-    config
+    let native_bind = config
         .server
-        .validate_for_role(role)
-        .map_err(anyhow::Error::msg)
-        .with_context(|| {
-            format!(
-                "{} config {}: invalid bind ports",
-                role_name(role),
-                path.display()
-            )
-        })?;
+        .host
+        .parse::<IpAddr>()
+        .context("the prepared Native bind must be an IP literal")?;
     let mut endpoints = vec![
-        resolve_endpoint(
+        BindEndpoint::observe(
             role,
-            "native gRPC",
-            &config.server.host,
-            config.server.grpc_port,
-            path,
+            "Native gRPC",
+            SocketAddr::new(native_bind, config.server.grpc_port),
         )?,
-        resolve_endpoint(
+        BindEndpoint::observe(
             role,
-            "management HTTP",
-            &config.server.host,
-            config.server.http_port,
-            path,
+            "primary HTTP",
+            SocketAddr::new(http_bind, config.server.http_port),
         )?,
     ];
-    if role == ClusterRole::Be {
-        let control_port = config.server.control_grpc_port.ok_or_else(|| {
-            anyhow::anyhow!("role=be requires explicit [server].control_grpc_port")
-        })?;
-        endpoints.push(resolve_endpoint(
+    if let Some(port) = config.server.control_grpc_port {
+        endpoints.push(BindEndpoint::observe(
             role,
-            "native control gRPC",
-            &config.server.host,
-            control_port,
-            path,
+            "Native Control gRPC",
+            SocketAddr::new(native_bind, port),
         )?);
     }
-    if role == ClusterRole::Fe {
-        let port = config
-            .standalone_server
-            .as_ref()
-            .map(|server| server.trino_port)
-            .unwrap_or_else(|| crate::app_config::StandaloneServerConfig::default().trino_port);
-        // An OS-assigned port has no fixed endpoint to compare before bind.
-        if port != 0 {
-            endpoints.push(resolve_endpoint(
-                role,
-                "Trino HTTP",
-                "127.0.0.1",
-                port,
-                path,
-            )?);
-        }
+    if let Some(local) = &config.standalone_server {
+        endpoints.push(BindEndpoint::observe(
+            role,
+            "loopback SQL HTTP",
+            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), local.trino_port),
+        )?);
     }
     Ok(endpoints)
 }
 
-fn resolve_endpoint(
-    role: ClusterRole,
-    kind: &'static str,
-    host: &str,
-    port: u16,
-    path: &Path,
-) -> Result<BindEndpoint> {
-    let input = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let addresses = input
-        .to_socket_addrs()
-        .with_context(|| {
-            format!(
-                "{} config {}: resolve {kind} bind endpoint {input}",
-                role_name(role),
-                path.display()
-            )
-        })?
-        .collect::<Vec<_>>();
-    if addresses.is_empty() {
-        bail!(
-            "{} config {}: resolve {kind} bind endpoint {input} returned no addresses",
-            role_name(role),
-            path.display()
-        );
-    }
-    Ok(BindEndpoint {
-        role,
-        kind,
-        addresses,
-    })
-}
-
 fn ensure_no_endpoint_overlap(left: &[BindEndpoint], right: &[BindEndpoint]) -> Result<()> {
-    let mut all = Vec::with_capacity(left.len() + right.len());
-    all.extend(left);
-    all.extend(right);
+    let all: Vec<_> = left.iter().chain(right).collect();
     for (index, first) in all.iter().enumerate() {
         for second in all.iter().skip(index + 1) {
             if endpoints_overlap(first, second) {
@@ -498,53 +500,85 @@ fn ensure_no_endpoint_overlap(left: &[BindEndpoint], right: &[BindEndpoint]) -> 
 }
 
 fn endpoints_overlap(first: &BindEndpoint, second: &BindEndpoint) -> bool {
-    first.addresses.iter().any(|left| {
-        second.addresses.iter().any(|right| {
-            left.port() == right.port()
-                && left.is_ipv4() == right.is_ipv4()
-                && (left.ip().is_unspecified()
-                    || right.ip().is_unspecified()
-                    || left.ip() == right.ip())
-        })
-    })
+    if first.address.port() == 0 || first.address.port() != second.address.port() {
+        return false;
+    }
+    if let (IpAddr::V6(left), IpAddr::V6(right)) = (first.address.ip(), second.address.ip())
+        && (left.is_unspecified() || right.is_unspecified() || left == right)
+    {
+        return true;
+    }
+    match (first.ipv4_coverage(), second.ipv4_coverage()) {
+        (Some(left), Some(right)) => {
+            left.is_unspecified() || right.is_unspecified() || left == right
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch};
-    use std::path::Path;
+    use super::*;
+    use std::fs;
 
     fn write_config(
         path: &Path,
-        role: &str,
-        host: &str,
-        grpc: u16,
-        http: u16,
-        trino: Option<u16>,
-        extra: &str,
+        coordinator: bool,
+        bind: &str,
+        ports: (u16, u16, u16),
+        public: &str,
+        sidecar: &str,
     ) {
-        let trino = trino
-            .map(|port| format!("\n[standalone_server]\ntrino_port = {port}\n"))
-            .unwrap_or_default();
-        let frontend_endpoint = if role == "be" {
-            "frontend_endpoint = \"127.0.0.1:19080\"\n"
+        let (native, primary, secondary) = ports;
+        fs::create_dir_all(path).unwrap();
+        fs::write(
+            path.join("node.properties"),
+            format!(
+                "node.environment=blue_\nnode.bind-ip={bind}\nnode.internal-address=localhost\n"
+            ),
+        )
+        .unwrap();
+        fs::write(path.join("config.properties"), format!(
+            "coordinator={coordinator}\nhttp-server.http.port={primary}\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{public}"
+        )).unwrap();
+        let role = if coordinator {
+            format!("novarocks.local-client.port={secondary}")
         } else {
-            Default::default()
+            format!(
+                "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=localhost:19080"
+            )
         };
-        let control_port = if role == "be" {
-            "control_grpc_port = 19082\n"
-        } else {
-            ""
-        };
-        std::fs::write(path, format!("{extra}\n[native_trust]\ndeployment_id = \"test-deployment\"\nshared_secret = \"0123456789abcdef0123456789abcdef\"\n\n[server]\nhost = \"{host}\"\ngrpc_port = {grpc}\n{control_port}http_port = {http}\n\n[cluster]\nrole = \"{role}\"\n{frontend_endpoint}{trino}")).expect("write config");
+        fs::write(
+            path.join("novarocks.properties"),
+            format!("novarocks.native.port={native}\n{role}\n{sidecar}"),
+        )
+        .unwrap();
     }
 
-    fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(ToString::to_string).collect()
+    fn parse(args: &[&str]) -> Result<Option<StandaloneLaunchArgs>, String> {
+        parse_standalone_launch_args(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
     }
 
-    fn launch_error(args: super::StandaloneLaunchArgs) -> String {
-        match resolve_server_launch(args) {
+    fn single(mode: ServerLaunchMode, path: &Path) -> Result<RoleConfig> {
+        load_role_config(mode, path.to_owned())
+    }
+
+    fn pair(fe: &Path, be: &Path) -> Result<ResolvedServerLaunch> {
+        let args = parse(&[
+            "--role",
+            "all-in-one",
+            "--fe-etc-dir",
+            fe.to_str().unwrap(),
+            "--be-etc-dir",
+            be.to_str().unwrap(),
+        ])
+        .unwrap()
+        .unwrap();
+        resolve_server_launch(args)
+    }
+
+    fn launch_error<T>(result: Result<T>) -> String {
+        match result {
             Ok(_) => panic!("launch unexpectedly resolved"),
             Err(error) => format!("{error:#}"),
         }
@@ -552,286 +586,209 @@ mod tests {
 
     #[test]
     fn exact_cli_shapes_are_enforced() {
+        assert!(parse(&["--role", "fe", "--etc-dir", "fe"]).is_ok());
         assert!(
-            parse_standalone_launch_args(&args(&["--role", "fe", "--config", "fe.toml"])).is_ok()
-        );
-        assert!(
-            parse_standalone_launch_args(&args(&[
+            parse(&[
                 "--role",
                 "all-in-one",
-                "--fe-config",
-                "fe.toml",
-                "--be-config",
-                "be.toml"
-            ]))
+                "--fe-etc-dir",
+                "fe",
+                "--be-etc-dir",
+                "be"
+            ])
             .is_ok()
         );
         for invalid in [
-            args(&[]),
-            args(&["--role", "fe"]),
-            args(&["--role", "all-in-one", "--config", "one.toml"]),
-            args(&["--role", "all-in-one", "--fe-config", "fe.toml"]),
-            args(&["--role", "be", "--config", "be.toml", "--port", "9030"]),
-            args(&["--role", "fe", "-c", "fe.toml"]),
+            vec![],
+            vec!["--role", "fe"],
+            vec!["--role", "all-in-one", "--etc-dir", "one"],
+            vec!["--role", "all-in-one", "--fe-etc-dir", "fe"],
+            vec!["--role", "be", "--etc-dir", "be", "--port", "9030"],
+            vec!["--role", "fe", "--etc-dir", "fe", "--etc-dir", "again"],
+            vec!["--role", "fe", "--etc-dir", ""],
+            vec!["--role", "fe", "--config", "fe.toml"],
+            vec!["--role", "fe", "-c", "fe.toml"],
         ] {
-            assert!(
-                parse_standalone_launch_args(&invalid).is_err(),
-                "{invalid:?} must fail"
-            );
+            assert!(parse(&invalid).is_err(), "{invalid:?} must fail");
         }
     }
 
     #[test]
-    fn deployable_role_is_explicit_and_exact() {
-        let fixture = tempfile::tempdir().expect("tempdir");
-        let missing = fixture.path().join("missing.toml");
-        std::fs::write(&missing, "[server]\nhost = \"127.0.0.1\"\n").expect("write");
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "fe",
-            "--config",
-            missing.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert!(launch_error(parsed).contains("missing required [cluster]"));
-
-        let missing_role = fixture.path().join("missing-role.toml");
-        std::fs::write(
-            &missing_role,
-            "[server]\nhost = \"127.0.0.1\"\n\n[cluster]\n",
-        )
-        .expect("write");
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "fe",
-            "--config",
-            missing_role.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert!(launch_error(parsed).contains("missing required [cluster].role"));
-
-        let all = fixture.path().join("all.toml");
+    fn role_mismatch_precedes_the_catalog_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("role");
         write_config(
-            &all,
-            "all-in-one",
+            &path,
+            false,
             "127.0.0.1",
-            19080,
-            18040,
-            Some(19030),
+            (19081, 18041, 19082),
+            "catalog.config-dir=missing\n",
             "",
         );
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "fe",
-            "--config",
-            all.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert!(launch_error(parsed).contains("must be `fe` or `be`"));
-
-        let be = fixture.path().join("be.toml");
-        write_config(&be, "be", "127.0.0.1", 19081, 18041, None, "");
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "fe",
-            "--config",
-            be.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert!(launch_error(parsed).contains("requires [cluster].role=fe"));
-    }
-
-    #[test]
-    fn endpoint_conflicts_fail_before_runtime_setup() {
-        let fixture = tempfile::tempdir().expect("tempdir");
-        let single = fixture.path().join("single.toml");
-        write_config(&single, "fe", "127.0.0.1", 19080, 19080, Some(19030), "");
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "fe",
-            "--config",
-            single.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert!(launch_error(parsed).contains("must differ"));
-
-        let fe = fixture.path().join("fe.toml");
-        let be = fixture.path().join("be.toml");
-        write_config(&fe, "fe", "0.0.0.0", 19080, 18040, Some(19030), "");
-        write_config(&be, "be", "127.0.0.1", 19080, 18041, None, "");
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "all-in-one",
-            "--fe-config",
-            fe.to_str().unwrap(),
-            "--be-config",
-            be.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert!(launch_error(parsed).contains("bind endpoint conflict"));
-    }
-
-    #[test]
-    fn process_mismatch_and_preflight_failure_leave_no_side_effects() {
-        let fixture = tempfile::tempdir().expect("tempdir");
-        let log_dir = fixture.path().join("must-not-exist");
-        let state_store = fixture.path().join("must-not-exist.sqlite");
-        let fe = fixture.path().join("fe.toml");
-        let be = fixture.path().join("be.toml");
-        write_config(
-            &fe,
-            "fe",
-            "127.0.0.1",
-            19080,
-            18040,
-            Some(19030),
-            &format!(
-                "sys_log_dir = \"{}\"\n\n[state_store]\nprovider = \"sqlite\"\ncluster_id = \"test\"\npath = \"{}\"\n",
-                log_dir.display(),
-                state_store.display()
-            ),
+        let message = launch_error(single(ServerLaunchMode::Fe, &path));
+        assert!(
+            message.contains("coordinator") && message.contains("WrongBinding"),
+            "{message}"
         );
-        write_config(
-            &be,
-            "be",
-            "127.0.0.1",
-            19081,
-            18041,
-            None,
-            "log_level = \"debug\"\n",
-        );
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "all-in-one",
-            "--fe-config",
-            fe.to_str().unwrap(),
-            "--be-config",
-            be.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert!(launch_error(parsed).contains("process configuration mismatch"));
-        assert!(!log_dir.exists());
-        assert!(!state_store.exists());
+        assert!(!message.contains("catalog.config-dir"), "{message}");
     }
 
     #[test]
-    fn accepts_a_disjoint_role_pair() {
-        let fixture = tempfile::tempdir().expect("tempdir");
-        let fe = fixture.path().join("fe.toml");
-        let be = fixture.path().join("be.toml");
-        write_config(&fe, "fe", "127.0.0.1", 19080, 18040, Some(19030), "");
-        write_config(&be, "be", "127.0.0.1", 19081, 18041, None, "");
-        let parsed = parse_standalone_launch_args(&args(&[
-            "--role",
-            "all-in-one",
-            "--fe-config",
-            fe.to_str().unwrap(),
-            "--be-config",
-            be.to_str().unwrap(),
-        ]))
-        .unwrap()
-        .unwrap();
+    fn same_role_and_cross_role_socket_coverage_is_checked_before_startup() {
+        let fixture = tempfile::tempdir().unwrap();
+        let fe = fixture.path().join("fe");
+        let be = fixture.path().join("be");
+        write_config(&fe, true, "127.0.0.1", (19080, 19080, 19030), "", "");
+        assert!(launch_error(single(ServerLaunchMode::Fe, &fe)).contains("bind endpoint conflict"));
+
+        write_config(&fe, true, "0.0.0.0", (19080, 18040, 19030), "", "");
+        write_config(&be, false, "127.0.0.1", (19081, 18041, 19080), "", "");
+        let message = launch_error(pair(&fe, &be));
+        assert!(
+            message.contains("bind endpoint conflict") && message.contains("Native Control"),
+            "{message}"
+        );
+
+        write_config(&fe, true, "127.0.0.1", (19080, 0, 19030), "", "");
+        write_config(&be, false, "127.0.0.2", (19080, 0, 19082), "", "");
         assert!(matches!(
-            resolve_server_launch(parsed).expect("resolve"),
-            ResolvedServerLaunch::AllInOne { .. }
+            pair(&fe, &be),
+            Ok(ResolvedServerLaunch::AllInOne { .. })
         ));
     }
 
     #[test]
-    fn trino_loopback_bind_participates_in_same_role_and_cross_role_preflight() {
-        use super::*;
-        let fixture = tempfile::tempdir().unwrap();
-        let fe = fixture.path().join("fe.toml");
-        write_config(&fe, "fe", "127.0.0.1", 19080, 18040, Some(19030), "");
-        let mut config: crate::app_config::NovaRocksConfig =
-            toml::from_str(&std::fs::read_to_string(&fe).unwrap()).unwrap();
-        for port in [19080, 18040] {
-            config.standalone_server.as_mut().unwrap().trino_port = port;
-            let endpoints = role_bind_endpoints(ClusterRole::Fe, &config, &fe).unwrap();
-            assert!(ensure_no_endpoint_overlap(&endpoints, &[]).is_err());
-        }
-        // The one client listener may reuse its own configured port.
-        config.standalone_server.as_mut().unwrap().trino_port = 19030;
-        let endpoints = role_bind_endpoints(ClusterRole::Fe, &config, &fe).unwrap();
-        ensure_no_endpoint_overlap(&endpoints, &[]).unwrap();
-        config.standalone_server.as_mut().unwrap().trino_port = 8080;
-        let endpoints = role_bind_endpoints(ClusterRole::Fe, &config, &fe).unwrap();
-        let wildcard_be =
-            resolve_endpoint(ClusterRole::Be, "native data gRPC", "0.0.0.0", 8080, &fe).unwrap();
-        assert!(ensure_no_endpoint_overlap(&endpoints, &[wildcard_be]).is_err());
-        let other_address =
-            resolve_endpoint(ClusterRole::Be, "native data gRPC", "127.0.0.2", 8080, &fe).unwrap();
-        ensure_no_endpoint_overlap(&endpoints, &[other_address]).unwrap();
-    }
-
-    #[test]
-    fn be_control_port_preflight_rejects_missing_zero_and_local_conflicts() {
-        let fixture = tempfile::tempdir().unwrap();
-        let be = fixture.path().join("be.toml");
-        for control_line in [
-            "",
-            "control_grpc_port = 0\n",
-            "control_grpc_port = 19081\n",
-            "control_grpc_port = 18041\n",
-        ] {
-            write_config(&be, "be", "127.0.0.1", 19081, 18041, None, "");
-            let source = std::fs::read_to_string(&be).unwrap();
-            std::fs::write(
-                &be,
-                source.replace("control_grpc_port = 19082\n", control_line),
-            )
-            .unwrap();
-            let parsed = parse_standalone_launch_args(&args(&[
-                "--role",
-                "be",
-                "--config",
-                be.to_str().unwrap(),
-            ]))
-            .unwrap()
-            .unwrap();
-            assert!(launch_error(parsed).contains("control_grpc_port"));
+    fn ipv6_wildcard_overlaps_loopback_ipv4_only_with_dual_stack_coverage() {
+        let fixed =
+            BindEndpoint::observe(ClusterRole::Fe, "SQL", "127.0.0.1:18180".parse().unwrap())
+                .unwrap();
+        for ipv6_only in [false, true] {
+            let wildcard = BindEndpoint {
+                role: ClusterRole::Be,
+                kind: "primary",
+                address: "[::]:18180".parse().unwrap(),
+                ipv6_only,
+            };
+            assert_eq!(endpoints_overlap(&fixed, &wildcard), !ipv6_only);
         }
     }
 
     #[test]
-    fn control_bind_participates_in_cross_role_conflict_preflight() {
+    fn be_control_port_must_be_addressable_and_independent() {
         let fixture = tempfile::tempdir().unwrap();
-        let fe = fixture.path().join("fe.toml");
-        let be = fixture.path().join("be.toml");
-        write_config(&fe, "fe", "0.0.0.0", 19080, 18040, Some(19030), "");
-        for port in [19080, 18040] {
-            write_config(&be, "be", "127.0.0.1", 19081, 18041, None, "");
-            let source = std::fs::read_to_string(&be).unwrap();
-            std::fs::write(
-                &be,
-                source.replace(
-                    "control_grpc_port = 19082",
-                    &format!("control_grpc_port = {port}"),
-                ),
-            )
-            .unwrap();
-            let parsed = parse_standalone_launch_args(&args(&[
-                "--role",
-                "all-in-one",
-                "--fe-config",
-                fe.to_str().unwrap(),
-                "--be-config",
-                be.to_str().unwrap(),
-            ]))
-            .unwrap()
-            .unwrap();
-            let error = launch_error(parsed);
-            assert!(
-                error.contains("bind endpoint conflict") && error.contains("native control gRPC"),
-                "{error}"
+        for port in [0, 19081, 18041] {
+            write_config(
+                fixture.path(),
+                false,
+                "127.0.0.1",
+                (19081, 18041, port),
+                "",
+                "",
             );
+            assert!(single(ServerLaunchMode::Be, fixture.path()).is_err());
+        }
+        fs::write(
+            fixture.path().join("novarocks.properties"),
+            "novarocks.native.frontend-endpoint=localhost:19080\n",
+        )
+        .unwrap();
+        let message = launch_error(single(ServerLaunchMode::Be, fixture.path()));
+        assert!(
+            message.contains("novarocks.native.control-port"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn process_settings_mismatch_does_not_open_sqlite_or_logs() {
+        let fixture = tempfile::tempdir().unwrap();
+        let log_dir = fixture.path().join("must-not-exist");
+        let sqlite = fixture.path().join("must-not-exist.sqlite");
+        let fe = fixture.path().join("fe");
+        let be = fixture.path().join("be");
+        write_config(
+            &fe,
+            true,
+            "127.0.0.1",
+            (19080, 18040, 19030),
+            &format!("log.path={}/server.log\n", log_dir.display()),
+            &format!("novarocks.state-store.path={}\n", sqlite.display()),
+        );
+        write_config(&be, false, "127.0.0.1", (19081, 18041, 19082), "", "");
+        assert!(launch_error(pair(&fe, &be)).contains("process configuration mismatch"));
+        assert!(!log_dir.exists());
+        assert!(!sqlite.exists());
+    }
+
+    #[test]
+    fn process_work_limit_is_derived_and_exposes_the_query_gap() {
+        use crate::deployment_config::{ProtectionStatus, RuntimeState};
+        let fixture = tempfile::tempdir().unwrap();
+        write_config(
+            fixture.path(),
+            false,
+            "127.0.0.1",
+            (19081, 18041, 19082),
+            "",
+            "novarocks.runtime.memory.capacity-bytes=1073741824\n",
+        );
+        let role = single(ServerLaunchMode::Be, fixture.path()).unwrap();
+        let authority = role.config.runtime.effective_authority_config().unwrap();
+        let work = role
+            .config
+            .runtime
+            .memory
+            .query_work_limit(authority.capacity_bytes)
+            .unwrap();
+        assert_eq!(work.get(), 268_435_456);
+        assert_eq!(role.config.runtime.memory.control_bytes, 64 << 20);
+        let report = &role.report.properties;
+        assert!(report.iter().any(|row| {
+            row.property == "query.max-memory-per-node"
+                && row
+                    .protection
+                    .as_ref()
+                    .is_some_and(|value| value.status == ProtectionStatus::Unavailable)
+        }));
+        assert!(report.iter().any(|row| row.property
+            == "novarocks.effective.memory.query-work-bytes"
+            && row.runtime == RuntimeState::Effective(work.to_string())));
+
+        write_config(
+            fixture.path(),
+            false,
+            "127.0.0.1",
+            (19081, 18041, 19082),
+            "query.max-memory-per-node=100MB\n",
+            "",
+        );
+        let message = launch_error(single(ServerLaunchMode::Be, fixture.path()));
+        assert!(
+            message.contains("query.max-memory-per-node")
+                && message.contains("UnfulfilledProtection"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn tcp_logging_is_rejected_for_the_formal_key_and_its_alias() {
+        let fixture = tempfile::tempdir().unwrap();
+        for key in ["log.path", "log.output-file"] {
+            write_config(
+                fixture.path(),
+                true,
+                "127.0.0.1",
+                (19080, 18040, 19030),
+                &format!("{key}=tcp://logbox:5514\n"),
+                "",
+            );
+            let message = launch_error(single(ServerLaunchMode::Fe, fixture.path()));
+            assert!(
+                message.contains(key) && message.contains("TCP log targets"),
+                "{message}"
+            );
+            assert!(!fixture.path().join("tcp:").exists());
+            assert!(!message.contains("logbox:5514"), "{message}");
         }
     }
 }

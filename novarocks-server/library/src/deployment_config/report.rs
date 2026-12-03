@@ -21,6 +21,10 @@ use std::path::PathBuf;
 use novarocks_types::ClusterRole;
 
 use super::resource::ProtectionReport;
+use super::{
+    properties::PropertyErrorKind,
+    references::{NamespaceErrorKind, ResolveError},
+};
 
 /// A caller chooses the reader by purpose before supplying the file bytes.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -76,6 +80,8 @@ pub enum DiagnosticKind {
     UndeclaredNamespace,
     MissingEnvironment,
     NonUtf8Environment,
+    InvalidPublicSource,
+    UnauthorizedPublicReference,
     DuplicateFile,
     UnknownKey,
     UnverifiedCoverage,
@@ -90,6 +96,39 @@ pub enum DiagnosticKind {
     ProviderConfiguration,
     UnfulfilledProtection,
     MissingDefaultProtection,
+}
+
+impl From<PropertyErrorKind> for DiagnosticKind {
+    fn from(kind: PropertyErrorKind) -> Self {
+        Self::InvalidProperties(match kind {
+            PropertyErrorKind::MalformedUnicodeEscape => PropertiesFailure::MalformedUnicodeEscape,
+            PropertyErrorKind::UnpairedSurrogate => PropertiesFailure::UnpairedSurrogate,
+            PropertyErrorKind::NonUtf8Key => PropertiesFailure::NonUtf8Key,
+        })
+    }
+}
+
+impl From<NamespaceErrorKind> for DiagnosticKind {
+    fn from(kind: NamespaceErrorKind) -> Self {
+        match kind {
+            NamespaceErrorKind::InvalidToml | NamespaceErrorKind::InvalidDeclaration => {
+                Self::InvalidSecrets
+            }
+            NamespaceErrorKind::InvalidNamespace => Self::InvalidNamespace,
+            NamespaceErrorKind::DuplicateNamespace => Self::DuplicateNamespace,
+            NamespaceErrorKind::UnsupportedProvider => Self::UnsupportedSecretProvider,
+        }
+    }
+}
+
+impl From<ResolveError> for DiagnosticKind {
+    fn from(error: ResolveError) -> Self {
+        match error {
+            ResolveError::UndeclaredNamespace => Self::UndeclaredNamespace,
+            ResolveError::MissingEnvironment => Self::MissingEnvironment,
+            ResolveError::NonUtf8Environment => Self::NonUtf8Environment,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

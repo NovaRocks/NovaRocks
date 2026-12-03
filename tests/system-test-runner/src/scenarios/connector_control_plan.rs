@@ -526,7 +526,7 @@ fn materialized_inserts(
     ranges.into_iter().map(|range|Spec::observed(format!("INSERT INTO {catalog}.{database}.{table} SELECT sequential_number FROM TABLE(sequence({range}))"),&[MATERIAL])).collect()
 }
 
-pub(super) fn observed_fixture(
+pub(super) fn populate_observed_fixture(
     context: &mut ScenarioContext,
     owner: &Owner,
     control: &mut SqlSession,

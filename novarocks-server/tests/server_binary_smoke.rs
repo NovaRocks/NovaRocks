@@ -30,7 +30,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use novarocks_test_support::{ManagedCommand, ManagedProcess, ReadyMarker, ReservedTcpPort};
-use tempfile::{Builder as TempFileBuilder, NamedTempFile, TempDir};
+use tempfile::TempDir;
 
 static SERVER_BINARY_SMOKE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -55,20 +55,50 @@ fn reserve_port() -> ReservedTcpPort {
     ReservedTcpPort::new().expect("reserve TCP port")
 }
 
-fn write_config(dir: &Path, name: &str, content: &str) -> NamedTempFile {
-    let file = TempFileBuilder::new()
+fn write_config(
+    dir: &Path,
+    name: &str,
+    coordinator: bool,
+    http: u16,
+    native: u16,
+    secondary: u16,
+    fe_native: u16,
+    extra_public: &str,
+    extra_sidecar: &str,
+) -> TempDir {
+    let root = tempfile::Builder::new()
         .prefix(name)
-        .suffix(".toml")
-        .tempfile_in(dir)
-        .expect("create config temp file");
-    std::fs::write(file.path(), content).expect("write config");
-    file
+        .tempdir_in(dir)
+        .expect("role etc");
+    let data = dir.canonicalize().unwrap().join("data");
+    std::fs::write(root.path().join("node.properties"), format!(
+        "node.environment=server_binary_smoke\nnode.id={name}\nnode.internal-address=127.0.0.1\nnode.bind-ip=127.0.0.1\nnode.data-dir={}\n",
+        data.display(),
+    )).expect("write node properties");
+    std::fs::write(root.path().join("config.properties"), format!(
+        "coordinator={coordinator}\nhttp-server.http.port={http}\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{extra_public}"
+    )).expect("write public config");
+    let settings = if coordinator {
+        format!(
+            "novarocks.local-client.port={secondary}\nnovarocks.cluster.heartbeat-interval-ms=100\nnovarocks.cluster.heartbeat-timeout-retries=10"
+        )
+    } else {
+        format!(
+            "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=127.0.0.1:{fe_native}"
+        )
+    };
+    std::fs::write(
+        root.path().join("novarocks.properties"),
+        format!("novarocks.native.port={native}\n{settings}\n{extra_sidecar}"),
+    )
+    .expect("write sidecar");
+    root
 }
 
 struct ConfigPair {
     runtime: TempDir,
-    fe_config: NamedTempFile,
-    be_config: NamedTempFile,
+    fe_config: TempDir,
+    be_config: TempDir,
     fe_trino_port: u16,
     fe_http_port: u16,
     fe_grpc_port: u16,
@@ -99,72 +129,36 @@ impl ConfigPair {
         let be_http_port = be_http.port();
         let be_grpc_port = be_grpc.port();
         let be_control_grpc_port = be_control_grpc.port();
-        let state_store = runtime.path().join("frontend-state.sqlite");
-        let log_dir = runtime.path().join("logs");
-        let lifecycle_fault_dir = runtime.path().join("query-lifecycle-faults");
+        let output = runtime.path().canonicalize().unwrap();
+        let log = format!("log.path={}/logs/server.log\n", output.display());
+        let state = format!(
+            "novarocks.state-store.path={}/frontend-state.sqlite\n",
+            output.display()
+        );
+        let lifecycle_fault_dir = output.join("query-lifecycle-faults");
         std::fs::create_dir_all(&lifecycle_fault_dir).expect("create lifecycle fault directory");
 
         let fe_config = write_config(
             runtime.path(),
             "fe",
-            &format!(
-                r#"
-sys_log_dir = "{}"
-
-[native_trust]
-deployment_id = "server-binary-smoke"
-shared_secret = "0123456789abcdef0123456789abcdef"
-
-[server]
-host = "127.0.0.1"
-http_port = {fe_http_port}
-grpc_port = {fe_grpc_port}
-
-[standalone_server]
-trino_port = {fe_trino_port}
-user = "root"
-
-[cluster]
-role = "fe"
-heartbeat_interval_ms = 100
-heartbeat_timeout_retries = 10
-
-[catalog]
-management = "static"
-
-[state_store]
-provider = "sqlite"
-cluster_id = "server-binary-smoke"
-path = "{}"
-
-"#,
-                log_dir.display(),
-                state_store.display(),
-            ),
+            true,
+            fe_http_port,
+            fe_grpc_port,
+            fe_trino_port,
+            fe_grpc_port,
+            &log,
+            &state,
         );
         let be_config = write_config(
             runtime.path(),
             "be",
-            &format!(
-                r#"
-sys_log_dir = "{}"
-
-[native_trust]
-deployment_id = "server-binary-smoke"
-shared_secret = "0123456789abcdef0123456789abcdef"
-
-[server]
-host = "127.0.0.1"
-http_port = {be_http_port}
-grpc_port = {be_grpc_port}
-control_grpc_port = {be_control_grpc_port}
-
-[cluster]
-role = "be"
-frontend_endpoint = "127.0.0.1:{fe_grpc_port}"
-"#,
-                log_dir.display(),
-            ),
+            false,
+            be_http_port,
+            be_grpc_port,
+            be_control_grpc_port,
+            fe_grpc_port,
+            &log,
+            "",
         );
         Self {
             runtime,
@@ -215,7 +209,7 @@ fn spawn_novarocks(
         .arg("standalone")
         .arg("--role")
         .arg(role)
-        .arg("--config")
+        .arg("--etc-dir")
         .arg(config_path)
         .env("NO_PROXY", "127.0.0.1,localhost");
     for (name, value) in debug_env {
@@ -237,9 +231,9 @@ fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedPr
         .arg("standalone")
         .arg("--role")
         .arg("all-in-one")
-        .arg("--fe-config")
+        .arg("--fe-etc-dir")
         .arg(pair.fe_config.path())
-        .arg("--be-config")
+        .arg("--be-etc-dir")
         .arg(pair.be_config.path())
         .env("NO_PROXY", "127.0.0.1,localhost");
     for (name, value) in debug_env {
@@ -262,6 +256,11 @@ fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedPr
 }
 
 fn http_request(port: u16, method: &str, path: &str) -> String {
+    http_request_with_user(port, method, path, None)
+}
+
+fn http_request_with_user(port: u16, method: &str, path: &str, user: Option<&str>) -> String {
+    let identity = user.map_or(String::new(), |user| format!("X-Trino-User: {user}\r\n"));
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect HTTP listener");
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -271,7 +270,7 @@ fn http_request(port: u16, method: &str, path: &str) -> String {
         .expect("set HTTP write timeout");
     write!(
         stream,
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{identity}Connection: close\r\n\r\n"
     )
     .expect("write HTTP request");
     let mut response = String::new();
@@ -282,7 +281,7 @@ fn http_request(port: u16, method: &str, path: &str) -> String {
 }
 
 fn scrape_metrics(port: u16) -> String {
-    let response = http_request(port, "GET", "/metrics");
+    let response = http_request_with_user(port, "GET", "/metrics", Some("observer"));
     let (headers, body) = response
         .split_once("\r\n\r\n")
         .expect("split metrics HTTP response");
@@ -350,6 +349,16 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
         info.starts_with("HTTP/1.1 200") || info.starts_with("HTTP/1.0 200"),
         "the configured client port must serve Trino info: {info}"
     );
+    let main_info = http_request(pair.fe_http_port, "GET", "/v1/info");
+    assert!(
+        main_info.contains(r#""environment":"server_binary_smoke""#),
+        "{main_info}"
+    );
+    assert!(http_request(pair.fe_http_port, "HEAD", "/v1/statement").starts_with("HTTP/1.1 403"));
+    assert!(http_request(pair.be_http_port, "GET", "/v1/info").starts_with("HTTP/1.1 404"));
+    for port in [pair.fe_trino_port, pair.fe_http_port, pair.be_http_port] {
+        assert!(http_request(port, "HEAD", "/metrics").starts_with("HTTP/1.1 401"));
+    }
     assert_native_rejects_management(pair.fe_grpc_port, "/metrics");
     assert_native_rejects_management(pair.be_grpc_port, "/metrics");
     assert_native_rejects_management(pair.be_control_grpc_port, "/metrics");
@@ -519,20 +528,7 @@ fn binary_rejects_removed_and_ambiguous_launch_shapes() {
     assert!(binary.is_file(), "Cargo-built Server binary must exist");
     let _lock = lock_server_binary_smoke();
     let pair = ConfigPair::new();
-    let missing_role = write_config(
-        pair.runtime.path(),
-        "missing-role",
-        "[server]\nhost = \"127.0.0.1\"\n",
-    );
-    let legacy_all_in_one = write_config(
-        pair.runtime.path(),
-        "legacy-all-in-one",
-        "[cluster]\nrole = \"all-in-one\"\n",
-    );
-
     assert_rejected(&["standalone"], "missing required --role");
-    // Release excludes the declaration parser; development includes it but
-    // still runs grantless roles without activating controls (the parity smoke).
     if !cfg!(debug_assertions) {
         assert_rejected(
             &[
@@ -549,80 +545,49 @@ fn binary_rejects_removed_and_ambiguous_launch_shapes() {
         &["standalone", "--role", "fe", "--port", "9030"],
         "--port is not supported",
     );
-    assert_rejected(
-        &[
-            "standalone",
-            "--role",
-            "all-in-one",
-            "--config",
-            pair.fe_config.path().to_str().expect("utf8 config path"),
-        ],
-        "does not accept --config",
-    );
-    assert_rejected(
-        &[
-            "standalone",
-            "--role",
-            "all-in-one",
-            "--fe-config",
-            pair.fe_config.path().to_str().expect("utf8 config path"),
-        ],
-        "requires both --fe-config",
-    );
-    assert_rejected(
-        &[
-            "standalone",
-            "--role",
-            "be",
-            "--config",
-            pair.fe_config.path().to_str().expect("utf8 config path"),
-        ],
-        "requires [cluster].role=be",
-    );
-    assert_rejected(
-        &[
-            "standalone",
-            "--role",
-            "fe",
-            "--config",
-            missing_role.path().to_str().expect("utf8 config path"),
-        ],
-        "missing required [cluster] table",
-    );
-    assert_rejected(
-        &[
-            "standalone",
-            "--role",
-            "fe",
-            "--config",
-            legacy_all_in_one.path().to_str().expect("utf8 config path"),
-        ],
-        "must be `fe` or `be`",
-    );
-    for (role, source) in [("fe", pair.fe_config.path()), ("be", pair.be_config.path())] {
-        let text = std::fs::read_to_string(source).expect("read deployable config");
-        let text = if text.contains("[standalone_server]") {
-            text.replace(
-                "[standalone_server]",
-                "[standalone_server]\nmysql_port = 9030",
-            )
-        } else {
-            format!("{text}\n[standalone_server]\nmysql_port = 9030\n")
-        };
-        let retired = write_config(pair.runtime.path(), "retired-client-port", &text);
+    for old_flag in ["--config", "--fe-config", "--be-config"] {
         assert_rejected(
-            &[
-                "standalone",
-                "--role",
-                role,
-                "--config",
-                retired.path().to_str().expect("utf8 retired config"),
-            ],
-            "standalone_server.mysql_port is retired; use standalone_server.trino_port",
+            &["standalone", "--role", "fe", old_flag, "fe.toml"],
+            "unknown standalone arg",
         );
-        assert!(!pair.runtime.path().join("logs").exists());
-        assert!(!pair.runtime.path().join("frontend-state.sqlite").exists());
     }
+    let fe = pair.fe_config.path().to_str().unwrap();
+    assert_rejected(
+        &["standalone", "--role", "all-in-one", "--etc-dir", fe],
+        "does not accept --etc-dir",
+    );
+    assert_rejected(
+        &["standalone", "--role", "all-in-one", "--fe-etc-dir", fe],
+        "requires both --fe-etc-dir",
+    );
+    assert_rejected(
+        &["standalone", "--role", "be", "--etc-dir", fe],
+        "coordinator",
+    );
+    let missing = tempfile::tempdir_in(pair.runtime.path()).unwrap();
+    assert_rejected(
+        &[
+            "standalone",
+            "--role",
+            "fe",
+            "--etc-dir",
+            missing.path().to_str().unwrap(),
+        ],
+        "config.properties",
+    );
+    let file = tempfile::NamedTempFile::new_in(pair.runtime.path()).unwrap();
+    assert_rejected(
+        &[
+            "standalone",
+            "--role",
+            "fe",
+            "--etc-dir",
+            file.path().to_str().unwrap(),
+        ],
+        "UnreadableFile(NotADirectory)",
+    );
+    assert!(!pair.runtime.path().join("logs").exists());
+    assert!(!pair.runtime.path().join("frontend-state.sqlite").exists());
 }
 
 /// Cross-role bind overlap must fail in launch preflight, before logging,
@@ -637,68 +602,42 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
     let conflict_port = pair.fe_grpc_port;
     let state_store = pair.runtime.path().join("preflight-state.sqlite");
     let log_dir = pair.runtime.path().join("preflight-logs");
+    let log = format!(
+        "log.path={}/server.log\n",
+        log_dir
+            .canonicalize()
+            .unwrap_or_else(|_| {
+                pair.runtime
+                    .path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("preflight-logs")
+            })
+            .display()
+    );
     let conflicting_be = write_config(
         pair.runtime.path(),
         "conflicting-be",
-        &format!(
-            r#"
-sys_log_dir = "{}"
-
-[native_trust]
-deployment_id = "server-binary-smoke"
-shared_secret = "0123456789abcdef0123456789abcdef"
-
-[server]
-host = "127.0.0.1"
-http_port = {}
-grpc_port = {conflict_port}
-control_grpc_port = {}
-
-[cluster]
-role = "be"
-frontend_endpoint = "127.0.0.1:{}"
-"#,
-            log_dir.display(),
-            pair.be_http_port,
-            pair.be_control_grpc_port,
-            pair.fe_grpc_port,
-        ),
+        false,
+        pair.be_http_port,
+        conflict_port,
+        pair.be_control_grpc_port,
+        pair.fe_grpc_port,
+        &log,
+        "",
     );
     let conflicting_fe = write_config(
         pair.runtime.path(),
         "conflicting-fe",
+        true,
+        pair.fe_http_port,
+        pair.fe_grpc_port,
+        pair.fe_trino_port,
+        pair.fe_grpc_port,
+        &log,
         &format!(
-            r#"
-sys_log_dir = "{}"
-
-[native_trust]
-deployment_id = "server-binary-smoke"
-shared_secret = "0123456789abcdef0123456789abcdef"
-
-[server]
-host = "127.0.0.1"
-http_port = {}
-grpc_port = {}
-
-[standalone_server]
-trino_port = {}
-
-[cluster]
-role = "fe"
-
-[catalog]
-management = "static"
-
-[state_store]
-provider = "sqlite"
-cluster_id = "preflight"
-path = "{}"
-"#,
-            log_dir.display(),
-            pair.fe_http_port,
-            pair.fe_grpc_port,
-            pair.fe_trino_port,
-            state_store.display(),
+            "novarocks.state-store.path={}/preflight-state.sqlite\n",
+            pair.runtime.path().canonicalize().unwrap().display()
         ),
     );
     pair.release_all();
@@ -706,9 +645,9 @@ path = "{}"
         "standalone",
         "--role",
         "all-in-one",
-        "--fe-config",
+        "--fe-etc-dir",
         conflicting_fe.path().to_str().expect("utf8 config path"),
-        "--be-config",
+        "--be-etc-dir",
         conflicting_be.path().to_str().expect("utf8 config path"),
     ]);
     assert!(
@@ -729,6 +668,92 @@ path = "{}"
     let rebound = TcpListener::bind(("127.0.0.1", conflict_port))
         .expect("preflight must not start conflicting native listener");
     drop(rebound);
+}
+
+#[test]
+fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
+    let _lock = lock_server_binary_smoke();
+    let pair = ConfigPair::new();
+    let native = reserve_port();
+    let primary = reserve_port();
+    let local_occupied = reserve_port();
+    let native_port = native.port();
+    let primary_port = primary.port();
+    let blocked_local = local_occupied.port();
+    let configured = write_config(
+        pair.runtime.path(),
+        "loopback-failure",
+        true,
+        primary_port,
+        native_port,
+        blocked_local,
+        native_port,
+        "",
+        "",
+    );
+    drop(native);
+    drop(primary);
+    let result = run_binary(&[
+        "standalone",
+        "--role",
+        "fe",
+        "--etc-dir",
+        configured.path().to_str().unwrap(),
+    ]);
+    assert!(!result.status.success(), "second bind was occupied");
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("NOVAROCKS_READY"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Address already in use"));
+    drop(
+        TcpListener::bind(("127.0.0.1", primary_port)).expect("primary must have actually exited"),
+    );
+    drop(
+        TcpListener::bind(("127.0.0.1", native_port))
+            .expect("Native report must have actually exited"),
+    );
+    drop(local_occupied);
+
+    let configured = write_config(
+        pair.runtime.path(),
+        "ephemeral-fe",
+        true,
+        0,
+        native_port,
+        0,
+        native_port,
+        "",
+        "",
+    );
+    let mut frontend = spawn_novarocks(
+        "fe",
+        configured.path(),
+        "NOVAROCKS_READY role=fe trino_port=",
+        &[],
+    );
+    let ready = frontend
+        .live_log_line(&|line| line.starts_with("NOVAROCKS_READY role=fe"))
+        .unwrap()
+        .unwrap();
+    let port = |name: &str| {
+        ready
+            .split_ascii_whitespace()
+            .find_map(|field| {
+                let (key, value) = field.split_once('=')?;
+                (key == name).then(|| value.parse::<u16>().unwrap())
+            })
+            .unwrap()
+    };
+    let sql = port("trino_port");
+    let primary = port("http_port");
+    assert!(sql > 0 && primary > 0 && sql != primary);
+    assert!(http_request(sql, "HEAD", "/v1/info").starts_with("HTTP/1.1 200"));
+    assert!(http_request(primary, "HEAD", "/v1/statement").starts_with("HTTP/1.1 403"));
+    frontend
+        .interrupt_and_wait(Duration::from_secs(10))
+        .unwrap();
+    for port in [primary, sql, native_port] {
+        drop(TcpListener::bind(("127.0.0.1", port)).expect("bound port must be released"));
+    }
+    frontend.release_diagnostics().unwrap();
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -757,7 +782,7 @@ fn insufficient_native_fd_baseline_refuses_before_role_startup_side_effects() {
         };
         let mut command = Command::new(env!("CARGO_BIN_EXE_novarocks"));
         command
-            .args(["standalone", "--role", role, "--config"])
+            .args(["standalone", "--role", role, "--etc-dir"])
             .arg(config);
         // SAFETY: the child-only callback performs a single async-signal-safe
         // syscall. It neither allocates nor reads process-shared locks/state.

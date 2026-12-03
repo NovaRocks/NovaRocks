@@ -41,7 +41,8 @@ use std::time::Duration;
 const ACCESS_ENV: &str = "NOVAROCKS_UEA4G_FIXTURE_ACCESS";
 const SECRET_ENV: &str = "NOVAROCKS_UEA4G_FIXTURE_SECRET";
 pub(super) const CATALOG: &str = "uea4g_native";
-const CACHE: &str = "[runtime.cache]\npage_cache_enable = false\nparquet_page_cache_enable = false\ndatacache_enable = false\n";
+const CACHE: &str =
+    "[runtime.cache]\npage_cache_enable = false\nparquet_page_cache_enable = false\n";
 
 pub(super) struct GeneratedDeleteReceipt {
     pub(super) path: PathBuf,
@@ -181,12 +182,11 @@ pub(super) fn table_name(raw: &str) -> Result<String> {
 }
 fn cache_overlay(enabled: bool) -> CrossProcessConfigOverlay {
     let cache = if enabled {
-        "[runtime.cache]\npage_cache_enable = true\nparquet_page_cache_enable = true\ndatacache_enable = true\n"
+        "[runtime.cache]\npage_cache_enable = true\nparquet_page_cache_enable = true\n"
     } else {
         CACHE
     };
     CrossProcessConfigOverlay {
-        fe: Some(cache.to_owned()),
         be: Some(cache.to_owned()),
         ..Default::default()
     }

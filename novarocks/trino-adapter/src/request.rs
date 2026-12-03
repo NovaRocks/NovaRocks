@@ -155,19 +155,23 @@ impl ParsedStatementRequest {
             QueryTextLimit::default(),
         )
     }
+    #[cfg(test)]
     pub(crate) fn parse_body(
         headers: &HeaderMap,
         body: StatementBody,
         configured_user: &str,
         limit: QueryTextLimit,
     ) -> Result<Self, RequestRejection> {
-        let user = singleton(headers, "x-trino-user")?.map(str::trim);
-        if user != Some(configured_user) {
-            return Err(RequestRejection {
-                status: StatusCode::UNAUTHORIZED,
-                message: "Invalid Trino user".into(),
-            });
-        }
+        let principal = statement_principal(headers, configured_user)?;
+        Self::parse_with_principal(headers, body, principal, limit)
+    }
+
+    pub(crate) fn parse_with_principal(
+        headers: &HeaderMap,
+        body: StatementBody,
+        principal: std::sync::Arc<str>,
+        limit: QueryTextLimit,
+    ) -> Result<Self, RequestRejection> {
         let (sql, query_text_too_large) = match body {
             StatementBody::Complete(sql) => {
                 let units = sql.encode_utf16().count();
@@ -291,7 +295,7 @@ impl ParsedStatementRequest {
         Ok(Self {
             prepared,
             sql: sql.map(ClientQueryText::new),
-            principal: configured_user.into(),
+            principal,
             catalog,
             schema,
             properties,
@@ -346,6 +350,20 @@ impl ParsedStatementRequest {
         .map(|value| value.with_prepared_statements(std::mem::take(&mut self.prepared)))
         .map_err(RequestSessionError::Session)
     }
+}
+
+pub(crate) fn statement_principal(
+    headers: &HeaderMap,
+    configured_user: &str,
+) -> Result<std::sync::Arc<str>, RequestRejection> {
+    let user = singleton(headers, "x-trino-user")?.map(str::trim);
+    if user != Some(configured_user) {
+        return Err(RequestRejection {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Invalid Trino user".into(),
+        });
+    }
+    Ok(configured_user.into())
 }
 
 fn singleton<'a>(

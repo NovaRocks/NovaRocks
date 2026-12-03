@@ -733,13 +733,12 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### configuration
 
-领域哲学：Server composition root 唯一拥有完整应用 TOML wire、默认值、加载与跨 section 校验，并在启动时一次性投影为
-各 owner 的 resolved typed input；domain crate 不重复解析 TOML，也不接收完整根配置。不存在进程级 `config()` 单例，
-debug/test 开关归启动进程环境。跨域 wire section 不因名字相似而整体归某一 kernel crate，Core 不拥有 application schema。
+领域哲学：Server composition root 从固定角色目录确定来源、缺省和跨域有效性，并一次向各 owner 投影类型化输入。
+生效配置按角色保管。公开字段沿准确来源授权，部署、监听、进程及存储身份各自有作者，Core 只消费所需能力。
 
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 角色目录如何建立静态定义、独立材料、开发模式及滚动换代（active）
 - ADR-0087 — 进程 data runtime 为何由 Server 创建并经 role-local adapter 注入 FE/BE（active）
-- [ADR-0282](ADR-0282-role-local-trino-properties-preparation.md) — Trino Properties 为何按角色准备、按实际绑定与文件启用识别，并由能力 owner 投影保护及脱敏事实（active）
+- [ADR-0282](ADR-0282-role-local-trino-properties-preparation.md) — Trino Properties 为何按角色准备、按启动目录和实际绑定发现，逐字段授权公开来源，并按监听用途控制 HTTP（active）
 - ADR-0107 — TOML startup secret 为何由 Server exact resolve，并向 provider 投影 direct credential（active；Trino Properties 语法见 ADR-0282）
 - ADR-0112 — native FE/BE role launch、management surface 与 ephemeral backend membership 为何保持同一启动路径（active）
 

@@ -12,11 +12,6 @@ elif [ ! -x "${NOVAROCKS_BIN}" ] && [ -x "${ROOT_DIR}/target/release/novarocks" 
     NOVAROCKS_BIN="${ROOT_DIR}/target/release/novarocks"
 fi
 
-CONFIG_PATH="${ROOT_DIR}/conf/novarocks.toml"
-if [ ! -f "${CONFIG_PATH}" ] && [ -f "${ROOT_DIR}/novarocks.toml" ]; then
-    CONFIG_PATH="${ROOT_DIR}/novarocks.toml"
-fi
-
 LOG_DIR="${ROOT_DIR}/log"
 PID_FILE="${ROOT_DIR}/bin/novarocks.pid"
 LOG_FILE="${LOG_DIR}/novarocks.out"
@@ -38,15 +33,15 @@ export DYLD_LIBRARY_PATH
 print_usage() {
     cat <<'USAGE'
 Usage:
-  ./bin/novarocksctl [start] [--daemon] [-- <extra args>...]
+  ./bin/novarocksctl [start] [--daemon] --role <fe|be> --etc-dir <directory>
+  ./bin/novarocksctl [start] [--daemon] --role all-in-one --fe-etc-dir <directory> --be-etc-dir <directory>
   ./bin/novarocksctl stop [--timeout <seconds>]
-  ./bin/novarocksctl restart [--timeout <seconds>] [--daemon] [-- <extra args>...]
+  ./bin/novarocksctl restart [--timeout <seconds>] [--daemon] <standalone options>
 
 Examples:
-  ./bin/novarocksctl --daemon
-  ./bin/novarocksctl start
+  ./bin/novarocksctl start --role fe --etc-dir ./novarocks-fe.example
   ./bin/novarocksctl stop --timeout 30
-  ./bin/novarocksctl restart --timeout 30 --daemon
+  ./bin/novarocksctl restart --timeout 30 --daemon --role be --etc-dir ./novarocks-be.example
 USAGE
 }
 
@@ -82,6 +77,10 @@ start_novarocks() {
         echo "Error: executable not found: ${NOVAROCKS_BIN}" >&2
         exit 1
     fi
+    if [ "$#" -eq 0 ]; then
+        print_usage >&2
+        return 1
+    fi
 
     if [ -f "${PID_FILE}" ]; then
         oldpid=$(cat "${PID_FILE}")
@@ -93,19 +92,11 @@ start_novarocks() {
     fi
 
     if [ "${RUN_DAEMON}" -eq 1 ]; then
-        if [ $# -gt 0 ]; then
-            nohup "${NOVAROCKS_BIN}" run --config "${CONFIG_PATH}" "$@" >> "${LOG_FILE}" 2>&1 < /dev/null &
-        else
-            nohup "${NOVAROCKS_BIN}" run --config "${CONFIG_PATH}" >> "${LOG_FILE}" 2>&1 < /dev/null &
-        fi
+        nohup "${NOVAROCKS_BIN}" standalone "$@" >> "${LOG_FILE}" 2>&1 < /dev/null &
         echo $! > "${PID_FILE}"
         echo "NovaRocks started in daemon mode, pid=$(cat "${PID_FILE}")"
     else
-        if [ $# -gt 0 ]; then
-            exec "${NOVAROCKS_BIN}" run --config "${CONFIG_PATH}" "$@"
-        else
-            exec "${NOVAROCKS_BIN}" run --config "${CONFIG_PATH}"
-        fi
+        exec "${NOVAROCKS_BIN}" standalone "$@"
     fi
 }
 
@@ -135,14 +126,14 @@ stop_novarocks() {
 
     if [ ! -f "${PID_FILE}" ]; then
         echo "NovaRocks pid file not found: ${PID_FILE}"
-        exit 0
+        return 0
     fi
 
     pid=$(cat "${PID_FILE}")
     if ! kill -0 "${pid}" >/dev/null 2>&1; then
         echo "Process ${pid} not found, removing stale pid file"
         rm -f "${PID_FILE}"
-        exit 0
+        return 0
     fi
 
     if ! is_novarocks_process "${pid}"; then

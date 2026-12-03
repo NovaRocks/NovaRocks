@@ -3339,12 +3339,12 @@ impl Scenario for CatalogFeRestartCache {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut launch = connector_control_plan::launch_config();
         let catalog = super::static_catalog_placement::new_catalog(
             scenario_root,
             Self::CATALOG,
             "catalog-fe-restart-warehouse",
         )?;
+        let mut launch = connector_control_plan::launch_config();
         install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
         Ok(launch)
     }
@@ -3380,7 +3380,7 @@ impl Scenario for CatalogFeRestartCache {
             const DATABASE: &str = "catalog_fe_restart_db";
             const TABLE: &str = "catalog_fe_restart_data";
             require_preconfigured_catalog(&mut control, catalog, context.deadline())?;
-            connector_control_plan::observed_fixture(
+            connector_control_plan::populate_observed_fixture(
                 context,
                 &self.controls,
                 &mut control,
@@ -4512,7 +4512,6 @@ pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
     ScenarioLaunchConfig {
         child_environment: CrossProcessChildEnvironment::default(),
         config_overlay: CrossProcessConfigOverlay {
-            fe: Some(READER_CACHE_OVERLAY.to_string()),
             be: Some(format!(
                 r#"
 [runtime]
@@ -4630,7 +4629,6 @@ fn static_credential_role_config(
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig {
         config_overlay: CrossProcessConfigOverlay {
-            fe: Some(READER_CACHE_OVERLAY.to_owned()),
             be: Some(READER_CACHE_OVERLAY.to_owned()),
             ..Default::default()
         },

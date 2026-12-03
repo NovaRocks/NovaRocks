@@ -626,6 +626,7 @@ fn await_saturated_root(
             .map(|port| -> Result<_> {
                 let rows: Value = client
                     .get(format!("http://127.0.0.1:{port}/metrics?type=json"))
+                    .header("X-Trino-User", "observer")
                     .send()?
                     .error_for_status()?
                     .json()?;

@@ -41,8 +41,8 @@ NovaRocks role=be  +  NovaRocks role=be  +  ...
 
 | 角色 | 作用 | 对外端口 |
 | --- | --- | --- |
-| `fe` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | Trino HTTP：`[standalone_server].trino_port`；Native coordinator-report gRPC：`[server].grpc_port`；FE management HTTP：`[server].http_port` |
-| `be` | 执行 FE 下发的 fragment，处理 exchange、结果回传和 lifecycle control | Native Data gRPC：`[server].grpc_port`；Native Control gRPC：`[server].control_grpc_port`；BE management HTTP：`[server].http_port` |
+| `fe` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | Trino HTTP：`novarocks.local-client.port`；Native coordinator-report gRPC：`novarocks.native.port`；FE 主 HTTP：`http-server.http.port` |
+| `be` | 执行 FE 下发的 fragment，处理 exchange、结果回传和 lifecycle control | Native Data gRPC：`novarocks.native.port`；Native Control gRPC：`novarocks.native.control-port`；BE 主 HTTP：`http-server.http.port` |
 
 ## 前提条件
 
@@ -80,73 +80,55 @@ cargo build
 
 ## 配置 BE 节点
 
-BE 必须显式配置非零的 `[server].control_grpc_port`，并使它与 Data 的
-`[server].grpc_port`、management 的 `[server].http_port` 不同。Control 端口不会由
-Data 端口加一或缺省值推导。两条 Native listener 不提供 management route，management
-listener 也不提供 Native gRPC service。同一 address family 内不能让任意 listener
-复用相同 bind endpoint，wildcard bind 也会与同端口具体地址冲突。
+每个 BE 有独立的角色目录。示例中的 `be-1/config.properties` 选择 worker，
+设置主 HTTP 并引用本角色获得的共享秘密。
 
-Data 与 Control 共用准确的 advertised reference host，并使用独立端口。
-`[cluster].advertise_port` 指定 Data 的外部端口；可选的
-`[cluster].advertise_control_port` 指定 Control 的外部端口，未配置时使用显式的
-`[server].control_grpc_port`。若部署使用 NAT 或端口映射，两个外部端口都必须映射到
-各自 listener，且 advertised Data 与 Control endpoint 必须不同。TLS 身份及防火墙规则
-必须同时覆盖这两条连接路径。
-
-示例 `be-1.toml`：
-
-```toml
-log_level = "info"
-
-[server]
-host = "0.0.0.0"
-grpc_port = 9080
-control_grpc_port = 9081
-http_port = 8040
-# Keep this aligned with terminationGracePeriodSeconds: 360 below.
-frontend_drain_timeout_ms = 300000
-frontend_cleanup_timeout_ms = 30000
-
-[native_trust]
-deployment_id = "analytics-prod"
-shared_secret = "${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}"
-
-[cluster]
-role = "be"
-frontend_endpoint = "fe.native.example:9080"
-advertise_host = "10.0.0.11"
-# For NAT, set the exact externally reachable ports separately.
-# advertise_port = 29080
-# advertise_control_port = 29081
-
-[runtime.native_ingress]
-worker_threads = 8
-max_blocking_threads = 64
-ordinary_running = 8
-ordinary_waiting = 8
-control_worker_threads = 4
-control_running = 4
-control_waiting = 4
-ordinary_request_max_bytes = 67108864
-ordinary_response_max_bytes = 67108864
-control_request_max_bytes = 1048576
-control_response_max_bytes = 67108864
-
-[connector.object_store]
-endpoint = "http://10.0.0.20:9000"
-access_key_id = "${ENV:AWS_S3_ACCESS_KEY_ID}"
-access_key_secret = "${ENV:AWS_S3_SECRET_ACCESS_KEY}"
-enable_path_style_access = true
+```properties
+coordinator=false
+http-server.http.port=8040
+internal-communication.shared-secret=${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}
+catalog.management=static
 ```
 
-`[runtime.native_ingress]` 的 BE 容量按 listener 生效，不是 FE 整集群查询配额。
-调大 `ordinary_request_max_bytes` 以传输宽行时，应同时让 `exchange_io_max_inflight_bytes`
-不小于由此推导出的 exchange 单元载荷边界（请求上限减去 `DeliverExchangeUnit` 的非载荷上界）。
-否则一个超过在途字节预算的单元会独占该 BE 的 exchange 发送，直到它完成。这只影响效率，
-配置加载不因此拒绝。
-Data listener 使用 `worker_threads` 与 ordinary 运行/等待资格；Control listener 有自己的
-线程、Tokio runtime、`control_worker_threads` 与 control 运行/等待资格。后者的小请求界
-和控制执行器不会排进 Data listener 的运行队列。
+`be-1/node.properties` 冻结安装标识、通告地址和角色工作根。
+
+```properties
+node.environment=analytics_prod
+node.id=analytics-be-1
+node.data-dir=/var/lib/novarocks/be-1
+node.internal-address=10.0.0.11
+node.bind-ip=0.0.0.0
+```
+
+`be-1/novarocks.properties` 配置独立的 Native Data 与 Control 端口，以及
+BE 宣告使用的 FE endpoint。Control 端口须显式给出非零值。
+
+```properties
+novarocks.native.port=9080
+novarocks.native.control-port=9081
+novarocks.native.frontend-endpoint=fe.native.example:9080
+novarocks.runtime.native-ingress.worker-threads=8
+novarocks.runtime.native-ingress.max-blocking-threads=64
+novarocks.runtime.native-ingress.ordinary-running=8
+novarocks.runtime.native-ingress.ordinary-waiting=8
+novarocks.runtime.native-ingress.control-worker-threads=4
+novarocks.runtime.native-ingress.control-running=4
+novarocks.runtime.native-ingress.control-waiting=4
+novarocks.runtime.native-ingress.ordinary-request-max-bytes=67108864
+novarocks.runtime.native-ingress.ordinary-response-max-bytes=67108864
+novarocks.runtime.native-ingress.control-request-max-bytes=1048576
+novarocks.runtime.native-ingress.control-response-max-bytes=67108864
+```
+
+同一 BE 通告地址上的 Data 与 Control 使用各自的端口。NAT 可分别用
+`novarocks.native.advertise-port` 与 `novarocks.native.advertise-control-port` 配置。
+未指定映射时，通告端口取各自的绑定端口。使用 `novarocks.native.bind-ip` 可为 Native
+监听单独指定绑定地址。端口冲突取决于地址族、地址覆盖和端口。
+
+Native Ingress 的 BE 容量按 listener 生效。提高 ordinary request 上限时，核对
+`novarocks.runtime.exchange-io-max-inflight-bytes` 能覆盖 exchange 单元载荷。超过在途
+字节预算的单元会独占对应 BE 的 exchange 发送，直到该单元完成。Control 有自己的 Tokio
+runtime、线程及运行与等待资格。
 
 RPC endpoint 由唯一的 Native method manifest 决定，认证后在读取 request body 和调用
 handler 前拒绝错误域，不转发到另一条 listener：
@@ -177,21 +159,21 @@ control 请求/响应上限也不得超过各自 ordinary 上限。Server 在启
 
 ```bash
 NO_PROXY=127.0.0.1,localhost \
-./target/release/novarocks standalone --role be --config ./be-1.toml
+./target/release/novarocks standalone --role be --etc-dir ./be-1
 ```
 
 启动成功后会输出：
 
 ```text
-NOVAROCKS_READY role=be grpc_port=9080 control_grpc_port=9081 advertise_host=10.0.0.11 pid=<pid>
+NOVAROCKS_READY role=be grpc_port=9080 control_grpc_port=9081 advertise_host=10.0.0.11 pid=<pid> http_port=8040 node_id=analytics-be-1 environment=analytics_prod
 ```
 
 BE readiness marker 在两条 advertised endpoint 的启动就绪检查成功后发布；其中两个
 `*_grpc_port` 是本地 bind 端口，不能替代 NAT 后的 advertised port。`role=be` 不提供
-客户端 SQL 端口。所有角色均拒绝 `--port`；端口由对应角色 TOML 配置。
+客户端 SQL 端口。所有角色均拒绝 `--port`；端口由对应角色目录配置。
 
-`[connector.object_store]` 是 native connector 当前读取 Iceberg/S3 数据时使用的
-role-local 静态启动配置。静态绑定须使 FE metadata 用途和 BE execution 用途分别获得
+从各角色的 catalog 声明安装读取 Iceberg/S3 所需的本机配置。静态绑定须使
+FE metadata 用途和 BE execution 用途分别获得
 覆盖所需资源的访问权；这不要求两种用途共享 secret。REST Catalog 的 vended 材料
 由签请求的 BE 本地 `StorageAuthority` 按需取得和续期。FE 随凭证租约公告取得路径：
 两条路径（凭证端点、load-table）都携带 FE 从自己唯一的 catalog 会话冻结的公开路由上下文，
@@ -206,68 +188,50 @@ catalog 配置或 FE metadata secret 当作 BE 的执行材料。见
 [ADR-0151](../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md) 与
 [ADR-0175](../../adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)。
 
-Secret-bearing startup scalars accept literals or only exact `${ENV:VAR}` references. Every
-FE and BE resolves its own startup snapshot once; changing a secret requires restarting the
-affected process. Credentials never enter native fragments or FE-to-BE transport.
+FE 和 BE 分别解析自己的启动快照。凭据通过所选 namespace 引用本机材料，发布新材料后
+重启受影响的角色。Native fragment 继续携带准确的 catalog 版本与执行输入。
 
 ## 配置 FE 节点
 
-FE 节点启动 `server.grpc_port` 接收 BE coordinator report 和 authenticated backend
-announce，并启动独立 `server.http_port` 暴露 FE-scoped metrics 和 lifecycle observation。
-FE 与 BE 从各自的部署目录预检 catalog 定义和本机材料。BE 由外部 orchestrator 创建，并向 FE self-register。FE 重启时由仍在运行的 BE 重新宣告，FE 通过精确心跳与清单验证恢复放置资格。
+FE 启动 Native report 与成员宣告监听，并通过主 HTTP 提供探针和管理读取。
+FE 重启后，存活的 BE 重新宣告，FE 通过精确心跳与清单验证恢复放置资格。
 
-示例 `fe.toml`：
+`fe/config.properties` 包含 FE 的公共属性。
 
-```toml
-log_level = "info"
-
-[state_store]
-provider = "sqlite"
-cluster_id = "production-cluster"
-path = "meta/fe-state-store.sqlite"
-
-[catalog]
-management = "static"
-config_dir = "catalog"
-
-[server]
-host = "0.0.0.0"
-grpc_port = 9080
-http_port = 8040
-
-[native_trust]
-deployment_id = "analytics-prod"
-shared_secret = "${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}"
-
-
-[runtime.native_ingress]
-worker_threads = 8
-max_blocking_threads = 64
-# Match the effective Native message limits on the BE nodes.
-ordinary_request_max_bytes = 67108864
-ordinary_response_max_bytes = 67108864
-control_request_max_bytes = 1048576
-control_response_max_bytes = 67108864
-
-[standalone_server]
-trino_port = 8080
-trino_client_timeout_ms = 300000
-trino_query_max_length = 1000000
-user = "root"
-
-[cluster]
-role = "fe"
-heartbeat_interval_ms = 1000
-heartbeat_timeout_retries = 3
-backend_announce_lease_ttl_ms = 5000
+```properties
+coordinator=true
+node-scheduler.include-coordinator=false
+http-server.http.port=8040
+query.client.timeout=5m
+query.max-length=1000000
+internal-communication.shared-secret=${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}
+catalog.management=static
 ```
 
-升级时从现有 FE 配置移除 `[runtime.frontend_constant_policy]`。配置解析会将旧表报告为未知字段。
+`fe/node.properties` 使用与各 BE 相同的 `node.environment`、独立的 `node.id`，
+并按 FE 部署选择 `node.data-dir`、`node.internal-address` 与 `node.bind-ip`。
 
-FE 的 `[runtime.native_ingress]` 设置本角色 Native report listener 的 async worker 与 blocking pool，
-同时给 FE Native 客户端提供各方法的有效请求/回复长度配置；上例显式与 BE 消息上限保持一致。
-Task ordinary/control 的运行与等待资格仍属于 BE listener，不是 FE 的整集群查询配额。
-提高消息上限不会自动增加原 transport 队列、BE Task 准备或结果窗口的实际资源容量。
+`fe/novarocks.properties` 指定本机客户端、Native 端口和本地状态库。
+
+```properties
+novarocks.native.port=9080
+novarocks.local-client.port=8080
+novarocks.local-client.user=root
+novarocks.state-store.cluster-id=production-cluster
+novarocks.state-store.path=meta/fe-state-store.sqlite
+novarocks.runtime.native-ingress.worker-threads=8
+novarocks.runtime.native-ingress.max-blocking-threads=64
+novarocks.runtime.native-ingress.ordinary-request-max-bytes=67108864
+novarocks.runtime.native-ingress.ordinary-response-max-bytes=67108864
+novarocks.runtime.native-ingress.control-request-max-bytes=1048576
+novarocks.runtime.native-ingress.control-response-max-bytes=67108864
+novarocks.cluster.heartbeat-interval-ms=1000
+novarocks.cluster.heartbeat-timeout-retries=3
+novarocks.cluster.backend-announce-lease-ttl-ms=5000
+```
+
+Native Ingress 的 FE 设置连接 report runtime，并提供 Native 客户端消息长度上限。
+将消息上限与 BE 一起部署，结合 transport 队列、BE Task 准备和结果窗口核对实际容量。
 
 匹配的 catalog 定义和通过认证及清单验证的实际 BE 一起决定片段放置。SQLite 继续保管 FE 本地应用状态。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
 
@@ -275,20 +239,21 @@ Task ordinary/control 的运行与等待资格仍属于 BE listener，不是 FE 
 
 ```bash
 NO_PROXY=127.0.0.1,localhost \
-./target/release/novarocks standalone --role fe --config ./fe.toml
+./target/release/novarocks standalone --role fe --etc-dir ./fe
 ```
 
 启动成功后会输出：
 
 ```text
-NOVAROCKS_READY role=fe trino_port=8080 pid=<pid>
+NOVAROCKS_READY role=fe trino_port=8080 pid=<pid> http_port=8040 node_id=analytics-fe environment=analytics_prod
 ```
 
-FE 的 Trino 客户端入口固定绑定 `127.0.0.1`，不读取 `[server].host` 扩展监听地址。
-Trino 的 `trino_port` 默认 `8080`，使用 `[standalone_server].user`（默认 `root`）；`trino_client_timeout_ms` 默认 `300000`，
-约束两次针对同一查询的客户端请求间隔，`HEAD nextUri` 也刷新它。单个 HTTP 响应另有 30 秒写出期限；期限到达只中止本次响应，原页可按同 token 重试。
-查询执行继续使用原查询期限与取消。Trino 端口应与 FE 的 Native gRPC 和 management HTTP 端口分别配置。
-`trino_query_max_length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；超限返回 `QUERY_TEXT_TOO_LARGE`。`trino_port = 0` 使用本次 ready marker 中 OS 分配的端口；旧 MySQL listener 配置明确拒绝。
+FE 的 Trino 客户端入口固定绑定 `127.0.0.1`。
+`novarocks.local-client.port=0` 由 OS 分配端口，以本次 READY 的值为准。
+`novarocks.local-client.user` 缺省为 `root`。 `query.client.timeout` 缺省五分钟，
+约束同一查询两次客户端请求的间隔。 `HEAD nextUri` 也刷新间隔。单次响应有 30 秒写出期限，
+超时后客户端可重试原页。 `query.max-length` 缺省 1,000,000 UTF-16 code units，
+允许值为 0 至 1,000,000,000，超限返回 `QUERY_TEXT_TOO_LARGE`。
 
 Trino 请求的 Host 必须是 `localhost`、`127.0.0.1` 或 `[::1]`（可带数字端口），否则返回 403；语句请求的 `X-Trino-User`
 必须等于配置用户，否则返回 401。生成 `nextUri` 时保留本机名称及显式端口，并将数字端口规范化。
@@ -440,19 +405,13 @@ unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复�
 
 ## Native trust 与传输选择
 
-每个 deployable FE/BE role 都必须配置相同的 `[native_trust]`。它要求
-`deployment_id` 和至少 32 bytes 的 shared secret；secret 推荐以
-`openssl rand -base64 32` 生成，并通过每台主机受保护的
-`NOVAROCKS_NATIVE_SHARED_SECRET` 环境变量供 Server 在启动时解析。不要将 production
-secret 提交到 TOML、shell history 或日志。
+同一部署的 FE 与 BE 配置相同的 `node.environment` 和
+`internal-communication.shared-secret`。使用密码学随机数生成至少 32 字节随机材料，
+通过本机凭据引用供每个角色启动时解析。
 
-未写 `[native_trust.transport]` 时是 **authenticated h2c**：每个 Native RPC 都必须有
-短期 HS256 deployment JWT，但 protobuf body 仍是 plaintext。它只适用于明确可信、没有
-被动监听和主动中间人的内部网络。需要保密性、transport integrity 或 server endpoint
-cryptographic identity 时，所有 role 必须一起切换到 `automatic` 或 `pem` TLS 1.3。精确
-TLS profile、证书要求、DNS/IP identity、轮换和故障 runbook 见
-[Native trust、JWT 与可选 TLS](native-trust.md)。Trino 客户端 HTTP 与 management HTTP 不受
-`[native_trust]` 保护。
+`novarocks.native.transport` 缺省为 `h2c`，通过部署 JWT 认证。需要 TLS 1.3 时
+整组使用 `automatic` 或 `pem`。Native 证书、精确 IP/DNS reference 与轮换要求见
+[Native trust、JWT 与可选 TLS](native-trust.md)。
 
 ## 验证集群
 
@@ -469,8 +428,8 @@ CLI 按响应头应用 `USE` / `SET` 产生的会话变化。客户端必须沿 
 HTTP 入口观察可使用以下两项；它们不证明 BE 已经获得调度资格：
 
 ```bash
-curl --noproxy '*' -fsS http://127.0.0.1:8080/v1/info
-curl --noproxy '*' -fsSI http://127.0.0.1:8080/v1/statement
+curl --noproxy '*' -fsS http://127.0.0.1:8040/v1/info
+curl --noproxy '*' -fsSI -H 'X-Trino-User: root' http://127.0.0.1:8080/v1/statement
 ```
 
 采用 Trino 客户端协议不扩展 SQL 方言、时间语义、元数据查询、预编译语句或多语句事务。
@@ -480,10 +439,10 @@ Trino 呈现对宽整数、无符号整数、opaque 与精度大于 38 的 decim
 查看后端：
 
 ```bash
-curl --noproxy '*' -fsS "http://<fe-management-host>:<server.http_port>/v1/frontend/backends"
+curl --noproxy '*' -fsS -H 'X-Trino-User: operator' "http://<fe-host>:8040/v1/frontend/backends"
 ```
 
-使用 FE 的管理 HTTP 端口 `[server].http_port`。响应的 `backends` 数组包含每个 BE 的
+使用 FE 的主监听端口 `http-server.http.port` 并提供管理读取用户。响应的 `backends` 数组包含每个 BE 的
 `process_id`、`endpoint`、`identity_verified` 与 `eligible`；`endpoint` 为 Data endpoint。
 至少应有一个 BE `eligible=true` 后再执行查询。
 
@@ -551,28 +510,31 @@ identity 的不同 descriptor announce 也会拒绝。二者完全一致才调�
 | Trino 返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有拉取或心跳；这与查询执行超时不同。 |
 | 查询报 `role=fe: no live backend available` | 当前 FE 没有可调度的 live BE；先恢复或注册 BE。 |
 | FE 启动时提示缺少 catalog source | StaticFile mode 必须提供可读、完整的 snapshot file；DynamicStateStore mode 必须配置 `[state_store]`。不要使用 core metadata 或内存 registry 作为 fallback。 |
-| BE 启动时配置校验失败 | `role=be` 必须配置 `[cluster].frontend_endpoint` 和非零独立 `[server].control_grpc_port`，且不能配置 FE heartbeat 或 lease 设置。 |
+| BE 启动时配置校验失败 | `role=be` 必须配置 `[cluster].frontend_endpoint` 和非零独立 `novarocks.native.control-port`，且不能配置 FE heartbeat 或 lease 设置。 |
 | Native 或 management endpoint 冲突 | 让 FE Trino、FE Native gRPC、FE management HTTP、BE Data gRPC、BE Control gRPC、BE management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |
 | 启动拒绝 Native descriptor baseline | 检查 BE soft `RLIMIT_NOFILE` 至少 1024、FE 至少 2048；在启动环境设置，不依赖 Server 自动提高。 |
-| `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `[server].http_port`；metrics 使用 role-local registry，不会跨 FE/BE 混合。 |
+| `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `http-server.http.port`；metrics 使用 role-local registry，不会跨 FE/BE 混合。 |
 
 ### MEM-1-M07 配置迁移
 
-`[runtime.frontend_workload]` 中的 `control_bytes`、`per_scope_bytes` 已退役，旧键会报配置错误。FE 使用计数准入与原结果窗口；不再从进程内存上限派生通用 LRA result budget。进程 MemoryAuthority 的控制 floor 使用 `[runtime.memory].control_bytes`，默认保持 64 MiB，FE/BE 进程启动仍在 work account 之前安装该保护。需要调整控制 floor 的部署应把原控制值移到新位置；`per_scope_bytes` 无替代 FE 配置。
-
-BE 的 `[runtime.memory].query_max_memory_per_node_bytes` 设置一个查询尝试在该节点的字节上限。显式值必须大于零且不超过该 BE 的配置治理容量。缺省值为配置治理容量的四分之一，按字节向下取整。例如，配置治理容量为 512 MiB 时，缺省查询上限为 128 MiB。会话 `query_mem_limit` 可以调低本次尝试在各 BE 的有效上限。节点在建立 Participation 时固定该尝试的上限，所有本地 Task 和独立生产工作共用这份账本。传输服务自己的编码缓冲仍由 `headroom_bytes` 覆盖。见 [ADR-0282](../../adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)。
+进程 MemoryAuthority 的控制 floor 配置为
+`novarocks.runtime.memory.control-bytes`，缺省 64 MiB。FE 使用计数准入与原结果窗口。
+配置治理容量缺省为进程上界减去 `memory.heap-headroom-per-node`。BE 的 Work 上限
+取治理容量的四分之一并按字节向下取整。例如 512 MiB 治理容量对应 128 MiB Work 上限。
+S4 拒绝显式设置 `query.max-memory-per-node`，有效配置报告保留逻辑 QueryId 级保护的缺口。
+见 [ADR-0282](../../adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)。
 
 ### 原结果保留预算与大快照
 
-`[runtime.frontend_workload].client_result_all_objects_bytes` 配置每个原 Client holder 的
+`novarocks.runtime.frontend-workload.client-result-all-objects-bytes` 配置每个原 Client holder 的
 保留预算，默认仍为 8 MiB（8388608 字节）。它组合到原 `ResultCapacityConfig.all_objects_bytes[0]`，
 不新增资源所有者，不改变 Client 窗口位置、CPU、Local/Internal 容量或并发。完整系统快照在同一个
 原 Root 下按实际字节计费；拆成更多批次不能减少整份快照的累计保留量。复制或编码时仍支付
 old+new 实际共存峰，最后真实别名退出后才归还。配置必须非零，保留实际表示范围与 checked 算术，
 不按历史 profile 设等值门或额外最大值。Native 操作回复不接入这个结果预算。
 
-BE 的 `[runtime].result_retained_bytes_per_root` 默认仍为 16 MiB（16777216 字节），
-`result_retained_bytes_per_process` 默认仍为 4 GiB（4294967296 字节）。每 Root 预算必须非零且
+BE 的 `novarocks.runtime.result-retained-bytes-per-root` 默认仍为 16 MiB（16777216 字节），
+`novarocks.runtime.result-retained-bytes-per-process` 默认仍为 4 GiB（4294967296 字节）。每 Root 预算必须非零且
 不大于进程预算；原 `WorkerResultRetainedLimits`、实际授予、计费与背压继续生效。整 Root 同时
 保管 Arrow 输入、hydrate、scratch、元数据和输出段，不能与一份 wire payload 的长度上限比较。
 该错误启动比较已删除，实际报文长度及其余 Root renderer / typed IPC 政策保持各自边界。
@@ -582,12 +544,12 @@ BE 的 `[runtime].result_retained_bytes_per_root` 默认仍为 16 MiB（16777216
 
 | 角色与原配置 | 场景输入 | 依据与责任 |
 |---|---|---|
-| FE `runtime.frontend_workload.client_result_all_objects_bytes` | 201326592（192 MiB） | 原 Client 大快照组件正例使用的输入；继续同 Root 实际计费 |
-| 每个 BE `runtime.result_retained_bytes_per_root` | 268435456（256 MiB） | 原 Native 结果支持 geometry 的 Root 报价，覆盖输入与 hydrate 各 96 MiB、2 MiB scratch、1 MiB 元数据及有限分段/发送持有 |
-| 每个 BE `runtime.result_retained_bytes_per_process` | 4294967296（4 GiB） | 原进程预算，未从名称或 wire 字节数重新估算 |
+| FE `novarocks.runtime.frontend-workload.client-result-all-objects-bytes` | 201326592（192 MiB） | 原 Client 大快照组件正例使用的输入；继续同 Root 实际计费 |
+| 每个 BE `novarocks.runtime.result-retained-bytes-per-root` | 268435456（256 MiB） | 原 Native 结果支持 geometry 的 Root 报价，覆盖输入与 hydrate 各 96 MiB、2 MiB scratch、1 MiB 元数据及有限分段/发送持有 |
+| 每个 BE `novarocks.runtime.result-retained-bytes-per-process` | 4294967296（4 GiB） | 原进程预算，未从名称或 wire 字节数重新估算 |
 
 在原 1FE+3BE 场景记录 FE 与全部 BE 的有效配置；取消场景保留其 worker 覆盖，合并 overlay 时
-不要重复定义同一张 TOML 表。验证仍须经原 Native 路径实际返回并逐项核对 257 个完整名称：
+核对每个角色实际生效的 Properties 胜者。验证仍须经原 Native 路径实际返回并逐项核对 257 个完整名称：
 256 个各 64 KiB，另一个 1 字节，共 16777217 名称字节。COUNT、截短名称或组件正例不能代替该结果；
 较小原预算下的类型化资源拒绝仍是资源事实，不能改写为成功。场景还保留原有取消、实际退出和
 65537 行正例的独立断言。这些输入只说明场景的支持配置，不宣称原生运行或最终验收已经通过。

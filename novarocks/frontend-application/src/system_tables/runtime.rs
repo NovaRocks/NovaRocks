@@ -34,8 +34,6 @@ use novarocks_type_contract::{
 use novarocks_types::{BackendProcessId, FrontendProcessId};
 use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 use std::{
-    fmt,
-    net::SocketAddr,
     sync::{Arc, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -47,7 +45,7 @@ use super::source::SystemValueRef as V;
 pub(crate) struct FrontendRuntimeMetadata {
     frontend: FrontendProcessId,
     version: String,
-    http: OnceLock<SocketAddr>,
+    http: OnceLock<String>,
     serving: FrontendServingAdmission,
     backends: Arc<ClusterBackendService>,
     queries: QueryControlService,
@@ -72,10 +70,10 @@ impl FrontendRuntimeMetadata {
     }
 
     /// The FE publishes the actual bound address before announcing readiness.
-    pub(crate) fn publish_http(&self, address: SocketAddr) -> Result<(), &'static str> {
+    pub(crate) fn publish_http(&self, address: String) -> Result<(), &'static str> {
         self.http
             .set(address)
-            .map_err(|_| "Trino HTTP address already published")
+            .map_err(|_| "Primary HTTP address already published")
     }
 
     pub(super) async fn nodes(
@@ -101,11 +99,11 @@ impl FrontendRuntimeMetadata {
         }).map_err(SystemTableError::Internal)??;
         if !matches!(filter, Some(SystemTableKeyValues::Values(ids)) if !ids.iter().any(|id| id.parse() == Ok(self.frontend)))
         {
-            let http = self.http.get().copied().map(HttpUri);
+            let http = self.http.get().map(String::as_str);
             batches
                 .push_values(&[
                     V::FormattedText(&self.frontend),
-                    http.as_ref().map_or(V::Null, |uri| V::FormattedText(uri)),
+                    http.into(),
                     V::Utf8(&self.version),
                     V::Boolean(true),
                     V::Utf8(serving.state.node_state_name()),
@@ -175,13 +173,6 @@ impl FrontendRuntimeMetadata {
             }
         }
         Ok(())
-    }
-}
-
-struct HttpUri(SocketAddr);
-impl fmt::Display for HttpUri {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(output, "http://{}", self.0)
     }
 }
 

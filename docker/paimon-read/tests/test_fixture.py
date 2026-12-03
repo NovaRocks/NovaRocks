@@ -21,7 +21,6 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from argparse import Namespace
 from contextlib import redirect_stdout
@@ -72,7 +71,7 @@ class FixtureContractTest(unittest.TestCase):
                 "AWS_S3_ENDPOINT": "http://127.0.0.1:38000",
                 "AWS_S3_ACCESS_KEY_ID": "publication-key",
                 "AWS_S3_SECRET_ACCESS_KEY": "secret with 'quotes' and $literal",
-                "NOVAROCKS_FE_CONFIG": str(root / "publication" / "fe.toml"),
+                "NOVAROCKS_FE_ETC_DIR": str(root / "publication" / "fe"),
                 "NOVAROCKS_SQL_TEST_CONFIG": str(root / "publication" / "sql-test.toml"),
             }
             env_file.write_text(
@@ -131,7 +130,7 @@ class FixtureContractTest(unittest.TestCase):
             secret_key="test-secret",
             credential_name="test-data",
             credential_generation="v1",
-            fe_config=root / "fe.toml",
+            fe_etc_dir=root / "fe",
             sql_config=root / "sql.toml",
         )
 
@@ -300,40 +299,27 @@ class FixtureContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = self.runtime(root)
-            runtime.fe_config.write_text('''[cluster]
-role = "fe"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "test-data"
-generation = "v1"
-kind = "s3"
-access_key_id = "test-access"
-access_key_secret = "test-secret"
-''')
+            runtime.fe_etc_dir.mkdir()
+            (runtime.fe_etc_dir / "config.properties").write_text("coordinator=true\n")
+            (runtime.fe_etc_dir / "novarocks.properties").write_text(
+                "novarocks.native.port=9080\n"
+                "example.s3.access-key=test-access\n"
+                "example.s3.secret-key=test-secret\n"
+            )
             runtime.sql_config.write_text('oss_ak = "test-access"\noss_sk = "test-secret"\n')
             scope = fixture.make_scope("unit-run", "test-env", "a" * 64)
             output = root / "fixture"
             output.mkdir()
             fixture.publish_configs(output, runtime, scope)
             fixture.assert_artifacts_secret_free(output, runtime)
-            published = (output / "base-server.toml").read_text() + (
-                output / "sql-runner.toml"
-            ).read_text()
+            sidecar = (output / "base-server" / "novarocks.properties").read_text()
+            published = sidecar + (output / "sql-runner.toml").read_text()
             self.assertNotIn("test-access", published)
             self.assertNotIn("test-secret", published)
             self.assertIn("${ENV:AWS_S3_ACCESS_KEY_ID}", published)
-            base = tomllib.loads((output / "base-server.toml").read_text())
-            credentials = base["connector"]["credentials"]
-            self.assertEqual(
-                [entry["purpose"] for entry in credentials],
-                ["object-store-metadata", "object-store-data"],
-            )
-            for entry in credentials:
-                self.assertEqual(entry["name"], runtime.credential_name)
-                self.assertEqual(entry["generation"], runtime.credential_generation)
-                self.assertEqual(entry["kind"], "s3")
-                self.assertEqual(entry["access_key_id"], "${ENV:AWS_S3_ACCESS_KEY_ID}")
-                self.assertEqual(entry["access_key_secret"], "${ENV:AWS_S3_SECRET_ACCESS_KEY}")
+            self.assertIn("${ENV:AWS_S3_SECRET_ACCESS_KEY}", published)
+            self.assertIn("novarocks.native.port=9080\n", sidecar)
+            self.assertEqual((output / "base-server" / "config.properties").read_text(), "coordinator=true\n")
             (output / "leak.txt").write_text("test-secret")
             with self.assertRaises(fixture.FixtureError):
                 fixture.assert_artifacts_secret_free(output, runtime)
@@ -550,7 +536,7 @@ access_key_secret = "test-secret"
             spark_output = "\n".join(lines)
 
             def publish_configs(target: Path, *_: object) -> None:
-                for name in ("catalog.sql", "base-server.toml", "sql-runner.toml"):
+                for name in ("catalog.sql", "base-server/config.properties", "sql-runner.toml"):
                     (target / name).write_text(f"{name}\n")
 
             args = Namespace(

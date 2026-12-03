@@ -265,7 +265,7 @@ mod tests {
     async fn automatic_tls_is_tls13_h2_and_binds_the_exact_reference_identity() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let endpoint: NativeEndpoint = format!("localhost:{port}").parse().unwrap();
+        let endpoint: NativeEndpoint = format!("127-0-0-1.ip:{port}").parse().unwrap();
         let material = AutomaticTlsMaterial::for_endpoint(trust(), endpoint.clone()).unwrap();
         let server = NativeIncomingAdapter::automatic(&material);
         let client = NativeEndpointConnector::automatic(endpoint, &material).unwrap();
@@ -366,7 +366,7 @@ mod tests {
     #[tokio::test]
     async fn pem_material_requires_private_roots_and_completes_tls13_loopback() {
         assert!(PemTransportMaterial::new(b"not pem".to_vec(), vec![], vec![]).is_err());
-        let certified = generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let certified = generate_simple_self_signed(vec!["127-0-0-1.ip".to_string()]).unwrap();
         let certificate = certified.cert.pem();
         let private_key = certified.key_pair.serialize_pem();
         let material = PemTransportMaterial::new(
@@ -382,7 +382,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = NativeIncomingAdapter::pem(&tls);
         let client =
-            NativeEndpointConnector::pem(format!("localhost:{port}").parse().unwrap(), &tls);
+            NativeEndpointConnector::pem(format!("127-0-0-1.ip:{port}").parse().unwrap(), &tls);
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = server.accept(stream).await.unwrap();

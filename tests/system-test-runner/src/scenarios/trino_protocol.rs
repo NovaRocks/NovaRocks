@@ -358,6 +358,13 @@ fn assert_row(row: &Value, expected: usize) -> Result<()> {
 fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let before = observation(context, "paging-before")?;
     ensure!(before.active == 0, "Trino registry was active before query");
+    let primary_port = context.fe_http_port();
+    let primary = TrinoClient::new(
+        primary_port,
+        context.sql_user(),
+        context.deadline(),
+        &context.scenario_root().join("primary-cursor"),
+    )?;
     let post = actor.submit(&paging_sql())?;
     post.assert_success()?;
     let mut uri = post.next_uri()?.context("POST omitted initial nextUri")?;
@@ -368,6 +375,26 @@ fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     loop {
         let page = actor.get(&uri)?;
         let value = page.assert_success()?;
+        if data_pages == 0 && value.get("data").is_some() {
+            // The local reader has received this data page and has not yet
+            // acknowledged it. Keep the exact ID, slug and token on primary.
+            let mut primary_uri = reqwest::Url::parse(&uri)?;
+            ensure!(
+                primary_uri.port() != Some(primary_port),
+                "the live local cursor already points at the primary port"
+            );
+            primary_uri
+                .set_port(Some(primary_port))
+                .map_err(|_| anyhow::anyhow!("cannot project live cursor to the primary port"))?;
+            for method in [Method::GET, Method::HEAD, Method::DELETE] {
+                let refusal = primary.request(method.clone(), primary_uri.as_str(), None, &[])?;
+                ensure!(
+                    refusal.status == 403,
+                    "the primary listener accepted or exposed the active local cursor to {method}: HTTP {}",
+                    refusal.status
+                );
+            }
+        }
         let replay = actor.get(&uri)?;
         ensure!(
             replay.status == page.status && replay.body == page.body,
@@ -446,7 +473,7 @@ fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         after.complete == before.complete + 1,
         "query did not settle complete exactly once"
     );
-    context.action("verified complete ordered rows, multi-page final ACK, exact replay, tombstone replay, 410/404 and single settlement");
+    context.action("refused GET, HEAD and DELETE on the real outstanding cursor at the primary listener, then verified identical local replay, complete ordered rows, final ACK, tombstone replay, 410/404 and single settlement");
     Ok(())
 }
 fn interrupted(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
@@ -971,7 +998,7 @@ fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         context.remaining("observe Trino FE drain")?;
         let state = context
             .handle()
-            .frontend_management_get("/readyz", Duration::from_secs(1))?;
+            .frontend_local_get("/readyz", Duration::from_secs(1))?;
         if state.status == 503 {
             break;
         }

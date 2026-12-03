@@ -17,7 +17,9 @@
 
 //! Server-owned construction of immutable Native trust startup facts.
 
-use std::{fs, sync::Arc};
+pub(crate) mod address;
+
+use std::{collections::BTreeMap, fs, io, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use novarocks_native_trust::{
@@ -26,10 +28,16 @@ use novarocks_native_trust::{
 };
 use novarocks_types::{ClusterRole, NativeEndpoint};
 
-use crate::{
-    app_config::{NativeTrustConfig, NovaRocksConfig},
-    network,
-};
+use crate::app_config::{NativeTrustConfig, NovaRocksConfig};
+use crate::deployment_config::{Diagnostic, DiagnosticKind};
+#[cfg(test)]
+use crate::network;
+
+pub(crate) const PEM_CERTIFICATE_CHAIN: &str = "novarocks.native.tls.certificate-chain-path";
+pub(crate) const PEM_PRIVATE_KEY: &str = "novarocks.native.tls.private-key-path";
+pub(crate) const PEM_TRUST_ROOTS: &str = "novarocks.native.tls.trust-roots-path";
+
+pub(crate) type PemSources = BTreeMap<&'static str, Diagnostic>;
 
 const MAX_PEM_FILE_BYTES: u64 = 1024 * 1024;
 
@@ -76,7 +84,8 @@ impl NativeTrustSnapshot {
     }
 }
 
-pub fn build_role_native_trust_snapshot(
+#[cfg(test)]
+fn build_role_native_trust_snapshot(
     role: ClusterRole,
     config: &NovaRocksConfig,
 ) -> Result<NativeTrustSnapshot> {
@@ -115,28 +124,53 @@ pub fn build_role_native_trust_snapshot(
             )
             .map_err(anyhow::Error::msg)
             .context("resolve native Control advertised endpoint")?;
-            if endpoint.reference_host() != advertised_endpoint.reference_host() {
-                bail!("native Data and Control reference hosts must match for shared TLS material");
-            }
-            if endpoint == advertised_endpoint {
-                bail!("native Data and Control advertised endpoints must differ");
-            }
-            // Automatic and PEM listeners share one certificate. Remote TLS verification
-            // uses this exact reference host independently of the listener's port.
             Some(endpoint)
         }
     };
+    build_directory_native_trust_snapshot(
+        role,
+        source,
+        &advertised_endpoint,
+        control_advertised_endpoint.as_ref(),
+        &PemSources::new(),
+    )
+}
+
+/// Construct trust from this role's already selected and validated endpoints.
+/// The directory reader supplies the frozen Native domain in `source`.
+pub(crate) fn build_directory_native_trust_snapshot(
+    role: ClusterRole,
+    source: &NativeTrustConfig,
+    advertised_endpoint: &NativeEndpoint,
+    control_advertised_endpoint: Option<&NativeEndpoint>,
+    pem_sources: &PemSources,
+) -> Result<NativeTrustSnapshot> {
+    match (role, control_advertised_endpoint) {
+        (ClusterRole::Fe, Some(_)) => bail!("role=fe must not advertise a Native Control endpoint"),
+        (ClusterRole::Be, None) => bail!("role=be must advertise a Native Control endpoint"),
+        (ClusterRole::Fe, None) => {}
+        (ClusterRole::Be, Some(control)) => {
+            // Both listeners share TLS material. A peer verifies the same
+            // reference host independently of the listener's port.
+            if control.reference_host() != advertised_endpoint.reference_host() {
+                bail!("native Data and Control reference hosts must match for shared TLS material");
+            }
+            if control == advertised_endpoint {
+                bail!("native Data and Control advertised endpoints must differ");
+            }
+        }
+    }
     let deployment_id = DeploymentId::parse(source.deployment_id.clone())
         .map_err(anyhow::Error::msg)
         .context("validate native trust deployment id")?;
     let shared_secret = ValidatedSharedSecret::new(source.shared_secret.clone())
         .map_err(anyhow::Error::msg)
-        .context("validate native trust shared secret")?;
+        .context("internal-communication.shared-secret must contain at least 32 UTF-8 bytes")?;
     let role_name = match role {
         ClusterRole::Fe => "fe",
         ClusterRole::Be => "be",
     };
-    let subject = NativeCallerSubject::parse(format!("{role_name}@{advertised_endpoint}"))
+    let subject = NativeCallerSubject::parse(role_name)
         .map_err(anyhow::Error::msg)
         .context("construct native caller subject")?;
     let trust = Arc::new(NativeTrust::new(
@@ -145,10 +179,11 @@ pub fn build_role_native_trust_snapshot(
         subject,
         source.transport.mode,
     ));
-    let transport = transport_from_source(source, trust.as_ref(), &advertised_endpoint)?;
+    let transport =
+        transport_from_source(source, trust.as_ref(), advertised_endpoint, pem_sources)?;
     Ok(NativeTrustSnapshot {
-        advertised_endpoint,
-        control_advertised_endpoint,
+        advertised_endpoint: advertised_endpoint.clone(),
+        control_advertised_endpoint: control_advertised_endpoint.cloned(),
         trust,
         transport,
     })
@@ -181,6 +216,7 @@ fn transport_from_source(
     source: &NativeTrustConfig,
     trust: &NativeTrust,
     endpoint: &NativeEndpoint,
+    pem_sources: &PemSources,
 ) -> Result<NativeTrustTransport> {
     match source.transport.mode {
         NativeTransportMode::Disabled => Ok(NativeTrustTransport::Plaintext),
@@ -193,12 +229,19 @@ fn transport_from_source(
         NativeTransportMode::Pem => {
             let certificate_chain = read_pem(
                 source.transport.certificate_chain_path.as_deref(),
-                "certificate chain",
+                PEM_CERTIFICATE_CHAIN,
+                pem_sources,
             )?;
-            let private_key =
-                read_pem(source.transport.private_key_path.as_deref(), "private key")?;
-            let trust_roots =
-                read_pem(source.transport.trust_roots_path.as_deref(), "trust roots")?;
+            let private_key = read_pem(
+                source.transport.private_key_path.as_deref(),
+                PEM_PRIVATE_KEY,
+                pem_sources,
+            )?;
+            let trust_roots = read_pem(
+                source.transport.trust_roots_path.as_deref(),
+                PEM_TRUST_ROOTS,
+                pem_sources,
+            )?;
             PemTransportMaterial::new(certificate_chain, private_key, trust_roots)
                 .and_then(|material| material.tls_material())
                 .map(NativeTrustTransport::Pem)
@@ -208,14 +251,29 @@ fn transport_from_source(
     }
 }
 
-fn read_pem(path: Option<&std::path::Path>, label: &str) -> Result<Vec<u8>> {
-    let path = path.ok_or_else(|| anyhow::anyhow!("missing native TLS {label} path"))?;
-    let metadata = fs::metadata(path)
-        .with_context(|| format!("read native TLS {label} metadata: {}", path.display()))?;
+fn read_pem(path: Option<&std::path::Path>, key: &str, sources: &PemSources) -> Result<Vec<u8>> {
+    let path = path.ok_or_else(|| anyhow::anyhow!("missing required setting {key}"))?;
+    let project = |error: io::Error| -> anyhow::Error {
+        if let Some(source) = sources.get(key) {
+            let mut diagnostic = source.clone();
+            diagnostic.kind = DiagnosticKind::UnreadableFile(error.kind());
+            diagnostic.into()
+        } else {
+            anyhow::anyhow!("Cannot read Native TLS setting {key}: {error}")
+        }
+    };
+    let metadata = fs::metadata(path).map_err(project)?;
     if metadata.len() > MAX_PEM_FILE_BYTES {
-        bail!("native TLS {label} file exceeds {MAX_PEM_FILE_BYTES} byte limit");
+        if let Some(source) = sources.get(key) {
+            let mut diagnostic = source.clone();
+            diagnostic.kind = DiagnosticKind::InvalidValue;
+            diagnostic.basis =
+                Some("Native TLS material exceeds the existing 1 MiB PEM input limit");
+            return Err(diagnostic.into());
+        }
+        bail!("Native TLS setting {key} exceeds the PEM input limit");
     }
-    fs::read(path).with_context(|| format!("read native TLS {label}: {}", path.display()))
+    fs::read(path).map_err(project)
 }
 
 #[cfg(test)]
@@ -283,5 +341,37 @@ mod tests {
         config.server.control_grpc_port = None;
         let snapshot = build_role_native_trust_snapshot(ClusterRole::Fe, &config).unwrap();
         assert!(snapshot.control_advertised_endpoint().is_none());
+    }
+
+    #[test]
+    fn directory_snapshot_keeps_a_long_dns_reference_and_role_subject() {
+        use super::{DeploymentId, build_directory_native_trust_snapshot};
+        use novarocks_types::NativeEndpoint;
+
+        let mut config = be_config("automatic").native_trust.unwrap();
+        let domain = DeploymentId::from_node_environment(&"x".repeat(257)).unwrap();
+        config.deployment_id = domain.to_string();
+        let host = [
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61),
+        ]
+        .join(".");
+        let data = NativeEndpoint::from_host_port(&host, 19081).unwrap();
+        let control = NativeEndpoint::from_host_port(&host, 19082).unwrap();
+        let snapshot = build_directory_native_trust_snapshot(
+            ClusterRole::Be,
+            &config,
+            &data,
+            Some(&control),
+            &Default::default(),
+        )
+        .unwrap();
+
+        assert_eq!(host.len(), 253);
+        assert_eq!(snapshot.advertised_endpoint().host(), host);
+        assert_eq!(snapshot.trust().local_subject().as_str(), "be");
+        assert_eq!(snapshot.trust().deployment_id(), &domain);
     }
 }

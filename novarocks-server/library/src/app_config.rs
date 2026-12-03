@@ -14,14 +14,26 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+pub(crate) mod role_settings;
+
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Deserializer};
-use std::path::{Path, PathBuf};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Deserializer;
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::deployment_config::{CatalogDeploymentConfig, PreparedCatalogDeployment};
+#[cfg(test)]
+use crate::deployment_config::CatalogDeploymentConfig;
+use crate::deployment_config::PreparedCatalogDeployment;
+#[cfg(test)]
 use crate::env_reference::resolve_env_references;
-use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
+use crate::state_store_config::StateStoreAppConfig;
+#[cfg(test)]
+use crate::state_store_config::StateStoreConfig;
+#[cfg(test)]
 use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_attempt_protocol::config::{
     DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget,
@@ -40,34 +52,44 @@ pub use crate::memory_limit::DEFAULT_MEM_LIMIT_SPEC;
 
 pub const DEFAULT_FRONTEND_DRAIN_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_FRONTEND_CLEANUP_TIMEOUT_MS: u64 = 30_000;
+#[cfg(test)]
 const RETIRED_STARROCKS_CONFIG_ERROR: &str = "[connector.starrocks] is no longer supported; this binary's sealed providers are `iceberg` and `paimon`";
+#[cfg(test)]
 const RETIRED_MYSQL_PORT_CONFIG_ERROR: &str =
     "standalone_server.mysql_port is retired; use standalone_server.trino_port";
+#[cfg(test)]
 const RETIRED_CATALOG_SOURCE_ERROR: &str = "[catalog_source] is retired; configure [catalog] and put catalog definitions in the role-local properties directories";
+#[cfg(test)]
 const RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR: &str = "[[connector.credentials]] is retired; configure credentials in each role's catalog properties and same-name extension";
 
+#[cfg(test)]
 fn default_log_level() -> String {
     "info".to_string()
 }
 
+#[cfg(test)]
 fn default_sys_log_dir() -> String {
     "log".to_string()
 }
 
+#[cfg(test)]
 fn default_sys_log_roll_mode() -> String {
     "SIZE-MB-1024".to_string()
 }
 
+#[cfg(test)]
 fn default_sys_log_roll_num() -> usize {
     10
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StateStoreProviderKindWire {
     Sqlite,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateStoreAppConfigWire {
@@ -78,6 +100,7 @@ struct StateStoreAppConfigWire {
     limits: StateStoreLimitOverridesWire,
 }
 
+#[cfg(test)]
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateStoreLimitOverridesWire {
@@ -94,6 +117,7 @@ struct StateStoreLimitOverridesWire {
     /// application retry behaviour.
     transaction_timeout_ms: Option<u64>,
 }
+#[cfg(test)]
 impl From<StateStoreLimitOverridesWire> for StateStoreLimitOverrides {
     fn from(w: StateStoreLimitOverridesWire) -> Self {
         Self {
@@ -142,6 +166,7 @@ impl StateStoreRunPolicyWire {
     }
 }
 
+#[cfg(test)]
 fn state_store_from_wire(wire: StateStoreAppConfigWire) -> StateStoreAppConfig {
     let StateStoreProviderKindWire::Sqlite = wire.provider;
     StateStoreAppConfig {
@@ -152,6 +177,7 @@ fn state_store_from_wire(wire: StateStoreAppConfigWire) -> StateStoreAppConfig {
         },
     }
 }
+#[cfg(test)]
 fn deserialize_state_store<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<StateStoreAppConfig>, D::Error> {
@@ -349,97 +375,48 @@ mod cluster_hb_tests {
     }
 }
 
-/// Resolve the config file path using the standard search order:
-/// 1. `explicit` – a path supplied directly by the caller (e.g. `--config`).
-/// 2. `NOVAROCKS_CONFIG` environment variable.
-/// 3. `./novarocks.toml` in the current working directory (only if the file exists).
-/// 4. `None` – the caller should fall back to built-in defaults.
-pub fn resolve_config_path(explicit: Option<&Path>) -> Option<PathBuf> {
-    explicit
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::var("NOVAROCKS_CONFIG")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(|| {
-            let default_path = PathBuf::from("novarocks.toml");
-            default_path.exists().then_some(default_path)
-        })
-}
-
-/// Loads the config at `path`, falling back to built-in defaults when the file
-/// is absent.
-///
-/// The result is a value the caller owns. There is no process-wide active
-/// config: whoever loads the config hands it to the components that need it.
-pub fn load_from_path(path: impl AsRef<Path>) -> Result<NovaRocksConfig> {
-    let path = path.as_ref().to_path_buf();
-    if !path.exists() {
-        eprintln!(
-            "WARNING: config file '{}' not found, using built-in defaults",
-            path.display()
-        );
-        return Ok(NovaRocksConfig::default());
-    }
-    NovaRocksConfig::load_from_file(&path)
-}
-
-/// Loads the config named by `NOVAROCKS_CONFIG`, else `./novarocks.toml`, else
-/// the built-in defaults.
-pub fn load_from_env_or_default() -> Result<NovaRocksConfig> {
-    if let Ok(p) = std::env::var("NOVAROCKS_CONFIG") {
-        let p = p.trim();
-        if !p.is_empty() {
-            return load_from_path(PathBuf::from(p));
-        }
-    }
-
-    let default_path = PathBuf::from("novarocks.toml");
-    if default_path.exists() {
-        return NovaRocksConfig::load_from_file(&default_path);
-    }
-
-    eprintln!("WARNING: config file 'novarocks.toml' not found, using built-in defaults");
-    Ok(NovaRocksConfig::default())
-}
-
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(not(test), derive(Default))]
 pub struct NovaRocksConfig {
-    #[serde(default = "default_log_level")]
+    #[cfg(test)]
+    #[cfg_attr(test, serde(default = "default_log_level"))]
     pub log_level: String,
 
     /// Optional full tracing EnvFilter expression.
     /// If set, this takes precedence over `log_level`.
     /// Example: "novarocks=debug,h2=off,hyper=off,tonic=off"
-    #[serde(default)]
+    #[cfg(test)]
+    #[cfg_attr(test, serde(default))]
     pub log_filter: Option<String>,
 
-    #[serde(default = "default_sys_log_dir")]
+    #[cfg(test)]
+    #[cfg_attr(test, serde(default = "default_sys_log_dir"))]
     pub sys_log_dir: String,
 
-    #[serde(default = "default_sys_log_roll_mode")]
+    #[cfg(test)]
+    #[cfg_attr(test, serde(default = "default_sys_log_roll_mode"))]
     pub sys_log_roll_mode: String,
 
-    #[serde(default = "default_sys_log_roll_num")]
+    #[cfg(test)]
+    #[cfg_attr(test, serde(default = "default_sys_log_roll_num"))]
     pub sys_log_roll_num: usize,
 
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub server: ServerConfig,
 
     /// Properties for the role's local catalog directory.
-    #[serde(default)]
+    #[cfg(test)]
+    #[cfg_attr(test, serde(default))]
     pub catalog: CatalogDeploymentConfig,
 
-    #[serde(skip)]
+    #[cfg_attr(test, serde(skip))]
     pub(crate) prepared_catalogs: Option<PreparedCatalogDeployment>,
 
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub runtime: RuntimeConfig,
 
-    #[serde(default, deserialize_with = "deserialize_state_store")]
+    #[cfg_attr(test, serde(default, deserialize_with = "deserialize_state_store"))]
     pub state_store: Option<StateStoreAppConfig>,
 
     /// Decisions this application makes about its own durable operations.
@@ -447,84 +424,42 @@ pub struct NovaRocksConfig {
     /// Kept apart from `[state_store]`, which describes what the storage
     /// provider enforces. Retry counts and operation budgets belong to whoever
     /// is asking, not to the thing being asked.
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub application: ApplicationConfig,
 
-    #[serde(default, rename = "foundationdb_client")]
+    #[cfg(test)]
+    #[cfg_attr(test, serde(default, rename = "foundationdb_client"))]
     rejected_foundationdb_client: Option<toml::Value>,
 
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub standalone_server: Option<StandaloneServerConfig>,
 
-    #[serde(
-        default,
-        rename = "connector",
-        deserialize_with = "reject_connector_config"
+    #[cfg(test)]
+    #[cfg_attr(
+        test,
+        serde(
+            default,
+            rename = "connector",
+            deserialize_with = "reject_connector_config"
+        )
     )]
     _connector: (),
 
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     pub cluster: ClusterConfig,
 
-    #[serde(default, deserialize_with = "deserialize_native_trust_config")]
+    #[cfg_attr(
+        test,
+        serde(default, deserialize_with = "deserialize_native_trust_config")
+    )]
     pub native_trust: Option<NativeTrustConfig>,
 }
 
 impl NovaRocksConfig {
     // Design: ADR-0107 (docs/adr/ADR-0107-static-startup-secret-resolution.md)
-    pub fn load_from_file(path: &Path) -> Result<Self> {
+    #[cfg(test)]
+    fn load_from_file(path: &Path) -> Result<Self> {
         deserialize_loaded_config(path, load_resolved_config_value(path)?)
-    }
-
-    /// Load a deployable role configuration. Unlike the generic deserializer
-    /// used by in-process test builders, a server config must name its role
-    /// explicitly and may only describe one application role.
-    pub fn load_deployable_from_file(path: &Path) -> Result<Self> {
-        let document = load_resolved_config_value(path)?;
-        let cluster = document
-            .get("cluster")
-            .and_then(toml::Value::as_table)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "config {}: missing required [cluster] table",
-                    path.display()
-                )
-            })?;
-        let role = cluster
-            .get("role")
-            .and_then(toml::Value::as_str)
-            .ok_or_else(|| {
-                anyhow::anyhow!("config {}: missing required [cluster].role", path.display())
-            })?;
-        if !matches!(role, "fe" | "be") {
-            bail!(
-                "config {}: [cluster].role must be `fe` or `be`, got `{role}`",
-                path.display()
-            );
-        }
-
-        let mut cfg = deserialize_loaded_config(path, document)?;
-        cfg.cluster
-            .validate()
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("validate [cluster]: {}", path.display()))?;
-        cfg.server
-            .validate_for_role(cfg.cluster.role)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("validate [server]: {}", path.display()))?;
-        if cfg.native_trust.is_none() {
-            bail!(
-                "config {}: missing required [native_trust] table",
-                path.display()
-            );
-        }
-        validate_frontend_shutdown_timeouts(&cfg)?;
-        cfg.prepared_catalogs =
-            Some(
-                cfg.catalog
-                    .prepare_with_env(cfg.cluster.role, path, None, |key| std::env::var_os(key))?,
-            );
-        Ok(cfg)
     }
 
     /// Return the immutable role catalog batch admitted by deployable loading.
@@ -550,6 +485,7 @@ pub struct NativeTrustTransportConfig {
     pub trust_roots_path: Option<PathBuf>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeTrustConfigWire {
@@ -559,6 +495,7 @@ struct NativeTrustConfigWire {
     transport: NativeTrustTransportConfigWire,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
@@ -569,6 +506,7 @@ struct NativeTrustTransportConfigWire {
     trust_roots_path: Option<PathBuf>,
 }
 
+#[cfg(test)]
 fn deserialize_native_trust_config<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<NativeTrustConfig>, D::Error>
@@ -610,6 +548,7 @@ where
     }).transpose()
 }
 
+#[cfg(test)]
 fn load_resolved_config_value(path: &Path) -> Result<toml::Value> {
     let source = std::fs::read_to_string(path)
         .with_context(|| format!("read config file: {}", path.display()))?;
@@ -622,6 +561,7 @@ fn load_resolved_config_value(path: &Path) -> Result<toml::Value> {
     Ok(value)
 }
 
+#[cfg(test)]
 fn reject_retired_configuration(value: &toml::Value) -> Result<()> {
     let connector = value.get("connector").and_then(toml::Value::as_table);
     anyhow::ensure!(
@@ -648,23 +588,29 @@ fn reject_retired_configuration(value: &toml::Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn deserialize_loaded_config(path: &Path, value: toml::Value) -> Result<NovaRocksConfig> {
     let cfg: NovaRocksConfig = value
         .try_into()
         .with_context(|| format!("deserialize config TOML: {}", path.display()))?;
     validate_state_store_configuration(&cfg)?;
     validate_application_configuration(&cfg)?;
-    cfg.runtime.native_ingress.validate()?;
-    cfg.runtime.exchange_flow_limits()?;
-    validate_query_blocking_config(&cfg.runtime)?;
-    validate_query_control_config(&cfg.runtime)?;
-    validate_task_execution_config(&cfg.runtime)?;
-    validate_result_retained_config(&cfg.runtime)?;
-    validate_root_producer_config(&cfg.runtime)?;
-    validate_scan_io_config(&cfg.runtime)?;
+    validate_runtime_configuration(&cfg.runtime)?;
+    Ok(cfg)
+}
+
+fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
+    runtime.native_ingress.validate()?;
+    runtime.exchange_flow_limits()?;
+    validate_query_blocking_config(runtime)?;
+    validate_query_control_config(runtime)?;
+    validate_task_execution_config(runtime)?;
+    validate_result_retained_config(runtime)?;
+    validate_root_producer_config(runtime)?;
+    validate_scan_io_config(runtime)?;
     #[cfg(not(debug_assertions))]
     reject_fault_injection_environment()?;
-    Ok(cfg)
+    Ok(())
 }
 
 /// Reject runner-owned fault-injection environment variables in release builds.
@@ -675,7 +621,7 @@ fn deserialize_loaded_config(path: &Path, value: toml::Value) -> Result<NovaRock
 /// silently ignoring an armed fault and letting a cross-process test pass
 /// vacuously.
 #[cfg(not(debug_assertions))]
-fn reject_fault_injection_environment() -> Result<()> {
+pub(crate) fn reject_fault_injection_environment() -> Result<()> {
     for name in [
         novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
         novarocks_failpoint::CLEANUP_FAULT_DIR_ENV,
@@ -695,6 +641,7 @@ fn reject_fault_injection_environment() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 impl Default for NovaRocksConfig {
     fn default() -> Self {
         Self {
@@ -718,6 +665,7 @@ impl Default for NovaRocksConfig {
     }
 }
 
+#[cfg(test)]
 fn validate_state_store_configuration(config: &NovaRocksConfig) -> Result<()> {
     if config.rejected_foundationdb_client.is_some() {
         bail!("InvalidStateStoreConfig: [foundationdb_client] is not supported by the server");
@@ -810,7 +758,8 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    pub fn validate_for_role(&self, role: ClusterRole) -> std::result::Result<(), String> {
+    #[cfg(test)]
+    pub(crate) fn validate_for_role(&self, role: ClusterRole) -> std::result::Result<(), String> {
         if self.grpc_port == self.http_port {
             return Err("server.grpc_port and server.http_port must differ".to_string());
         }
@@ -832,6 +781,7 @@ impl ServerConfig {
     }
 }
 
+#[cfg(test)]
 fn reject_connector_config<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<(), D::Error> {

@@ -26,6 +26,7 @@ use axum::http::HeaderMap;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
+use novarocks_http_access::{AccessLevel, HttpAccess};
 
 use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
 use crate::topology::{BackendIslandSnapshot, BackendIslandSnapshotReader, BackendTopologyRow};
@@ -336,10 +337,12 @@ pub(crate) fn frontend_management_router_with_readers(
     registry: Arc<FrontendMetricsRegistry>,
     serving_reader: Arc<dyn FrontendServingSnapshotReader>,
     island_reader: Arc<dyn BackendIslandSnapshotReader>,
-    convergence_reader: Option<Arc<dyn QueryLifecycleConvergenceReader>>,
+    #[cfg(novarocks_dev_controls)] convergence_reader: Option<
+        Arc<dyn QueryLifecycleConvergenceReader>,
+    >,
     memory_authority: Arc<MemoryAuthority>,
     catalog_activity: Option<Weak<dyn novarocks_catalog_application::CatalogApplicationPort>>,
-    debug_enabled: bool,
+    access: HttpAccess,
     #[cfg(novarocks_dev_controls)] statement_observation: Option<
         Arc<crate::preparation_diagnostics::StatementObservationOwner>,
     >,
@@ -353,52 +356,84 @@ pub(crate) fn frontend_management_router_with_readers(
         #[cfg(novarocks_dev_controls)]
         statement_observation: statement_observation.clone(),
     };
-    let router = Router::new()
-        .route("/metrics", get(handle_management_metrics))
-        .route("/livez", get(livez))
-        .route("/readyz", get(readyz))
-        .route("/island-readyz", get(island_readyz))
-        .route("/v1/frontend/state", get(frontend_state))
-        .route("/v1/frontend/backends", get(frontend_backends))
-        .route("/v1/memory/authority", get(memory_authority_snapshot))
-        .route("/v1/catalogs/activity", get(catalog_activity_snapshot));
+    let router = access.route(
+        Router::new(),
+        "/metrics",
+        AccessLevel::ManagementRead,
+        get(handle_management_metrics),
+    );
+    let router = access.route(router, "/livez", AccessLevel::Public, get(livez));
+    let router = access.route(router, "/readyz", AccessLevel::Public, get(readyz));
+    let router = access.route(
+        router,
+        "/island-readyz",
+        AccessLevel::Public,
+        get(island_readyz),
+    );
+    let router = access.route(
+        router,
+        "/v1/frontend/state",
+        AccessLevel::ManagementRead,
+        get(frontend_state),
+    );
+    let router = access.route(
+        router,
+        "/v1/frontend/backends",
+        AccessLevel::ManagementRead,
+        get(frontend_backends),
+    );
+    let router = access.route(
+        router,
+        "/v1/memory/authority",
+        AccessLevel::ManagementRead,
+        get(memory_authority_snapshot),
+    );
+    let router = access.route(
+        router,
+        "/v1/catalogs/activity",
+        AccessLevel::ManagementRead,
+        get(catalog_activity_snapshot),
+    );
     #[cfg(novarocks_dev_controls)]
-    let router = if debug_enabled {
-        if let (Some(convergence_reader), Some(owner)) =
-            (convergence_reader, statement_observation.as_ref())
-        {
-            let owner = Arc::clone(owner);
-            router.route(
+    let router = if let Some(owner) = statement_observation {
+        let authorize = {
+            let owner = Arc::clone(&owner);
+            move |headers: &HeaderMap| preparation_diagnostic_authorized(&owner, headers)
+        };
+        let router = if let Some(reader) = convergence_reader {
+            access.internal_route(
+                router,
                 crate::native::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH,
                 get(move |headers: HeaderMap| {
                     latest_lifecycle_convergence_snapshot(
-                        Arc::clone(&convergence_reader),
+                        Arc::clone(&reader),
                         Arc::clone(&owner),
                         headers,
                     )
                 }),
+                authorize.clone(),
             )
         } else {
             router
-        }
-    } else {
-        router
-    };
-    #[cfg(novarocks_dev_controls)]
-    let router = if statement_observation.is_some() {
-        router
-            .route(
-                "/v1/diagnostics/preparation/statement/arm",
-                post(arm_statement_observation),
-            )
-            .route(
-                "/v1/diagnostics/preparation/statement/peek",
-                post(peek_statement_observation),
-            )
-            .route(
-                "/v1/diagnostics/preparation/statement/drain",
-                post(drain_statement_observation),
-            )
+        };
+        let router = access.internal_route(
+            router,
+            "/v1/diagnostics/preparation/statement/arm",
+            post(arm_statement_observation),
+            authorize.clone(),
+        );
+        let router = access.internal_route(
+            router,
+            "/v1/diagnostics/preparation/statement/peek",
+            post(peek_statement_observation),
+            authorize.clone(),
+        );
+        access.internal_route(
+            router,
+            "/v1/diagnostics/preparation/statement/drain",
+            post(drain_statement_observation),
+            authorize,
+        )
     } else {
         router
     };
@@ -566,6 +601,7 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
+    use novarocks_http_access::HttpAccess;
     use tower::ServiceExt;
 
     use super::{
@@ -645,8 +681,16 @@ mod tests {
         Arc::new(authority)
     }
 
+    fn test_access() -> HttpAccess {
+        HttpAccess::primary(
+            novarocks_http_access::HttpRole::Frontend,
+            novarocks_http_access::ForwardedPolicy::Reject,
+            true,
+        )
+    }
+
     fn router(
-        debug_enabled: bool,
+        _debug_enabled: bool,
         lifecycle: Arc<FrontendServingLifecycle>,
         island: Arc<TestIslandReader>,
     ) -> axum::Router {
@@ -654,10 +698,11 @@ mod tests {
             FrontendMetricsRegistry::new().expect("create frontend metrics registry"),
             lifecycle,
             island,
+            #[cfg(novarocks_dev_controls)]
             Some(Arc::new(EmptyConvergenceReader)),
             test_memory_authority(),
             None,
-            debug_enabled,
+            test_access(),
             #[cfg(novarocks_dev_controls)]
             None,
         )
@@ -699,10 +744,11 @@ mod tests {
             FrontendMetricsRegistry::new().unwrap(),
             Arc::new(FrontendServingLifecycle::new()),
             service.clone(),
+            #[cfg(novarocks_dev_controls)]
             None,
             test_memory_authority(),
             None,
-            false,
+            test_access(),
             #[cfg(novarocks_dev_controls)]
             None,
         );
@@ -715,6 +761,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri("/v1/frontend/backends")
+                        .header("X-Trino-User", "observer")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -770,8 +817,18 @@ mod tests {
                 Ok("{}".to_string())
             }
         }
-        let server = MetricsHttpServer::start("127.0.0.1", 0, Arc::new(BackendMetrics))
-            .expect("backend management listener");
+        let server = MetricsHttpServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            HttpAccess::primary(
+                novarocks_http_access::HttpRole::Backend,
+                novarocks_http_access::ForwardedPolicy::Reject,
+                true,
+            ),
+            Arc::new(BackendMetrics),
+            #[cfg(novarocks_dev_controls)]
+            None,
+        )
+        .expect("backend management listener");
         let response = (|| -> std::io::Result<String> {
             let mut stream =
                 TcpStream::connect_timeout(&server.bound_addr(), Duration::from_secs(5))?;
@@ -795,10 +852,11 @@ mod tests {
             Arc::new(crate::topology::LateBoundBackendIslandSnapshotReader::new(
                 novarocks_types::NativeCompatibilityId::new([0x71; 32]),
             )),
+            #[cfg(novarocks_dev_controls)]
             None,
             test_memory_authority(),
             None,
-            false,
+            test_access(),
             #[cfg(novarocks_dev_controls)]
             None,
         );
@@ -808,6 +866,7 @@ mod tests {
                 Request::builder()
                     .method(Method::POST)
                     .uri("/v1/frontend/backends")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -818,6 +877,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/v1/frontend/backends")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -918,10 +978,11 @@ mod tests {
             FrontendMetricsRegistry::new().unwrap(),
             lifecycle,
             island,
+            #[cfg(novarocks_dev_controls)]
             None,
             test_memory_authority(),
             Some(Arc::downgrade(&owner)),
-            false,
+            test_access(),
             #[cfg(novarocks_dev_controls)]
             None,
         );
@@ -935,6 +996,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/v1/catalogs/activity")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -994,6 +1056,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/readyz")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1009,6 +1072,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/v1/catalogs/activity")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1027,6 +1091,7 @@ mod tests {
         .oneshot(
             Request::builder()
                 .uri("/v1/catalogs/activity")
+                .header("X-Trino-User", "observer")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1043,6 +1108,7 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/v1/memory/authority")
+                    .header("X-Trino-User", "observer")
                     .body(axum::body::Body::empty())
                     .expect("build the authority snapshot request"),
             )
@@ -1164,6 +1230,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/metrics")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("metrics request"),
             )
@@ -1176,6 +1243,7 @@ mod tests {
                 Request::builder()
                     .method(Method::POST)
                     .uri(crate::native::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("debug-off request"),
             )
@@ -1188,6 +1256,7 @@ mod tests {
                 Request::builder()
                     .method(Method::POST)
                     .uri(crate::native::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("debug-on request"),
             )
@@ -1217,6 +1286,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/livez")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("live request"),
             )
@@ -1227,6 +1297,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/readyz")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("ready request"),
             )
@@ -1239,6 +1310,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/v1/frontend/state")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("state request"),
             )
@@ -1264,6 +1336,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/readyz")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("ready request"),
             )
@@ -1280,6 +1353,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/island-readyz")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("island ready request"),
             )
@@ -1298,6 +1372,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/island-readyz")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("island ready request"),
             )
@@ -1310,6 +1385,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/island-readyz")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("island ready request"),
             )
@@ -1322,6 +1398,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/island-readyz")
+                    .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("island ready request"),
             )

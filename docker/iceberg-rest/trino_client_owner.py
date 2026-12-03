@@ -18,7 +18,8 @@ from private_deadline import command_guard
 
 
 def metric(uri, name, labels=None):
-    with urllib.request.urlopen(uri, timeout=2) as response:
+    request = urllib.request.Request(uri, headers={"X-Trino-User": "fixture-metrics"})
+    with urllib.request.urlopen(request, timeout=2) as response:
         values = json.load(response)
     matches = [entry["value"] for entry in values if entry.get("tags", {}).get("metric") == name and
                all(entry["tags"].get(key) == value for key, value in (labels or {}).items())]

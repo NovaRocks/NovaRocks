@@ -100,7 +100,7 @@ const CONVERGENCE_TIMEOUT: Duration = Duration::from_secs(30);
 const LONG_TABLE_ROWS: u64 = 400_000;
 /// Caches off, so every read of a file under test is a real object read that
 /// the proxy can hold, even after another catalog read the same file.
-const NO_CACHE_OVERLAY: &str = "[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\ndatacache_enable = false\n";
+const NO_CACHE_OVERLAY: &str = "[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\n";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![

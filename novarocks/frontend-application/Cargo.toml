@@ -13,6 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-http-access.workspace = true
 novarocks-expression-contract.workspace = true
 novarocks-expression.workspace = true
 novarocks-logical-execution-protocol.workspace = true

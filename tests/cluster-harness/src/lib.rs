@@ -20,6 +20,7 @@ pub mod test_sessions;
 use test_sessions::{ClusterTestSessionPlan, RoleSlot};
 #[cfg(unix)]
 mod original_role_sources;
+mod role_directory;
 mod root_observation_identity;
 
 pub use effective_launch_config::EffectiveLaunchConfigEvidence;
@@ -67,7 +68,7 @@ use rcgen::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -595,7 +596,7 @@ pub struct FrontendManagementResponse {
 ///
 /// The profile selects the server configuration and the companion raw probe
 /// connector. It is intentionally not a product configuration type: the
-/// harness still renders the normal `[native_trust]` startup shape and starts
+/// harness still renders a normal role directory and starts
 /// the same independent FE/BE processes as every other system scenario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeTrustFixtureMode {
@@ -626,7 +627,7 @@ impl NativeTrustFixtureMode {
 ///
 /// Generated configs retain only an exact `${ENV:...}` reference. The harness
 /// supplies its per-run test secret directly to child processes, never
-/// to the generated TOML or test action log.
+/// to the generated properties or test action log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeTrustFixture {
     deployment_id: String,
@@ -641,27 +642,19 @@ impl Default for NativeTrustFixture {
 }
 
 impl NativeTrustFixture {
-    /// Select an explicit deployment identity for a cold recovery fixture.
-    ///
-    /// The caller must retain evidence that the prior roles using this
-    /// identity are actually isolated. Choosing the identity is configuration,
-    /// not proof of isolation or authority to resume an existing MV owner.
-    /// Fresh secrets, process identities, transport mode and advertise host
-    /// continue to belong to the original fixture preparation path.
+    /// Select the raw node environment for a fixture that needs a specific
+    /// public deployment name. Each independent launch generates its secret.
     pub fn with_deployment_id(mut self, id: &str) -> Result<Self> {
-        let id = DeploymentId::parse(id)
+        DeploymentId::from_node_environment(id)
             .map_err(anyhow::Error::msg)
-            .context("configure explicit Native trust deployment identity")?;
-        self.deployment_id = id.as_str().to_owned();
+            .context("configure explicit Native trust environment")?;
+        self.deployment_id = id.to_owned();
         Ok(self)
     }
 
     pub fn plaintext_ip() -> Self {
         Self {
-            deployment_id: format!(
-                "novarocks-system-{}",
-                novarocks_types::BackendProcessId::new_v7()
-            ),
+            deployment_id: fixture_environment(),
             mode: NativeTrustFixtureMode::Plaintext,
             advertise_host: "127.0.0.1".to_string(),
         }
@@ -669,23 +662,31 @@ impl NativeTrustFixture {
 
     pub fn automatic_dns() -> Self {
         Self {
-            deployment_id: format!(
-                "novarocks-system-{}",
-                novarocks_types::BackendProcessId::new_v7()
-            ),
+            deployment_id: fixture_environment(),
             mode: NativeTrustFixtureMode::Automatic,
             advertise_host: "localhost".to_string(),
         }
     }
 
+    pub fn automatic_encoded_ip() -> Self {
+        Self {
+            advertise_host: "127-0-0-1.ip".to_owned(),
+            ..Self::automatic_dns()
+        }
+    }
+
     pub fn pem_ip() -> Self {
         Self {
-            deployment_id: format!(
-                "novarocks-system-{}",
-                novarocks_types::BackendProcessId::new_v7()
-            ),
+            deployment_id: fixture_environment(),
             mode: NativeTrustFixtureMode::Pem,
             advertise_host: "127.0.0.1".to_string(),
+        }
+    }
+
+    pub fn pem_encoded_ip() -> Self {
+        Self {
+            advertise_host: "127-0-0-1.ip".to_owned(),
+            ..Self::pem_ip()
         }
     }
 
@@ -702,7 +703,7 @@ impl NativeTrustFixture {
         shared_secret: &str,
         identity: NativeProcessIdentity,
     ) -> Result<NativeTrust> {
-        let deployment_id = DeploymentId::parse(&self.deployment_id)
+        let deployment_id = DeploymentId::from_node_environment(&self.deployment_id)
             .map_err(anyhow::Error::msg)
             .context("construct system Native trust probe deployment id")?;
         let secret = ValidatedSharedSecret::new(SecretValue::new(shared_secret))
@@ -720,6 +721,13 @@ impl NativeTrustFixture {
     }
 }
 
+fn fixture_environment() -> String {
+    let id = novarocks_types::BackendProcessId::new_v7()
+        .to_string()
+        .replace('-', "");
+    format!("novarocks_system_{id}")
+}
+
 #[derive(Debug, Clone)]
 struct NativeTrustPemPaths {
     certificate_chain: PathBuf,
@@ -727,7 +735,7 @@ struct NativeTrustPemPaths {
     trust_roots: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct PreparedNativeTrustFixture {
     fixture: NativeTrustFixture,
     shared_secret: String,
@@ -747,9 +755,12 @@ impl PreparedNativeTrustFixture {
         })?;
         let pem_paths =
             write_native_trust_pem_fixture(&native_trust_dir, fixture.advertise_host())?;
+        let mut random = [0u8; 32];
+        fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let shared_secret = random.iter().map(|byte| format!("{byte:02x}")).collect();
         Ok(Self {
             fixture,
-            shared_secret: format!("system-native-trust-{}", next_fragment_failure_token(0)),
+            shared_secret,
             probe_frontend: novarocks_types::FrontendProcessId::new_v7(),
             probe_backend: novarocks_types::BackendProcessId::new_v7(),
             pem_paths,
@@ -925,11 +936,29 @@ fn write_native_trust_pem_fixture(
 /// The harness treats these values as opaque launch inputs. They are applied
 /// after its own invariant process environment, and the per-BE map overrides
 /// the common BE map for a single backend index.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct CrossProcessChildEnvironment {
     pub fe: BTreeMap<String, String>,
     pub be: BTreeMap<String, String>,
     pub be_by_index: BTreeMap<usize, BTreeMap<String, String>>,
+}
+
+impl std::fmt::Debug for CrossProcessChildEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CrossProcessChildEnvironment")
+            .field("fe_keys", &self.fe.keys().collect::<Vec<_>>())
+            .field("be_keys", &self.be.keys().collect::<Vec<_>>())
+            .field(
+                "be_index_keys",
+                &self
+                    .be_by_index
+                    .iter()
+                    .map(|(index, values)| (index, values.keys().collect::<Vec<_>>()))
+                    .collect::<BTreeMap<_, _>>(),
+            )
+            .finish()
+    }
 }
 
 /// Consumer-provided TOML fragments applied after role and port rendering.
@@ -943,10 +972,24 @@ pub struct CrossProcessConfigOverlay {
     /// Per-index BE TOML overlays applied after `be`. Each fragment passes the
     /// same harness-owned-key guard as the common overlay.
     pub be_by_index: BTreeMap<usize, String>,
-    /// Prepared fixture roots for the role TOMLs and their catalog sidecars.
+    /// Prepared catalog inputs copied into each selected role directory.
     pub fe_catalog_root: Option<PathBuf>,
     pub be_catalog_root: Option<PathBuf>,
     pub be_catalog_roots: BTreeMap<usize, PathBuf>,
+    /// A fixture-owned publication shared with another engine. These role
+    /// directories are launched in place, with no overlay or mutation.
+    pub published_roles: Option<PublishedRoleDirectories>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PublishedRoleDirectories {
+    pub frontend: PathBuf,
+    pub backends: Vec<PathBuf>,
+    pub runtime: CrossProcessRuntime,
+    pub working_directory: PathBuf,
+    pub environment: String,
+    pub advertise_host: String,
+    pub local_sql_user: String,
 }
 
 /// Typed inputs for one ephemeral 1FE+NBE cross-process cluster.
@@ -985,6 +1028,7 @@ pub struct CrossProcessClusterOptions {
     /// Number of same-island backends required by the startup topology
     /// barrier. `None` preserves the normal `cluster_size` requirement.
     pub expected_eligible_backend_count: Option<usize>,
+    /// Runner settings used to author role properties for generated clusters.
     pub base_config_path: PathBuf,
     pub runtime_root: PathBuf,
     pub cluster_size: usize,
@@ -1062,13 +1106,7 @@ impl BackendNativeFaultProxies {
             if let Some(root) =
                 root_reply_fault.filter(|root| root.backend_indices.contains(&index))
             {
-                let endpoint = NativeEndpoint::from_host_port(
-                    trust.fixture.advertise_host(),
-                    runtime.fe_grpc_port,
-                )
-                .map_err(anyhow::Error::msg)?;
-                let subject = NativeCallerSubject::parse(format!("fe@{endpoint}"))
-                    .map_err(anyhow::Error::msg)?;
+                let subject = NativeCallerSubject::parse("fe").map_err(anyhow::Error::msg)?;
                 // This verifier uses the existing deployment trust. It never
                 // replaces the original caller's token on the upstream RPC.
                 let verifier = trust.probe_trust()?.server_admission();
@@ -2042,6 +2080,7 @@ fn query_frontend_backend_topology(
         .build()
         .context("build frontend backend topology client")?
         .get(format!("http://{host}:{http_port}/v1/frontend/backends"))
+        .header("X-Trino-User", "novarocks-test")
         .send()
         .context("read frontend backend topology projection")?;
     ensure!(
@@ -2334,7 +2373,7 @@ fn scrape_prometheus_metrics(port: u16) -> Result<String> {
         .set_write_timeout(Some(TOPOLOGY_IO_TIMEOUT_CAP))
         .context("set metrics write timeout")?;
     stream
-        .write_all(b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Trino-User: novarocks-test\r\nConnection: close\r\n\r\n")
         .context("request /metrics")?;
     let mut response = String::new();
     stream
@@ -2374,7 +2413,7 @@ fn get_frontend_management(
         .context("set FE management write timeout")?;
     stream
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Trino-User: novarocks-test\r\nConnection: close\r\n\r\n")
                 .as_bytes(),
         )
         .with_context(|| format!("request FE management endpoint {path}"))?;
@@ -2448,6 +2487,7 @@ fn assert_role_scoped_metrics(
                     .min(TOPOLOGY_IO_TIMEOUT_CAP);
                 Ok(reqwest::blocking::Client::new()
                     .get(format!("http://127.0.0.1:{port}/metrics"))
+                    .header("X-Trino-User", "novarocks-test")
                     .timeout(timeout)
                     .send()?
                     .error_for_status()?
@@ -2844,6 +2884,10 @@ fn bounded_utf8_tail(contents: &str, max_bytes: usize) -> String {
 pub trait TestClusterOwner: Send {
     fn actual_build_information_evidence(&self) -> Result<Option<serde_json::Value>> {
         Ok(None)
+    }
+
+    fn actual_role_launches(&self) -> Vec<process_resources::ProcessLaunchIdentity> {
+        Vec::new()
     }
 
     fn role_launch_progress(
@@ -3284,7 +3328,7 @@ pub struct FeStateStoreFiles {
     pub shared_memory_bytes: Option<u64>,
 }
 
-/// Render the per-process TOML config for cross-process mode.
+/// Combine the runner's typed inputs for a per-process role directory.
 ///
 /// `be_index` is used when `role == Be` to select which BE's ports to use.
 /// It is ignored for `role == Fe`.
@@ -3327,6 +3371,8 @@ pub fn render_cross_process_config(
             );
         }
         ClusterProcessRole::Be => {
+            server.remove("frontend_drain_timeout_ms");
+            server.remove("frontend_cleanup_timeout_ms");
             let be = &runtime.be[be_index];
             server.insert("http_port".to_string(), Value::Integer(i64::from(be.http)));
             server.insert("grpc_port".to_string(), Value::Integer(i64::from(be.grpc)));
@@ -3380,9 +3426,14 @@ pub fn render_cross_process_config(
 
     if role == ClusterProcessRole::Be {
         root.remove("state_store");
+        root.remove("application");
         root.remove("catalog_source");
         if let Some(catalog) = root.get_mut("catalog").and_then(Value::as_table_mut) {
             catalog.remove("store");
+        }
+        if let Some(runtime) = root.get_mut("runtime").and_then(Value::as_table_mut) {
+            runtime.remove("query_blocking_worker_threads");
+            runtime.remove("query_blocking_queue_capacity");
         }
     }
 
@@ -3750,6 +3801,7 @@ pub struct CrossProcessCluster {
     be_config_paths: Vec<PathBuf>,
     fe_config_path: PathBuf,
     fe_server_info_log: Option<PathBuf>,
+    role_working_directory: Option<PathBuf>,
     be_processes: Vec<ManagedProcess>,
     fe_process: ManagedProcess,
     be_log_history: Vec<String>,
@@ -3917,7 +3969,7 @@ impl CrossProcessCluster {
             .context("build statement observation client")?
             .post(format!(
                 "http://127.0.0.1:{}/v1/diagnostics/preparation/statement/{operation}",
-                self.runtime.fe_http_port
+                self.runtime.fe_trino_port
             ))
             .bearer_auth(secret)
             .json(request)
@@ -4090,25 +4142,58 @@ impl CrossProcessCluster {
         )?;
         let mut runtime_dir = RuntimeDirGuard::new(create_runtime_dir(&runtime_root)?);
         runtime_dir.retain_on_failure = true;
-        let native_trust_fixture =
+        let mut native_trust_fixture =
             PreparedNativeTrustFixture::prepare(native_trust_fixture, runtime_dir.path())?;
-        let fe_server_info_log = (launch_profile == LaunchProfile::FaultScenario).then(|| {
-            let log_dir = fe_environment
-                .entry("NOVAROCKS_LOG_DIR".into())
-                .or_insert_with(|| {
-                    runtime_dir
-                        .path()
-                        .join("fe-server-log")
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .clone();
-            let basename = fe_environment
-                .get("NOVAROCKS_LOG_BASENAME")
-                .map(String::as_str)
-                .unwrap_or("novarocks");
-            PathBuf::from(log_dir).join(format!("{basename}.INFO"))
-        });
+        let published = config_overlay.published_roles.as_ref();
+        let role_working_directory = published.map(|roles| roles.working_directory.clone());
+        if let Some(roles) = published {
+            ensure!(
+                roles.backends.len() == cluster_size && roles.runtime.be.len() == cluster_size,
+                "published role directories require every configured backend instance"
+            );
+            ensure!(
+                config_overlay.fe.is_none()
+                    && config_overlay.be.is_none()
+                    && config_overlay.be_by_index.is_empty()
+                    && config_overlay.fe_catalog_root.is_none()
+                    && config_overlay.be_catalog_root.is_none()
+                    && config_overlay.be_catalog_roots.is_empty()
+                    && proxy_config.backend_retained_byte_limits.is_empty()
+                    && root_reply_fault_config.is_none(),
+                "published role directories cannot be combined with overlays or Native proxies"
+            );
+            ensure!(
+                roles.working_directory.is_dir(),
+                "published role working directory must exist"
+            );
+            ensure!(
+                native_trust_fixture.fixture.mode() == NativeTrustFixtureMode::Plaintext,
+                "published fixture is authored for H2C"
+            );
+            native_trust_fixture.fixture = native_trust_fixture
+                .fixture
+                .with_deployment_id(&roles.environment)?;
+            NativeEndpoint::from_host_port(&roles.advertise_host, roles.runtime.fe_grpc_port)
+                .map_err(anyhow::Error::msg)
+                .context("published fixture Native reference")?;
+            native_trust_fixture.fixture.advertise_host = roles.advertise_host.clone();
+            const PUBLISHED_SECRET: &str = "NOVAROCKS_NATIVE_SHARED_SECRET";
+            native_trust_fixture.shared_secret = fe_environment
+                .get(PUBLISHED_SECRET)
+                .cloned()
+                .or_else(|| std::env::var(PUBLISHED_SECRET).ok())
+                .context("published roles require NOVAROCKS_NATIVE_SHARED_SECRET")?;
+            fe_environment.insert(
+                PUBLISHED_SECRET.to_owned(),
+                native_trust_fixture.shared_secret.clone(),
+            );
+            for environment in &mut be_environments {
+                environment.insert(
+                    PUBLISHED_SECRET.to_owned(),
+                    native_trust_fixture.shared_secret.clone(),
+                );
+            }
+        }
         fe_environment.insert(
             SYSTEM_NATIVE_TRUST_SECRET_ENV.to_string(),
             native_trust_fixture.shared_secret.clone(),
@@ -4121,7 +4206,10 @@ impl CrossProcessCluster {
         }
         let failure_log_redactions =
             collect_failure_log_redactions(&fe_environment, &be_environments)?;
-        let reserved = ReservedRuntimePorts::new(cluster_size)?;
+        let reserved = published
+            .is_none()
+            .then(|| ReservedRuntimePorts::new(cluster_size))
+            .transpose()?;
         let query_transport = test_sessions
             .as_ref()
             .and_then(|plan| plan.transport("query-lifecycle-faults"))
@@ -4140,19 +4228,10 @@ impl CrossProcessCluster {
             .transpose()?;
 
         // Build runtime port record from reserved ports (before releasing any).
-        let runtime = CrossProcessRuntime {
-            be: reserved
-                .be_ports
-                .iter()
-                .map(|bp| BePorts {
-                    http: bp.http.port(),
-                    grpc: bp.grpc.port(),
-                    control_grpc: bp.control_grpc.port(),
-                })
-                .collect(),
-            fe_http_port: reserved.fe_http_port.port(),
-            fe_grpc_port: reserved.fe_grpc_port.port(),
-            fe_trino_port: reserved.fe_trino_port.port(),
+        let runtime = match (&reserved, published) {
+            (Some(reserved), None) => reserved.runtime(),
+            (None, Some(roles)) => roles.runtime.clone(),
+            _ => unreachable!("one role directory input is selected"),
         };
         let native_proxy_config = proxy_config.clone();
         let mut native_fault_proxies = BackendNativeFaultProxies::start(
@@ -4165,61 +4244,7 @@ impl CrossProcessCluster {
         let be_control_grpc_ports = native_fault_proxies.advertised_control_ports(&runtime);
 
         validate_be_config_overrides(&config_overlay.be_by_index, cluster_size)?;
-
-        let base_config = fs::read_to_string(&base_config_path).with_context(|| {
-            format!(
-                "read standalone config for cross-process mode: {}",
-                base_config_path.display()
-            )
-        })?;
-        let sql_user = base_config
-            .parse::<Value>()
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("standalone_server")
-                    .and_then(|server| server.get("user"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-            })
-            .unwrap_or_else(|| "root".to_string());
-
-        let render = |role: ClusterProcessRole, be_index: usize| -> Result<String> {
-            render_cross_process_launch_config(CrossProcessLaunchConfig {
-                base_config: &base_config,
-                role,
-                be_index,
-                runtime: &runtime,
-                be_advertised_grpc_port: (role == ClusterProcessRole::Be)
-                    .then(|| native_fault_proxies.advertised_port(be_index))
-                    .flatten(),
-                be_advertised_control_grpc_port: (role == ClusterProcessRole::Be)
-                    .then(|| native_fault_proxies.advertised_control_port(be_index))
-                    .flatten(),
-                runtime_dir: runtime_dir.path(),
-                query_lifecycle_faults_enabled,
-                cleanup_faults_enabled,
-                overlays: match role {
-                    ClusterProcessRole::Fe => config_overlay.fe.as_deref().into_iter().collect(),
-                    ClusterProcessRole::Be => config_overlay
-                        .be
-                        .as_deref()
-                        .into_iter()
-                        .chain(
-                            config_overlay
-                                .be_by_index
-                                .get(&be_index)
-                                .map(String::as_str),
-                        )
-                        .collect(),
-                },
-                native_trust_fixture: &native_trust_fixture,
-            })
-        };
-
-        // Write per-BE configs.
-        let mut be_config_paths: Vec<PathBuf> = Vec::with_capacity(cluster_size);
-        let mut rendered_be_configs: Vec<String> = Vec::with_capacity(cluster_size);
+        validate_be_config_overrides(&config_overlay.be_catalog_roots, cluster_size)?;
         let fragment_failure_trigger_paths = (0..cluster_size)
             .map(|index| {
                 runtime_dir
@@ -4227,56 +4252,137 @@ impl CrossProcessCluster {
                     .join(format!("be_{index}.fragment_failure_trigger"))
             })
             .collect::<Vec<_>>();
-        for i in 0..cluster_size {
-            let be_catalog_root = config_overlay
-                .be_catalog_roots
-                .get(&i)
-                .or(config_overlay.be_catalog_root.as_ref())
-                .map(PathBuf::as_path);
-            let be_config_path = role_catalog_config_path(
-                runtime_dir.path(),
-                be_catalog_root,
-                &format!("be_{i}.toml"),
-            )?;
-            let rendered =
-                bind_role_catalog_config(render(ClusterProcessRole::Be, i)?, be_catalog_root)?;
-            fs::write(&be_config_path, &rendered)
-                .with_context(|| format!("write {}", be_config_path.display()))?;
-            be_config_paths.push(be_config_path);
-            rendered_be_configs.push(rendered);
-        }
 
-        // Write FE config.
-        let fe_config_path = role_catalog_config_path(
-            runtime_dir.path(),
-            config_overlay.fe_catalog_root.as_deref(),
-            "fe.toml",
-        )?;
-        let rendered_fe_config = bind_role_catalog_config(
-            render(ClusterProcessRole::Fe, 0)?,
-            config_overlay.fe_catalog_root.as_deref(),
-        )?;
-        fs::write(&fe_config_path, &rendered_fe_config)
-            .with_context(|| format!("write {}", fe_config_path.display()))?;
-        let effective_launch_config_evidence =
-            effective_launch_config::build_effective_launch_config_evidence(
-                effective_launch_config::EffectiveLaunchConfigInput {
+        let (
+            fe_config_path,
+            be_config_paths,
+            sql_user,
+            fe_server_info_log,
+            effective_launch_config_evidence,
+        ) = if let Some(roles) = published {
+            (
+                roles.frontend.clone(),
+                roles.backends.clone(),
+                roles.local_sql_user.clone(),
+                None,
+                effective_launch_config::build_published_launch_config_evidence(
+                    roles,
                     launch_profile,
-                    cluster_size,
-                    expected_eligible_backend_count,
+                    runtime_dir.path(),
+                )?,
+            )
+        } else {
+            let base_config = fs::read_to_string(&base_config_path).with_context(|| {
+                format!(
+                    "read harness settings for cross-process mode: {}",
+                    base_config_path.display()
+                )
+            })?;
+            let render = |role: ClusterProcessRole, be_index: usize| -> Result<String> {
+                render_cross_process_launch_config(CrossProcessLaunchConfig {
+                    base_config: &base_config,
+                    role,
+                    be_index,
                     runtime: &runtime,
+                    be_advertised_grpc_port: (role == ClusterProcessRole::Be)
+                        .then(|| native_fault_proxies.advertised_port(be_index))
+                        .flatten(),
+                    be_advertised_control_grpc_port: (role == ClusterProcessRole::Be)
+                        .then(|| native_fault_proxies.advertised_control_port(be_index))
+                        .flatten(),
                     runtime_dir: runtime_dir.path(),
-                    advertise_host: native_trust_fixture.fixture.advertise_host(),
-                    frontend_config: &rendered_fe_config,
-                    backend_configs: &rendered_be_configs,
-                    frontend_environment: &fe_environment,
-                    backend_environments: &be_environments,
-                    native_proxy_config: &native_proxy_config,
-                    native_root_reply_fault: root_reply_fault_config.as_ref(),
-                    advertised_backend_grpc_ports: &be_grpc_ports,
-                    advertised_backend_control_grpc_ports: &be_control_grpc_ports,
-                },
+                    query_lifecycle_faults_enabled,
+                    cleanup_faults_enabled,
+                    overlays: match role {
+                        ClusterProcessRole::Fe => {
+                            config_overlay.fe.as_deref().into_iter().collect()
+                        }
+                        ClusterProcessRole::Be => config_overlay
+                            .be
+                            .as_deref()
+                            .into_iter()
+                            .chain(
+                                config_overlay
+                                    .be_by_index
+                                    .get(&be_index)
+                                    .map(String::as_str),
+                            )
+                            .collect(),
+                    },
+                    native_trust_fixture: &native_trust_fixture,
+                })
+            };
+
+            // Write per-BE configs.
+            let mut be_config_paths: Vec<PathBuf> = Vec::with_capacity(cluster_size);
+            let mut rendered_be_configs: Vec<String> = Vec::with_capacity(cluster_size);
+            for i in 0..cluster_size {
+                let be_catalog_root = config_overlay
+                    .be_catalog_roots
+                    .get(&i)
+                    .or(config_overlay.be_catalog_root.as_ref())
+                    .map(PathBuf::as_path);
+                let rendered =
+                    bind_role_catalog_config(render(ClusterProcessRole::Be, i)?, be_catalog_root)?;
+                let (be_config_path, _) = role_directory::write_role_directory(
+                    runtime_dir.path(),
+                    ClusterProcessRole::Be,
+                    i,
+                    &rendered,
+                    be_catalog_root,
+                    launch_profile,
+                )?;
+                be_config_paths.push(be_config_path);
+                rendered_be_configs.push(rendered);
+            }
+
+            // Write FE config.
+            let rendered_fe_config = bind_role_catalog_config(
+                render(ClusterProcessRole::Fe, 0)?,
+                config_overlay.fe_catalog_root.as_deref(),
             )?;
+            let effective_fe_settings = rendered_fe_config.parse::<Value>()?;
+            let sql_user = effective_fe_settings
+                .get("standalone_server")
+                .and_then(|server| server.get("user"))
+                .and_then(Value::as_str)
+                .unwrap_or("root")
+                .to_owned();
+            let (fe_config_path, fe_server_info_log) = role_directory::write_role_directory(
+                runtime_dir.path(),
+                ClusterProcessRole::Fe,
+                0,
+                &rendered_fe_config,
+                config_overlay.fe_catalog_root.as_deref(),
+                launch_profile,
+            )?;
+            let effective_launch_config_evidence =
+                effective_launch_config::build_effective_launch_config_evidence(
+                    effective_launch_config::EffectiveLaunchConfigInput {
+                        launch_profile,
+                        cluster_size,
+                        expected_eligible_backend_count,
+                        runtime: &runtime,
+                        runtime_dir: runtime_dir.path(),
+                        advertise_host: native_trust_fixture.fixture.advertise_host(),
+                        frontend_config: &rendered_fe_config,
+                        backend_configs: &rendered_be_configs,
+                        frontend_environment: &fe_environment,
+                        backend_environments: &be_environments,
+                        native_proxy_config: &native_proxy_config,
+                        native_root_reply_fault: root_reply_fault_config.as_ref(),
+                        advertised_backend_grpc_ports: &be_grpc_ports,
+                        advertised_backend_control_grpc_ports: &be_control_grpc_ports,
+                    },
+                )?;
+            (
+                fe_config_path,
+                be_config_paths,
+                sql_user,
+                fe_server_info_log,
+                effective_launch_config_evidence,
+            )
+        };
 
         if let Some(check) = prelaunch_check {
             check(&effective_launch_config_evidence)?;
@@ -4340,14 +4446,20 @@ impl CrossProcessCluster {
         let started: Result<_> = (|| {
             // Start FE before BEs so every backend uses the same authenticated
             // self-registration ingress from its first announce attempt.
-            let _ = reserved.fe_http_port.release();
-            let _ = reserved.fe_grpc_port.release();
-            let _ = reserved.fe_trino_port.release();
+            let be_reservations: Vec<_> = if let Some(reserved) = reserved {
+                let _ = reserved.fe_http_port.release();
+                let _ = reserved.fe_grpc_port.release();
+                let _ = reserved.fe_trino_port.release();
+                reserved.be_ports.into_iter().map(Some).collect()
+            } else {
+                (0..cluster_size).map(|_| None).collect()
+            };
             let (fe_process, fe_launch_identity) = spawn_novarocks_process(ProcessLaunch {
                 binary: &fe_binary,
                 role: "fe",
                 identity_role: "fe",
                 config_path: &fe_config_path,
+                working_directory: role_working_directory.as_deref(),
                 marker: &format!(
                     "{} role=fe trino_port=",
                     novarocks_failpoint::observation_marker::READY
@@ -4367,6 +4479,12 @@ impl CrossProcessCluster {
                 launch_profile,
             })?;
             initial_fe = Some(fe_process);
+            verify_launched_role_ports(
+                &fe_launch_identity,
+                runtime.fe_http_port,
+                Some(runtime.fe_trino_port),
+                None,
+            )?;
             let fe_process = initial_fe
                 .as_mut()
                 .expect("started FE retained by startup owner");
@@ -4383,23 +4501,28 @@ impl CrossProcessCluster {
             // Spawn all BEs: release each BE's ports immediately before spawning it.
             let be_processes = &mut initial_be;
             let mut be_launch_identities = Vec::with_capacity(cluster_size);
-            for (i, (reserved_be, be_config_path)) in reserved
-                .be_ports
+            for (i, (reserved_be, be_config_path)) in be_reservations
                 .into_iter()
                 .zip(be_config_paths.iter())
                 .enumerate()
             {
-                let grpc_port = reserved_be.grpc.port();
-                let control_grpc_port = reserved_be.control_grpc.port();
-                let _ = reserved_be.http.release();
-                let _ = reserved_be.grpc.release();
-                let _ = reserved_be.control_grpc.release();
+                let BePorts {
+                    grpc: grpc_port,
+                    control_grpc: control_grpc_port,
+                    ..
+                } = runtime.be[i];
+                if let Some(reserved_be) = reserved_be {
+                    let _ = reserved_be.http.release();
+                    let _ = reserved_be.grpc.release();
+                    let _ = reserved_be.control_grpc.release();
+                }
                 let identity_role = format!("be-{i}");
                 let (be_process, be_launch_identity) = spawn_novarocks_process(ProcessLaunch {
                     binary: &be_binaries[i],
                     role: "be",
                     identity_role: &identity_role,
                     config_path: be_config_path,
+                    working_directory: role_working_directory.as_deref(),
                     marker: &format!("{} role=be", novarocks_failpoint::observation_marker::READY),
                     startup_timeout: capped_role_startup_timeout(
                         startup_timeout,
@@ -4416,6 +4539,12 @@ impl CrossProcessCluster {
                     launch_profile,
                 })?;
                 be_processes.push(be_process);
+                verify_launched_role_ports(
+                    &be_launch_identity,
+                    runtime.be[i].http,
+                    None,
+                    Some((grpc_port, control_grpc_port)),
+                )?;
                 let be_process = be_processes
                     .last()
                     .expect("started BE retained by startup owner");
@@ -4515,6 +4644,7 @@ impl CrossProcessCluster {
             be_config_paths,
             fe_config_path,
             fe_server_info_log,
+            role_working_directory,
             be_processes,
             fe_process,
             be_log_history: vec![String::new(); cluster_size],
@@ -4537,7 +4667,7 @@ impl CrossProcessCluster {
         &self.runtime
     }
 
-    /// Secret-free evidence derived from the exact rendered process configs.
+    /// Launch settings before acquisition, with each role's actual sources in its launch receipt.
     pub fn effective_launch_config_evidence(&self) -> &EffectiveLaunchConfigEvidence {
         &self.effective_launch_config_evidence
     }
@@ -4786,14 +4916,9 @@ impl CrossProcessCluster {
         let control = self.native_root_reply_fault(index)?;
         let mut peers = Vec::with_capacity(self.runtime.be.len());
         for backend in 0..self.runtime.be.len() {
-            let endpoint = NativeEndpoint::from_host_port(
-                self.native_trust_fixture.fixture.advertise_host(),
-                self.be_grpc_ports[backend],
-            )
-            .map_err(anyhow::Error::msg)?;
             peers.push((
                 backend,
-                NativeCallerSubject::parse(format!("be@{endpoint}")).map_err(anyhow::Error::msg)?,
+                NativeCallerSubject::parse("be").map_err(anyhow::Error::msg)?,
                 self.backend_process_id(backend)?,
             ));
         }
@@ -5106,6 +5231,14 @@ impl CrossProcessCluster {
         get_frontend_management(self.runtime.fe_http_port, path, timeout)
     }
 
+    pub fn frontend_local_get(
+        &self,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<FrontendManagementResponse> {
+        get_frontend_management(self.runtime.fe_trino_port, path, timeout)
+    }
+
     /// Replace one BE with an explicitly selected binary and wait for its new
     /// process identity to enter the requested exact compatibility island.
     /// This is a system-test-only launch control; the server still derives its
@@ -5138,6 +5271,16 @@ impl CrossProcessCluster {
         self.be_processes[index]
             .request_termination()
             .with_context(|| format!("send SIGTERM to cross-process BE[{index}]"))
+    }
+
+    /// Waits for a prior `begin_be_drain` request to finish successfully.
+    #[cfg(unix)]
+    pub fn wait_be_exit_until(&mut self, index: usize, deadline: Instant) -> Result<()> {
+        self.ensure_be_index(index)?;
+        self.be_processes[index]
+            .wait_for_successful_exit_until(deadline)
+            .with_context(|| format!("wait for cross-process BE[{index}] graceful exit"))
+            .map(|_| ())
     }
 
     /// Keep generated config and logs when the handle is dropped.
@@ -5390,6 +5533,9 @@ impl CrossProcessCluster {
             &self.fe_config_path,
             self.launch_profile,
         );
+        if let Some(directory) = &self.role_working_directory {
+            command.current_dir(directory);
+        }
         let evidence = self.runtime_dir.join(format!(
             "fe-restart-{}.build-info.json",
             next_fragment_failure_token(0)
@@ -5424,8 +5570,14 @@ impl CrossProcessCluster {
             .context("restart cross-process FE")?;
         self.unconfirmed_role_launch = previous_unconfirmed_launch;
         self.fe_launch_identity =
-            process_resources::capture_process_launch_identity("fe", self.fe_process.pid())
+            observe_role_launch(&self.fe_process, "fe", "fe", &self.fe_config_path)
                 .context("capture FE process identity after restart")?;
+        verify_launched_role_ports(
+            &self.fe_launch_identity,
+            self.runtime.fe_http_port,
+            Some(self.runtime.fe_trino_port),
+            None,
+        )?;
         println!(
             "restarted cross-process FE pid={} config={}",
             self.fe_process.pid(),
@@ -5456,6 +5608,13 @@ impl TestClusterOwner for CrossProcessCluster {
 
     fn actual_build_information_evidence(&self) -> Result<Option<serde_json::Value>> {
         self.build_information_evidence().map(Some)
+    }
+
+    fn actual_role_launches(&self) -> Vec<process_resources::ProcessLaunchIdentity> {
+        std::iter::once(&self.fe_launch_identity)
+            .chain(&self.be_launch_identities)
+            .cloned()
+            .collect()
     }
     fn role_launch_progress(
         &self,
@@ -5542,7 +5701,7 @@ impl TestClusterOwner for CrossProcessCluster {
             None => (None, Instant::now() + TOPOLOGY_IO_TIMEOUT_CAP),
         };
         query_lifecycle_structured_snapshot_from_fe(
-            self.runtime.fe_http_port,
+            self.runtime.fe_trino_port,
             bearer.as_deref(),
             deadline,
         )
@@ -6284,6 +6443,9 @@ impl TestClusterOwner for CrossProcessCluster {
         )?;
         let mut command =
             build_novarocks_command_with_profile(&binary, "be", &config_path, self.launch_profile);
+        if let Some(directory) = &self.role_working_directory {
+            command.current_dir(directory);
+        }
         let evidence = self.runtime_dir.join(format!(
             "be-{index}-restart-{}.build-info.json",
             next_fragment_failure_token(index)
@@ -6322,11 +6484,16 @@ impl TestClusterOwner for CrossProcessCluster {
             .map_err(|error| map_novarocks_process_error(&binary, "be", marker, error))
             .with_context(|| format!("restart cross-process BE[{index}]"))?;
         self.unconfirmed_role_launch = previous_unconfirmed_launch;
-        let launch_identity = process_resources::capture_process_launch_identity(
-            format!("be-{index}"),
-            be_process.pid(),
-        )
-        .with_context(|| format!("capture BE[{index}] process identity after restart"))?;
+        let launch_identity =
+            observe_role_launch(be_process, "be", &format!("be-{index}"), &config_path)
+                .with_context(|| format!("capture BE[{index}] process identity after restart"))?;
+        let ports = self.runtime.be[index];
+        verify_launched_role_ports(
+            &launch_identity,
+            ports.http,
+            None,
+            Some((ports.grpc, ports.control_grpc)),
+        )?;
         println!(
             "restarted cross-process BE[{index}] pid={} config={}",
             be_process.pid(),
@@ -6582,7 +6749,7 @@ fn build_novarocks_command_with_profile(
         .arg("standalone")
         .arg("--role")
         .arg(role)
-        .arg("--config")
+        .arg("--etc-dir")
         .arg(config_path)
         .env("NO_PROXY", "127.0.0.1,localhost");
     apply_launch_profile(&mut command, launch_profile);
@@ -6625,6 +6792,7 @@ struct ProcessLaunch<'a> {
     role: &'a str,
     identity_role: &'a str,
     config_path: &'a Path,
+    working_directory: Option<&'a Path>,
     marker: &'a str,
     startup_timeout: Duration,
     payload_lifetime: Option<(Instant, Instant)>,
@@ -6642,6 +6810,7 @@ fn spawn_novarocks_process(
         role,
         identity_role,
         config_path,
+        working_directory,
         marker,
         startup_timeout,
         payload_lifetime,
@@ -6652,6 +6821,9 @@ fn spawn_novarocks_process(
     } = launch;
     let mut command =
         build_novarocks_command_with_profile(binary, role, config_path, launch_profile);
+    if let Some(directory) = working_directory {
+        command.current_dir(directory);
+    }
     if let Some(declaration) = test_session {
         command.arg("--test-session").arg(declaration);
     }
@@ -6669,11 +6841,8 @@ fn spawn_novarocks_process(
     );
     match result {
         Ok(mut process) => {
-            let evidence =
-                process_resources::capture_process_launch_identity(identity_role, process.pid())
-                    .with_context(|| {
-                        format!("capture {identity_role} process identity after spawn")
-                    });
+            let evidence = observe_role_launch(&process, role, identity_role, config_path)
+                .with_context(|| format!("capture {identity_role} process identity after spawn"));
             match evidence {
                 Ok(identity) => Ok((process, identity)),
                 Err(primary) => {
@@ -6689,6 +6858,106 @@ fn spawn_novarocks_process(
         }
         Err(error) => Err(map_novarocks_process_error(binary, role, marker, error)),
     }
+}
+
+fn observe_role_launch(
+    process: &ManagedProcess,
+    role: &str,
+    identity_role: &str,
+    etc_dir: &Path,
+) -> Result<process_resources::ProcessLaunchIdentity> {
+    let mut identity =
+        process_resources::capture_process_launch_identity(identity_role, process.pid())?;
+    identity.ready = Some(read_role_ready(process, role, etc_dir)?);
+    Ok(identity)
+}
+
+fn verify_launched_role_ports(
+    identity: &process_resources::ProcessLaunchIdentity,
+    http: u16,
+    sql: Option<u16>,
+    native: Option<(u16, u16)>,
+) -> Result<()> {
+    let ready = identity
+        .ready
+        .as_ref()
+        .context("role launch omitted READY")?;
+    ensure!(
+        ready.http_port == http
+            && ready.local_sql_port == sql
+            && ready.native_data_port.zip(ready.native_control_port) == native,
+        "role {} reported different listener ports than its launch input",
+        identity.role,
+    );
+    Ok(())
+}
+
+fn read_role_ready(
+    process: &ManagedProcess,
+    role: &str,
+    etc_dir: &Path,
+) -> Result<process_resources::RoleDirectoryLaunch> {
+    let ready =
+        process
+            .stdout_log_source()
+            .with_bounded_snapshot_reader(u64::MAX, |source, _| {
+                for line in BufReader::new(source).lines() {
+                    let line = line?;
+                    let Some(fields) = line
+                        .strip_prefix(novarocks_failpoint::observation_marker::READY)
+                        .and_then(|value| value.strip_prefix(' '))
+                    else {
+                        continue;
+                    };
+                    let values = fields
+                        .split_ascii_whitespace()
+                        .filter_map(|field| field.split_once('='))
+                        .collect::<BTreeMap<_, _>>();
+                    let required = |name| {
+                        values
+                            .get(name)
+                            .copied()
+                            .with_context(|| format!("READY missing {name}"))
+                    };
+                    ensure!(
+                        required("role")? == role
+                            && required("pid")?.parse::<u32>()? == process.pid(),
+                        "READY identifies a different role or PID"
+                    );
+                    let http_port = required("http_port")?.parse::<u16>()?;
+                    let local_sql_port = if role == "fe" {
+                        Some(required("trino_port")?.parse::<u16>()?)
+                    } else {
+                        None
+                    };
+                    ensure!(
+                        http_port != 0 && local_sql_port != Some(0),
+                        "READY must publish bound HTTP ports"
+                    );
+                    return Ok(process_resources::RoleDirectoryLaunch {
+                        etc_dir: etc_dir.to_owned(),
+                        configuration_sha256: preconfigured_catalog::role_directory_digest(
+                            etc_dir,
+                        )?,
+                        environment: required("environment")?.to_owned(),
+                        installation_node_id: required("node_id")?.to_owned(),
+                        http_port,
+                        local_sql_port,
+                        native_data_port: (role == "be")
+                            .then(|| required("grpc_port")?.parse().context("BE Data READY port"))
+                            .transpose()?,
+                        native_control_port: (role == "be")
+                            .then(|| {
+                                required("control_grpc_port")?
+                                    .parse()
+                                    .context("BE Control READY port")
+                            })
+                            .transpose()?,
+                    });
+                }
+                bail!("no READY record in the actual role stdout")
+            })?;
+    Ok(ready)
 }
 
 fn role_payload_lifetime(
@@ -6892,8 +7161,12 @@ fn merge_toml_table(
     }
 }
 
-fn role_catalog_directory(runtime: &Path, config_filename: &str) -> PathBuf {
-    runtime.join(format!("{config_filename}.d"))
+fn role_catalog_directory(runtime: &Path, role: ClusterProcessRole, index: usize) -> PathBuf {
+    let roles = runtime.join("roles");
+    match role {
+        ClusterProcessRole::Fe => roles.join("fe"),
+        ClusterProcessRole::Be => roles.join(format!("be-{index}")),
+    }
 }
 
 fn bind_role_catalog_config(rendered: String, fixture: Option<&Path>) -> Result<String> {
@@ -6917,12 +7190,7 @@ fn bind_role_catalog_config(rendered: String, fixture: Option<&Path>) -> Result<
     toml::to_string(&config).context("serialize frozen role catalog config")
 }
 
-fn role_catalog_config_path(runtime: &Path, fixture: Option<&Path>, toml: &str) -> Result<PathBuf> {
-    let Some(fixture) = fixture else {
-        return Ok(runtime.join(toml));
-    };
-    let role_root = role_catalog_directory(runtime, toml);
-    fs::create_dir(&role_root).context("create fixture role config directory")?;
+pub fn stage_role_catalogs(role_root: &Path, fixture: &Path) -> Result<()> {
     for relative in [
         "catalog",
         "novarocks/catalog",
@@ -6944,7 +7212,7 @@ fn role_catalog_config_path(runtime: &Path, fixture: Option<&Path>, toml: &str) 
             fs::copy(entry.path(), destination.join(entry.file_name()))?;
         }
     }
-    Ok(role_root.join(toml))
+    Ok(())
 }
 
 fn resolve_be_environments(
@@ -6970,8 +7238,8 @@ fn resolve_be_environments(
         .collect())
 }
 
-fn validate_be_config_overrides(
-    overrides: &BTreeMap<usize, String>,
+fn validate_be_config_overrides<T>(
+    overrides: &BTreeMap<usize, T>,
     cluster_size: usize,
 ) -> Result<()> {
     for index in overrides.keys() {
@@ -7120,6 +7388,23 @@ struct ReservedRuntimePorts {
 }
 
 impl ReservedRuntimePorts {
+    fn runtime(&self) -> CrossProcessRuntime {
+        CrossProcessRuntime {
+            be: self
+                .be_ports
+                .iter()
+                .map(|ports| BePorts {
+                    http: ports.http.port(),
+                    grpc: ports.grpc.port(),
+                    control_grpc: ports.control_grpc.port(),
+                })
+                .collect(),
+            fe_http_port: self.fe_http_port.port(),
+            fe_grpc_port: self.fe_grpc_port.port(),
+            fe_trino_port: self.fe_trino_port.port(),
+        }
+    }
+
     fn new(cluster_size: usize) -> Result<Self> {
         assert!(cluster_size >= 1, "cluster_size must be >= 1");
         let mut be_ports = Vec::with_capacity(cluster_size);
@@ -7188,29 +7473,23 @@ fn require_local_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Re
     // pass while the records were still there. Only the SQLite provider keeps
     // its store in this directory; refuse rather than quietly no-op if the
     // launched FE owns its durable state somewhere this function cannot reach.
-    let rendered = fs::read_to_string(fe_config_path)
-        .with_context(|| format!("read {}", fe_config_path.display()))?;
-    let parsed = rendered
-        .parse::<Value>()
-        .with_context(|| format!("parse {}", fe_config_path.display()))?;
-    let state_store = parsed.get("state_store").and_then(Value::as_table);
-    let provider = state_store
-        .and_then(|section| section.get("provider"))
-        .and_then(Value::as_str);
-    if provider != Some("sqlite") {
-        bail!(
-            "cannot destroy the FE durable state store: {} declares [state_store] provider {:?}, \
-             but only \"sqlite\" keeps its store under the launch runtime directory",
-            fe_config_path.display(),
-            provider
-        );
-    }
-    let configured_path = state_store
-        .and_then(|section| section.get("path"))
-        .and_then(Value::as_str)
-        .map(Path::new);
+    let sidecar = fe_config_path.join("novarocks.properties");
+    let rendered =
+        fs::read_to_string(&sidecar).with_context(|| format!("read {}", sidecar.display()))?;
+    let expected = preconfigured_catalog::java_properties(&BTreeMap::from([(
+        "novarocks.state-store.path".to_owned(),
+        runtime_dir
+            .join(FE_STATE_STORE_FILE_NAME)
+            .to_str()
+            .context("SQLite path must be UTF-8")?
+            .to_owned(),
+    )]));
+    let configured = rendered
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("novarocks.state-store.path="));
     ensure!(
-        configured_path == Some(runtime_dir.join(FE_STATE_STORE_FILE_NAME).as_path()),
+        configured == Some(expected.trim_end()),
         "FE SQLite config {} does not name its launch-owned database",
         fe_config_path.display()
     );
@@ -9054,12 +9333,15 @@ mod tests {
                 NativeProcessIdentity::Frontend(first.probe_frontend),
             )
             .unwrap();
-        assert_eq!(probe.deployment_id().as_str(), expected);
+        assert_eq!(
+            probe.deployment_id(),
+            &DeploymentId::from_node_environment(expected).unwrap()
+        );
     }
 
     #[test]
     fn explicit_native_deployment_reaches_role_renderer_restart_and_both_probes() {
-        let expected = "retained-native-deployment";
+        let expected = "retained_native_deployment";
         let mut fixture = rendered_native_trust_fixture();
         fixture.fixture = NativeTrustFixture::automatic_dns()
             .with_deployment_id(expected)
@@ -9110,8 +9392,9 @@ mod tests {
         let backend_probe = fixture
             .backend_probe_trust()
             .expect("original backend probe");
-        assert_eq!(frontend_probe.deployment_id().as_str(), expected);
-        assert_eq!(backend_probe.deployment_id().as_str(), expected);
+        let domain = DeploymentId::from_node_environment(expected).unwrap();
+        assert_eq!(frontend_probe.deployment_id(), &domain);
+        assert_eq!(backend_probe.deployment_id(), &domain);
         assert_eq!(
             frontend_probe.local_process_identity(),
             Some(NativeProcessIdentity::Frontend(fixture.probe_frontend))
@@ -9502,14 +9785,42 @@ access_key_secret = "admin123"
         assert!(PreparedRoleCatalogDirectory::prepare(fixture.root(), &[]).is_err());
         let output = root.path().join("runtime");
         fs::create_dir(&output).unwrap();
-        for file in ["fe.toml", "be_0.toml"] {
-            let config = role_catalog_config_path(&output, Some(fixture.root()), file).unwrap();
-            let rendered =
-                bind_role_catalog_config(fixture.overlay().unwrap(), Some(fixture.root())).unwrap();
-            let rendered: Value = rendered.parse().unwrap();
-            assert_eq!(rendered["catalog"]["config_dir"].as_str(), Some("catalog"));
+        let runtime = make_runtime_1be();
+        let trust = rendered_native_trust_fixture();
+        let overlay = fixture.overlay().unwrap();
+        for role in [ClusterProcessRole::Fe, ClusterProcessRole::Be] {
+            let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
+                base_config: BASE_CONFIG,
+                role,
+                be_index: 0,
+                runtime: &runtime,
+                be_advertised_grpc_port: None,
+                be_advertised_control_grpc_port: None,
+                runtime_dir: &output,
+                query_lifecycle_faults_enabled: false,
+                cleanup_faults_enabled: false,
+                overlays: vec![&overlay],
+                native_trust_fixture: &trust,
+            })
+            .unwrap();
+            let rendered = bind_role_catalog_config(rendered, Some(fixture.root())).unwrap();
+            let (directory, _) = role_directory::write_role_directory(
+                &output,
+                role,
+                0,
+                &rendered,
+                Some(fixture.root()),
+                LaunchProfile::Performance,
+            )
+            .unwrap();
+            let config = fs::read_to_string(directory.join("config.properties")).unwrap();
+            assert!(
+                config
+                    .lines()
+                    .any(|line| line == "catalog.config-dir=etc/catalog")
+            );
             assert_eq!(
-                PreparedRoleCatalogDirectory::digest(config.parent().unwrap()).unwrap(),
+                PreparedRoleCatalogDirectory::digest(&directory).unwrap(),
                 fixture.sha256()
             );
         }
@@ -9674,12 +9985,15 @@ access_key_secret = "admin123"
             fs::write(path, b"x").expect("create fixture file");
         }
         let fe_config = dir.join("fe.toml");
-        let path_literal = Value::String(store.to_string_lossy().into_owned());
+        fs::create_dir(&fe_config).expect("create SQLite FE role directory");
         fs::write(
-            &fe_config,
-            format!("[state_store]\nprovider = \"sqlite\"\npath = {path_literal}\n"),
+            fe_config.join("novarocks.properties"),
+            preconfigured_catalog::java_properties(&BTreeMap::from([(
+                "novarocks.state-store.path".to_owned(),
+                store.to_str().unwrap().to_owned(),
+            )])),
         )
-        .expect("write sqlite FE config");
+        .expect("write SQLite role properties");
         assert_eq!(
             observe_fe_state_store(&dir).expect("observe offline file sizes"),
             FeStateStoreFiles {
@@ -9717,15 +10031,16 @@ access_key_secret = "admin123"
         // A provider that keeps its store outside this directory must fail
         // loudly: a silent no-op would let a caller assert "the FE lost every
         // durable record" while every record was still readable.
-        let remote_config = dir.join("fe-mysql.toml");
-        fs::write(&remote_config, "[state_store]\nprovider = \"mysql\"\n")
-            .expect("write mysql FE config");
-        let refusal = remove_fe_state_store(&dir, &remote_config)
-            .expect_err("a non-sqlite durable store must refuse the wipe");
-        assert!(
-            format!("{refusal:#}").contains("only \"sqlite\""),
-            "refusal must name the supported provider: {refusal:#}"
-        );
+        let outside_config = dir.join("outside");
+        fs::create_dir(&outside_config).unwrap();
+        fs::write(
+            outside_config.join("novarocks.properties"),
+            "novarocks.state-store.path=/elsewhere.sqlite\n",
+        )
+        .unwrap();
+        let refusal = remove_fe_state_store(&dir, &outside_config)
+            .expect_err("a SQLite store outside the launch must refuse the wipe");
+        assert!(format!("{refusal:#}").contains("launch-owned database"));
 
         fs::remove_dir_all(&dir).expect("cleanup wipe test dir");
     }
@@ -9958,6 +10273,7 @@ access_key_secret = "admin123"
     fn per_be_config_overlay_applies_after_common_overlay() {
         let runtime = make_runtime_1be();
         let fixture = rendered_native_trust_fixture();
+        let output = tempfile::tempdir().unwrap();
         let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
             role: ClusterProcessRole::Be,
@@ -9965,7 +10281,7 @@ access_key_secret = "admin123"
             runtime: &runtime,
             be_advertised_grpc_port: None,
             be_advertised_control_grpc_port: None,
-            runtime_dir: Path::new("/tmp/novarocks-be-config-overlay"),
+            runtime_dir: output.path(),
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: vec![
@@ -9975,11 +10291,22 @@ access_key_secret = "admin123"
             native_trust_fixture: &fixture,
         })
         .expect("render BE config with ordered overlays");
-        let rendered: Value = rendered.parse().expect("parse BE config");
-        assert_eq!(
-            rendered["runtime"]["operator_buffer_chunks"].as_integer(),
-            Some(29)
+        let (directory, _) = role_directory::write_role_directory(
+            output.path(),
+            ClusterProcessRole::Be,
+            0,
+            &rendered,
+            None,
+            LaunchProfile::Performance,
+        )
+        .unwrap();
+        let properties = fs::read_to_string(directory.join("novarocks.properties")).unwrap();
+        assert!(
+            properties
+                .lines()
+                .any(|line| line == "novarocks.runtime.operator-buffer-chunks=29")
         );
+        assert!(!properties.contains("operator-buffer-chunks=11"));
     }
 
     #[test]

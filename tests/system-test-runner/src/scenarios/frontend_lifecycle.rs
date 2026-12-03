@@ -15,6 +15,8 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod management_response_drain;
+
 const REQUIRED_BACKENDS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -24,6 +26,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(CatalogPartialReadiness),
         Box::new(GracefulDrain),
         Box::new(ForcedDrain),
+        Box::new(management_response_drain::ManagementResponseDrain::default()),
         Box::new(BlueGreenSessionCutover),
     ]
 }
@@ -159,11 +162,12 @@ impl Scenario for StaticFileDisposableCarrier {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let frontend_before = context.process_launch_identities().0.clone();
-        let snapshot_path = context
-            .handle()
-            .runtime_dir()
-            .join("fe.toml.d/novarocks/catalog/lnp8_static.properties");
-        let snapshot_contents = fs::read(&snapshot_path).context("read launched FE snapshot")?;
+        let role_before = frontend_before
+            .ready
+            .as_ref()
+            .context("launched FE has no role-directory receipt")?;
+        let snapshot = PreparedRoleCatalogDirectory::digest(&role_before.etc_dir)
+            .context("read launched FE catalog snapshot")?;
         let mut connection = {
             context.remaining("connect StaticFile client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
@@ -254,8 +258,18 @@ impl Scenario for StaticFileDisposableCarrier {
             "StaticFile restart did not replace the frontend process"
         );
         let restarted_pid = frontend_after.pid;
+        let role_after = frontend_after
+            .ready
+            .as_ref()
+            .context("restarted FE has no role-directory receipt")?;
         ensure!(
-            fs::read(&snapshot_path).context("read restarted FE snapshot")? == snapshot_contents,
+            role_after.etc_dir == role_before.etc_dir,
+            "StaticFile restart used a different role directory"
+        );
+        ensure!(
+            PreparedRoleCatalogDirectory::digest(&role_after.etc_dir)
+                .context("read restarted FE catalog snapshot")?
+                == snapshot,
             "StaticFile launch snapshot contents changed after FE restart"
         );
         let state_after = context
@@ -522,15 +536,11 @@ fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
         let timeout = context
             .remaining("observe FE drain")?
             .min(Duration::from_secs(1));
-        let ready = context
-            .handle()
-            .frontend_management_get("/readyz", timeout)?;
-        let live = context
-            .handle()
-            .frontend_management_get("/livez", timeout)?;
+        let ready = context.handle().frontend_local_get("/readyz", timeout)?;
+        let live = context.handle().frontend_local_get("/livez", timeout)?;
         let state = context
             .handle()
-            .frontend_management_get("/v1/frontend/state", timeout)?;
+            .frontend_local_get("/v1/frontend/state", timeout)?;
         if ready.status == 503
             && live.status == 200
             && state.status == 200

@@ -33,6 +33,7 @@
 mod adapter;
 mod auth;
 mod deployment;
+mod encoded_host;
 mod error;
 mod transport;
 
@@ -46,6 +47,7 @@ pub use auth::{
     NativeServerAdmission, NativeTrust, NativeTrustClock, SystemClock, TOKEN_LIFETIME_SECONDS,
 };
 pub use deployment::{DeploymentId, ValidatedSharedSecret};
+pub use encoded_host::{decode_ip_hostname, encode_ip_as_hostname};
 pub use error::NativeTrustFailureKind;
 pub use transport::{
     AutomaticTlsMaterial, NativeTlsMaterial, NativeTransportMode, NativeTransportProfile,
