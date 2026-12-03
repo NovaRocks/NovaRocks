@@ -16,21 +16,24 @@
 // under the License.
 
 use super::*;
-use crate::topology::{ClusterBackendOpenConfig, Compatibility};
+use crate::topology::ClusterBackendOpenConfig;
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_execution_contract::{
     AdmissionEpochCapability, BackendProcessDescriptor, CatalogManifest,
 };
-use novarocks_query_application::api::BackendTopologyPort;
+use novarocks_query_application::api::{
+    BackendProcessObservation, BackendProcessObservationPort, BackendTopologyPort,
+};
 use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
-use novarocks_types::{ClusterRole, NativeCompatibilityId};
+use novarocks_types::ClusterRole;
 use tokio::sync::Notify;
 
-const LOCAL: NativeCompatibilityId = NativeCompatibilityId::new([6; 32]);
+const LOCAL_VERSION: &str = "novarocks-00000006";
 
 fn service(strict: bool) -> Arc<ClusterBackendService> {
     let config = ClusterBackendOpenConfig::new(
         ClusterRole::Fe,
-        LOCAL,
+        NodeVersion::try_new(LOCAL_VERSION).unwrap(),
         Duration::from_secs(1),
         1,
         Duration::from_secs(30),
@@ -50,7 +53,7 @@ fn service(strict: bool) -> Arc<ClusterBackendService> {
 
 fn backend(
     port: i32,
-    island: NativeCompatibilityId,
+    version: &str,
     commitment: Option<CatalogManifestCommitment>,
 ) -> BackendProcessDescriptor {
     let process = BackendProcessId::new_v7();
@@ -60,7 +63,7 @@ fn backend(
         RuntimeEndpoint::new(format!("control-{process}.test"), 19061).unwrap(),
         "manifest-topology",
         "test",
-        island,
+        NodeVersion::try_new(version).unwrap(),
         4096,
     )
     .unwrap();
@@ -95,24 +98,23 @@ fn manifest(name: &str) -> Arc<CatalogManifest> {
 }
 
 #[test]
-fn legacy_absence_is_explicit_and_a_verified_foreign_island_is_excluded() {
+fn a_same_version_requires_a_manifest_and_a_different_version_is_excluded() {
     let strict = service(true);
-    let same = backend(9100, LOCAL, None);
+    let same = backend(9100, LOCAL_VERSION, None);
     assert!(
         strict
             .record_announce(same.clone(), BackendReportedState::Running)
             .is_err()
     );
 
-    let foreign = backend(9101, NativeCompatibilityId::new([7; 32]), None);
+    let commitment =
+        CatalogManifestCommitment::new(CatalogManagementMode::Static, manifest("foreign").root());
+    let foreign = backend(9101, "novarocks-00000007", Some(commitment));
     observe(&strict, &foreign);
     let state = strict.state.lock().unwrap();
     let facts = &state.processes[&foreign.process_id()];
     assert!(facts.exact_identity_verified);
-    assert!(matches!(
-        facts.compatibility,
-        Compatibility::OtherIsland { .. }
-    ));
+    assert_eq!(facts.version_status, NodeVersionStatus::Mismatch);
     assert!(ManifestSource::from_facts(facts, Instant::now()).is_none());
     drop(state);
     let snapshot = strict.snapshot().unwrap();
@@ -122,12 +124,67 @@ fn legacy_absence_is_explicit_and_a_verified_foreign_island_is_excluded() {
     );
     assert!(snapshot.targets().is_empty());
 
-    let legacy = service(false);
-    observe(&legacy, &same);
-    let snapshot = legacy.snapshot().unwrap();
+    let fixture = service(false);
+    observe(&fixture, &same);
+    let snapshot = fixture.snapshot().unwrap();
     assert_eq!(snapshot.catalog_management_mode(), None);
     assert_eq!(snapshot.targets().len(), 1);
     assert!(snapshot.targets()[0].catalog_manifest().is_none());
+}
+
+#[test]
+fn replacement_is_observed_before_placement_and_cannot_use_an_old_manifest() {
+    let service = service(true);
+    let material = manifest("shared");
+    let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, material.root());
+
+    let retired = backend(9100, LOCAL_VERSION, Some(commitment));
+    observe(&service, &retired);
+    let pending_manifest = |process: &BackendProcessDescriptor| {
+        let state = service.state.lock().unwrap();
+        ManifestSource::from_facts(&state.processes[&process.process_id()], Instant::now()).unwrap()
+    };
+    let old_source = pending_manifest(&retired);
+    let before = service.snapshot().unwrap();
+    assert!(before.targets().is_empty());
+    let placement_changes = service.subscribe_changes();
+    let process_changes = service.subscribe_process_changes();
+
+    let replacement = backend(9100, LOCAL_VERSION, Some(commitment));
+    observe(&service, &replacement);
+    assert_eq!(
+        service
+            .observe_process_at_endpoint(retired.process_id(), retired.endpoint())
+            .unwrap(),
+        BackendProcessObservation::Replaced {
+            current_process: replacement.process_id(),
+        }
+    );
+    assert!(process_changes.has_changed().unwrap());
+    assert!(!placement_changes.has_changed().unwrap());
+
+    let verified = |source: &ManifestSource| {
+        let reader = CatalogManifestReader::new(source.process_id, source.commitment.root());
+        let page = material.page(source.process_id, 0, 1024).unwrap();
+        let CatalogManifestProgress::Verified(manifest) = reader.accept_page(page).unwrap() else {
+            panic!("the test manifest fits one page");
+        };
+        manifest
+    };
+    service.publish_catalog_manifest(&old_source, verified(&old_source));
+    assert!(service.snapshot().unwrap().places_the_same_work_as(&before));
+    assert!(!placement_changes.has_changed().unwrap());
+
+    let replacement_source = pending_manifest(&replacement);
+    service.publish_catalog_manifest(&replacement_source, verified(&replacement_source));
+    let after = service.snapshot().unwrap();
+    assert_eq!(after.revision(), before.revision() + 1);
+    assert!(placement_changes.has_changed().unwrap());
+    let [target] = after.targets() else {
+        panic!("the verified replacement is the sole placement target");
+    };
+    assert_eq!(target.process_id(), Ok(replacement.process_id()));
+    assert_eq!(target.catalog_manifest().unwrap().root(), commitment.root());
 }
 
 struct ReportDrop(Arc<Notify>);
@@ -167,9 +224,9 @@ async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled
         CatalogManifestCommitment::new(CatalogManagementMode::Static, slow_manifest.root());
     let fast_commitment =
         CatalogManifestCommitment::new(CatalogManagementMode::Static, fast_manifest.root());
-    let slow = backend(9100, LOCAL, Some(slow_commitment));
-    let fast = backend(9101, LOCAL, Some(fast_commitment));
-    let replacement = backend(9100, LOCAL, Some(fast_commitment));
+    let slow = backend(9100, LOCAL_VERSION, Some(slow_commitment));
+    let fast = backend(9101, LOCAL_VERSION, Some(fast_commitment));
+    let replacement = backend(9100, LOCAL_VERSION, Some(fast_commitment));
 
     let slow_id = slow.process_id();
     let blocked_on_second_page = Arc::new(Notify::new());

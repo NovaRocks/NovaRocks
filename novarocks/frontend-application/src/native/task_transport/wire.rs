@@ -24,19 +24,14 @@ use novarocks_proto_models::catalog::ParticipationCatalogAssignment;
 ///
 /// Nothing is handed in from outside: an intent carries its payloads behind a
 /// fingerprint, and the codec that produced them is the only thing that can
-/// recover them. Query options come from the immutable establish intent. The
-/// compatibility identity still comes from the sink because it belongs to the
-/// attempt-wide wire island rather than to the participation owner.
-pub fn encode_operation(
-    intent: &OperationIntent,
-    attempt: &AttemptWireFacts,
-) -> Result<proto::TaskOperation, String> {
+/// recover them. Query options come from the immutable establish intent.
+pub fn encode_operation(intent: &OperationIntent) -> Result<proto::TaskOperation, String> {
     match intent {
         OperationIntent::AcquireParticipationAdmissionTicket(request) => {
             Ok(encode_acquire_participation_admission_ticket(*request))
         }
         OperationIntent::EstablishParticipation(request) => {
-            encode_establish_participation_operation(request, attempt)
+            encode_establish_participation_operation(request)
         }
         // The two carriers were frozen once; a send only wraps them in this
         // operation's envelope.
@@ -49,9 +44,7 @@ pub fn encode_operation(
             let domains = encode_task_domains(request.domains())?;
             Ok(encode_update_task(request, domains))
         }
-        OperationIntent::UpdateParticipation(request) => {
-            encode_participation_operation(request, attempt)
-        }
+        OperationIntent::UpdateParticipation(request) => encode_participation_operation(request),
         OperationIntent::RenewParticipationLease(request) => Ok(encode_renew_lease(request)),
         OperationIntent::CancelTask(request) => Ok(encode_cancel_task(*request)),
         OperationIntent::QuiesceParticipation(request) => {
@@ -71,13 +64,6 @@ pub fn encode_operation(
     }
 }
 
-/// The attempt-level compatibility fact an establish carries outside its
-/// neutral intent.
-#[derive(Clone, Debug)]
-pub struct AttemptWireFacts {
-    pub native_compatibility_id: novarocks_types::NativeCompatibilityId,
-}
-
 pub fn encode_task_domains(
     domains: &[novarocks_execution::task_execution::operation::TaskDomainUpdate],
 ) -> Result<Vec<proto::TaskDomainUpdate>, String> {
@@ -92,11 +78,10 @@ pub fn encode_task_domains(
 
 pub fn encode_participation_operation(
     request: &UpdateParticipation,
-    attempt: &AttemptWireFacts,
 ) -> Result<proto::TaskOperation, String> {
     match request {
         UpdateParticipation::Establish(establish) => {
-            encode_establish_participation_operation(establish, attempt)
+            encode_establish_participation_operation(establish)
         }
         UpdateParticipation::AdvanceDomain(advance) => {
             let domain = codec_domain::encode_neutral_participation_domain(
@@ -112,7 +97,6 @@ pub fn encode_participation_operation(
 
 pub fn encode_establish_participation_operation(
     establish: &novarocks_execution::task_execution::EstablishParticipation,
-    attempt: &AttemptWireFacts,
 ) -> Result<proto::TaskOperation, String> {
     let assignment =
         stored_message::<ParticipationCatalogAssignment>(establish.catalog_binding().as_ref())
@@ -135,7 +119,6 @@ pub fn encode_establish_participation_operation(
             descriptors: credential.descriptors().to_vec(),
         },
         *query_options,
-        attempt.native_compatibility_id,
     ))
 }
 

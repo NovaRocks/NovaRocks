@@ -565,7 +565,7 @@ fn late_parent_refusal_closes_only_the_original_pre_ready_watch_and_requery_refu
         reference,
         p,
         op,
-        AttemptIssueSettlement::Worker(OperationOutcome::CompatibilityMismatch),
+        AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
     )
     .unwrap();
     let changes: Vec<_> = f

@@ -3115,7 +3115,7 @@ fn compiled_scan_assignments(
 }
 
 /// The task's own stop stays primary; a package this interpreter refuses is
-/// content a peer of the same island must not have sent.
+/// content a peer of the same node version must not have sent.
 fn compiled_package_rejection(
     identity: TaskIdentity,
     error: CompiledPackageError,

@@ -404,9 +404,6 @@ async fn native_apply_results_and_both_original_joins_retire_while_ordinary_stay
         layout: roles.layout.clone(),
         transport: TransportBudget::DEFAULT,
         authority: wc.authority(),
-        wire: crate::native::task_transport::wire::AttemptWireFacts {
-            native_compatibility_id: novarocks_types::NativeCompatibilityId::new([1; 32]),
-        },
         client: Client::for_endpoint(
             peer.control_endpoint.native_endpoint().clone(),
             NativeEndpointDomain::BackendControl,

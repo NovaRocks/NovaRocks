@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
     OperationOutcome, ParticipationRef, TaskCreationInput, TaskDescriptor, TaskDomainUpdate,
     TaskFailureCategory, TaskIdentity, TaskOperationId,
 };
-use novarocks_types::{FrontendProcessId, NativeCompatibilityId, UniqueId};
+use novarocks_types::{FrontendProcessId, UniqueId};
 use novarocks_worker::{
     HostRejection, LeaseBounds, ManualClock, NODE_CONTROL_STEP_BUDGET,
     NODE_PARTICIPATION_STEP_BUDGET, NodeAdmissionTicketConfig, NodeControlConfig, NodeGeometry,
@@ -145,7 +145,6 @@ impl NativeNodeFixture {
         let owner = WorkerNodeRuntime::start(WorkerNodeConfig {
             observation: crate::worker_node_projection::observation_projection(),
             backend,
-            compatibility: NativeCompatibilityId::new([0x71; 32]),
             initial_admission_epoch: AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap(),
             clock: clock.clone(),
             participation_factory: factory,
@@ -314,7 +313,6 @@ impl NativeNodeFixture {
             TaskOperationId::new_v7(),
             participation,
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            NativeCompatibilityId::new([0x71; 32]),
             self.control.admission_epoch_capability(),
         );
         let admitted =

@@ -147,7 +147,7 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 
 /// Exact revision of the semantic plan contract implemented by this crate.
 ///
-/// It is part of the repository's complete Native compatibility material.
+/// The compiled package receiver checks this revision before admitting a plan.
 /// Revision 34 declares each hash key match relation and retires the
 /// decimal-to-double promotion parameter.
 /// Revision 35 retires the TableExecute connector relation.

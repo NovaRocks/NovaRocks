@@ -670,9 +670,7 @@ impl ResolvedBatch {
 mod tests {
     use super::*;
     mod nonempty_split;
-    use crate::native::task_transport::wire::{
-        AttemptWireFacts, encode_operation, is_lease_renewal,
-    };
+    use crate::native::task_transport::wire::{encode_operation, is_lease_renewal};
     use crate::{
         query_execution::lifecycle_plan::QueryCredentialLeases,
         task_execution::sources::AttemptEstablishFacts,
@@ -683,8 +681,7 @@ mod tests {
         ParticipationRef, RenewParticipationLease, UpdateParticipation,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-        QueryId,
+        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
     };
     use std::time::Duration;
 
@@ -814,15 +811,9 @@ mod tests {
         let authorized = material.for_authorization(&passive, initial).unwrap();
         let replayed = material.for_authorization(&passive, replay).unwrap();
         assert!(Arc::ptr_eq(&authorized, &replayed));
-        let projected_facts = material
-            .authorization_facts(first, operation_id, NativeCompatibilityId::new([1; 32]))
-            .unwrap();
+        let projected_facts = material.authorization_facts(first, operation_id).unwrap();
         assert_eq!(projected_facts.ticket_id, authorized.admission_ticket_id());
-        assert!(
-            material
-                .authorization_facts(second, operation_id, NativeCompatibilityId::new([1; 32]))
-                .is_none()
-        );
+        assert!(material.authorization_facts(second, operation_id).is_none());
         forbidden.store(false, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(projected_facts.semantics, authorized.semantic_identity());
         assert!(matches!(
@@ -835,13 +826,7 @@ mod tests {
         };
         assert!(Arc::ptr_eq(sent, &authorized));
         assert_eq!(projected.queued_bytes(), quotes[&first].queued_bytes);
-        let encoded = encode_operation(
-            &projected,
-            &AttemptWireFacts {
-                native_compatibility_id: NativeCompatibilityId::new([1; 32]),
-            },
-        )
-        .unwrap();
+        let encoded = encode_operation(&projected).unwrap();
         let Some(Operation::UpdateParticipation(request)) = encoded.operation else {
             panic!("the original participation request");
         };
@@ -869,9 +854,6 @@ mod tests {
         let existing = OperationIntent::UpdateParticipation(Arc::new(
             UpdateParticipation::RenewLease(original),
         ));
-        let facts = AttemptWireFacts {
-            native_compatibility_id: NativeCompatibilityId::new([1; 32]),
-        };
         assert!(matches!(
             projected,
             OperationIntent::RenewParticipationLease(_)
@@ -881,8 +863,8 @@ mod tests {
         assert_eq!(projected.native_run_key(), existing.native_run_key());
         assert!(is_lease_renewal(&projected));
         assert_eq!(
-            encode_operation(&projected, &facts).unwrap(),
-            encode_operation(&existing, &facts).unwrap()
+            encode_operation(&projected).unwrap(),
+            encode_operation(&existing).unwrap()
         );
     }
 
@@ -903,9 +885,6 @@ mod tests {
         };
         let (producer, destination) = (task(1), task(2));
         let edge = ExchangeEdgeId::new(3).unwrap();
-        let wire = AttemptWireFacts {
-            native_compatibility_id: NativeCompatibilityId::new([1; 32]),
-        };
         let requests = FrozenSendRequests::default();
         for (passive, original) in [
             (
@@ -939,12 +918,12 @@ mod tests {
                 domains: Arc::from([passive]),
             };
             let original =
-                encode_operation(&OperationIntent::UpdateTask(Arc::new(original)), &wire).unwrap();
+                encode_operation(&OperationIntent::UpdateTask(Arc::new(original))).unwrap();
             for _ in 0..2 {
                 let projected = requests.resolve(&passive).unwrap();
                 assert_eq!(projected.operation_id(), operation);
                 assert_eq!(projected.queued_bytes(), passive.queued_bytes());
-                assert_eq!(encode_operation(&projected, &wire).unwrap(), original);
+                assert_eq!(encode_operation(&projected).unwrap(), original);
                 // The ordinary DTO is an intermediate carrier. Control closes
                 // lose its domain oneof wrapper in the final method request.
                 let mut batches = crate::native::task_transport::wire::encode_method_batches(

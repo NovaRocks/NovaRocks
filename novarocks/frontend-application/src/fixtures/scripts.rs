@@ -41,10 +41,7 @@ use novarocks_query_application::{
     api::LogicalFuture,
     coordination::executor::{NativeCleanupActive, NativeCleanupInventory},
 };
-use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-    QueryId,
-};
+use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
 use novarocks_workload_control::{Stage, WorkClass, WorkRequest, WorkloadControl};
 use std::{
     collections::VecDeque,
@@ -117,9 +114,6 @@ pub(crate) fn participations(execution: QueryExecutionId, n: usize) -> Vec<Parti
         .collect()
 }
 impl LogicalScript {
-    pub(crate) fn native_compatibility_id() -> NativeCompatibilityId {
-        NativeCompatibilityId::new([1; 32])
-    }
     pub(crate) fn start(ordinal: u64, roster: usize, max_attempts: u32) -> LogicalStart {
         let query = QueryId::new(9000, i64::try_from(ordinal).unwrap());
         let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
@@ -334,7 +328,6 @@ impl ScriptOriginals {
                                 operation,
                                 *p,
                                 valid_for,
-                                LogicalScript::native_compatibility_id(),
                                 AdmissionEpochCapability::try_from_bytes(raw).unwrap(),
                             ),
                             receipt: ParticipationAdmissionTicketReceipt::new(

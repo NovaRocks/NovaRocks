@@ -1279,10 +1279,6 @@ fn admission_ticket_waits_for_worker_expiry(receipt_delay: Duration, settlement_
     assert_eq!(fresh.participation(), participation);
     assert_eq!(fresh.valid_for(), first.valid_for());
     assert_eq!(
-        fresh.native_compatibility_id(),
-        first.native_compatibility_id()
-    );
-    assert_eq!(
         fresh.admission_epoch_capability(),
         first.admission_epoch_capability()
     );

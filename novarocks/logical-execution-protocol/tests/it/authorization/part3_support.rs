@@ -29,7 +29,6 @@ use novarocks_execution_contract::{
     CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,
     ParticipationAdmissionTicketReceipt, ParticipationRef, TaskOperationId,
 };
-use novarocks_types::NativeCompatibilityId;
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 pub(crate) fn operation(tag: u64) -> TaskOperationId {
@@ -57,7 +56,6 @@ pub(crate) fn request(
         operation(u64::from(tag)),
         p,
         LeaseValidFor::new(valid_for).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
     )
 }
@@ -174,7 +172,6 @@ pub(crate) fn issue(
             operation_id: op,
             ticket_id: receipt.ticket_id(),
             semantics: original.semantic_identity(),
-            native_compatibility_id: NativeCompatibilityId::new([3; 32]),
         },
     )
     .unwrap() else {

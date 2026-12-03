@@ -26,7 +26,7 @@ use novarocks_native_trust::{
     DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_types::{FrontendProcessId, NativeCompatibilityId};
+use novarocks_types::FrontendProcessId;
 use prost::Message;
 use tonic::Code;
 
@@ -60,7 +60,7 @@ fn descriptor(process_id: BackendProcessId) -> BackendProcessDescriptor {
         RuntimeEndpoint::new("be-control.test", 9101).unwrap(),
         "manifest-fixture",
         "fixture-build",
-        NativeCompatibilityId::new([19; 32]),
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
     )
     .unwrap()

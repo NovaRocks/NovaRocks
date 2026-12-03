@@ -60,7 +60,6 @@ use novarocks_execution_contract::task_execution::task_convergence::{
 };
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
 use novarocks_proto_models::{catalog, novarocks};
-use novarocks_types::NativeCompatibilityId;
 use prost::Message;
 
 use crate::creation::decode_task_assignment;
@@ -208,7 +207,6 @@ pub struct DecodedEstablishParticipation {
     query_options: Arc<WireContent<novarocks::QueryOptions>>,
     initial_credential: DecodedParticipationDomain,
     initial_lease_valid_for: LeaseValidFor,
-    native_compatibility_id: NativeCompatibilityId,
 }
 
 impl DecodedEstablishParticipation {
@@ -250,10 +248,6 @@ impl DecodedEstablishParticipation {
 
     pub const fn initial_lease_valid_for(&self) -> LeaseValidFor {
         self.initial_lease_valid_for
-    }
-
-    pub const fn native_compatibility_id(&self) -> NativeCompatibilityId {
-        self.native_compatibility_id
     }
 }
 
@@ -460,22 +454,6 @@ pub fn decode_operation(
                     error.to_string(),
                 )
             })?;
-            let native_compatibility_id =
-                acquire.native_compatibility_id.as_ref().ok_or_else(|| {
-                    missing(
-                        acquire_path.clone().field("native_compatibility_id"),
-                        "admission ticket acquisition requires a native compatibility identity",
-                    )
-                })?;
-            let native_compatibility_id = NativeCompatibilityId::try_from_slice(
-                &native_compatibility_id.value,
-            )
-            .map_err(|error| {
-                invalid(
-                    acquire_path.field("native_compatibility_id").field("value"),
-                    error.to_string(),
-                )
-            })?;
             let admission_epoch_capability =
                 acquire.admission_epoch_capability.as_ref().ok_or_else(|| {
                     missing(
@@ -492,7 +470,6 @@ pub fn decode_operation(
                     envelope.operation_id(),
                     participation,
                     valid_for,
-                    native_compatibility_id,
                     admission_epoch_capability,
                 ),
             ))
@@ -831,25 +808,6 @@ fn decode_update_participation(
                     error.to_string(),
                 )
             })?;
-            let native_compatibility_id =
-                establish.native_compatibility_id.as_ref().ok_or_else(|| {
-                    missing(
-                        establish_path.clone().field("native_compatibility_id"),
-                        "establish requires a native compatibility identity",
-                    )
-                })?;
-            let native_compatibility_id = NativeCompatibilityId::try_from_slice(
-                &native_compatibility_id.value,
-            )
-            .map_err(|error| {
-                invalid(
-                    establish_path
-                        .clone()
-                        .field("native_compatibility_id")
-                        .field("value"),
-                    error.to_string(),
-                )
-            })?;
             Ok(DecodedUpdateParticipation::Establish(
                 DecodedEstablishParticipation {
                     participation,
@@ -861,7 +819,6 @@ fn decode_update_participation(
                     query_options,
                     initial_credential,
                     initial_lease_valid_for,
-                    native_compatibility_id,
                 },
             ))
         }
@@ -1182,9 +1139,6 @@ fn decode_outcome(value: i32, path: FieldPath) -> Result<OperationOutcome, Proto
         Ok(novarocks::TaskOperationOutcome::IdentityMismatch) => {
             Ok(OperationOutcome::IdentityMismatch)
         }
-        Ok(novarocks::TaskOperationOutcome::CompatibilityMismatch) => {
-            Ok(OperationOutcome::CompatibilityMismatch)
-        }
         Ok(novarocks::TaskOperationOutcome::ParticipationNotEstablished) => {
             Ok(OperationOutcome::ParticipationNotEstablished)
         }
@@ -1234,9 +1188,6 @@ fn encode_outcome(value: OperationOutcome) -> i32 {
         OperationOutcome::Idempotent => novarocks::TaskOperationOutcome::Idempotent,
         OperationOutcome::OperationTimedOut => novarocks::TaskOperationOutcome::OperationTimedOut,
         OperationOutcome::IdentityMismatch => novarocks::TaskOperationOutcome::IdentityMismatch,
-        OperationOutcome::CompatibilityMismatch => {
-            novarocks::TaskOperationOutcome::CompatibilityMismatch
-        }
         OperationOutcome::ParticipationNotEstablished => {
             novarocks::TaskOperationOutcome::ParticipationNotEstablished
         }
@@ -1933,9 +1884,6 @@ pub fn encode_acquire_participation_admission_ticket(
                 novarocks::AcquireParticipationAdmissionTicketRequest {
                     participation: Some(encode_participation_ref(request.participation())),
                     valid_for_millis: request.valid_for().get().as_millis() as u64,
-                    native_compatibility_id: Some(novarocks::NativeCompatibilityId {
-                        value: request.native_compatibility_id().as_bytes().to_vec(),
-                    }),
                     admission_epoch_capability: Some(
                         crate::identity::encode_admission_epoch_capability(
                             request.admission_epoch_capability(),
@@ -2000,7 +1948,6 @@ pub fn encode_establish_participation(
     initial_runtime_filter: novarocks::RuntimeFilterContribution,
     initial_credential: novarocks::ParticipationCredentialDomain,
     query_options: novarocks::QueryOptions,
-    native_compatibility_id: NativeCompatibilityId,
 ) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
@@ -2019,9 +1966,6 @@ pub fn encode_establish_participation(
                             ),
                         )),
                         query_options: Some(query_options),
-                        native_compatibility_id: Some(novarocks::NativeCompatibilityId {
-                            value: native_compatibility_id.as_bytes().to_vec(),
-                        }),
                         admission_ticket_id: Some(encode_admission_ticket_id(
                             request.admission_ticket_id(),
                         )),

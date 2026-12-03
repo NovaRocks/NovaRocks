@@ -46,7 +46,7 @@ NovaRocks role=be  +  NovaRocks role=be  +  ...
 
 ## 前提条件
 
-- FE 节点和所有 BE 节点使用同一版本的 NovaRocks。
+- FE 和 BE 使用同一发布版本的 NovaRocks。发布方应确保每个生产标签只对应一份发布内容。
 - FE 节点可以访问每个 BE 的 advertised Data 与 Control endpoint；BE 之间可以访问对方的 advertised Data endpoint。
 - BE 节点可以访问 FE 原有的 `grpc_port`，用于 announce 与 coordinator report；FE 不为这些请求新增 BE Control listener。
 - 所有 FE/BE 配置必须有完全相同的 `[native_trust].deployment_id`、shared
@@ -62,7 +62,7 @@ NovaRocks role=be  +  NovaRocks role=be  +  ...
 
 ## 编译 NovaRocks
 
-分布式部署使用 NovaRocks native runtime。FE 角色和 BE 角色使用同一个 NovaRocks 二进制文件，且必须包含一致的 Iceberg/Paimon 私有 descriptor 与 revision；建议构建同一 release 二进制后分发到所有节点。
+构建一次 release 并分发给 FE 和全部 BE。运行 `novarocks --build-info` 可核对 `node_version`，FE 用同一个发布版本字符串判断 BE 能否参与放置。
 
 推荐构建命令：
 
@@ -413,6 +413,11 @@ unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复�
 整组使用 `automatic` 或 `pem`。Native 证书、精确 IP/DNS reference 与轮换要求见
 [Native trust、JWT 与可选 TLS](native-trust.md)。
 
+## 升级集群
+
+- 整组重启。先停用当前部署的新查询入口并等待已有查询完成，再停止 FE 和 BE。用同一新版本启动所有角色，等待 FE 的 `/cluster-readyz` 返回 200，并核对预期 BE 都已可调度，然后恢复客户端路由。
+- 外部蓝绿。新旧部署各用独立发现端点和部署共享秘密。先等待新集群 `/cluster-readyz` 返回 200 并核对预期 BE，再在负载均衡器或 Trino Gateway 激活新集群，确认已健康且可路由。随后停用旧集群的新查询路由，让已提交查询的后续请求按 query id 回到原 FE。确认原部署排队与运行查询归零后关停。详见[蓝绿排空](disposable-frontend.md#probes-与蓝绿-drain)。
+
 ## 验证集群
 
 在 FE 主机上使用 Trino CLI 连接，SQL 仍采用 NovaRocks 当前方言：
@@ -436,9 +441,10 @@ curl --noproxy '*' -fsSI -H 'X-Trino-User: root' http://127.0.0.1:8080/v1/statem
 Trino 呈现对宽整数、无符号整数、opaque 与精度大于 38 的 decimal 在规划期具名拒绝；DDL 与会话语句提供 `updateType`，
 没有真实逻辑写计数时不填 `updateCount`。
 
-查看后端：
+检查集群就绪与 BE 成员。版本不符时，查看管理行中的 `version_status`、`node_version` 和 FE 告警。
 
 ```bash
+curl --noproxy '*' -fsS "http://<fe-host>:8040/cluster-readyz"
 curl --noproxy '*' -fsS -H 'X-Trino-User: operator' "http://<fe-host>:8040/v1/frontend/backends"
 ```
 

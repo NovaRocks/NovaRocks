@@ -18,8 +18,8 @@
 //! Production compiled-package composition and pure function support boundary.
 //!
 //! Complete installed pure-owner coverage decides which definitions are sealed.
-//! The exact seal digest participates in Native compatibility; its deterministic
-//! exclusions are reported by `--build-info` for capability restoration work.
+//! The CLI reports the exact pure catalogue digest and deterministically sorted
+//! exclusions through `--build-info`.
 
 use std::sync::Arc;
 
@@ -66,10 +66,6 @@ impl CompiledPackage {
             functions: Arc::new(seal.catalog),
             providers: Arc::new(provider_manifest.compose_pure_program_catalog()?),
         })
-    }
-
-    pub(crate) fn pure_function_catalog_digest(&self) -> [u8; 32] {
-        self.functions.digest()
     }
 
     /// The frontend freezes packages under the receiver's own admission.
@@ -458,6 +454,81 @@ mod tests {
         );
     }
 
+    #[cfg(novarocks_dev_controls)]
+    #[test]
+    fn pure_seal_digest_tracks_installed_lifecycle_support() {
+        use novarocks_functions::{
+            FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
+            FunctionValueType, PureCallLifecycle, testkit::catalogue_with_restricted_i32_abs,
+        };
+
+        let process = compose_process_function_set().unwrap();
+        let metadata = process.catalog();
+        let other_metadata = catalogue_with_restricted_i32_abs(metadata);
+        assert_eq!(metadata.digest(), other_metadata.digest());
+
+        let production_seal = seal_pure_catalog(metadata).unwrap();
+        let other_seal = seal_pure_catalog(&other_metadata).unwrap();
+        let mut reverse: Vec<_> = metadata.checked_pure_installations().collect();
+        reverse.reverse();
+        let reordered_seal = seal_pure_installations(metadata, reverse).unwrap();
+
+        let selected = metadata
+            .resolve_bound_user(
+                "abs",
+                FunctionKind::Scalar,
+                FunctionBindingRequest {
+                    arguments: &[FunctionArgument::Value {
+                        value_type: FunctionValueType::new(arrow_schema::DataType::Int32, false),
+                        constant: None,
+                    }],
+                    logical_argument_count: 1,
+                    expected_result_type: None,
+                },
+                &CompositionControl,
+            )
+            .unwrap();
+        let lookup = |seal: &PureCatalogSeal| {
+            let entry = seal
+                .catalog
+                .installed_overload_observed(
+                    &selected.function_id,
+                    selected.kind,
+                    &selected.selected.overload,
+                    &CompositionControl,
+                )
+                .unwrap();
+            let (record, version) = entry.checked_installation().unwrap();
+            let admission = entry.admit_selected_lifecycle_observed(
+                &selected.selected,
+                selected.logical_argument_count,
+                PureCallLifecycle::Scalar,
+                &CompositionControl,
+            );
+            (record.clone(), version, admission)
+        };
+        let (production_record, production_version, admitted) = lookup(&production_seal);
+        let (other_record, other_version, refused) = lookup(&other_seal);
+        assert_eq!(production_record, other_record);
+        assert_ne!(production_version, other_version);
+        assert!(admitted.is_ok());
+        assert!(matches!(
+            refused,
+            Err(FunctionBindingError::UnavailableImplementation(overload))
+                if overload == selected.selected.overload
+        ));
+        assert_eq!(lookup(&reordered_seal).1, production_version);
+
+        assert_eq!(
+            production_seal.catalog.digest(),
+            reordered_seal.catalog.digest()
+        );
+        assert_ne!(
+            production_seal.catalog.digest(),
+            other_seal.catalog.digest()
+        );
+    }
+
     /// The production seal holds exactly the definitions with installed pure
     /// owners: RAND is one, so it is sealed with its owner's own records, and
     /// the seal is a strict subset whose digest is not the metadata digest.
@@ -515,7 +586,7 @@ mod tests {
         if !seal.excluded.is_empty() {
             assert_ne!(seal.catalog.digest(), metadata.digest());
         }
-        // Both the compatibility digest and the reported support gaps are deterministic.
+        // Both the catalogue digest and the reported support gaps are deterministic.
         let again = seal_pure_catalog(metadata).expect("second seal");
         assert_eq!(again.catalog.digest(), seal.catalog.digest());
         assert_eq!(again.excluded, seal.excluded);

@@ -30,9 +30,7 @@ use novarocks_execution_contract::{
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
     failure::FailureProjection,
 };
-use novarocks_types::{
-    BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId, StageId, TaskId,
-};
+use novarocks_types::{BackendProcessId, FrontendProcessId, QueryExecutionId, StageId, TaskId};
 use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Duration};
 pub(crate) fn at(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))
@@ -61,7 +59,6 @@ pub(crate) fn admission(p: ParticipationRef, tag: u8, valid_ms: u64) -> Qualifie
             operation(2000 + u128::from(tag)),
             p,
             valid_for,
-            NativeCompatibilityId::new([tag; 32]),
             AdmissionEpochCapability::try_from_bytes([tag; 16]).unwrap(),
         ),
         receipt: ParticipationAdmissionTicketReceipt::new(
@@ -127,7 +124,6 @@ pub(crate) fn establish_request(
         operation_id: original.envelope().operation_id(),
         ticket_id: original.admission_ticket_id(),
         semantics: original.semantic_identity(),
-        native_compatibility_id: NativeCompatibilityId::new([tag; 32]),
     }
 }
 #[derive(Clone, Copy)]

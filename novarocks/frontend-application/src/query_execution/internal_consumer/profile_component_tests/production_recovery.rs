@@ -608,7 +608,6 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         topology.clone(),
         original.data.clone(),
         original.bootstrap.process.clone(),
-        descriptors[0].native_compatibility_id(),
         NonZeroUsize::MIN,
         novarocks_attempt_protocol::config::TaskUpdateRetryPolicy::default(),
         Duration::from_millis(1),
@@ -1096,14 +1095,6 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
             .find(|value| value.participation() == *participation)
             .unwrap();
         assert_eq!(acquire.valid_for(), receipt.valid_for());
-        assert_eq!(
-            acquire.native_compatibility_id(),
-            descriptors
-                .iter()
-                .find(|descriptor| descriptor.process_id() == participation.backend_process_id())
-                .unwrap()
-                .native_compatibility_id()
-        );
         assert_eq!(
             acquire.admission_epoch_capability(),
             topology

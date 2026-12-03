@@ -143,7 +143,6 @@ impl Scenario for Rows {
             "result_delivery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
     fn name(&self) -> &'static str {

@@ -27,7 +27,6 @@ use novarocks_types::{BackendProcessId, FrontendProcessId};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     sync::Mutex,
     time::Instant,
 };
@@ -89,7 +88,6 @@ impl DirectIntentOwner {
         targets: &[(usize, usize, Option<u32>)],
         shared_backend_token: bool,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         let targets = targets
@@ -101,7 +99,6 @@ impl DirectIntentOwner {
             &targets,
             shared_backend_token,
             cluster_size,
-            binary,
             deadline,
         )
     }
@@ -113,7 +110,6 @@ impl DirectIntentOwner {
         targets: &[(&str, usize, usize, Option<u32>)],
         shared_backend_token: bool,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         let mut owner = self
@@ -127,7 +123,7 @@ impl DirectIntentOwner {
         );
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let fe = plan.reserve_launch(RoleSlot::Frontend)?;
-        plan.authorize_ordinary_launch(&fe, binary.to_path_buf())?;
+        plan.authorize_ordinary_launch(&fe)?;
         ensure!(
             query_count > 0 && query_count <= 64,
             "Native direct query count outside finite bound"
@@ -213,10 +209,9 @@ impl DirectIntentOwner {
                     grants,
                     vec![("novarocks-native-adapter".into(), "test-controls".into())],
                 )?;
-                plan.set_launch_binary(&reference, binary.to_path_buf())?;
                 references.insert(index, reference);
             } else {
-                plan.authorize_ordinary_launch(&reference, binary.to_path_buf())?;
+                plan.authorize_ordinary_launch(&reference)?;
             }
         }
         plan.validate_selected_intents(cluster_size)?;
@@ -394,16 +389,14 @@ mod tests {
     }
     #[test]
     fn finite_intent_freezes_once_and_refuses_a_replacement_backend() {
-        let binary = std::env::current_exe().unwrap();
         let owner = DirectIntentOwner::default();
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
         let targets = (0..8).map(|query| (0, query, None)).collect::<Vec<_>>();
         let plan = owner
-            .freeze("ingress-hold", 8, &targets, false, 3, &binary, deadline)
+            .freeze("ingress-hold", 8, &targets, false, 3, deadline)
             .unwrap();
         let roles = plan.planned_launch_summaries();
         for role in roles.as_array().unwrap() {
-            assert_eq!(role["binary"], json!(binary));
             if role["role"] == "be-0" {
                 assert_eq!(role["ordinary"], false);
                 assert_eq!(role["grants"].as_array().unwrap().len(), 8);
@@ -417,7 +410,7 @@ mod tests {
         assert_eq!(intent.deadline, plan.deadline());
         assert!(
             owner
-                .freeze("ingress-hold", 8, &targets, false, 3, &binary, deadline)
+                .freeze("ingress-hold", 8, &targets, false, 3, deadline)
                 .is_err()
         );
         let reference = &intent.references[&0];
@@ -440,7 +433,6 @@ mod tests {
     }
     #[test]
     fn duplicate_tasks_are_refused_before_launch() {
-        let binary = std::env::current_exe().unwrap();
         let owner = DirectIntentOwner::default();
         assert!(
             owner
@@ -450,7 +442,6 @@ mod tests {
                     &[(0, 0, Some(1)), (0, 0, Some(1))],
                     true,
                     3,
-                    &binary,
                     Instant::now() + std::time::Duration::from_secs(10)
                 )
                 .is_err()

@@ -32,7 +32,6 @@ use super::{
 use crate::{
     native::{
         apply_send_owner::{ApplySendPort, RegistrationFailure},
-        task_transport::wire::AttemptWireFacts,
         transport::Client,
         transport_capacity::{NativeTransportCapacity, TransportCapacityLane},
     },
@@ -302,7 +301,6 @@ impl NativeAbortSender<'_> {
             layout: &ctx.layout,
             transport: ctx.transport,
             authority: &ctx.authority,
-            wire: &ctx.wire,
             client: &ctx.client,
             apply: &ctx.apply,
             clock: &ctx.clock,
@@ -355,7 +353,6 @@ pub(crate) struct SingleSendContext<'a> {
     pub(crate) layout: &'a NativeTransportCapacity,
     pub(crate) transport: novarocks_task_codec::TransportBudget,
     pub(crate) authority: &'a NativeAsyncActionAuthority,
-    pub(crate) wire: &'a AttemptWireFacts,
     pub(crate) client: &'a Client,
     pub(crate) apply: &'a ApplySendPort,
     pub(crate) clock: &'a Arc<dyn MonotonicClock>,
@@ -377,15 +374,11 @@ impl<'a> PreparedSingleSend<'a> {
         operation: OperationIntent,
         key: SendKey,
     ) -> Result<Self, SingleSendError<R>> {
-        let allowed = match &operation {
-            OperationIntent::AbortParticipation(_) => true,
-            OperationIntent::AcquireParticipationAdmissionTicket(request) => {
-                request.native_compatibility_id() == context.wire.native_compatibility_id
-            }
-            _ => false,
-        };
-        if !allowed
-            || operation.operation_id() != key.operation
+        if !matches!(
+            &operation,
+            OperationIntent::AbortParticipation(_)
+                | OperationIntent::AcquireParticipationAdmissionTicket(_)
+        ) || operation.operation_id() != key.operation
             || operation.backend_process_id() != context.client.backend_process_id()
             || !context.scope.belongs_to_ledger(context.ledger)
             || !context.layout.accepts_transport_budget(context.transport)
@@ -500,7 +493,6 @@ impl<'a> PreparedSingleSend<'a> {
             authority: ctx.authority.clone(),
             original_quote: self.quote,
             encoding: self.encoding,
-            wire: ctx.wire.clone(),
             client: ctx.client.clone(),
             apply: ctx.apply.clone(),
             reports: SendReports::Single(reply.clone()),

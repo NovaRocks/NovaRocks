@@ -112,12 +112,7 @@ fn read_data_sqls() -> Vec<String> {
 
 impl Scenario for PaimonReadData {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -137,7 +132,6 @@ impl Scenario for PaimonReadData {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(
@@ -148,7 +142,6 @@ impl Scenario for PaimonReadData {
                     .collect(),
                 &[],
                 cluster_size,
-                binary,
                 deadline,
             )?,
         ))
@@ -235,12 +228,7 @@ struct PaimonSnapshotAndSchema {
 
 impl Scenario for PaimonSnapshotAndSchema {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -264,7 +252,6 @@ impl Scenario for PaimonSnapshotAndSchema {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -274,7 +261,6 @@ impl Scenario for PaimonSnapshotAndSchema {
             )],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -394,12 +380,7 @@ struct PaimonMergeFilterCorrectness;
 
 impl Scenario for PaimonMergeFilterCorrectness {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -507,12 +488,7 @@ struct PaimonCancelAndBudget {
 
 impl Scenario for PaimonCancelAndBudget {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -532,7 +508,6 @@ impl Scenario for PaimonCancelAndBudget {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -542,7 +517,6 @@ impl Scenario for PaimonCancelAndBudget {
             )],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -608,12 +582,7 @@ struct PaimonUnsupportedAndBinding;
 
 impl Scenario for PaimonUnsupportedAndBinding {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -744,12 +713,7 @@ fn cross_provider_sql() -> String {
 
 impl Scenario for IcebergPaimonRead {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -769,7 +733,6 @@ impl Scenario for IcebergPaimonRead {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -782,7 +745,6 @@ impl Scenario for IcebergPaimonRead {
                 }],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1701,7 +1663,6 @@ mod tests {
 
     #[test]
     fn paimon_read_data_freezes_only_its_four_actual_reader_submissions() {
-        let binary = std::env::current_exe().unwrap();
         let owner = SqlIntentOwner::default();
         let sqls = read_data_sqls();
         let plan = owner
@@ -1712,7 +1673,6 @@ mod tests {
                     .collect(),
                 &[],
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .unwrap();

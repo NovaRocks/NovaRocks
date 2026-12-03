@@ -11,6 +11,7 @@ use tonic::service::interceptor::InterceptedService;
 use crate::metrics::observe_backend_heartbeat_rtt;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution_contract::BackendProcessDescriptor as FrozenBackendDescriptor;
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_native_trust::NativeClientAuthInterceptor;
 use novarocks_proto_codec::catalog::{
     PruneCatalogsOutcome, PruneCatalogsRequest, PruneCatalogsResponse,
@@ -22,7 +23,7 @@ use novarocks_proto_codec::native_rpc::{
     NativeEndpointDomain, NativeRpcMethod, NativeTrafficClass,
 };
 use novarocks_query_application::api::HeartbeatOutcome;
-use novarocks_types::{BackendProcessId, NativeCompatibilityId, NativeEndpoint};
+use novarocks_types::{BackendProcessId, NativeEndpoint};
 
 use super::data_runtime::{CachedNativeChannel, FrontendDataRuntime, NativeChannelKey};
 use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
@@ -581,7 +582,7 @@ pub(crate) fn heartbeat(
     process_id: BackendProcessId,
     endpoint: RuntimeEndpoint,
     timeout: Duration,
-    required_manifest_island: Option<NativeCompatibilityId>,
+    required_manifest_version: Option<&NodeVersion>,
 ) -> HeartbeatOutcome {
     let started = Instant::now();
     let outcome = (|| -> Result<_, String> {
@@ -623,51 +624,41 @@ pub(crate) fn heartbeat(
         })?
     })();
     observe_backend_heartbeat_rtt(started.elapsed());
-    match outcome {
-        Ok(response) => match response
-            .descriptor
-            .ok_or_else(|| "heartbeat response missing descriptor".to_string())
-            .and_then(|descriptor| {
-                let result = match required_manifest_island {
-                    Some(local) => BackendProcessDescriptor::parse_for_island(descriptor, local),
-                    None => BackendProcessDescriptor::parse(descriptor),
-                };
-                result.map_err(|error| error.to_string())
-            })
-            .and_then(|descriptor| {
-                parse_reported_state(response.reported_state)
-                    .map(|reported_state| (descriptor, reported_state))
-                    .map_err(|error| error.to_string())
-            })
-            .and_then(|(descriptor, reported_state)| {
-                let capability = response
-                    .admission_epoch_capability
-                    .as_ref()
-                    .ok_or_else(|| {
-                        "heartbeat response missing admission epoch capability".to_string()
-                    })?;
-                let capability = novarocks_task_codec::identity::decode_admission_epoch_capability(
+    outcome
+        .and_then(|response| {
+            let reported_state =
+                parse_reported_state(response.reported_state).map_err(|error| error.to_string())?;
+            let capability = response
+                .admission_epoch_capability
+                .as_ref()
+                .ok_or_else(|| {
+                    "heartbeat response missing admission epoch capability".to_string()
+                })?;
+            let admission_epoch_capability =
+                novarocks_task_codec::identity::decode_admission_epoch_capability(
                     capability,
                     novarocks_proto_codec::FieldPath::root("heartbeat_response")
                         .field("admission_epoch_capability"),
                 )
                 .map_err(|error| error.to_string())?;
-                descriptor
-                    .to_contract()
-                    .map(|descriptor| (descriptor, reported_state, capability))
-                    .map_err(|error| error.to_string())
-            }) {
-            Ok((descriptor, reported_state, admission_epoch_capability)) => HeartbeatOutcome::Ok {
+            let raw_descriptor = response
+                .descriptor
+                .ok_or_else(|| "heartbeat response missing descriptor".to_string())?;
+            let descriptor = match required_manifest_version {
+                Some(local) => BackendProcessDescriptor::parse_for_version(raw_descriptor, local),
+                None => BackendProcessDescriptor::parse(raw_descriptor),
+            }
+            .and_then(|descriptor| descriptor.to_contract())
+            .map_err(|error| error.to_string())?;
+            Ok(HeartbeatOutcome::Ok {
                 descriptor,
                 reported_state,
                 num_cores: response.num_cores,
                 admission_epoch_capability,
                 now_ms: now_millis(),
-            },
-            Err(err) => HeartbeatOutcome::Failed { err },
-        },
-        Err(err) => HeartbeatOutcome::Failed { err },
-    }
+            })
+        })
+        .unwrap_or_else(|err| HeartbeatOutcome::Failed { err })
 }
 fn now_millis() -> i64 {
     SystemTime::now()
@@ -688,7 +679,7 @@ mod routing_tests {
             RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
             "routing-test",
             "routing-test",
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
             4096,
         )
         .unwrap();
@@ -748,7 +739,7 @@ mod routing_tests {
             RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
             "lane-test",
             "lane-test",
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
             4096,
         )
         .unwrap();

@@ -46,7 +46,6 @@ impl Scenario for OptimizeTargetReplacement {
             "table_maintenance",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -75,14 +74,12 @@ impl Scenario for OptimizeTargetReplacement {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         ensure!(
             cluster_size == 3,
             "maintenance race requires native 1FE+3BE"
         );
-        let controlled = binary;
         let mut intent = self
             .intent
             .lock()
@@ -93,7 +90,7 @@ impl Scenario for OptimizeTargetReplacement {
         let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
         for index in 0..cluster_size {
             let backend = plan.reserve_launch(RoleSlot::Backend(index))?;
-            plan.authorize_ordinary_launch(&backend, binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&backend)?;
         }
         let mut statements: [SelectedStatement; 2] = std::array::from_fn(|_| SelectedStatement {
             sql: OPTIMIZE_SQL.to_owned(),
@@ -127,7 +124,6 @@ impl Scenario for OptimizeTargetReplacement {
                 ),
             ],
         )?;
-        plan.set_launch_binary(&frontend, controlled.to_path_buf())?;
         *intent = Some(MaintenanceIntent {
             root,
             statements,

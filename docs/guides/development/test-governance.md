@@ -65,7 +65,7 @@ tools/ci/admission.sh --output /absolute/new/admission-attempt
 
 ## 影响声明、发现与开发入口
 
-Rust 从 Cargo 归属和原生 nextest `rdeps()` 选择，不另造依赖图；运行输入与环境声明在 package metadata，ignored 项区分内部 helper 与需要作者履行的 heavy 测试。SQL 的 `--list-declarations` 是 suite impact、环境输入、reuse 与 explicit-only 的单一来源，[suite map](../../../tests/sql/correctness/README.md) 由其生成。System 同名原生列举给出 default/explicit/compatibility/paused、impact、环境输入、初始状态及重项依据。具名静态检查与 Loom/Miri 保留 owner 的独立 stage 和模式。
+Rust 从 Cargo 归属和原生 nextest `rdeps()` 选择，不另造依赖图；运行输入与环境声明在 package metadata，ignored 项区分内部 helper 与需要作者履行的 heavy 测试。SQL 的 `--list-declarations` 是 suite impact、环境输入、reuse 与 explicit-only 的单一来源，[suite map](../../../tests/sql/correctness/README.md) 由其生成。System 同名原生列举给出 default/explicit/paused、impact、环境输入、初始状态及重项依据。具名静态检查与 Loom/Miri 保留 owner 的独立 stage 和模式。
 
 影响图只用于开发阶段。未覆盖路径产生可见缺口：可界定 owner 时扩大到该领域及其重项，无法界定时广覆盖；共享类型、wire、持久格式和跨模块公共合同先扩大到已知受影响领域。修补映射，不能长期依赖扩大。重项由作者合入前本地运行或手动派发到 G16，结果或跳过理由写入 PR 验证记录；准入不检查这份作者记录。明确获批的 plan 必跑项仍必须执行。
 
@@ -215,13 +215,12 @@ nextest 日常使用原生最低版本要求 **0.9.148**，兼容新版不因自
 
 Hadoop local fencing 由父测试按准确名称进入同一个测试程序的子进程分支，子进程使用父测试提供的私有输入。默认 Rust 单测无需另行准备 Server、Docker 或外部服务。MinIO、MySQL 和 FoundationDB 依赖由各自的专项入口准备，Paimon 暂停边界保留。Loom/Miri 保留专用工具链与 Tree Borrows 等条件。nextest 全量不自动扩展这些矩阵，也不接管 Docker、外部实例或所有 raw spawn 的生命周期。
 
-### 兼容专项的选择
+### 原生集群验证
 
-`local-full-ci.sh` 只运行原生 `--list-default` 集合，排除所有 `native-compatibility/*` 与其它显式专项；默认结果仅覆盖功能集合，不声称所有注册场景通过，也不准备兼容变体。`tools/ci/native-compatibility-ci.sh` 是独立入口：不传 selector 运行完整兼容集合，重复 `--only <exact>` 运行精确子集；未知、跨套件或空 selector 在 fixture/变体准备前失败。专项只准备和执行自己的程序/场景，不顺带运行 Rust/SQL/普通 System 全量。[手动 workflow](../../../.github/workflows/native-compatibility.yml) 调用同一入口。
-
-身份兼容材料或比较、角色身份传播与准入/切换，或专项的构建、绑定、选择、授权接线发生实现/合同变更时，维护者按影响面选择兼容场景并记录理由；用户或 reviewer 显式要求时也运行。普通业务改动、普通提交仅更新 Git SHA/诊断 identity、来源刷新或重新编译不自动触发。场景性质、完整生命周期程序与 fixture 需求由 [System README](../../../tests/system-test-runner/README.md#兼容专项与程序需求) 说明，shell 只消费原生需求并集。原生场景声明和统一影响选择承接这些触发，开发阶段选中的重场景保留作者义务；G17 在容量和前置就绪后安排全量。独立兼容入口仍不自带 schedule 或 diff 选择，也不要求每个 PR 运行专项。
-
-Compatible 使用主 workspace/tests/bins/dev 图，仅改变薄 Server CLI 的诊断 identity；OtherIsland 默认仅准备 Server binary 和必要 compatibility feature，P05 的原始观察决定是否调整选包，不能凭路径推断成本。两个变体串行复用主 target，各从 Cargo artifact 独立复制到 `target/variants/{compatible,other-island}/novarocks`，只保留最终程序与绑定材料；不用硬链接/软链接、不克隆 Cargo cache。准备后恢复主输入并刷新主图，重新绑定主程序、自报和 hash 后才启动消费者。原始准备失败优先保留，恢复失败另列，不覆盖原退出。
+`local-full-ci.sh` 执行原生 `--list-default` 的功能集合。按声明的影响和输入执行具名显式场景，
+暂停项继续列出它们的原因。System 使用所绑定的一个 Server，所有角色和后继启动复用该程序。
+版本不符的诊断与放置隔离由成员 codec 和 FE 拓扑测试覆盖，同版排空与同址替换由原生
+[System 场景](../../../tests/system-test-runner/README.md#集群成员与就绪)覆盖。
 
 ### IDE 与缓存维护
 
@@ -245,7 +244,7 @@ IDE 默认 Cargo/libtest 单例按钮仍可局部调试，并获得库级 monito
 
 `cargo.targetDir=true` 为 flycheck/build-script/proc-macro 使用 worktree target 下私有目录，不能让 overrideCommand 强制主 target。若覆盖 check 命令，必须先从编辑器有效命令确认实际目录，并通过 `tools/ci/dev-test.sh check --target-dir <actual-IDE-dir>` 显式透传。规范测试 runner 仍用主 target；IDE check 是独立编译单元，有额外磁盘和重编成本。不要覆盖用户其它编辑器设置。新 worktree 冷缓存和底层库改动的必要重链接是合法成本；历史 18s/32s 不是现机收益，最终 opt 选择只引用实际尝试材料。
 
-主 target 仍用于增量开发则保留。停止编辑器和构建、核对 owner/无消费者及材料交接后，用 `cargo clean --target-dir <exact-worktree-target>` 清理主缓存；仅回收 IDE 时给准确私有目录。兼容程序用准确 `target/variants/compatible` / `other-island` 目录回收，不把它们当 Cargo cache。finish/archive 承担临时变体处置和失败材料保留责任，不删除其它 worktree、共享 fixture 或未知缓存；未解决失败继续保留，历史报告不回写成新 PASS。
+主 target 仍用于增量开发则保留。停止编辑器和构建、核对 owner/无消费者及材料交接后，用 `cargo clean --target-dir <exact-worktree-target>` 清理主缓存；仅回收 IDE 时给准确私有目录。finish/archive 按记录回收本任务的准确临时位置，并保留失败材料。其它 worktree、共享 fixture 或未知缓存由各自 owner 处置。未解决失败继续保留，历史报告不回写成新 PASS。
 
 MV 测试迁移逐条保存 SQL、预期和独立 oracle 的性质。替代保护按获批判据验证，保留失败、未运行和清理缺口。
 旧 CALL/directive 在各自退役前保持原合同。whole-family wipe 绑定本次 FE launch 与 MV Accelerator family，

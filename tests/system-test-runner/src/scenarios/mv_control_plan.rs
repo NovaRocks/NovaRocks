@@ -161,14 +161,12 @@ fn statement_observer(plan: &ClusterTestSessionPlan) -> Result<DomainGrant> {
 /// Append MV recovery launches after an independently authorized initial FE.
 pub(in crate::scenarios) fn append_recovery_frontend(
     plan: &mut ClusterTestSessionPlan,
-    binary: &Path,
     grants: Vec<DomainGrant>,
 ) -> Result<()> {
     let reference = plan.reserve_launch(RoleSlot::Frontend)?;
     if grants.is_empty() {
-        return plan.authorize_ordinary_launch(&reference, binary.to_path_buf());
+        return plan.authorize_ordinary_launch(&reference);
     }
-    plan.set_launch_binary(&reference, binary.to_path_buf())?;
     plan.authorize_launch(&reference, grants, mv_requirements())
 }
 
@@ -176,7 +174,6 @@ pub(in crate::scenarios) fn append_recovery_frontend(
 /// inferred from a scenario name or an inherited child environment.
 pub(in crate::scenarios) fn plan(
     cluster_size: usize,
-    binary: &Path,
     original_deadline: Instant,
     frontend_launches: Vec<FeLaunchIntent>,
 ) -> Result<ClusterTestSessionPlan> {
@@ -231,7 +228,7 @@ pub(in crate::scenarios) fn plan(
         let reference = plan.reserve_launch(RoleSlot::Frontend)?;
         let grants = match intent {
             FeLaunchIntent::Ordinary => {
-                plan.authorize_ordinary_launch(&reference, binary.to_path_buf())?;
+                plan.authorize_ordinary_launch(&reference)?;
                 continue;
             }
             FeLaunchIntent::MvActions(grants) => grants,
@@ -249,12 +246,10 @@ pub(in crate::scenarios) fn plan(
             !grants.is_empty(),
             "controlled MV launch has no explicit action"
         );
-        plan.set_launch_binary(&reference, binary.to_path_buf())?;
         plan.authorize_launch(&reference, grants, mv_requirements())?;
     }
     for (reference, grant) in backends {
         if let Some(grant) = grant {
-            plan.set_launch_binary(&reference, binary.to_path_buf())?;
             plan.authorize_launch(
                 &reference,
                 vec![grant],
@@ -264,7 +259,7 @@ pub(in crate::scenarios) fn plan(
                 ],
             )?;
         } else {
-            plan.authorize_ordinary_launch(&reference, binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&reference)?;
         }
     }
     plan.validate_selected_intents(cluster_size)?;
@@ -273,7 +268,6 @@ pub(in crate::scenarios) fn plan(
 
 pub(in crate::scenarios) fn first_refresh_plan(
     cluster_size: usize,
-    binary: &Path,
     original_deadline: Instant,
 ) -> Result<ClusterTestSessionPlan> {
     ensure!(
@@ -295,9 +289,7 @@ pub(in crate::scenarios) fn first_refresh_plan(
     grants.push(statement_observer(&plan)?);
     let mut requirements = mv_requirements();
     requirements.push(("novarocks-native-adapter".into(), "test-controls".into()));
-    plan.set_launch_binary(&frontend, binary.to_path_buf())?;
     plan.authorize_launch(&frontend, grants, requirements)?;
-    plan.set_launch_binary(&backend, binary.to_path_buf())?;
     plan.authorize_launch(
         &backend,
         vec![DomainGrant {
@@ -318,7 +310,7 @@ pub(in crate::scenarios) fn first_refresh_plan(
     )?;
     for index in 1..cluster_size {
         let reference = plan.reserve_launch(RoleSlot::Backend(index))?;
-        plan.authorize_ordinary_launch(&reference, binary.to_path_buf())?;
+        plan.authorize_ordinary_launch(&reference)?;
     }
     plan.validate_selected_intents(cluster_size)?;
     Ok(plan)

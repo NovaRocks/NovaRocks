@@ -46,7 +46,6 @@ impl Scenario for DistributedLimitStages {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -67,7 +66,6 @@ impl Scenario for DistributedLimitStages {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let statements = QUERIES
@@ -91,7 +89,6 @@ impl Scenario for DistributedLimitStages {
             statements,
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

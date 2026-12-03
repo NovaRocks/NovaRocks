@@ -9,6 +9,7 @@ use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_execution::runtime::execution_runtime::{
     ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
 };
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_execution_contract::{
     BackendProcessDescriptor, CatalogManagementMode, CatalogManifest, CatalogManifestCommitment,
     RuntimeEndpoint,
@@ -21,7 +22,7 @@ use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_spi::connector::{CatalogProperties, ConnectorExecutionRoleBindingFactory};
 #[cfg(test)]
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_types::{AdvertiseEndpoint, BackendProcessId, NativeCompatibilityId, NativeEndpoint};
+use novarocks_types::{AdvertiseEndpoint, BackendProcessId, NativeEndpoint};
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
     WorkerAdmissionEpochAuthority, WorkerResultRetainedLimits,
@@ -77,9 +78,8 @@ use novarocks_worker::{WorkerNodeRuntime, WorkerTaskControl};
 
 const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct BackendServerConfig {
-    /// Executable-frozen diagnostic source identity. It does not select an island.
+    /// Executable-frozen diagnostic source identity.
     pub build_identity: String,
-    pub server_version: String,
     pub started_at: std::time::Instant,
     #[cfg(novarocks_dev_controls)]
     pub test_session: Option<crate::backend_test_session::BackendTestSessionConfig>,
@@ -98,8 +98,8 @@ pub struct BackendServerConfig {
     /// Backend receives this immutable capability and never reads trust source
     /// configuration or credentials itself.
     pub native_trust: Arc<NativeTrust>,
-    /// Server-resolved compatibility identity frozen before role composition.
-    pub native_compatibility_id: NativeCompatibilityId,
+    /// The Server's immutable release version advertised in membership.
+    pub node_version: NodeVersion,
     /// Process-wide immutable engine function metadata and implementations.
     pub function_set: Arc<SealedExecutionFunctionSet>,
     /// The one memory capacity authority this OS process was given.
@@ -472,7 +472,6 @@ fn compose_backend_application_services(
     data_runtime: BackendDataRuntime,
     backend_process_id: BackendProcessId,
     execution: BackendExecutionRuntimeInput,
-    native_compatibility_id: NativeCompatibilityId,
     result_retained_limits: WorkerResultRetainedLimits,
     result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
     root_producer_limits: RootProducerLimits,
@@ -715,7 +714,6 @@ fn compose_backend_application_services(
     let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
         observation: crate::worker_node_projection::observation_projection(),
         backend: backend_process_id,
-        compatibility: native_compatibility_id,
         initial_admission_epoch,
         clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
         participation_factory: native_participation_host.clone(),
@@ -740,8 +738,7 @@ fn compose_backend_application_services(
         BackendApplicationError::new(BackendApplicationErrorKind::Start, original.to_string())
     })?;
     let task_control = worker_node.task_control();
-    let task_execution_ingress =
-        WorkerNodeTaskIngress::new(task_control.clone(), native_compatibility_id, admission);
+    let task_execution_ingress = WorkerNodeTaskIngress::new(task_control.clone(), admission);
     #[cfg(novarocks_dev_controls)]
     if let Some(session) = test_session {
         task_execution_ingress
@@ -947,7 +944,6 @@ impl BackendApplicationHost {
     ) -> Result<Self, BackendApplicationError> {
         let BackendServerConfig {
             build_identity,
-            server_version,
             started_at,
             #[cfg(novarocks_dev_controls)]
             test_session,
@@ -963,7 +959,7 @@ impl BackendApplicationHost {
             advertise_endpoint,
             advertise_control_endpoint,
             native_trust,
-            native_compatibility_id,
+            node_version,
             function_set,
             memory_authority,
             query_work_limit,
@@ -1149,7 +1145,6 @@ impl BackendApplicationHost {
             )
             .with_exchange_flow_limits(exchange_flow_limits)
             .with_query_work_limit(query_work_limit),
-            native_compatibility_id,
             result_retained_limits,
             result_retained_budget,
             root_producer_limits,
@@ -1191,7 +1186,7 @@ impl BackendApplicationHost {
                 })?,
                 native_trust.deployment_id().as_str(),
                 &build_identity,
-                native_compatibility_id,
+                node_version,
                 preparation_limits.per_participation(),
             )
             .map_err(|error| {
@@ -1250,7 +1245,7 @@ impl BackendApplicationHost {
             let serving = services.worker_node.serving_observation();
             let node_info = NodeInfo::new(
                 installation_id.clone(),
-                server_version,
+                process_descriptor.node_version().as_str().to_owned(),
                 environment.clone(),
                 false,
                 started_at,
@@ -1655,6 +1650,7 @@ mod tests {
     use crate::runtime_filter_rpc::BackendRuntimeFilterEnvelopeIngress;
     use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
     use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
+    use novarocks_execution_contract::membership::NodeVersion;
     use novarocks_native_adapter::backend_test_support::test_backend_native_trust;
     use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
     use novarocks_native_adapter::{BackendDataRuntime, BackendNativeTransport};
@@ -1737,7 +1733,6 @@ mod tests {
             TaskOperationId::new_v7(),
             participation,
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
             node.control.admission_epoch_capability(),
         );
         let ticket =
@@ -1796,7 +1791,6 @@ mod tests {
         let control_grpc_port = unused_port();
         BackendServerConfig {
             build_identity: "fixture-backend-build".to_owned(),
-            server_version: "fixture".into(),
             started_at: std::time::Instant::now(),
             #[cfg(novarocks_dev_controls)]
             test_session: None,
@@ -1826,7 +1820,7 @@ mod tests {
             },
             native_trust: novarocks_native_adapter::backend_test_support::test_backend_native_trust(
             ),
-            native_compatibility_id: novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            node_version: NodeVersion::try_new("novarocks-test").unwrap(),
             function_set: test_execution_function_set(),
             native_transport: BackendNativeTransport::Plaintext,
             frontend_endpoint: NativeEndpoint::from_host_port("127.0.0.1", unused_port())
@@ -1948,7 +1942,6 @@ mod tests {
                 novarocks_native_adapter::backend_test_support::test_memory_authority(),
             )
             .with_exchange_flow_limits(exchange_flow_limits),
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
                 .expect("valid test result retained-byte limits"),
             novarocks_worker::result_buffer::ResultRetainedBudget::new(
@@ -2575,7 +2568,6 @@ mod tests {
                 metadata,
                 novarocks_native_adapter::backend_test_support::test_memory_authority(),
             ),
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
                 .expect("valid test result retained-byte limits"),
             novarocks_worker::result_buffer::ResultRetainedBudget::new(

@@ -32,7 +32,6 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
             TaskOperationId::new_v7(),
             participation,
             lease,
-            NativeCompatibilityId::new([0x71; 32]),
             fixture.control.admission_epoch_capability(),
         ),
         ticket,

@@ -111,7 +111,6 @@ impl Scenario for AggregateConformance {
                 self.case,
                 ConformanceCase::JoinEmptyScope | ConformanceCase::Hll(_)
             ),
-            false,
         )
     }
 

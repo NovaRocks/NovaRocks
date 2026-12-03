@@ -68,7 +68,6 @@ impl Scenario for RepresentationRecoveryPolicy {
             "execution_failure_representation",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
     fn name(&self) -> &'static str {
@@ -79,7 +78,6 @@ impl Scenario for RepresentationRecoveryPolicy {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
@@ -113,7 +111,6 @@ impl Scenario for RepresentationRecoveryPolicy {
             vec![rejected, healthy(NEXT_SQL), healthy(INDEPENDENT_SQL)],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

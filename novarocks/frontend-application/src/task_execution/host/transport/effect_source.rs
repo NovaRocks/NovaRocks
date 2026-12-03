@@ -304,7 +304,6 @@ impl AttemptTransportSource {
         mut self,
         endpoints: Arc<super::super::port::AttemptPortEndpoints>,
         establish: Arc<super::AttemptEstablishMaterial>,
-        compatibility: novarocks_types::NativeCompatibilityId,
         receipts: Arc<super::super::port::abort::AbortReceiptTable>,
         reader: super::super::port::control::ControlReaderObligation,
         logical: &crate::query_execution::logical_binding::BoundLogicalPorts,
@@ -326,13 +325,7 @@ impl AttemptTransportSource {
             .publications
             .bind_ports(endpoints.clone());
         self.ports = Some(OriginalPortJobs::new(
-            endpoints,
-            establish,
-            compatibility,
-            receipts,
-            reader,
-            logical,
-            link,
+            endpoints, establish, receipts, reader, logical, link,
         ));
         self
     }

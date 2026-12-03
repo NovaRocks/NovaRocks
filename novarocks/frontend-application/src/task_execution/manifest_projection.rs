@@ -43,7 +43,7 @@ use novarocks_query_application::api::PlanSeal;
 use novarocks_query_application::coordination::ReplacementWorkerAdmissionEvidence;
 use novarocks_result_contract::PerKind;
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+use novarocks_types::BackendProcessId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::{NonZeroU64, NonZeroUsize},
@@ -55,7 +55,6 @@ use std::{
 pub(crate) struct ManifestAttemptInputs {
     pub(crate) plan: PlanSeal,
     pub(crate) graph: TaskGraph,
-    pub(crate) compatibility: NativeCompatibilityId,
     pub(crate) transport: TransportBudget,
     pub(crate) writers: BTreeSet<TaskIdentity>,
     pub(crate) summary_sources: PerKind<BTreeSet<TaskIdentity>>,
@@ -69,7 +68,6 @@ impl ManifestAttemptInputs {
     pub(crate) fn freeze(
         manifest: &TaskManifestBinding,
         plans: &mut dyn TaskPlanSource,
-        compatibility: NativeCompatibilityId,
         transport: TransportBudget,
     ) -> Result<Self, TaskExecutionError> {
         let graph = build_task_graph_from_manifest(manifest, plans, transport)?;
@@ -93,12 +91,6 @@ impl ManifestAttemptInputs {
         let mut backends = Vec::with_capacity(manifest.participations().len());
         for participation in manifest.participations() {
             let backend = participation.backend();
-            if backend.native_compatibility_id() != compatibility {
-                return Err(TaskExecutionError::Schedule(format!(
-                    "manifest backend {} compatibility differs from the attempt wire identity",
-                    backend.process_id()
-                )));
-            }
             let descriptor = backend.target().descriptor();
             preparing_positions.insert(backend.process_id(), descriptor.preparing_positions());
             if admission_epochs
@@ -120,7 +112,6 @@ impl ManifestAttemptInputs {
         Ok(Self {
             plan: manifest.plan(),
             graph,
-            compatibility,
             transport,
             writers,
             summary_sources,
@@ -273,7 +264,6 @@ impl AttemptManifestProjection {
     ) -> Result<Self, TaskExecutionError> {
         let ManifestAttemptInputs {
             graph,
-            compatibility,
             transport,
             writers,
             summary_sources,
@@ -346,7 +336,6 @@ impl AttemptManifestProjection {
                 authorization_limits: activation.authorization_limits,
                 writers,
                 summary_sources,
-                compatibility,
                 admission_epochs,
                 preparation_positions,
                 deployment_window,

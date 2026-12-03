@@ -55,84 +55,11 @@ ci_run_recorded_logged() {
 # to `novarocks-cluster-harness`, reached through the
 # `novarocks-system-test-runner` frontend. Do not reimplement any of that here.
 
-# Discover the currently registered default scenarios. The registry is the source of
-# truth; the stage never hardcodes scenario names or an expected count.
-ci_system_scenario_list() {
-  local runner="$1"
-
-  "$runner" --list-default
-}
-
-# Resolve the complete selected lifecycle before building any variant.
+# The registry owns default selection. Publish only the selected names.
 ci_select_system_scenarios() {
-  local runner="$1" scope="$2" selection="$3" requirements="$4"; shift 4
-  local args=() selector
-  if [ "$scope" = compatibility ]; then
-    args=(--list-compatibility)
-    for selector in "$@"; do args+=(--only "$selector"); done
-  else
-    args=(--list-default)
-  fi
-  "$runner" "${args[@]}" >"$selection" || return $?
+  local runner="$1" selection="$2"
+  "$runner" --list-default >"$selection" || return $?
   [ -s "$selection" ] || { echo "error: scenario selection is empty" >&2; return 2; }
-  args=(--list-binary-requirements)
-  while IFS= read -r selector; do args+=(--only "$selector"); done <"$selection"
-  "$runner" "${args[@]}" >"$requirements" || return $?
-  [ -s "$requirements" ] || { echo "error: selected program requirements are empty" >&2; return 2; }
-  while IFS= read -r selector; do
-    case "$selector" in primary|compatible|other-island) ;; *) echo "error: unknown program requirement: $selector" >&2; return 2 ;; esac
-  done <"$requirements"
-}
-
-# Variants share the main Cargo cache; only independent final programs survive.
-ci_prepare_system_scenario_binaries() {
-  local binary="$1" profile="$2" fixture_root="$3" build_suffix="$4" log_path="$5" requirements="$6"
-  local requirement destination code=0 built=false
-  SYSTEM_SCENARIO_PRIMARY_BINARY="$binary"
-  SYSTEM_SCENARIO_COMPATIBLE_BINARY=""
-  SYSTEM_SCENARIO_OTHER_ISLAND_BINARY=""
-  [ "$profile" = dev ] || { echo "error: compatibility preparation requires the primary dev profile" >&2; return 2; }
-  [ -x "$binary" ] || { echo "error: primary binary is missing" >&2; return 1; }
-  mkdir -p "$fixture_root" || return $?
-  : >"$log_path"
-  while IFS= read -r requirement; do
-    [ "$requirement" != primary ] || continue
-    ci_set_default_build_jobs || return $?
-    built=true
-    destination="$(ci_target_directory variants)/$requirement/novarocks"
-    mkdir -p "$(dirname "$destination")" || { code=$?; break; }
-    case "$requirement" in
-      compatible)
-        printf '%s\n' "NOVAROCKS_SERVER_BUILD_IDENTITY=ci-compatible-$build_suffix cargo build --workspace --tests --bins --profile dev --locked --target-dir $(ci_target_directory main) --message-format=json" >"$fixture_root/$requirement.cargo.command"
-        env NOVAROCKS_SERVER_BUILD_IDENTITY="ci-compatible-$build_suffix" \
-          cargo build --workspace --tests --bins --profile dev --locked --target-dir "$(ci_target_directory main)" --message-format=json \
-          >"$fixture_root/$requirement.cargo.jsonl" 2>>"$log_path" || code=$? ;;
-      other-island)
-        printf '%s\n' "NOVAROCKS_SERVER_BUILD_IDENTITY=ci-other-island-$build_suffix cargo build -p novarocks-server --bin novarocks --features native-compatibility-test-fixture --profile dev --locked --target-dir $(ci_target_directory main) --message-format=json" >"$fixture_root/$requirement.cargo.command"
-        env NOVAROCKS_SERVER_BUILD_IDENTITY="ci-other-island-$build_suffix" \
-          cargo build -p novarocks-server --bin novarocks --features native-compatibility-test-fixture \
-          --profile dev --locked --target-dir "$(ci_target_directory main)" --message-format=json \
-          >"$fixture_root/$requirement.cargo.jsonl" 2>>"$log_path" || code=$? ;;
-      *) echo "error: unsupported variant requirement: $requirement" >>"$log_path"; code=2 ;;
-    esac
-    printf '%s\n' "$code" >"$fixture_root/$requirement.cargo.exit"
-    [ "$code" -eq 0 ] || break
-    python3 "${REPO_ROOT:-$PWD}/tools/ci/cargo-artifacts.py" copy-server "$fixture_root/$requirement.cargo.jsonl" "$destination" || { code=$?; break; }
-    ci_capture_build_info "$destination" "$fixture_root/$requirement" "ci-$requirement-$build_suffix" || { code=$?; break; }
-    case "$requirement" in
-      compatible) SYSTEM_SCENARIO_COMPATIBLE_BINARY="$destination" ;;
-      other-island) SYSTEM_SCENARIO_OTHER_ISLAND_BINARY="$destination" ;;
-    esac
-  done < <(sort -u "$requirements")
-  [ "$built" = true ] || return 0
-  # Restore the exact main graph even after a failed variant preparation.
-  local restore_code=0
-  ci_prepare_main "$NOVA_CI_ARTIFACT_RECEIPT" || restore_code=$?
-  printf '%s\n' "$restore_code" >"$fixture_root/main-restore.exit"
-  [ "$code" -eq 0 ] || return "$code"
-  [ "$restore_code" -eq 0 ] || return "$restore_code"
-  SYSTEM_SCENARIO_PRIMARY_BINARY="$(ci_bound_binary novarocks)" || return $?
-  ci_capture_main_builds "$NOVA_CI_ARTIFACT_RECEIPT" "$fixture_root/restored"
 }
 
 # Run every default registered scenario serially, one `--only` invocation each, and
@@ -144,16 +71,14 @@ ci_prepare_system_scenario_binaries() {
 ci_run_system_scenarios() {
   local runner="$1"
   local binary="$2"
-  local compatible_binary="$3"
-  local other_island_binary="$4"
-  local base_config="$5"
-  local artifact_root="$6"
-  local cluster_size="$7"
-  local timeout_secs="$8"
-  local selection="${9:-}"
-  local primary_binary first_failure=0 collect=false
+  local base_config="$3"
+  local artifact_root="$4"
+  local cluster_size="$5"
+  local timeout_secs="$6"
+  local selection="${7:-}"
+  local first_failure=0 collect=false
   CI_SYSTEM_COLLECTION_COMPLETE=false
-  case "${10:-fail-fast}" in
+  case "${8:-fail-fast}" in
     fail-fast) ;;
     collect-all) collect=true ;;
     *) echo "error: unknown scenario failure policy" >&2; return 2 ;;
@@ -169,7 +94,7 @@ ci_run_system_scenarios() {
   if [ -n "$selection" ]; then
     cp "$selection" "$list_log" || return $?
   else
-    ci_system_scenario_list "$runner" >"$list_log" 2>&1 || list_code=$?
+    "$runner" --list-default >"$list_log" 2>&1 || list_code=$?
   fi
   if [ "$list_code" -ne 0 ]; then
     ci_record_system_scenario "<registry>" "FAIL" "0" "$list_log" "-"
@@ -214,10 +139,6 @@ SELECTION
     artifact_dir="$artifact_root/$slug"
     mkdir -p "$artifact_dir"
 
-    primary_binary="$binary"
-    local variant_args=()
-    [ -z "$compatible_binary" ] || variant_args+=(--compatible-binary "$compatible_binary")
-    [ -z "$other_island_binary" ] || variant_args+=(--other-island-binary "$other_island_binary")
     start="$(ci_epoch)"
     local scenario_materials
     scenario_materials="$(python3 - "$artifact_dir/$slug" <<'MATERIALS'
@@ -228,7 +149,7 @@ print(json.dumps({"evidence":str(root/'scenario-evidence.json'),"teardown":str(r
 MATERIALS
 )"
     local declaration_file="$CI_RUN_DIR/system/$slug.declaration.json" spec_file="$CI_RUN_DIR/system/$slug.inputs.json"
-    local record needs_file="$CI_RUN_DIR/system/$slug.requirements.txt" requirement required_binary
+    local record
     "$runner" --list-declarations --only "$scenario" >"$declaration_file" || return $?
     python3 - "$declaration_file" "$spec_file" "$scenario" <<'INPUTS'
 import json, sys
@@ -239,31 +160,18 @@ declaration=selected[0]['declaration']
 with open(sys.argv[2], 'w') as stream:
     json.dump({'inputs':[], 'env_inputs':declaration['env_inputs'] or [], 'declaration':declaration, 'declared':declaration['env_inputs'] is not None},stream)
 INPUTS
-    local invocation_args=("$runner" --binary "$primary_binary" "${variant_args[@]}" --config "$base_config"
+    local invocation_args=("$runner" --binary "$binary" --config "$base_config"
       --artifact-root "$artifact_dir" --cluster-size "$cluster_size" --timeout-secs "$timeout_secs" --only "$scenario")
     record="$(CI_INVOCATION_SPEC="$spec_file" ci_invocation_start system-scenario "$scenario" "${invocation_args[@]}")" || return $?
     code=0
-    "$runner" --list-binary-requirements --only "$scenario" >"$needs_file" 2>"$log_path" || code=$?
+    local bound_binary bound_runner
+    bound_binary="$(ci_bound_binary novarocks 2>"$log_path")" || code=$?
     if [ "$code" -eq 0 ]; then
-      while IFS= read -r requirement; do
-        case "$requirement" in
-          primary) required_binary="$binary" ;;
-          compatible) required_binary="$compatible_binary" ;;
-          other-island) required_binary="$other_island_binary" ;;
-          *) echo "error: unknown selected program requirement: $requirement" >>"$log_path"; code=2; break ;;
-        esac
-        if [ -z "$required_binary" ] || [ ! -x "$required_binary" ]; then
-          echo "error: selected scenario is missing $requirement program" >>"$log_path"
-          code=1; break
-        fi
-        if [ "$requirement" != primary ]; then
-          python3 "${REPO_ROOT}/tools/ci/cargo-artifacts.py" verify-copy "$required_binary.binding.json" "$required_binary" >>"$log_path" 2>&1 || { code=$?; break; }
-        fi
-      done <"$needs_file"
+      bound_runner="$(ci_bound_binary novarocks-system-tests 2>>"$log_path")" || code=$?
     fi
-    if [ "$code" -eq 0 ]; then
-      ci_bound_binary novarocks >>"$log_path" 2>&1 || code=$?
-      ci_bound_binary novarocks-system-tests >>"$log_path" 2>&1 || code=$?
+    if [ "$code" -eq 0 ] && { [ "$bound_binary" != "$binary" ] || [ "$bound_runner" != "$runner" ]; }; then
+      echo "error: bound System programs changed since selection" >>"$log_path"
+      code=1
     fi
     if [ "$code" -eq 0 ]; then
       ci_run_logged "$log_path" "${invocation_args[@]}" || code=$?

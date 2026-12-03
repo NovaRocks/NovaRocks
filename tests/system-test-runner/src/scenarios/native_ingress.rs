@@ -53,7 +53,7 @@ use super::native_direct_controls::{
     DirectIntent, DirectIntentOwner, close_hold, read_marker, release_hold,
 };
 
-use super::native_compatibility::{
+use super::native_rpc::{
     RawUnaryConnection, RawUnaryResponse, authorization_header, heartbeat_catalog_mode,
     raw_acquire_admission_ticket, raw_establish, raw_operation_envelope, raw_participation,
     raw_unary_response, raw_unary_response_until,
@@ -119,7 +119,6 @@ impl Scenario for OuterPreflightRejection {
             "native_ingress",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -128,7 +127,7 @@ impl Scenario for OuterPreflightRejection {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        let (connector, control_connector, authorization, _, _) = probe(context)?;
+        let (connector, control_connector, authorization, _) = probe(context)?;
         let before_worker = node_hot_resources(&read_backend_metrics(context, 0)?)?;
         let bad_timeout = header_rejection(
             &control_connector,
@@ -231,7 +230,6 @@ impl Scenario for QueryMessageBounds {
             "native_ingress",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -240,8 +238,7 @@ impl Scenario for QueryMessageBounds {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        let (connector, control_connector, authorization, backend, compatibility_id) =
-            probe(context)?;
+        let (connector, control_connector, authorization, backend) = probe(context)?;
         let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response(
             &control_connector,
             HEARTBEAT_PATH,
@@ -262,8 +259,7 @@ impl Scenario for QueryMessageBounds {
             .context("heartbeat omitted response")?
             .admission_epoch_capability
             .context("heartbeat omitted admission epoch")?;
-        let binary =
-            raw_acquire_admission_ticket(raw_participation(backend), compatibility_id, epoch);
+        let binary = raw_acquire_admission_ticket(raw_participation(backend), epoch);
         for size in [
             FORMER_ORDINARY_BATCH_TARGET,
             FORMER_ORDINARY_BATCH_TARGET + 1,
@@ -306,8 +302,7 @@ impl Scenario for QueryMessageBounds {
             context.deadline(),
         );
         drop(size_client);
-        let over_ordinary =
-            super::native_compatibility::combine_raw_cleanup(rejection, size_probe.close())?;
+        let over_ordinary = super::native_rpc::combine_raw_cleanup(rejection, size_probe.close())?;
         ensure!(
             over_ordinary.code() == tonic::Code::ResourceExhausted
                 && over_ordinary
@@ -405,7 +400,6 @@ impl Scenario for CurrentGateObservation {
             "native_ingress",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -430,7 +424,6 @@ impl Scenario for CurrentGateObservation {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let targets = (0..1).map(|query| (0, query, None)).collect::<Vec<_>>();
@@ -440,7 +433,6 @@ impl Scenario for CurrentGateObservation {
             &targets,
             false,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -524,21 +516,14 @@ impl Scenario for CurrentGateObservation {
             }
             context.action(format!("BE[{index}] current Native slots and actual Node charged resources exposed at rest; future Exchange/MEM readouts explicitly unavailable"));
         }
-        let (connector, control_connector, authorization, backend, compatibility_id) =
-            probe(context)?;
+        let (connector, control_connector, authorization, backend) = probe(context)?;
         let intent = self.intent.get()?;
         intent.verify_backend(0, backend)?;
         ensure!(
             context.deadline() == intent.deadline,
             "Native ingress deadline changed after freeze"
         );
-        let operations = held_operations(
-            &intent,
-            &control_connector,
-            &authorization,
-            backend,
-            compatibility_id,
-        )?;
+        let operations = held_operations(&intent, &control_connector, &authorization, backend)?;
         let mut held = HeldOrdinary::start(
             &connector,
             &authorization,
@@ -567,7 +552,6 @@ impl Scenario for BlockingSaturationControl {
             "native_ingress",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -601,7 +585,6 @@ impl Scenario for BlockingSaturationControl {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let targets = (0..8).map(|query| (0, query, None)).collect::<Vec<_>>();
@@ -611,14 +594,12 @@ impl Scenario for BlockingSaturationControl {
             &targets,
             false,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        let (connector, control_connector, authorization, backend, compatibility_id) =
-            probe(context)?;
+        let (connector, control_connector, authorization, backend) = probe(context)?;
         let intent = self.intent.get()?;
         intent.verify_backend(0, backend)?;
         ensure!(
@@ -628,18 +609,11 @@ impl Scenario for BlockingSaturationControl {
         // Positively observe the initial real owner inventory; do not assume
         // that a freshly launched process has no active Participation custody.
         wait_execution_custody(context, 0.0)?;
-        let operations = held_operations(
-            &intent,
-            &control_connector,
-            &authorization,
-            backend,
-            compatibility_id,
-        )?;
+        let operations = held_operations(&intent, &control_connector, &authorization, backend)?;
         let (operation, _) = ticket_operation(
             &control_connector,
             &authorization,
             backend,
-            compatibility_id,
             context.deadline(),
         )?;
         let releasable_query = intent
@@ -651,7 +625,6 @@ impl Scenario for BlockingSaturationControl {
             &control_connector,
             &authorization,
             backend,
-            compatibility_id,
             (releasable_query.participation(backend), None),
             context.deadline(),
         )?;
@@ -664,7 +637,6 @@ impl Scenario for BlockingSaturationControl {
             &control_connector,
             &authorization,
             backend,
-            compatibility_id,
             (expiring_query.participation(backend), Some(1_000)),
             context.deadline(),
         )?;
@@ -935,7 +907,6 @@ impl Scenario for AsyncSchedulingPressure {
             "native_ingress",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -948,7 +919,7 @@ impl Scenario for AsyncSchedulingPressure {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        let (_connector, control_connector, authorization, backend, _) = probe(context)?;
+        let (_connector, control_connector, authorization, backend) = probe(context)?;
         let before = total_shuffle_bytes(context)?;
         let user = context.sql_user().to_owned();
         let port = context.trino_port();
@@ -1070,7 +1041,6 @@ impl Scenario for PartialBodyDeadline {
             "native_ingress",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1083,7 +1053,7 @@ impl Scenario for PartialBodyDeadline {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        let (connector, control_connector, authorization, backend, _) = probe(context)?;
+        let (connector, control_connector, authorization, backend) = probe(context)?;
         let (outcome, elapsed) = partial_body_deadline(&connector, &authorization)?;
         ensure!(
             elapsed < Duration::from_secs(3),
@@ -1136,7 +1106,6 @@ impl Scenario for RegistryContentionControl {
             "native_ingress",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1157,7 +1126,6 @@ impl Scenario for RegistryContentionControl {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         // One original Participation's already Accepted preparation is the held
@@ -1168,7 +1136,6 @@ impl Scenario for RegistryContentionControl {
             &[(0, 0, Some(1))],
             false,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1549,7 +1516,6 @@ fn held_operations(
     connector: &NativeEndpointConnector,
     authorization: &str,
     backend: BackendProcessId,
-    compatibility_id: [u8; 32],
 ) -> Result<Vec<(proto::TaskOperation, String)>> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
         connector,
@@ -1584,11 +1550,7 @@ fn held_operations(
                 .get(hold.query_index)
                 .context("hold query outside frozen set")?;
             Ok((
-                raw_acquire_admission_ticket(
-                    query.participation(backend),
-                    compatibility_id,
-                    epoch.clone(),
-                ),
+                raw_acquire_admission_ticket(query.participation(backend), epoch.clone()),
                 hold.token.clone(),
             ))
         })
@@ -1599,7 +1561,6 @@ fn ticket_operation(
     control_connector: &NativeEndpointConnector,
     authorization: &str,
     backend: BackendProcessId,
-    compatibility_id: [u8; 32],
     deadline: Instant,
 ) -> Result<(
     proto::TaskOperation,
@@ -1626,7 +1587,7 @@ fn ticket_operation(
         .admission_epoch_capability
         .context("heartbeat omitted admission epoch")?;
     Ok((
-        raw_acquire_admission_ticket(raw_participation(backend), compatibility_id, epoch),
+        raw_acquire_admission_ticket(raw_participation(backend), epoch),
         catalog_mode,
     ))
 }
@@ -1636,18 +1597,12 @@ fn establish_declared_participation(
     control_connector: &NativeEndpointConnector,
     authorization: &str,
     backend: BackendProcessId,
-    compatibility_id: [u8; 32],
     declared: (proto::ParticipationRef, Option<u64>),
     deadline: Instant,
 ) -> Result<(proto::ParticipationRef, proto::ParticipationLeaseReceipt)> {
     let (declared_participation, lease_duration_millis) = declared;
-    let (mut acquisition, catalog_mode) = ticket_operation(
-        control_connector,
-        authorization,
-        backend,
-        compatibility_id,
-        deadline,
-    )?;
+    let (mut acquisition, catalog_mode) =
+        ticket_operation(control_connector, authorization, backend, deadline)?;
     match acquisition.operation.as_mut() {
         Some(proto::task_operation::Operation::AcquireParticipationAdmissionTicket(request)) => {
             request.participation = Some(declared_participation.clone());
@@ -1688,12 +1643,7 @@ fn establish_declared_participation(
     let ticket_id = ticket
         .ticket_id
         .context("ticket acknowledgement omitted id")?;
-    let mut operation = raw_establish(
-        target_participation.clone(),
-        ticket_id,
-        Some(compatibility_id.to_vec()),
-        catalog_mode,
-    );
+    let mut operation = raw_establish(target_participation.clone(), ticket_id, catalog_mode);
     let Some(proto::task_operation::Operation::UpdateParticipation(update)) =
         operation.operation.as_mut()
     else {
@@ -2079,7 +2029,7 @@ impl HeldOrdinary {
         let mut result = Ok(());
         for call in &mut self.calls {
             if let Some(stream) = &mut call.stream {
-                result = super::native_compatibility::combine_raw_cleanup(
+                result = super::native_rpc::combine_raw_cleanup(
                     result,
                     release_hold(stream, self.deadline),
                 );
@@ -2104,7 +2054,7 @@ impl HeldOrdinary {
                         );
                         Ok(())
                     });
-                result = super::native_compatibility::combine_raw_cleanup(result, joined);
+                result = super::native_rpc::combine_raw_cleanup(result, joined);
             }
         }
         result
@@ -2127,10 +2077,9 @@ impl HeldOrdinary {
                     Err(anyhow::Error::from(error).context("remove owned Native hold socket"))
                 }
             };
-            cleanup = super::native_compatibility::combine_raw_cleanup(cleanup, removed);
+            cleanup = super::native_rpc::combine_raw_cleanup(cleanup, removed);
         }
-        cleanup =
-            super::native_compatibility::combine_raw_cleanup(cleanup, self.connection.close());
+        cleanup = super::native_rpc::combine_raw_cleanup(cleanup, self.connection.close());
         for call in &mut self.calls {
             if let Some(response) = call.response.take() {
                 let joined = response
@@ -2138,7 +2087,7 @@ impl HeldOrdinary {
                     .map_err(|_| anyhow::anyhow!("held ordinary probe panicked during cleanup"))
                     .and_then(|response| response)
                     .map(|_| ());
-                cleanup = super::native_compatibility::combine_raw_cleanup(cleanup, joined);
+                cleanup = super::native_rpc::combine_raw_cleanup(cleanup, joined);
             }
         }
         if let Some(waiter) = self.waiter.take() {
@@ -2147,9 +2096,9 @@ impl HeldOrdinary {
                 .map_err(|_| anyhow::anyhow!("ordinary waiter panicked during cleanup"))
                 .and_then(|response| response)
                 .map(|_| ());
-            cleanup = super::native_compatibility::combine_raw_cleanup(cleanup, joined);
+            cleanup = super::native_rpc::combine_raw_cleanup(cleanup, joined);
         }
-        super::native_compatibility::combine_raw_cleanup(primary, cleanup)
+        super::native_rpc::combine_raw_cleanup(primary, cleanup)
     }
 }
 
@@ -2187,7 +2136,6 @@ fn probe(
     NativeEndpointConnector,
     String,
     BackendProcessId,
-    [u8; 32],
 )> {
     ensure!(
         context.handle().be_count() == REQUIRED_BACKENDS,
@@ -2211,7 +2159,6 @@ fn probe(
         "Native ingress target is not eligible-live"
     );
     let backend = row.process_id.parse::<BackendProcessId>()?;
-    let compatibility_id = hex_32(&row.native_compatibility_id)?;
     let trust_mode = context.handle().native_trust_mode();
     let connector = context
         .handle()
@@ -2220,22 +2167,7 @@ fn probe(
         .handle()
         .native_probe_connector(control_endpoint, trust_mode)?;
     let authorization = authorization_header(&context.handle().native_probe_trust()?)?;
-    Ok((
-        connector,
-        control_connector,
-        authorization,
-        backend,
-        compatibility_id,
-    ))
-}
-
-fn hex_32(value: &str) -> Result<[u8; 32]> {
-    ensure!(value.len() == 64, "expected 64 hex digits");
-    let mut bytes = [0_u8; 32];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)?;
-    }
-    Ok(bytes)
+    Ok((connector, control_connector, authorization, backend))
 }
 
 fn pad_ordinary(operation: proto::TaskOperation, target: usize) -> Result<PaddedOperations> {

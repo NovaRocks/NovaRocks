@@ -23,8 +23,7 @@ impl Scenario for StaticCatalogPlacement {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_module("connector", self.name(), true, false);
+        let mut declaration = super::declarations::for_module("connector", self.name(), true);
         declaration.impact.paths.extend([
             "novarocks/query-application/src/coordination/schedule*".into(),
             "novarocks/worker/src/catalog*".into(),

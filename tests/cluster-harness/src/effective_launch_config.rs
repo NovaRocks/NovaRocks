@@ -82,7 +82,6 @@ impl EffectiveLaunchConfigEvidence {
 pub(crate) struct EffectiveLaunchConfigInput<'a> {
     pub launch_profile: LaunchProfile,
     pub cluster_size: usize,
-    pub expected_eligible_backend_count: usize,
     pub runtime: &'a CrossProcessRuntime,
     pub runtime_dir: &'a Path,
     pub advertise_host: &'a str,
@@ -106,7 +105,6 @@ struct Artifact<'a> {
 struct EffectiveLaunchConfigSemantics {
     launch_profile: &'static str,
     cluster_size: usize,
-    expected_eligible_backend_count: usize,
     fixed_environment: BTreeMap<String, String>,
     child_environment: ChildEnvironmentContract,
     native_proxy: NativeProxyContract,
@@ -244,7 +242,6 @@ pub(crate) fn build_effective_launch_config_evidence(
             LaunchProfile::Performance => "performance",
         },
         cluster_size: input.cluster_size,
-        expected_eligible_backend_count: input.expected_eligible_backend_count,
         fixed_environment: BTreeMap::from([("NO_PROXY".to_string(), FIXED_NO_PROXY.to_string())]),
         child_environment,
         native_proxy,
@@ -769,7 +766,6 @@ mod tests {
         build_effective_launch_config_evidence(EffectiveLaunchConfigInput {
             launch_profile: profile,
             cluster_size: 1,
-            expected_eligible_backend_count: 1,
             runtime: &runtime,
             runtime_dir: root,
             advertise_host: "127.0.0.1",
@@ -1034,7 +1030,6 @@ mod tests {
         let input = EffectiveLaunchConfigInput {
             launch_profile: LaunchProfile::FaultScenario,
             cluster_size: 1,
-            expected_eligible_backend_count: 1,
             runtime: &runtime,
             runtime_dir: root,
             advertise_host: "127.0.0.1",
@@ -1162,7 +1157,6 @@ mod tests {
         let input = EffectiveLaunchConfigInput {
             launch_profile: LaunchProfile::Performance,
             cluster_size: 1,
-            expected_eligible_backend_count: 1,
             runtime: &runtime,
             runtime_dir: &runtime_dir,
             advertise_host: "127.0.0.1",

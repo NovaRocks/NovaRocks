@@ -27,11 +27,8 @@ use novarocks_execution_contract::{
     ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState,
     TaskStatus, TaskStatusCursor, TaskStatusVersion, TerminationDetail,
 };
-use novarocks_types::{
-    NativeCompatibilityId,
-    identity::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    },
+use novarocks_types::identity::{
+    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
 };
 use novarocks_worker_protocol::{
     admission::{
@@ -1454,7 +1451,6 @@ fn redemption_preserves_exact_receipts_until_explicit_close_and_replay_expiry() 
         operation(5),
         participation(),
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         tickets.capability(),
     );
     let id = AdmissionTicketId::try_from_bytes([4; 16]).unwrap();
@@ -1519,7 +1515,6 @@ fn redemption_preserves_exact_receipts_until_explicit_close_and_replay_expiry() 
         operation(6),
         participation(),
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        request.native_compatibility_id(),
         tickets.capability(),
     );
     let next_id = AdmissionTicketId::try_from_bytes([6; 16]).unwrap();
@@ -1546,7 +1541,6 @@ fn redemption_preserves_exact_receipts_until_explicit_close_and_replay_expiry() 
         operation(7),
         participation(),
         LeaseValidFor::new(Duration::from_secs(11)).unwrap(),
-        request.native_compatibility_id(),
         tickets.capability(),
     );
     assert_eq!(
@@ -1578,7 +1572,6 @@ fn forgotten_admission_cannot_reissue_while_retained_replay_and_recent_capabilit
             operation(ordinal),
             participation,
             LeaseValidFor::new(Duration::from_secs(seconds)).unwrap(),
-            NativeCompatibilityId::new([3; 32]),
             core.capability(),
         )
     };
@@ -1665,7 +1658,6 @@ fn forgotten_admission_cannot_reissue_while_retained_replay_and_recent_capabilit
         operation(45),
         participation_for(45),
         old.valid_for(),
-        old.native_compatibility_id(),
         old.admission_epoch_capability(),
     );
     assert_eq!(
@@ -1692,7 +1684,6 @@ fn forgotten_admission_cannot_reissue_while_retained_replay_and_recent_capabilit
         operation(46),
         participation_for(46),
         old.valid_for(),
-        old.native_compatibility_id(),
         recent_heartbeat,
     );
     tickets
@@ -2584,7 +2575,6 @@ fn grant(
         operation(1),
         participation(),
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         control.admission().capability(),
     );
     control
@@ -2901,7 +2891,6 @@ fn active_establish_cannot_be_joined_by_an_acquire_of_the_same_operation() {
         operation(2),
         another_control_participation(),
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         f.control.admission().capability(),
     );
     f.reject(
@@ -3098,7 +3087,6 @@ fn active_control_shape_dies_with_the_last_waiter_without_revoking_materializati
         operation(2),
         another_control_participation(),
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         f.control.admission().capability(),
     );
     let acquired = f
@@ -3154,7 +3142,6 @@ fn acquire_replay_uses_the_existing_identity_author_and_not_new_driver_coordinat
         operation(1),
         participation(),
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         control.admission().capability(),
     );
     let mut receipt = None;
@@ -3167,7 +3154,6 @@ fn acquire_replay_uses_the_existing_identity_author_and_not_new_driver_coordinat
             operation(1),
             participation(),
             original.valid_for(),
-            original.native_compatibility_id(),
             capability,
         );
         let step = control
@@ -3204,7 +3190,7 @@ fn acquire_replay_uses_the_existing_identity_author_and_not_new_driver_coordinat
         assert_eq!(step.requests.len(), 1);
         assert_eq!(step.requests[0].request.token, InputId::new(token).unwrap());
     }
-    for changed in 0..3 {
+    for changed in 0..2 {
         let request = AcquireParticipationAdmissionTicket::new(
             operation(1),
             if changed == 0 {
@@ -3213,7 +3199,6 @@ fn acquire_replay_uses_the_existing_identity_author_and_not_new_driver_coordinat
                 participation()
             },
             LeaseValidFor::new(Duration::from_secs(if changed == 1 { 4 } else { 5 })).unwrap(),
-            NativeCompatibilityId::new([if changed == 2 { 9 } else { 3 }; 32]),
             control.admission().capability(),
         );
         let step = control
@@ -5094,7 +5079,6 @@ fn every_control_reply_carries_its_original_body_when_a_later_decision_reuses_th
         operation(1),
         participation(),
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         control.admission().capability(),
     );
     let first = control
@@ -5129,8 +5113,7 @@ fn every_control_reply_carries_its_original_body_when_a_later_decision_reuses_th
     let conflicting = AcquireParticipationAdmissionTicket::new(
         operation(1),
         participation(),
-        LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([9; 32]),
+        LeaseValidFor::new(Duration::from_secs(4)).unwrap(),
         request.admission_epoch_capability(),
     );
     let next = control
@@ -5390,7 +5373,6 @@ fn independent_establish_reply_tokens_accept_numeric_reordering_and_reject_live_
             operation(op),
             identity,
             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-            NativeCompatibilityId::new([3; 32]),
             control.admission().capability(),
         );
         control
@@ -5667,7 +5649,6 @@ fn actual_execution_retirement_releases_bootstrap_work_and_keeps_ticket_metadata
             operation(3),
             next,
             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-            NativeCompatibilityId::new([3; 32]),
             control.admission().capability(),
         );
         let acquired = control
@@ -7348,7 +7329,6 @@ fn selector_grant(
         operation(base),
         participation,
         LeaseValidFor::new(Duration::from_secs(valid_for)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         control.admission().capability(),
     );
     let granted = control
@@ -7641,7 +7621,6 @@ fn next_internal_serializes_two_frontend_fences_without_restarting_duplicates() 
         operation(60),
         refused_participation,
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         control.admission().capability(),
     );
     let refused = control
@@ -9099,7 +9078,6 @@ fn an_ingress_owner_failure_settles_only_its_original_token_without_business_adm
         request.operation,
         other,
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         control.admission().capability(),
     );
     let accepted = control

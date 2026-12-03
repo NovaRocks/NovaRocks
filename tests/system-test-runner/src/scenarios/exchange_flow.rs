@@ -93,7 +93,7 @@ impl FlowSnapshot {
     }
 }
 
-fn metric(text: &str, name: &str, label: Option<(&str, &str)>) -> Result<u64> {
+pub(super) fn metric(text: &str, name: &str, label: Option<(&str, &str)>) -> Result<u64> {
     let mut found = None;
     for line in text.lines().filter(|line| !line.starts_with('#')) {
         let mut parts = line.split_whitespace();
@@ -120,19 +120,19 @@ fn metric(text: &str, name: &str, label: Option<(&str, &str)>) -> Result<u64> {
         }
         ensure!(
             found.is_none(),
-            "duplicate Exchange metric {name} {label:?}"
+            "duplicate Prometheus metric {name} {label:?}"
         );
         let value = parts
             .next()
-            .with_context(|| format!("Exchange metric {name} has no value"))?
+            .with_context(|| format!("Prometheus metric {name} has no value"))?
             .parse::<f64>()?;
         ensure!(
             value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value < u64::MAX as f64,
-            "invalid Exchange metric {name}={value}"
+            "invalid Prometheus metric {name}={value}"
         );
         found = Some(value as u64);
     }
-    found.with_context(|| format!("missing Exchange metric {name} {label:?}"))
+    found.with_context(|| format!("missing Prometheus metric {name} {label:?}"))
 }
 
 /// None preserves the original author's explicitly unavailable snapshot.
@@ -855,7 +855,14 @@ impl Scenario for ExchangeFlow {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("exchange_flow", self.name(), false, false)
+        let mut declaration = super::declarations::for_module("exchange_flow", self.name(), false);
+        if matches!(self.case, Case::Replay) {
+            declaration
+                .impact
+                .paths
+                .push("tests/system-test-runner/src/scenarios/native_rpc.rs".into());
+        }
+        declaration
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
@@ -875,7 +882,6 @@ impl Scenario for ExchangeFlow {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
@@ -902,7 +908,6 @@ impl Scenario for ExchangeFlow {
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -938,7 +943,8 @@ impl Scenario for ExchangeFlow {
         let primary = match self.case {
             Case::Bounded => self.bounded(context, &fault, &mut jobs, &mut evidence),
             Case::CrossQuery => self.cross_query(context, &fault, &mut jobs, &mut evidence),
-            Case::Replay => self.replay(context, &fault, &mut jobs, &mut evidence),
+            Case::Replay => require_unknown_route_refusal(context, &mut evidence)
+                .and_then(|()| self.replay(context, &fault, &mut jobs, &mut evidence)),
             Case::Rebuild => self.rebuild(context, &fault, &mut jobs, &mut evidence),
             Case::LongWait => self.long_wait(context, &fault, &mut jobs, &mut evidence),
             Case::Control => self.control(context, &fault, &mut jobs, &mut evidence),
@@ -1865,6 +1871,103 @@ fn hold_parked(
         let _ = flow_snapshots(context)?;
         thread::park_timeout(POLL);
     }
+}
+
+fn require_unknown_route_refusal(
+    context: &mut ScenarioContext,
+    evidence: &mut Value,
+) -> Result<()> {
+    let backend = context.handle().backend_process_id(2)?;
+    use super::native_rpc::{authorization_header, raw_unary};
+    use bytes::Bytes;
+    use novarocks_proto_models::novarocks as proto;
+    let endpoint = context.handle().native_be_endpoint(2)?;
+    let mode = context.handle().native_trust_mode();
+    let connector = context.handle().native_probe_connector(endpoint, mode)?;
+    let trust = context.handle().native_backend_probe_trust()?;
+    let authorization = authorization_header(&trust)?;
+    // An internally complete fixture identity reaches the unknown-route cut;
+    // malformed payload must still be rejected before any decoder runs.
+    let query = novarocks_types::QueryExecutionId::new(
+        novarocks_types::QueryId::new(11, 12),
+        novarocks_types::AttemptId::new(1)?,
+    )?;
+    let process = match trust.local_process_identity() {
+        Some(novarocks_native_trust::NativeProcessIdentity::Backend(process)) => process,
+        _ => anyhow::bail!("Exchange probe requires its authenticated backend process"),
+    };
+    let source = novarocks_execution_contract::TaskIdentity::new(
+        query,
+        novarocks_types::StageId::new(2)?,
+        novarocks_types::TaskId::new(1)?,
+        process,
+    );
+    let destination = novarocks_execution_contract::TaskIdentity::new(
+        query,
+        novarocks_types::StageId::new(1)?,
+        novarocks_types::TaskId::new(1)?,
+        backend,
+    );
+    let stream = novarocks_execution_contract::ExchangeStreamIdentity::try_new(
+        novarocks_execution_contract::ExchangeSource::new(
+            source,
+            novarocks_types::UniqueId::new(21, 22),
+            0,
+        ),
+        destination,
+        novarocks_types::UniqueId::new(11, 12),
+        novarocks_execution_contract::FragmentNodeId::new(0),
+    )?;
+    use novarocks_execution_contract::ordered_retained_stream::exchange::{
+        ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
+    };
+    use novarocks_task_codec::exchange_unit_codec as codec;
+    let sequence = ExchangeUnitSequence::FIRST;
+    let exchange = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
+        stream,
+        sender_count: 1,
+        sender_id: 0,
+        backend_number: 0,
+        item: ExchangeUnitItem::Unit {
+            demand: ExchangeUnitDemand {
+                sequence,
+                wire_bytes: 1,
+            },
+            end_after_unit: true,
+        },
+        payload: Bytes::from_static(&[0xff]),
+        next_demand: None,
+    });
+    let response: proto::DeliverExchangeUnitResponse = raw_unary(
+        connector,
+        "/novarocks.NovaRocksGrpc/DeliverExchangeUnit",
+        &authorization,
+        exchange,
+        context.deadline(),
+    )?;
+    let outcome = codec::decode_delivery_response(
+        &response,
+        stream,
+        sequence,
+        novarocks_proto_codec::FieldPath::root("unknown_exchange_probe"),
+    )?;
+    ensure!(
+        matches!(outcome,codec::DecodedExchangeDeliveryOutcome::Refused(fact) if fact.reason().code()==460),
+        "unknown malformed Exchange Unit must reject at the frozen route before decode, got {outcome:?}"
+    );
+    phase(
+        evidence,
+        json!({
+            "unknown_route": {
+                "outcome": "Refused",
+                "reason_code": 460,
+                "source_process_id": process.to_string(),
+                "destination_process_id": backend.to_string(),
+            },
+        }),
+    );
+    context.action("unknown Exchange route was refused before Unit decoding");
+    Ok(())
 }
 
 fn phase(evidence: &mut Value, value: Value) {

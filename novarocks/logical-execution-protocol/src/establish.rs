@@ -39,7 +39,6 @@ use novarocks_execution_contract::{
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
-use novarocks_types::NativeCompatibilityId;
 
 /// Conservative remote responsibility, independent of result-only withdrawal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,7 +59,6 @@ pub(crate) struct AdmissionIssueReceipt {
     operation_id: TaskOperationId,
     participation: ParticipationRef,
     valid_for: LeaseValidFor,
-    native_compatibility_id: NativeCompatibilityId,
     admission_epoch_capability: AdmissionEpochCapability,
     first_sent_at: MonotonicInstant,
 }
@@ -79,7 +77,6 @@ impl AdmissionIssueReceipt {
             operation_id: request.envelope().operation_id(),
             participation: request.participation(),
             valid_for: request.valid_for(),
-            native_compatibility_id: request.native_compatibility_id(),
             admission_epoch_capability: request.admission_epoch_capability(),
             first_sent_at,
         })
@@ -90,7 +87,6 @@ impl AdmissionIssueReceipt {
             && self.operation_id == other.operation_id
             && self.participation == other.participation
             && self.valid_for == other.valid_for
-            && self.native_compatibility_id == other.native_compatibility_id
             && self.admission_epoch_capability == other.admission_epoch_capability
     }
 
@@ -108,7 +104,6 @@ pub(crate) struct EstablishIssueIdentity {
     pub(crate) operation_id: TaskOperationId,
     pub(crate) ticket_id: AdmissionTicketId,
     pub(crate) semantics: EstablishSemanticIdentity,
-    pub(crate) native_compatibility_id: NativeCompatibilityId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -549,7 +544,6 @@ impl EstablishIssueLedger {
                 operation_id,
                 ticket_id,
                 semantics,
-                native_compatibility_id,
             } => self
                 .authorize_establish(
                     EstablishIssueIdentity {
@@ -558,7 +552,6 @@ impl EstablishIssueLedger {
                         operation_id,
                         ticket_id,
                         semantics,
-                        native_compatibility_id,
                     },
                     now,
                 )

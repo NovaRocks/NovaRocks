@@ -66,12 +66,6 @@ def main(argv=None):
         value=validate_declarations(native['metadata'],listing,bindings,results)
         print(json.dumps(value,indent=2));return 0 if value['ok'] else 1
     chosen=run.selection(repo,options.base,native)
-    if options.action in ('run','resume','compose'):
-        variants=chosen
-        if options.action=='compose' and options.layer=='admission':
-            variants=dict(chosen,system_scenarios=[item for item in chosen['system_scenarios']
-                                                  if item.get('default') and not item.get('paused')])
-        run.prepare_system_variants(repo,native,variants,root)
     scope_values=run.scopes(repo,native,chosen)
     if options.action=='plan':
         print(json.dumps(dict(chosen,scopes=[run.scope_dict(value) for value in scope_values]),indent=2));return 0

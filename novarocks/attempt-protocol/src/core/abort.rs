@@ -688,10 +688,6 @@ mod tests {
         assert_eq!(original.participation(), replay.participation());
         assert_eq!(original.valid_for(), replay.valid_for());
         assert_eq!(
-            original.native_compatibility_id(),
-            replay.native_compatibility_id()
-        );
-        assert_eq!(
             original.admission_epoch_capability(),
             replay.admission_epoch_capability()
         );

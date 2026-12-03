@@ -43,8 +43,7 @@ impl Scenario for RoleLocalRestIdentity {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_module("connector", self.name(), true, false);
+        let mut declaration = super::declarations::for_module("connector", self.name(), true);
         declaration.impact.paths.extend([
             "novarocks/connector/iceberg/src/execution_authority.rs".into(),
             "novarocks/connector/iceberg/src/rest_protocol/**".into(),

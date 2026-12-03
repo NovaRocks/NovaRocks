@@ -184,13 +184,10 @@ mod tests {
 
     #[test]
     fn repeated_sql_has_distinct_prelaunch_tokens_and_preserves_original_deadline() {
-        let directory = tempfile::tempdir().unwrap();
-        let binary = directory.path().join("binary");
-        std::fs::write(&binary, []).unwrap();
         let owner = SqlIntentOwner::default();
         let deadline = Instant::now() + Duration::from_secs(5);
         let plan = owner
-            .freeze(baseline_statements(), &[], 3, &binary, deadline)
+            .freeze(baseline_statements(), &[], 3, deadline)
             .unwrap();
         assert_eq!(plan.deadline(), deadline);
         let statements = (0..3)

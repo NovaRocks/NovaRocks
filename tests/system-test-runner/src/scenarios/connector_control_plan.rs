@@ -36,7 +36,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     num::NonZeroU32,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -177,7 +177,6 @@ impl Owner {
         fe_restart: bool,
         be_restarts: &[usize],
         size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         ensure!(size == 3, "connector controls require native 1FE+3BE");
@@ -185,7 +184,6 @@ impl Owner {
             !specs.is_empty() && specs.len() <= 64,
             "connector statement set exceeds finite bound"
         );
-        let controlled = binary;
         let mut owner = self
             .0
             .lock()
@@ -305,7 +303,7 @@ impl Owner {
         }
         for ((role, _), (reference, grants)) in launches {
             if grants.is_empty() {
-                plan.authorize_ordinary_launch(&reference, binary.to_path_buf())?;
+                plan.authorize_ordinary_launch(&reference)?;
             } else {
                 let owners = if role == RoleSlot::Frontend {
                     &[
@@ -329,7 +327,6 @@ impl Owner {
                         .map(|owner| ((*owner).into(), "test-controls".into()))
                         .collect(),
                 )?;
-                plan.set_launch_binary(&reference, controlled.to_path_buf())?;
             }
         }
         plan.validate_selected_intents(size)?;
@@ -921,23 +918,13 @@ mod tests {
         "connector/static-credential-generation",
         "connector/access-domain-cache-isolation",
     ];
-    fn binary() -> (tempfile::TempDir, PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let binary = directory.path().join("binary");
-        fs::write(&binary, []).unwrap();
-        (directory, binary)
-    }
-
     #[test]
     fn every_connector_scene_fits_the_declaration_byte_bound() {
-        let (_directory, binary) = binary();
         for &name in SCENES {
             let owner = Owner::default();
             let (specs, fe, restarts) = specs(name).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
-            let plan = owner
-                .freeze(specs, fe, &restarts, 3, &binary, deadline)
-                .unwrap();
+            let plan = owner.freeze(specs, fe, &restarts, 3, deadline).unwrap();
             plan.validate_selected_intents(3).unwrap();
             assert_eq!(plan.deadline(), deadline);
         }
@@ -1016,7 +1003,6 @@ mod tests {
                 .iter()
                 .all(|(_, action)| *action == MATERIAL)
         );
-        let (_directory, binary) = binary();
         let owner = Owner::default();
         let plan = owner
             .freeze(
@@ -1024,7 +1010,6 @@ mod tests {
                 fe,
                 &restarts,
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .unwrap();
@@ -1040,7 +1025,6 @@ mod tests {
 
     #[test]
     fn declaration_byte_overflow_fails_before_owner_publication() {
-        let (_directory, binary) = binary();
         let owner = Owner::default();
         let too_large = (0..64)
             .map(|_| Spec::observed("SELECT 1".into(), &[READER, GRPC]))
@@ -1051,7 +1035,6 @@ mod tests {
                 false,
                 &[],
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .err()
@@ -1065,7 +1048,6 @@ mod tests {
 
     #[test]
     fn identical_sql_phases_receive_distinct_once_tokens() {
-        let (_directory, binary) = binary();
         let owner = Owner::default();
         let (specs, fe, restarts) = specs("connector/uea5d-multi-split-dop").unwrap();
         let _plan = owner
@@ -1074,7 +1056,6 @@ mod tests {
                 fe,
                 &restarts,
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .unwrap();
@@ -1102,7 +1083,6 @@ mod tests {
 
     #[test]
     fn observe_only_statement_cannot_create_a_catalog_injection_trigger() {
-        let (_directory, binary) = binary();
         let owner = Owner::default();
         let _plan = owner
             .freeze(
@@ -1110,7 +1090,6 @@ mod tests {
                 false,
                 &[],
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .unwrap();
@@ -1122,7 +1101,6 @@ mod tests {
 
     #[test]
     fn catalog_trigger_targets_only_declared_backend_and_releases_exact_transport() {
-        let (_directory, binary) = binary();
         let owner = Owner::default();
         let _plan = owner
             .freeze(
@@ -1130,7 +1108,6 @@ mod tests {
                 false,
                 &[],
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .unwrap();

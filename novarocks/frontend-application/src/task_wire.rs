@@ -25,11 +25,11 @@ pub use crate::native::task_result_transport::wire::{
 pub use crate::native::task_result_transport::{DynamicFilterRead, DynamicFilterReadError};
 pub use crate::native::task_transport::wire::{
     AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
-    AttemptWireFacts, ChannelFailureClass, CoveredEventValidationError, CoveredRequestedVersions,
-    EncodedMethodBatch, EncodedMethodRequest, SentOperation, classify_apply_status,
-    classify_channel_failure, decode_ack, decode_ack_owned, decode_covered_status_event,
-    decode_operation_receipts, encode_establish_participation_operation, encode_method_batches,
-    encode_operation, encode_participation_operation, encode_task_domains, project_ack_payload,
+    ChannelFailureClass, CoveredEventValidationError, CoveredRequestedVersions, EncodedMethodBatch,
+    EncodedMethodRequest, SentOperation, classify_apply_status, classify_channel_failure,
+    decode_ack, decode_ack_owned, decode_covered_status_event, decode_operation_receipts,
+    encode_establish_participation_operation, encode_method_batches, encode_operation,
+    encode_participation_operation, encode_task_domains, project_ack_payload,
     project_ack_payload_owned, project_acknowledgement, project_acknowledgement_owned,
     subscription_rejection_is_fatal, validate_covered_event_participation,
 };

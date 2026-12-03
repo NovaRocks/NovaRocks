@@ -61,12 +61,7 @@ struct ResourceRecoveryPolicy {
 }
 impl Scenario for ResourceRecoveryPolicy {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module(
-            "execution_failure",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        super::declarations::for_module("execution_failure", self.name(), self.is_explicit_stage())
     }
     fn name(&self) -> &'static str {
         "execution-failure/resource-recovery-policy"
@@ -76,7 +71,6 @@ impl Scenario for ResourceRecoveryPolicy {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let resource = StatementSpec {
@@ -112,7 +106,6 @@ impl Scenario for ResourceRecoveryPolicy {
             ],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

@@ -28,7 +28,7 @@ use super::{
 use crate::{
     native::{
         apply_send_owner::ApplySendPort,
-        task_transport::wire::{self, AckAddress, AttemptWireFacts, SentOperation},
+        task_transport::wire::{self, AckAddress, SentOperation},
         transport::Client,
         transport_capacity::{NativeTransportCapacity, TransportCapacityLane},
     },
@@ -66,7 +66,6 @@ pub(crate) struct BoundSend {
     pub(crate) authority: NativeAsyncActionAuthority,
     pub(crate) original_quote: NativeAsyncActionQuote,
     pub(crate) encoding: novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
-    pub(crate) wire: AttemptWireFacts,
     pub(crate) client: Client,
     pub(crate) apply: ApplySendPort,
     pub(super) reports: SendReports,
@@ -84,7 +83,6 @@ struct Captures {
     operations: Vec<crate::task_execution::intent::OperationIntent>,
     keys: Arc<[super::queue_input::SendKey]>,
     queue: QueueCustody,
-    wire: AttemptWireFacts,
     transport: novarocks_task_codec::TransportBudget,
     client: Client,
     reports: SendReports,
@@ -151,7 +149,6 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         authority,
         original_quote,
         encoding,
-        wire,
         client,
         apply,
         reports,
@@ -198,7 +195,6 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         operations: resolved.operations,
         keys: resolved.keys,
         queue,
-        wire,
         transport,
         client,
         reports: reports.clone(),
@@ -237,7 +233,7 @@ async fn encode_and_send(
             key: *key,
             sent: sent(intent),
         };
-        match wire::encode_operation(intent, &captures.wire) {
+        match wire::encode_operation(intent) {
             Ok(operation) => {
                 operations.push((intent.native_method() == novarocks_proto_codec::native_rpc::NativeRpcMethod::ApplyTaskControlOperations, operation));
                 pending.push(item);

@@ -65,7 +65,6 @@ use novarocks_execution_contract::{
 use novarocks_execution_contract::{
     ParticipationConvergenceReceipt, QuiesceParticipationReceipt, TaskConvergenceReceipt,
 };
-use novarocks_types::NativeCompatibilityId;
 use novarocks_types::identity::{StageId, TaskId};
 
 use crate::start::PayloadRef;
@@ -369,7 +368,6 @@ impl QueryTaskExecution {
         graph: TaskGraph,
         budget: DispatchBudget,
         transport: TransportBudget,
-        native_compatibility_id: NativeCompatibilityId,
         admission_epochs: &BTreeMap<BackendProcessId, AdmissionEpochCapability>,
         preparing_positions: &BTreeMap<BackendProcessId, usize>,
         now: MonotonicInstant,
@@ -380,7 +378,6 @@ impl QueryTaskExecution {
             graph,
             budget,
             transport,
-            native_compatibility_id,
             admission_epochs,
             preparing_positions,
             now,
@@ -396,7 +393,6 @@ impl QueryTaskExecution {
         graph: TaskGraph,
         budget: DispatchBudget,
         transport: TransportBudget,
-        native_compatibility_id: NativeCompatibilityId,
         admission_epochs: &BTreeMap<BackendProcessId, AdmissionEpochCapability>,
         preparing_positions: &BTreeMap<BackendProcessId, usize>,
         now: MonotonicInstant,
@@ -486,7 +482,6 @@ impl QueryTaskExecution {
                 ParticipationOwner::new(
                     participation,
                     tasks,
-                    native_compatibility_id,
                     admission_epoch_capability,
                     requested_leases,
                 ),

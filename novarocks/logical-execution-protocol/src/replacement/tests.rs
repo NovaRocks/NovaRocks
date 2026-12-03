@@ -23,10 +23,7 @@ use novarocks_execution_contract::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, ParticipationAdmissionTicketReceipt,
 };
-use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-    QueryId,
-};
+use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
 
 fn now(seconds: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_secs(seconds))
@@ -60,7 +57,6 @@ fn admission(seed: u128, valid_seconds: u64) -> QualifiedAdmission {
             operation(seed + 100),
             participation,
             valid_for,
-            NativeCompatibilityId::new([3; 32]),
             AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
         ),
         receipt: ParticipationAdmissionTicketReceipt::new(

@@ -180,7 +180,6 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         graph,
         crate::config::DispatchBudget::DEFAULT,
         transport,
-        novarocks_types::NativeCompatibilityId::new([0x41; 32]),
         &epochs,
         &positions,
         novarocks_coordination_contract::MonotonicInstant::ORIGIN,

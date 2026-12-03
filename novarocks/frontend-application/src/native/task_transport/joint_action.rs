@@ -143,9 +143,8 @@ pub(crate) fn clone_input_backing(operations: &[OperationIntent]) -> Result<usiz
     let mut invoice = CloneInvoice { owned: 0 };
     for operation in operations {
         // Every operation envelope/target projection allocates at most four
-        // original 16-byte process/capability identities plus the compatibility
-        // digest. This is new byte backing, not a charge of the old input twice.
-        invoice.add(4 * 16 + 32)?;
+        // original 16-byte process/capability identities. This adds only new backing.
+        invoice.add(4 * 16)?;
         match operation {
             OperationIntent::EstablishParticipation(value) => {
                 catalog_binding(&mut invoice, value.catalog_binding().as_ref())?;

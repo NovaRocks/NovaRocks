@@ -23,32 +23,10 @@ pub struct BackendTopologyMetricsSnapshot {
     pub identity_verified: usize,
     pub reported_running: usize,
     pub reported_draining: usize,
-    pub compatibility_compatible: usize,
-    pub compatibility_other_island: usize,
-    pub compatibility_unknown_or_invalid: usize,
     pub endpoint_owned: usize,
     pub endpoint_unowned: usize,
     pub eligible: usize,
     pub revision: u64,
-}
-
-/// Publishes frontend-owned topology counts without giving the query
-/// application access to frontend metric state or labels.
-pub fn publish_backend_topology_metrics(snapshot: BackendTopologyMetricsSnapshot) {
-    crate::metrics::publish_backend_topology_metrics(
-        snapshot.entries,
-        snapshot.announce_lease_valid,
-        snapshot.identity_verified,
-        snapshot.reported_running,
-        snapshot.reported_draining,
-        snapshot.compatibility_compatible,
-        snapshot.compatibility_other_island,
-        snapshot.compatibility_unknown_or_invalid,
-        snapshot.endpoint_owned,
-        snapshot.endpoint_unowned,
-        snapshot.eligible,
-        snapshot.revision,
-    );
 }
 
 /// Core-local scheduling metric. Topology accounting is performed by the

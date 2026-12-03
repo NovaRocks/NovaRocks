@@ -63,7 +63,7 @@ use novarocks_state_store_runtime::{
     PreparedStateStoreHost, StateStoreHost, StateStoreHostInput, StateStoreProviderRegistry,
     StateStoreRunPolicy, validate_persistent_state_families,
 };
-use novarocks_types::{FrontendProcessId, NativeCompatibilityId, QueryProcessNamespace};
+use novarocks_types::{FrontendProcessId, QueryProcessNamespace};
 
 use crate::catalog_application::MvCatalogReferenceReader;
 use crate::catalog_prune::{CatalogPruneConfig, FrontendCatalogPruneService};
@@ -330,7 +330,6 @@ pub use crate::query_execution::internal_result_cpu::FrontendResultCapacityProfi
 /// the immutable role-product graph, never by the lifecycle Host.
 #[derive(Clone, Copy)]
 struct FrontendQueryRuntimeConfig {
-    native_compatibility_id: NativeCompatibilityId,
     runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
@@ -1026,7 +1025,6 @@ pub struct FrontendExecutionConfig {
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::FrontendTestSessionConfig>,
     runtime_filter_worker_count: NonZeroUsize,
-    native_compatibility_id: NativeCompatibilityId,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     /// The one static carrier every completed plan of this process is frozen
@@ -1089,7 +1087,6 @@ impl FrontendExecutionConfig {
 
     pub fn new(
         runtime_filter_worker_count: NonZeroUsize,
-        native_compatibility_id: NativeCompatibilityId,
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         logical_runtime: FrontendLogicalExecutionRuntimeConfig,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -1103,7 +1100,6 @@ impl FrontendExecutionConfig {
             #[cfg(novarocks_dev_controls)]
             test_session: None,
             runtime_filter_worker_count,
-            native_compatibility_id,
             function_catalog,
             constant_policy,
             static_plan_carrier,
@@ -1149,13 +1145,11 @@ impl FrontendExecutionConfig {
     #[cfg(test)]
     pub fn new_for_test(
         runtime_filter_worker_count: NonZeroUsize,
-        native_compatibility_id: NativeCompatibilityId,
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         constant_policy: novarocks_functions::ConstantValidation,
     ) -> Self {
         Self::new(
             runtime_filter_worker_count,
-            native_compatibility_id,
             function_catalog,
             FrontendLogicalExecutionRuntimeConfig::for_test(),
             constant_policy,
@@ -1519,7 +1513,6 @@ impl FrontendApplicationHost {
                 catalog_prune: execution.catalog_prune.clone(),
             }),
             query_runtime: FrontendQueryRuntimeConfig {
-                native_compatibility_id: execution.native_compatibility_id,
                 runtime_filter_worker_count: execution.runtime_filter_worker_count,
                 task_update_retry_policy: execution.task_update_retry_policy,
                 split_initial_wait_cap: execution.connector_split_initial_dynamic_filter_wait_cap,
@@ -2158,7 +2151,6 @@ impl FrontendApplicationHost {
             topology as novarocks_query_application::api::BackendProcessObservationService,
             self.data_runtime.clone(),
             self.attempt_runtime(),
-            config.native_compatibility_id,
             config.runtime_filter_worker_count,
             config.task_update_retry_policy,
             config.split_initial_wait_cap,
@@ -2203,10 +2195,10 @@ impl FrontendApplicationHost {
         Arc::clone(self.topology())
     }
 
-    pub(crate) fn backend_island_snapshot_reader(
+    pub(crate) fn backend_cluster_snapshot_reader(
         &self,
-    ) -> Arc<dyn crate::topology::BackendIslandSnapshotReader> {
-        Arc::clone(self.topology()) as Arc<dyn crate::topology::BackendIslandSnapshotReader>
+    ) -> Arc<dyn crate::topology::BackendClusterSnapshotReader> {
+        Arc::clone(self.topology()) as Arc<dyn crate::topology::BackendClusterSnapshotReader>
     }
 
     pub fn start_report_server(
@@ -2922,7 +2914,8 @@ mod tests {
         let registry = test_state_store_registry();
         let backend = crate::topology::ClusterBackendOpenConfig::new(
             novarocks_types::ClusterRole::Fe,
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             Duration::from_secs(1),
             1,
             Duration::from_secs(1),
@@ -2935,7 +2928,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 std::sync::Arc::new(
                     novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap(),
                 ),
@@ -3032,7 +3024,8 @@ mod tests {
         let registry = test_state_store_registry();
         let backend = crate::topology::ClusterBackendOpenConfig::new(
             novarocks_types::ClusterRole::Fe,
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             Duration::from_secs(1),
             1,
             Duration::from_secs(1),
@@ -3045,7 +3038,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 std::sync::Arc::new(
                     novarocks_sql::compiler::build_builtin_engine_function_catalog()
                         .expect("builtin function catalog"),

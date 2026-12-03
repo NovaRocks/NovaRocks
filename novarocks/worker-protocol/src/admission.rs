@@ -22,7 +22,6 @@ use novarocks_execution_contract::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, ParticipationAdmissionTicketReceipt, ParticipationRef, TaskOperationId,
 };
-use novarocks_types::NativeCompatibilityId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, time::Duration};
 /// Maximum lifetime an unredeemed grant may request.
@@ -189,14 +188,12 @@ impl std::error::Error for AdmissionTicketRedemptionRejection {}
 pub(crate) struct AcquisitionIdentity {
     participation: ParticipationRef,
     valid_for: LeaseValidFor,
-    compatibility: NativeCompatibilityId,
 }
 impl From<AcquireParticipationAdmissionTicket> for AcquisitionIdentity {
     fn from(r: AcquireParticipationAdmissionTicket) -> Self {
         Self {
             participation: r.participation(),
             valid_for: r.valid_for(),
-            compatibility: r.native_compatibility_id(),
         }
     }
 }

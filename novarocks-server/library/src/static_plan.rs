@@ -17,22 +17,19 @@
 
 //! Server-owned production compiled-package interpreter.
 //!
-//! Every role freezes and interprets the same carrier. The sealed pure
-//! function catalogue digest enters Native compatibility, so processes with
-//! different installed support cannot share an island. Nothing per task or
-//! per statement selects an interpreter.
+//! Every role uses the same compiled package and pure-function composition.
+//! The frontend freezes packages under the limits used by the backend.
 
 // Design: ADR-0185 (docs/adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md)
 
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_native_adapter::backend_application::CompiledStaticPlan;
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_version::StaticPlanInterpreter;
 
 use crate::compiled_composition::CompiledPackage;
 use crate::provider_manifest::ServerProviderManifest;
 
-/// Composed once before compatibility material and before either role starts.
+/// Composed once before either role starts.
 pub struct ServerStaticPlan {
     compiled: CompiledPackage,
 }
@@ -45,13 +42,6 @@ impl ServerStaticPlan {
         Ok(Self {
             compiled: CompiledPackage::compose(function_set, provider_manifest)?,
         })
-    }
-
-    /// Compatibility retains the exact pure catalogue the backend executes.
-    pub fn compatibility_component(&self) -> StaticPlanInterpreter {
-        StaticPlanInterpreter::CompiledPackage {
-            pure_function_catalog_digest: self.compiled.pure_function_catalog_digest(),
-        }
     }
 
     pub fn backend_interpreter(&self) -> CompiledStaticPlan {
@@ -84,18 +74,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_binary_composes_compiled_in_both_roles_with_one_pure_digest() {
+    fn the_default_binary_composes_compiled_in_both_roles_with_one_receiver_model() {
         let functions = crate::composition::compose_process_function_set().expect("function set");
         let manifest = ServerProviderManifest::seal().expect("provider manifest");
         let plan = ServerStaticPlan::compose(&functions, &manifest).expect("static plan");
-        let seal =
-            crate::compiled_composition::seal_pure_catalog(functions.catalog()).expect("seal");
-        assert_eq!(
-            plan.compatibility_component(),
-            StaticPlanInterpreter::CompiledPackage {
-                pure_function_catalog_digest: seal.catalog.digest(),
-            }
-        );
         plan.backend_interpreter();
         let carrier = plan.frontend_carrier();
         let another_carrier = plan.frontend_carrier();

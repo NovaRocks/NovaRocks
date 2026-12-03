@@ -105,7 +105,7 @@ impl HeldLateAck {
 }
 impl Scenario for HeldLateAck {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("result_delivery_held_late_ack", self.name(), true, false)
+        super::declarations::for_module("result_delivery_held_late_ack", self.name(), true)
     }
     fn name(&self) -> &'static str {
         NAME
@@ -143,7 +143,6 @@ impl Scenario for HeldLateAck {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
@@ -159,7 +158,6 @@ impl Scenario for HeldLateAck {
                         .collect(),
                 }],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

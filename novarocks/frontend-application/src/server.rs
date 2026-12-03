@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
 use novarocks_native_trust::NativeTrust;
 use novarocks_types::{NativeEndpoint, NativeReferenceHost};
@@ -83,12 +84,11 @@ pub struct FrontendManagementConfig {
     pub reference_host: NativeReferenceHost,
     pub installation_id: String,
     pub environment: String,
-    pub server_version: String,
+    pub node_version: NodeVersion,
     pub started_at: std::time::Instant,
     pub forwarded: ForwardedPolicy,
     pub management_read_enabled: bool,
     pub http_port: u16,
-    pub native_compatibility_id: novarocks_types::NativeCompatibilityId,
     /// The one memory capacity authority this OS process was given, so the
     /// management surface can report its facts without owning any of them.
     pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
@@ -102,7 +102,7 @@ pub struct FrontendManagementConfig {
 #[derive(Clone)]
 pub struct FrontendServingConfig {
     /// Executable-frozen version exposed by the Trino information endpoint.
-    pub server_version: String,
+    pub node_version: NodeVersion,
     pub client_query_history:
         Option<novarocks_query_application::query_control::ClientQueryHistoryConfig>,
     pub report_bind_host: String,
@@ -787,7 +787,7 @@ pub async fn shutdown_frontend_application_to_convergence(
 pub struct FrontendManagementServer {
     metrics_registry: Arc<crate::metrics::FrontendMetricsRegistry>,
     serving_reader: Arc<LateBoundFrontendServingSnapshotReader>,
-    island_reader: Arc<crate::topology::LateBoundBackendIslandSnapshotReader>,
+    cluster_reader: Arc<crate::topology::LateBoundBackendClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
     metrics_http_server: MetricsHttpServer,
     local_routes: axum::Router,
@@ -821,8 +821,8 @@ pub fn start_frontend_management_server(
     #[cfg(novarocks_dev_controls)]
     let work = work.with_test_scope(host.test_session.as_ref().map(|s| s.scope().clone()));
     let serving_reader = Arc::new(LateBoundFrontendServingSnapshotReader::new(lifecycle));
-    let island_reader = Arc::new(crate::topology::LateBoundBackendIslandSnapshotReader::new(
-        config.native_compatibility_id,
+    let cluster_reader = Arc::new(crate::topology::LateBoundBackendClusterSnapshotReader::new(
+        config.node_version.clone(),
     ));
     let convergence_reader =
         Arc::new(crate::metrics::LateBoundQueryLifecycleConvergenceReader::default());
@@ -834,7 +834,7 @@ pub fn start_frontend_management_server(
     let local_access = HttpAccess::local_client(config.forwarded);
     let info = NodeInfo::new(
         config.installation_id.clone(),
-        config.server_version.clone(),
+        config.node_version.as_str().to_owned(),
         config.environment.clone(),
         true,
         config.started_at,
@@ -849,7 +849,7 @@ pub fn start_frontend_management_server(
             Arc::clone(&metrics_registry),
             work.clone(),
             serving_reader.clone(),
-            island_reader.clone(),
+            cluster_reader.clone(),
             #[cfg(novarocks_dev_controls)]
             Some(convergence_reader.clone()),
             Arc::clone(&config.memory_authority),
@@ -895,7 +895,7 @@ pub fn start_frontend_management_server(
     Ok(FrontendManagementServer {
         metrics_registry,
         serving_reader,
-        island_reader,
+        cluster_reader,
         convergence_reader,
         metrics_http_server,
         local_routes,
@@ -918,11 +918,11 @@ impl FrontendManagementServer {
                     "install frontend serving reader after application open: {error}"
                 ))
             })?;
-        self.island_reader
-            .install(host.backend_island_snapshot_reader())
+        self.cluster_reader
+            .install(host.backend_cluster_snapshot_reader())
             .map_err(|error| {
                 FrontendApplicationError::server(format!(
-                    "install frontend island reader after application open: {error}"
+                    "install frontend cluster reader after application open: {error}"
                 ))
             })?;
         self.convergence_reader
@@ -1005,7 +1005,7 @@ pub async fn serve_ready_frontend_session_factory(
     };
     let runtime_metadata = Arc::new(crate::system_tables::FrontendRuntimeMetadata::new(
         host.frontend_process_id(),
-        config.server_version.clone(),
+        config.node_version.clone(),
         host.serving_lifecycle().admission(),
         host.backend_membership_ingress(),
         products.query_control.clone(),
@@ -1608,7 +1608,8 @@ mod tests {
     fn frontend_backend_open_config() -> ClusterBackendOpenConfig {
         ClusterBackendOpenConfig::new(
             novarocks_types::ClusterRole::Fe,
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             Duration::from_secs(1),
             3,
             Duration::from_secs(1),
@@ -1710,7 +1711,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             )
@@ -1924,7 +1924,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).unwrap(),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -1975,7 +1974,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2049,7 +2047,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2165,7 +2162,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2237,7 +2233,6 @@ mod tests {
             &registry,
             FrontendExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2502,7 +2497,6 @@ mod tests {
         fn complete_empty_provider_execution_config() -> Result<FrontendExecutionConfig> {
             FrontendExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             )

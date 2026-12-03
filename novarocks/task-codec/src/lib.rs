@@ -114,7 +114,6 @@ mod tests {
     use novarocks_execution_contract::task_execution::transition::ParticipationState;
     use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
     use novarocks_proto_models::{common, filter, novarocks};
-    use novarocks_types::NativeCompatibilityId;
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
@@ -1234,7 +1233,6 @@ mod tests {
             OperationOutcome::Idempotent,
             OperationOutcome::OperationTimedOut,
             OperationOutcome::IdentityMismatch,
-            OperationOutcome::CompatibilityMismatch,
             OperationOutcome::ParticipationNotEstablished,
             OperationOutcome::ParticipationConflict,
             OperationOutcome::DomainConflict,
@@ -1311,14 +1309,12 @@ mod tests {
     fn admission_ticket_request_and_receipt_round_trip_the_exact_grant() {
         let target_participation = participation(backend());
         let valid_for = LeaseValidFor::new(Duration::from_secs(12)).expect("representable");
-        let native_compatibility_id = NativeCompatibilityId::new([0x47; 32]);
         let admission_epoch_capability =
             AdmissionEpochCapability::try_from_bytes([0x51; 16]).expect("nonzero epoch");
         let request = AcquireParticipationAdmissionTicket::new(
             TaskOperationId::new_v7(),
             target_participation,
             valid_for,
-            native_compatibility_id,
             admission_epoch_capability,
         );
         let wire = encode_acquire_participation_admission_ticket(request);
@@ -1336,10 +1332,6 @@ mod tests {
         };
         assert_eq!(decoded_request.participation(), target_participation);
         assert_eq!(decoded_request.valid_for(), valid_for);
-        assert_eq!(
-            decoded_request.native_compatibility_id(),
-            native_compatibility_id
-        );
         assert_eq!(
             decoded_request.admission_epoch_capability(),
             admission_epoch_capability
@@ -1388,50 +1380,6 @@ mod tests {
             &ProtocolErrorKind::InvalidValue
         );
 
-        let mut missing_compatibility = wire.clone();
-        let Some(novarocks::task_operation::Operation::AcquireParticipationAdmissionTicket(
-            acquire,
-        )) = missing_compatibility.operation.as_mut()
-        else {
-            panic!("fixture carries an admission ticket acquisition");
-        };
-        acquire.native_compatibility_id = None;
-        assert_eq!(
-            decode_operation_batch(
-                &novarocks::ApplyTaskOperationsRequest {
-                    operations: vec![missing_compatibility],
-                },
-                TransportBudget::DEFAULT,
-                FieldPath::root("batch"),
-            )
-            .expect_err("compatibility is required before worker admission")
-            .kind(),
-            &ProtocolErrorKind::MissingField
-        );
-
-        let mut malformed_compatibility = wire.clone();
-        let Some(novarocks::task_operation::Operation::AcquireParticipationAdmissionTicket(
-            acquire,
-        )) = malformed_compatibility.operation.as_mut()
-        else {
-            panic!("fixture carries an admission ticket acquisition");
-        };
-        acquire.native_compatibility_id = Some(novarocks::NativeCompatibilityId {
-            value: vec![0x47; 31],
-        });
-        assert_eq!(
-            decode_operation_batch(
-                &novarocks::ApplyTaskOperationsRequest {
-                    operations: vec![malformed_compatibility],
-                },
-                TransportBudget::DEFAULT,
-                FieldPath::root("batch"),
-            )
-            .expect_err("compatibility must be exactly 32 bytes")
-            .kind(),
-            &ProtocolErrorKind::InvalidValue
-        );
-
         let ticket_id = AdmissionTicketId::try_from_bytes([0x54; 16]).expect("nonzero ticket");
         let receipt =
             ParticipationAdmissionTicketReceipt::new(ticket_id, target_participation, valid_for);
@@ -1462,7 +1410,6 @@ mod tests {
             request.envelope().operation_id(),
             target_participation,
             other_valid_for,
-            native_compatibility_id,
             admission_epoch_capability,
         );
         assert_eq!(
@@ -1481,7 +1428,6 @@ mod tests {
             request.envelope().operation_id(),
             other_participation,
             valid_for,
-            native_compatibility_id,
             admission_epoch_capability,
         );
         assert_eq!(
@@ -1677,11 +1623,6 @@ mod tests {
                                             valid_for_millis: 30_000,
                                         }),
                                         query_options: Some(query_options(1)),
-                                        native_compatibility_id: Some(
-                                            novarocks::NativeCompatibilityId {
-                                                value: [0x71; 32].to_vec(),
-                                            },
-                                        ),
                                         admission_ticket_id: Some(encode_admission_ticket_id(
                                             ticket_id,
                                         )),
@@ -1705,11 +1646,6 @@ mod tests {
         else {
             panic!("fixture carries an establish");
         };
-        assert_eq!(
-            request.native_compatibility_id(),
-            NativeCompatibilityId::new([0x71; 32]),
-            "the exact typed compatibility identity reaches admission"
-        );
         assert_eq!(request.admission_ticket_id(), ticket_id);
 
         let mut missing_ticket = establish(0, 1);
@@ -1736,63 +1672,6 @@ mod tests {
             "batch.operations[0].update_participation.establish.admission_ticket_id"
         );
 
-        let mut missing_compatibility = establish(0, 1);
-        let Some(novarocks::task_operation::Operation::UpdateParticipation(update)) =
-            missing_compatibility.operations[0].operation.as_mut()
-        else {
-            panic!("fixture carries an update participation");
-        };
-        let Some(novarocks::update_participation_request::Command::Establish(establish_request)) =
-            update.command.as_mut()
-        else {
-            panic!("fixture carries an establish");
-        };
-        establish_request.native_compatibility_id = None;
-        let error = decode_operation_batch(
-            &missing_compatibility,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-        )
-        .expect_err("an establish must carry its native compatibility identity");
-        assert_eq!(error.kind(), &ProtocolErrorKind::MissingField);
-        assert_eq!(
-            error.path().to_string(),
-            "batch.operations[0].update_participation.establish.native_compatibility_id"
-        );
-
-        for invalid_len in [31, 33] {
-            let mut invalid_compatibility = establish(0, 1);
-            let Some(novarocks::task_operation::Operation::UpdateParticipation(update)) =
-                invalid_compatibility.operations[0].operation.as_mut()
-            else {
-                panic!("fixture carries an update participation");
-            };
-            let Some(novarocks::update_participation_request::Command::Establish(
-                establish_request,
-            )) = update.command.as_mut()
-            else {
-                panic!("fixture carries an establish");
-            };
-            establish_request.native_compatibility_id = Some(novarocks::NativeCompatibilityId {
-                value: vec![0x71; invalid_len],
-            });
-            let error = decode_operation_batch(
-                &invalid_compatibility,
-                TransportBudget::DEFAULT,
-                FieldPath::root("batch"),
-            )
-            .expect_err("a native compatibility identity has an exact wire width");
-            assert_eq!(error.kind(), &ProtocolErrorKind::InvalidValue);
-            assert_eq!(
-                error.path().to_string(),
-                "batch.operations[0].update_participation.establish.native_compatibility_id.value"
-            );
-            assert!(
-                error.detail().contains(&format!("got {invalid_len}")),
-                "unexpected detail: {}",
-                error.detail()
-            );
-        }
         let mut missing_options = establish(0, 1);
         let Some(novarocks::task_operation::Operation::UpdateParticipation(update)) =
             missing_options.operations[0].operation.as_mut()

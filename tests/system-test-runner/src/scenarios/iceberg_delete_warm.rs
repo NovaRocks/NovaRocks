@@ -82,7 +82,6 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             "iceberg_delete_warm",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

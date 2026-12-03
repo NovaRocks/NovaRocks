@@ -45,7 +45,7 @@ impl Scenario for SharedCtasCount {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("sql_client_ctas", self.name(), true, false)
+        super::declarations::for_module("sql_client_ctas", self.name(), true)
     }
 
     fn is_explicit_stage(&self) -> bool {

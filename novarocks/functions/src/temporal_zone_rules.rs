@@ -57,15 +57,6 @@ impl std::fmt::Display for ZoneRuleError {
 
 impl std::error::Error for ZoneRuleError {}
 
-/// Generated rule bytes. The plan-contract digest also binds the stable
-/// zone-index material and the interpretation of these records.
-pub const TEMPORAL_ZONE_RULE_INTERPRETATION: &[u8] =
-    b"jdk-tzdb2026b-literal-strict-and-text-advance; joda-2.15-lenient-and-offset-preservation/v1";
-
-pub fn temporal_zone_rule_material() -> &'static [u8] {
-    MATERIAL
-}
-
 pub fn offset_seconds(
     zone: TimeZoneKey,
     source: TemporalZoneSource,

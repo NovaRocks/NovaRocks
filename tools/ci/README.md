@@ -215,6 +215,11 @@ Without `--prepared`, these commands first prepare the canonical workspace graph
 obligations; `run` creates an exclusive attempt; `resume` recomposes old records
 and executes unsatisfied scopes. `compose` writes a fresh derived record. A root
 can hold multiple independent attempts and compositions; preserve the whole set.
+System discovery reports default, explicit, and paused scenarios. The full and
+development entrypoints launch selected scenarios with the bound Server via a
+single `--binary` argument. Each role and replacement launch uses that Server
+and captures its own build-information and runtime identity.
+
 Actual SQL execution requires `NOVAROCKS_SQL_TEST_CONFIG` and the declared fixture
 publication/dataset inputs. Do not rebuild the same target concurrently.
 

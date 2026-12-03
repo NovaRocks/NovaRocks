@@ -2538,9 +2538,6 @@ async fn run_actor_send(
         layout: roles.layout.clone(),
         transport: TransportBudget::DEFAULT,
         authority: wc.authority(),
-        wire: crate::native::task_transport::wire::AttemptWireFacts {
-            native_compatibility_id: novarocks_types::NativeCompatibilityId::new([1; 32]),
-        },
         client: Client::for_endpoint(endpoint, domain, backend, runtime.clone()),
         apply: runtime.apply_send_port().clone(),
         clock: Arc::new(ProcessMonotonicClock::default()),

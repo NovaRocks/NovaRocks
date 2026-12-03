@@ -972,7 +972,7 @@ mod tests {
     }
 
     #[test]
-    fn native_carriers_and_both_role_projections_share_one_manifest() {
+    fn both_role_projections_share_one_manifest() {
         let manifest = ServerProviderManifest::seal().expect("server provider manifest");
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let directory = tempfile::tempdir().expect("role configuration directory");
@@ -1002,12 +1002,6 @@ mod tests {
             .iter()
             .map(|contract| contract.provider_id().as_str().to_owned())
             .collect::<Vec<_>>();
-        let carrier_ids =
-            crate::native_compatibility::native_carrier_declarations(manifest.contracts())
-                .expect("native carriers")
-                .into_iter()
-                .map(|carrier| carrier.provider_id().to_string())
-                .collect::<Vec<_>>();
         let control_ids = manifest
             .compose_control_factories(
                 &fe_config,
@@ -1037,7 +1031,6 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(contract_ids, vec!["iceberg", "paimon"]);
-        assert_eq!(carrier_ids, contract_ids);
         assert_eq!(control_ids, contract_ids);
         assert_eq!(execution_ids, contract_ids);
         #[cfg(novarocks_dev_controls)]

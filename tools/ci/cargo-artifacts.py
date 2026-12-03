@@ -19,7 +19,6 @@
 import hashlib
 import json
 import os
-import shutil
 from pathlib import Path
 import sys
 
@@ -88,17 +87,7 @@ try:
                 raise ValueError("prepared test executable changed: " + identity)
         sys.exit(0)
     action, source, arg = sys.argv[1:]
-    if action == "copy-server":
-        found = []
-        for line in Path(source).read_text().splitlines():
-            v = json.loads(line)
-            if v.get("reason") == "compiler-artifact" and v.get("executable") and v["target"]["name"] == "novarocks" and "bin" in v["target"]["kind"] and not v["profile"]["test"]:
-                found.append(v["executable"])
-        if len(set(found)) != 1:
-            raise ValueError("Cargo did not report one actual Server executable")
-        shutil.copy2(found[0], arg)
-        Path(arg + ".binding.json").write_text(json.dumps(record(arg), indent=2) + "\n")
-    elif action == "collect":
+    if action == "collect":
         found = {}
         for line in Path(source).read_text().splitlines():
             v = json.loads(line)
@@ -111,10 +100,6 @@ try:
         if missing:
             raise ValueError("Cargo did not report required binaries: " + ", ".join(sorted(missing)))
         Path(arg).write_text(json.dumps(found, indent=2) + "\n")
-    elif action == "verify-copy":
-        expected = json.loads(Path(source).read_text())
-        if record(arg) != expected:
-            raise ValueError("selected variant content changed")
     elif action == "verify":
         expected = json.loads(Path(source).read_text())[arg]
         actual = record(expected["path"])

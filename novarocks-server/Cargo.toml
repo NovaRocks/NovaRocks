@@ -17,7 +17,6 @@ novarocks-server-application.workspace = true
 [features]
 default = ["jemalloc"]
 jemalloc = ["novarocks-server-application/jemalloc"]
-native-compatibility-test-fixture = ["novarocks-server-application/native-compatibility-test-fixture"]
 
 [dev-dependencies]
 libc.workspace = true

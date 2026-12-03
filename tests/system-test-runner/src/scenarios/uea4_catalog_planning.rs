@@ -386,7 +386,6 @@ impl Scenario for CatalogPlanningResponsibility {
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -573,7 +572,6 @@ impl Scenario for CatalogPlanningNoFeQuota {
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -693,7 +691,6 @@ impl Scenario for IcebergHeldReadCancellation {
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1232,7 +1229,6 @@ impl Scenario for CatalogPlanningSmoke {
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1325,7 +1321,6 @@ impl Scenario for ProviderReadQueuedProgress {
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

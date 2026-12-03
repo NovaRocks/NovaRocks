@@ -58,7 +58,6 @@ impl Scenario for ObservationFamilies {
             "memory_attribution",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
     fn name(&self) -> &'static str {
@@ -69,7 +68,6 @@ impl Scenario for ObservationFamilies {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let statements = OBSERVATION_QUERIES
@@ -87,7 +85,6 @@ impl Scenario for ObservationFamilies {
             statements,
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

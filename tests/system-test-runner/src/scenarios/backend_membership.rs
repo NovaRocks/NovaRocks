@@ -44,6 +44,7 @@ use std::{
     fs,
 };
 
+mod drain_and_replacement;
 mod worker_drain;
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -147,6 +148,7 @@ impl Drop for RestartAfterEstablishRendezvous {
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(BackendSelfRegistration),
+        Box::new(drain_and_replacement::DrainAndReplacement),
         Box::new(PreReadyReplan::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
         Box::new(worker_drain::WorkerDrainShutdown::default()),
@@ -161,7 +163,6 @@ impl Scenario for BackendSelfRegistration {
             "backend_membership",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         );
         declaration.impact.paths.extend([
             "novarocks/query-application/src/sql/trino_admission.rs".into(),
@@ -202,6 +203,7 @@ impl Scenario for BackendSelfRegistration {
 
         let actor = membership_http_actor(context, "original")?;
         query_one(context, "before FE restart")?;
+        drain_and_replacement::require_readiness(context, "self-registration", 200)?;
         let original_fe = require_nodes(context, &actor, "initial", &initial_process_ids)?;
         let deadline = context.deadline();
         context
@@ -308,7 +310,8 @@ fn membership_http_actor(context: &ScenarioContext, launch: &str) -> Result<Trin
 #[derive(Debug, Deserialize)]
 struct ObservedBackend {
     process_id: String,
-    build_identity: String,
+    node_version: String,
+    version_status: String,
     reported_state: String,
     eligible: bool,
     lease_valid: bool,
@@ -353,7 +356,7 @@ fn management_backends(
     );
     let document: serde_json::Value = serde_json::from_str(&response.body)?;
     ensure!(
-        document["schema_version"] == 1,
+        document["schema_version"] == 2,
         "{phase}: unexpected topology document {document}"
     );
     let rows: Vec<ObservedBackend> = serde_json::from_value(document["backends"].clone())?;
@@ -407,6 +410,13 @@ fn require_nodes(
                 "{phase}: invalid nodes terminal page"
             );
         }
+    }
+    if phase == "initial" {
+        ensure!(
+            rows.len() == REQUIRED_BACKENDS + 1,
+            "expected a fresh FE and exactly three BE nodes: {rows:?}"
+        );
+        require_launch_build_versions(context, fe_version)?;
     }
     let columns = metadata.context("nodes response omitted column declarations")?;
     let after = management_backends(context, &format!("{phase}-after"))?;
@@ -472,10 +482,12 @@ fn require_nodes(
                 uri.is_null(),
                 "{phase}: native BE endpoint advertised as HTTP"
             );
-            let matches_management =
-                before.get(id).into_iter().chain(after.get(id)).any(|fact| {
-                    version == &fact.build_identity && state == fact.expected_node_state()
-                });
+            let matches_management = before.get(id).into_iter().chain(after.get(id)).any(|fact| {
+                fact.version_status == "Match"
+                    && version == fe_version
+                    && version == &fact.node_version
+                    && state == fact.expected_node_state()
+            });
             ensure!(
                 matches_management,
                 "{phase}: SQL node changed original topology facts: {row:?}"
@@ -485,7 +497,12 @@ fn require_nodes(
             }
         }
     }
-    for id in before.keys().filter(|id| after.contains_key(*id)) {
+    for (id, _) in before.iter().filter(|(id, fact)| {
+        fact.version_status == "Match"
+            && after
+                .get(*id)
+                .is_some_and(|after| after.version_status == "Match")
+    }) {
         ensure!(
             observed.contains(id.as_str()),
             "{phase}: retained BE omitted from nodes: {id}"
@@ -500,6 +517,37 @@ fn require_nodes(
         "checked FE version and HTTP endpoint, BE topology facts and exact active process IDs at {phase}",
     ));
     frontend.with_context(|| format!("{phase}: missing FE node"))
+}
+
+fn require_launch_build_versions(context: &mut ScenarioContext, node_version: &str) -> Result<()> {
+    let evidence = context.handle().build_information_evidence()?;
+    let captures = evidence
+        .as_array()
+        .context("expected role launch --build-info records")?;
+    let names: BTreeSet<_> = captures
+        .iter()
+        .filter_map(|capture| capture["launch_capture"].as_str())
+        .collect();
+    ensure!(
+        captures.len() == REQUIRED_BACKENDS + 1
+            && names
+                == BTreeSet::from([
+                    "fe.build-info.json",
+                    "be-0.build-info.json",
+                    "be-1.build-info.json",
+                    "be-2.build-info.json",
+                ]),
+        "unexpected original role launch --build-info captures: {names:?}"
+    );
+    for capture in captures {
+        ensure!(
+            capture["build_info"]["node_version"].as_str() == Some(node_version),
+            "{} node_version differs from FE /v1/info: expected {node_version}, got {}",
+            capture["launch_capture"],
+            capture["build_info"]["node_version"],
+        );
+    }
+    Ok(())
 }
 
 fn no_available_backends(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
@@ -785,7 +833,6 @@ impl Scenario for PreReadyReplan {
             "backend_membership",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -798,14 +845,12 @@ impl Scenario for PreReadyReplan {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![membership_statement(REPLAN_SQL)],
             &[0],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1008,7 +1053,6 @@ impl Scenario for PreReadyDmlNoRecovery {
             "backend_membership",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1021,14 +1065,12 @@ impl Scenario for PreReadyDmlNoRecovery {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![membership_statement(DML_SQL)],
             &[0],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1289,12 +1331,11 @@ mod binding_tests {
 
     #[test]
     fn membership_plans_reserve_the_original_fault_and_only_an_ordinary_successor() {
-        let binary = std::env::current_exe().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         for sql in [REPLAN_SQL, DML_SQL] {
             let owner = SqlIntentOwner::default();
             let plan = owner
-                .freeze(vec![membership_statement(sql)], &[0], 3, &binary, deadline)
+                .freeze(vec![membership_statement(sql)], &[0], 3, deadline)
                 .unwrap();
             plan.validate_selected_intents(3).unwrap();
             let selected = owner.take(0).unwrap();

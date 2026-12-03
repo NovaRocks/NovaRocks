@@ -22,13 +22,13 @@ use std::time::Instant;
 
 use crate::app_config::NovaRocksConfig;
 use crate::{
-    composition, launch, logging, memory_limit, memory_observation, native_compatibility,
+    composition, launch, logging, memory_limit, memory_observation,
     provider_manifest::ServerProviderManifest, scan_io::ScanIoRuntime,
     static_plan::ServerStaticPlan,
 };
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_memory::MemoryAuthority;
 use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
-use novarocks_types::NativeCompatibilityId;
 
 fn usage() {
     eprintln!("Usage:");
@@ -127,9 +127,8 @@ fn termination_signal() -> std::io::Result<impl std::future::Future<Output = ()>
 }
 
 fn run_frontend(
-    build: &crate::build_information::BuildInformation,
     role: launch::RoleConfig,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     provider_manifest: Arc<ServerProviderManifest>,
@@ -144,11 +143,10 @@ fn run_frontend(
     )?;
     let frontend = composition::compose_frontend_role_config(
         &role.config,
-        build,
         &role.native_trust,
         &role.http,
         started_at,
-        native_compatibility_id,
+        node_version,
         static_plan,
         function_catalog,
         provider_manifest,
@@ -174,7 +172,7 @@ fn run_frontend(
 fn run_backend(
     build: &crate::build_information::BuildInformation,
     role: launch::RoleConfig,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
@@ -195,7 +193,7 @@ fn run_backend(
         &role.native_trust,
         &role.http,
         started_at,
-        native_compatibility_id,
+        node_version,
         static_plan,
         function_set,
         provider_manifest,
@@ -244,7 +242,7 @@ async fn run_all_in_one(
     build: &crate::build_information::BuildInformation,
     fe: launch::RoleConfig,
     be: launch::RoleConfig,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
@@ -263,11 +261,10 @@ async fn run_all_in_one(
         composition::compose_backend_file_resources(runtime.clone(), &memory_authority)?;
     let frontend = composition::compose_frontend_role_config(
         &fe.config,
-        build,
         &fe.native_trust,
         &fe.http,
         fe_started_at,
-        native_compatibility_id,
+        node_version.clone(),
         static_plan,
         std::sync::Arc::clone(function_set.catalog()),
         Arc::clone(&provider_manifest),
@@ -285,7 +282,7 @@ async fn run_all_in_one(
         &be.native_trust,
         &be.http,
         be_started_at,
-        native_compatibility_id,
+        node_version,
         static_plan,
         function_set,
         provider_manifest,
@@ -406,6 +403,7 @@ fn run(
     args: launch::StandaloneLaunchArgs,
     build: &crate::build_information::BuildInformation,
 ) -> anyhow::Result<()> {
+    let node_version = build.node_version()?;
     let resolved = launch::resolve_server_launch(args)?;
     let (process_role, other_role) = match &resolved {
         launch::ResolvedServerLaunch::Fe(role) | launch::ResolvedServerLaunch::Be(role) => {
@@ -425,21 +423,11 @@ fn run(
     let memory_authority = compose_memory_authority(&process_role.config)?;
     let function_set = composition::compose_process_function_set()?;
     let functions = std::sync::Arc::clone(function_set.catalog());
-    // One interpreter per process, chosen by this binary's build and composed
-    // before compatibility material: the choice is part of the island.
     let static_plan = ServerStaticPlan::compose(&function_set, &provider_manifest)?;
-    let native_compatibility = native_compatibility::resolve_native_compatibility_material(
-        provider_manifest.contracts(),
-        functions.digest(),
-        static_plan.compatibility_component(),
-    )?;
     tracing::info!(
-        native_compatibility_id = %native_compatibility.id(),
-        function_catalog_digest = %hex::encode(functions.digest()),
-        static_plan_interpreter = ?native_compatibility.static_plan_interpreter(),
-        static_plan_interpreter_digest = %hex::encode(native_compatibility.static_plan_interpreter_digest()),
+        node_version = node_version.as_str(),
         build_identity = build.native_build_identity,
-        "resolved native compatibility material"
+        "Resolved native node version"
     );
     let termination = {
         let _entered = runtime.enter();
@@ -447,9 +435,8 @@ fn run(
     };
     let result = match resolved {
         launch::ResolvedServerLaunch::Fe(role) => run_frontend(
-            build,
             role,
-            native_compatibility.id(),
+            node_version,
             &static_plan,
             functions,
             provider_manifest,
@@ -460,7 +447,7 @@ fn run(
         launch::ResolvedServerLaunch::Be(role) => run_backend(
             build,
             role,
-            native_compatibility.id(),
+            node_version,
             &static_plan,
             function_set,
             provider_manifest,
@@ -472,7 +459,7 @@ fn run(
             build,
             fe,
             be,
-            native_compatibility.id(),
+            node_version,
             &static_plan,
             function_set,
             provider_manifest,
@@ -524,7 +511,7 @@ fn build_information_value(
                 })
         })
         .collect();
-    let mut value = crate::build_information::value(build);
+    let mut value = crate::build_information::value(build)?;
     value["static_plan_interpreter"] = serde_json::json!({
         "name": "compiled_package",
         "pure_function_catalog_digest": hex::encode(seal.catalog.digest()),
@@ -597,7 +584,7 @@ mod tests {
             !value
                 .to_string()
                 .contains("execution_implementation_manifest_digest"),
-            "build information contains only current compatibility facts"
+            "build information contains only current support facts"
         );
         let interpreter = &value["static_plan_interpreter"];
         assert_eq!(interpreter["name"], "compiled_package");
@@ -715,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn native_compatibility_uses_one_sealed_process_function_set() {
+    fn the_process_seal_retains_iceberg_theta_installations() {
         let function_set = compose_process_function_set().expect("sealed process function set");
         let catalog = function_set.catalog();
         let definition = catalog

@@ -217,7 +217,8 @@ mod tests {
                 alive: true,
                 scheduled_fragments: 0,
                 build_identity: "actual-build".to_owned(),
-                native_compatibility_id: "actual-island".to_owned(),
+                node_version: "novarocks-test".to_owned(),
+                version_status: "Match".to_owned(),
                 status_detail: String::new(),
             })
             .collect()

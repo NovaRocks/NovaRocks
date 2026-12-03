@@ -2045,7 +2045,8 @@ mod tests {
             RuntimeEndpoint::new("control-0.test.invalid", 19061).expect("test control endpoint"),
             "test-deployment",
             "test-build",
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             4096,
         )
         .expect("test descriptor");

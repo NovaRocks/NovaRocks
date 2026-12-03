@@ -40,8 +40,7 @@ use novarocks_task_codec::operation::{
     encode_receipt, encode_release_ack,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-    QueryId, StageId, TaskId,
+    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
 };
 use novarocks_worker::NodeAdmissionTicketObservation;
 use std::collections::VecDeque;
@@ -53,8 +52,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Input {
-    Acquire(ParticipationRef, NativeCompatibilityId),
-    Establish(ParticipationRef, AdmissionTicketId, NativeCompatibilityId),
+    Acquire(ParticipationRef),
+    Establish(ParticipationRef, AdmissionTicketId),
     Renew(ParticipationRef),
     Quiesce(ParticipationRef),
     Release(ParticipationRef),
@@ -64,14 +63,10 @@ impl Input {
     fn of(operation: &DecodedOperation) -> Self {
         match operation {
             DecodedOperation::AcquireParticipationAdmissionTicket(r) => {
-                Self::Acquire(r.participation(), r.native_compatibility_id())
+                Self::Acquire(r.participation())
             }
             DecodedOperation::UpdateParticipation(DecodedUpdateParticipation::Establish(r)) => {
-                Self::Establish(
-                    r.participation(),
-                    r.admission_ticket_id(),
-                    r.native_compatibility_id(),
-                )
+                Self::Establish(r.participation(), r.admission_ticket_id())
             }
             DecodedOperation::UpdateParticipation(DecodedUpdateParticipation::RenewLease {
                 participation,
@@ -103,7 +98,6 @@ enum Call {
         operation: TaskOperationId,
         ticket: AdmissionTicketId,
         participation: ParticipationRef,
-        compatibility: NativeCompatibilityId,
         deadline: Instant,
         reply: Option<Box<proto::TaskOperationReceipt>>,
     },
@@ -199,14 +193,12 @@ impl TaskOperationBatchApplier for RecordingAuthor {
         operation: TaskOperationId,
         ticket: AdmissionTicketId,
         participation: ParticipationRef,
-        compatibility: Option<&proto::NativeCompatibilityId>,
         deadline: Instant,
     ) -> Result<Option<proto::TaskOperationReceipt>, tonic::Status> {
         let Call::Preflight {
             operation: op,
             ticket: t,
             participation: c,
-            compatibility: expected,
             deadline: d,
             reply,
         } = self.next()
@@ -214,13 +206,6 @@ impl TaskOperationBatchApplier for RecordingAuthor {
             panic!("unexpected preflight")
         };
         assert_eq!((operation, ticket, participation, deadline), (op, t, c, d));
-        assert_eq!(
-            compatibility
-                .expect("original compatibility")
-                .value
-                .as_slice(),
-            expected.as_bytes()
-        );
         Ok(reply.map(|reply| *reply))
     }
 }
@@ -230,9 +215,6 @@ fn participation() -> ParticipationRef {
         FrontendProcessId::new_v7(),
         BackendProcessId::new_v7(),
     )
-}
-fn compatibility() -> NativeCompatibilityId {
-    NativeCompatibilityId::new([0x44; 32])
 }
 fn epoch() -> AdmissionEpochCapability {
     AdmissionEpochCapability::try_from_bytes([0x11; 16]).unwrap()
@@ -303,7 +285,6 @@ fn preflight(
     op: TaskOperationId,
     t: AdmissionTicketId,
     c: ParticipationRef,
-    compat: NativeCompatibilityId,
     d: Instant,
     r: Option<proto::TaskOperationReceipt>,
 ) -> Call {
@@ -311,7 +292,6 @@ fn preflight(
         operation: op,
         ticket: t,
         participation: c,
-        compatibility: compat,
         deadline: d,
         reply: r.map(Box::new),
     }
@@ -385,7 +365,6 @@ fn envelope(operation: TaskOperationId) -> proto::TaskOperationEnvelope {
 fn acquire_ticket(
     participation: ParticipationRef,
     operation: TaskOperationId,
-    native_compatibility_id: NativeCompatibilityId,
     admission_epoch_capability: novarocks_execution_contract::AdmissionEpochCapability,
 ) -> proto::TaskOperation {
     proto::TaskOperation {
@@ -395,9 +374,6 @@ fn acquire_ticket(
                 proto::AcquireParticipationAdmissionTicketRequest {
                     participation: Some(encode_participation_ref(participation)),
                     valid_for_millis: 10_000,
-                    native_compatibility_id: Some(proto::NativeCompatibilityId {
-                        value: native_compatibility_id.as_bytes().to_vec(),
-                    }),
                     admission_epoch_capability: Some(proto::AdmissionEpochCapability {
                         value: admission_epoch_capability.to_bytes().to_vec(),
                     }),
@@ -407,11 +383,10 @@ fn acquire_ticket(
     }
 }
 
-fn establish_with_compatibility(
+fn establish(
     participation: ParticipationRef,
     operation: TaskOperationId,
     admission_ticket_id: AdmissionTicketId,
-    native_compatibility_id: NativeCompatibilityId,
 ) -> proto::TaskOperation {
     proto::TaskOperation {
         envelope: Some(envelope(operation)),
@@ -437,9 +412,6 @@ fn establish_with_compatibility(
                             valid_for_millis: 30_000,
                         }),
                         query_options: Some(query_options()),
-                        native_compatibility_id: Some(proto::NativeCompatibilityId {
-                            value: native_compatibility_id.as_bytes().to_vec(),
-                        }),
                         admission_ticket_id: Some(proto::AdmissionTicketId {
                             value: admission_ticket_id.to_bytes().to_vec(),
                         }),
@@ -575,28 +547,15 @@ async fn ordinary_then_control_methods_preserve_receipt_order() {
                 remaining: Duration::from_secs(60),
             },
         ),
-        apply(
-            ids[0],
-            Input::Establish(c, t, compatibility()),
-            d,
-            expected[0].clone(),
-        ),
+        apply(ids[0], Input::Establish(c, t), d, expected[0].clone()),
         apply(ids[1], Input::Renew(c), d, expected[1].clone()),
         apply(ids[2], Input::Quiesce(c), d, expected[2].clone()),
         apply(ids[3], Input::Release(c), d, expected[3].clone()),
     ]);
-    let ordinary = apply_task_operations_at(
-        &author,
-        ordinary(vec![establish_with_compatibility(
-            c,
-            ids[0],
-            t,
-            compatibility(),
-        )]),
-        clock,
-    )
-    .await
-    .unwrap();
+    let ordinary =
+        apply_task_operations_at(&author, ordinary(vec![establish(c, ids[0], t)]), clock)
+            .await
+            .unwrap();
     let control = apply_task_control_operations_at(
         &author,
         control(vec![
@@ -649,9 +608,9 @@ async fn operation_waits_are_measured_from_tower_arrival_per_item() {
     let b = TaskOperationId::new_v7();
     let now = Instant::now();
     let clock = TaskIngressTiming::new(now - Duration::from_secs(2), now + Duration::from_secs(20));
-    let mut first = acquire_ticket(c, a, compatibility(), epoch());
+    let mut first = acquire_ticket(c, a, epoch());
     first.envelope.as_mut().unwrap().max_wait_millis = 1000;
-    let mut second = acquire_ticket(c, b, compatibility(), epoch());
+    let mut second = acquire_ticket(c, b, epoch());
     second.envelope.as_mut().unwrap().max_wait_millis = 30000;
     let grant = Ack::ParticipationAdmissionTicket(
         novarocks_task_codec::operation::encode_participation_admission_ticket_ack(
@@ -666,7 +625,7 @@ async fn operation_waits_are_measured_from_tower_arrival_per_item() {
     // An attempted first apply or a fresh second-item duration is a failure.
     let author = RecordingAuthor::new(vec![apply(
         b,
-        Input::Acquire(c, compatibility()),
+        Input::Acquire(c),
         now + Duration::from_secs(20),
         accepted.clone(),
     )]);
@@ -696,9 +655,9 @@ async fn single_expired_establish_is_refused_before_deep_content_decode() {
     let refused = reply(op, OperationOutcome::InvalidStateOrRequest, None);
     let author = RecordingAuthor::new(vec![
         observe(op, t, c, d, NodeAdmissionTicketObservation::Expired),
-        preflight(op, t, c, compatibility(), d, Some(refused.clone())),
+        preflight(op, t, c, d, Some(refused.clone())),
     ]);
-    let mut request = establish_with_compatibility(c, op, t, compatibility());
+    let mut request = establish(c, op, t);
     malformed_lease(&mut request);
     let result = apply_task_operations_at(&author, ordinary(vec![request]), clock)
         .await
@@ -720,7 +679,6 @@ async fn expired_establish_in_mixed_batch_keeps_whole_batch_validation() {
             op,
             t,
             c,
-            compatibility(),
             d,
             Some(reply(op, OperationOutcome::InvalidStateOrRequest, None)),
         ),
@@ -729,16 +687,10 @@ async fn expired_establish_in_mixed_batch_keeps_whole_batch_validation() {
         envelope: Some(envelope(TaskOperationId::new_v7())),
         operation: None,
     };
-    let error = apply_task_operations_at(
-        &author,
-        ordinary(vec![
-            establish_with_compatibility(c, op, t, compatibility()),
-            invalid,
-        ]),
-        clock,
-    )
-    .await
-    .expect_err("a later malformed item prevents every apply");
+    let error =
+        apply_task_operations_at(&author, ordinary(vec![establish(c, op, t), invalid]), clock)
+            .await
+            .expect_err("a later malformed item prevents every apply");
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert!(error.message().contains("requires a command"));
     author.assert_drained();
@@ -769,20 +721,12 @@ async fn expired_establish_in_mixed_batch_keeps_other_item_and_receipt_order() {
     );
     let author = RecordingAuthor::new(vec![
         observe(a, t, c, d, NodeAdmissionTicketObservation::Expired),
-        preflight(a, t, c, compatibility(), d, Some(refusal.clone())),
-        apply(
-            b,
-            Input::Acquire(other, compatibility()),
-            d,
-            accepted.clone(),
-        ),
+        preflight(a, t, c, d, Some(refusal.clone())),
+        apply(b, Input::Acquire(other), d, accepted.clone()),
     ]);
     let result = apply_task_operations_at(
         &author,
-        ordinary(vec![
-            establish_with_compatibility(c, a, t, compatibility()),
-            acquire_ticket(other, b, compatibility(), epoch()),
-        ]),
+        ordinary(vec![establish(c, a, t), acquire_ticket(other, b, epoch())]),
         clock,
     )
     .await
@@ -822,25 +766,12 @@ async fn later_expired_establish_waits_for_earlier_participation_effect() {
                 remaining: Duration::from_secs(60),
             },
         ),
-        apply(
-            a,
-            Input::Establish(c, live, compatibility()),
-            d,
-            accepted.clone(),
-        ),
-        apply(
-            b,
-            Input::Establish(c, expired, compatibility()),
-            d,
-            conflict.clone(),
-        ),
+        apply(a, Input::Establish(c, live), d, accepted.clone()),
+        apply(b, Input::Establish(c, expired), d, conflict.clone()),
     ]);
     let result = apply_task_operations_at(
         &author,
-        ordinary(vec![
-            establish_with_compatibility(c, a, live, compatibility()),
-            establish_with_compatibility(c, b, expired, compatibility()),
-        ]),
+        ordinary(vec![establish(c, a, live), establish(c, b, expired)]),
         clock,
     )
     .await
@@ -850,30 +781,10 @@ async fn later_expired_establish_waits_for_earlier_participation_effect() {
 }
 
 #[tokio::test]
-async fn expired_ticket_cannot_override_compatibility_or_operation_deadline() {
+async fn expired_ticket_cannot_override_operation_deadline() {
     let c = participation();
     let t = ticket(1);
     let op = TaskOperationId::new_v7();
-    let foreign = NativeCompatibilityId::new([0x99; 32]);
-    let clock = timing();
-    let d = limit(clock);
-    let mismatch = reply(op, OperationOutcome::CompatibilityMismatch, None);
-    // The author explicitly declines an early verdict for this foreign
-    // compatibility. Transport must preserve the later original refusal.
-    let author = RecordingAuthor::new(vec![
-        observe(op, t, c, d, NodeAdmissionTicketObservation::Expired),
-        preflight(op, t, c, foreign, d, None),
-        apply(op, Input::Establish(c, t, foreign), d, mismatch.clone()),
-    ]);
-    let result = apply_task_operations_at(
-        &author,
-        ordinary(vec![establish_with_compatibility(c, op, t, foreign)]),
-        clock,
-    )
-    .await
-    .unwrap();
-    assert_eq!(result.receipts, vec![mismatch]);
-    author.assert_drained();
     let now = Instant::now();
     let expired_clock =
         TaskIngressTiming::new(now - Duration::from_secs(6), now + Duration::from_secs(20));
@@ -884,18 +795,10 @@ async fn expired_ticket_cannot_override_compatibility_or_operation_deadline() {
         limit(expired_clock),
         NodeAdmissionTicketObservation::Expired,
     )]);
-    let result = apply_task_operations_at(
-        &author,
-        ordinary(vec![establish_with_compatibility(
-            c,
-            op,
-            t,
-            compatibility(),
-        )]),
-        expired_clock,
-    )
-    .await
-    .unwrap();
+    let result =
+        apply_task_operations_at(&author, ordinary(vec![establish(c, op, t)]), expired_clock)
+            .await
+            .unwrap();
     assert_eq!(
         outcome(&result.receipts[0]),
         proto::TaskOperationOutcome::OperationTimedOut
@@ -911,8 +814,7 @@ async fn expired_ticket_cannot_override_compatibility_or_operation_deadline() {
 async fn malformed_establish_wait_is_rejected_before_ticket_observation() {
     for invalid_wait in [0, 300001] {
         let c = participation();
-        let mut request =
-            establish_with_compatibility(c, TaskOperationId::new_v7(), ticket(1), compatibility());
+        let mut request = establish(c, TaskOperationId::new_v7(), ticket(1));
         request.envelope.as_mut().unwrap().max_wait_millis = invalid_wait;
         // Empty script is the original NoTicketAccess oracle: every call to
         // observe, preflight or apply panics instead of fabricating a reply.

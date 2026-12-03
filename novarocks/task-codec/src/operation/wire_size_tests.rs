@@ -168,7 +168,6 @@ fn encoded_establish(value: &EstablishParticipation) -> novarocks::TaskOperation
             descriptors: material.descriptors().to_vec(),
         },
         options,
-        NativeCompatibilityId::new([0x71; 32]),
     )
 }
 
@@ -177,7 +176,7 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
     for value in [1u32, 127, 128, 16383, 16384] {
         let (participation, _) = pair(value);
         let acquire=AcquireParticipationAdmissionTicket::new(TaskOperationId::new_v7(),participation,
-            LeaseValidFor::new(Duration::from_millis(value as u64)).unwrap(),NativeCompatibilityId::new([0x71;32]),
+            LeaseValidFor::new(Duration::from_millis(value as u64)).unwrap(),
             novarocks_execution_contract::task_execution::identity::AdmissionEpochCapability::try_from_bytes([0x62;16]).unwrap());
         ordinary(
             size::acquire(acquire),

@@ -43,7 +43,6 @@ use novarocks_execution_contract::{
 
 use crate::ids::OperationIds;
 use crate::start::PayloadRef;
-use novarocks_types::NativeCompatibilityId;
 
 use super::error::TaskExecutionError;
 use crate::effect::OperationIntent;
@@ -172,7 +171,6 @@ pub enum ReleaseSettlement {
 #[derive(Debug)]
 pub struct ParticipationOwner {
     participation: ParticipationRef,
-    native_compatibility_id: NativeCompatibilityId,
     admission_epoch_capability: AdmissionEpochCapability,
     state: ParticipationState,
     requested_leases: RequestedLeaseDurations,
@@ -228,13 +226,11 @@ impl ParticipationOwner {
     pub const fn new(
         participation: ParticipationRef,
         tasks: usize,
-        native_compatibility_id: NativeCompatibilityId,
         admission_epoch_capability: AdmissionEpochCapability,
         requested_leases: RequestedLeaseDurations,
     ) -> Self {
         Self {
             participation,
-            native_compatibility_id,
             admission_epoch_capability,
             state: ParticipationState::Absent,
             requested_leases,
@@ -407,7 +403,7 @@ impl ParticipationOwner {
     /// Acquires Worker-local capacity before the first establish.
     ///
     /// A transport-unknown settlement only releases the in-flight marker. The
-    /// exact request, including its operation id and compatibility identity,
+    /// exact request, including its operation ID,
     /// remains here and is handed out verbatim on the next turn.
     pub fn admission_intent(
         &mut self,
@@ -442,7 +438,6 @@ impl ParticipationOwner {
             ids.issue(),
             self.participation,
             valid_for,
-            self.native_compatibility_id,
             self.admission_epoch_capability,
         );
         self.admission = Some(ReleasedAdmission {

@@ -244,7 +244,6 @@ pub(super) fn freeze_targets(
 pub(crate) struct NativeTaskOperationSink {
     pub(super) targets: BTreeMap<BackendProcessId, TaskBackendTarget>,
     pub(super) transport: TransportBudget,
-    pub(super) attempt: AttemptWireFacts,
     pub(super) acks: TaskAckIntakeHandle,
     pub(super) data_runtime: FrontendDataRuntime,
     pub(super) supervisor: crate::native::transport_supervisor::NativeTransportSupervisor,
@@ -289,7 +288,6 @@ impl NativeTaskOperationSink {
     pub(crate) fn new(
         backends: &[BackendProcessDescriptor],
         transport: TransportBudget,
-        attempt: AttemptWireFacts,
         acks: TaskAckIntakeHandle,
         data_runtime: FrontendDataRuntime,
         authority: novarocks_workload_control::joint_admission::NativeAsyncActionAuthority,
@@ -302,7 +300,6 @@ impl NativeTaskOperationSink {
         Ok(Self {
             targets: freeze_targets(backends, &data_runtime)?,
             transport,
-            attempt,
             acks,
             data_runtime,
             supervisor,
@@ -479,7 +476,7 @@ impl TaskOperationSink for NativeTaskOperationSink {
         let mut sent = Vec::with_capacity(input.items());
         let mut unencodable = Vec::with_capacity(input.items());
         for intent in batch.operations() {
-            let encoded = encode_operation(intent, &self.attempt);
+            let encoded = encode_operation(intent);
             match encoded {
                 Ok(operation) => {
                     operations.push((is_small_control(intent), operation));

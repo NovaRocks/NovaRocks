@@ -98,12 +98,7 @@ impl Scenario for RetainedCase {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_module(
-            "exchange_flow_cte_retained",
-            self.name(),
-            true,
-            false,
-        )
+        super::super::declarations::for_module("exchange_flow_cte_retained", self.name(), true)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
@@ -166,7 +161,6 @@ impl Scenario for RetainedCase {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         ensure!(cluster_size == 3, "retained CTE requires native 1FE+3BE");
@@ -199,7 +193,6 @@ impl Scenario for RetainedCase {
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

@@ -119,7 +119,7 @@ impl Scenario for TrinoProtocol {
     }
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         let mut declaration =
-            crate::scenarios::declarations::for_module("trino_protocol", self.name(), false, false);
+            crate::scenarios::declarations::for_module("trino_protocol", self.name(), false);
         if matches!(self.case, Case::QueryObservation) {
             declaration.impact.paths.extend([
                 "tests/system-test-runner/src/scenarios/trino_protocol/query_observation.rs".into(),

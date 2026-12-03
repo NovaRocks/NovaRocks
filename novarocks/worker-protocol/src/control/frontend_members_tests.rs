@@ -36,9 +36,8 @@ use novarocks_execution_contract::{
     CredentialEpoch, LeaseValidFor, OperationOutcome, ParticipationRef, ParticipationState,
     TaskOperationId,
 };
-use novarocks_types::{
-    NativeCompatibilityId,
-    identity::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId},
+use novarocks_types::identity::{
+    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
 };
 use std::time::Duration;
 
@@ -149,7 +148,6 @@ impl Fixture {
             request.operation,
             participation,
             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-            NativeCompatibilityId::new([3; 32]),
             self.core.admission().capability(),
         );
         let step = self

@@ -255,7 +255,7 @@ impl Scenario for RoleDirectories {
         let deadline = context.deadline();
         let mut nova = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         let nova_nodes = nova.execute(
-            "SELECT node_id, coordinator, http_uri FROM system.runtime.nodes ORDER BY node_id",
+            "SELECT node_id, coordinator, http_uri, node_version FROM system.runtime.nodes ORDER BY node_id",
         )?;
         ensure!(
             nova_nodes.rows.len() == 4,
@@ -265,14 +265,14 @@ impl Scenario for RoleDirectories {
             "http://{}:{}",
             prepared.deployment.advertise_host, prepared.deployment.runtime.fe_http_port
         );
-        let backend_ids: BTreeSet<_> = (0..3)
-            .map(|index| {
-                context
-                    .handle()
-                    .backend_process_id(index)
-                    .map(|process| process.to_string())
+        let backend_versions = INSTANCES[1..]
+            .iter()
+            .enumerate()
+            .map(|(index, instance)| {
+                let process = context.handle().backend_process_id(index)?;
+                Ok((process.to_string(), &versions[instance]))
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let mut actual_backends = BTreeSet::new();
         let mut coordinators = 0;
         for row in &nova_nodes.rows {
@@ -281,6 +281,7 @@ impl Scenario for RoleDirectories {
                     TrinoValue::Text(process),
                     TrinoValue::Boolean(coordinator),
                     uri,
+                    TrinoValue::Text(version),
                 ] => {
                     ensure!(
                         !prepared.installation_ids.values().any(|id| id == process),
@@ -288,6 +289,10 @@ impl Scenario for RoleDirectories {
                     );
                     if *coordinator {
                         coordinators += 1;
+                        ensure!(
+                            version == &versions["fe"],
+                            "FE SQL version differs from its HTTP and build observations"
+                        );
                         ensure!(
                             uri == &TrinoValue::Text(expected_uri.clone()),
                             "NovaRocks FE did not publish the actual primary authority"
@@ -297,7 +302,14 @@ impl Scenario for RoleDirectories {
                             *uri == TrinoValue::Null,
                             "CFG-3d published an unobserved BE HTTP address"
                         );
-                        actual_backends.insert(process.clone());
+                        ensure!(
+                            backend_versions.get(process).copied() == Some(version),
+                            "BE {process} SQL version differs from its HTTP and build observations"
+                        );
+                        ensure!(
+                            actual_backends.insert(process.clone()),
+                            "duplicate BE SQL process {process}"
+                        );
                     }
                 }
                 _ => anyhow::bail!("unexpected NovaRocks node row {row:?}"),
@@ -308,7 +320,7 @@ impl Scenario for RoleDirectories {
             "NovaRocks SQL coordinator row count changed"
         );
         ensure!(
-            actual_backends == backend_ids,
+            actual_backends.iter().eq(backend_versions.keys()),
             "SQL did not observe the three launched BE identities"
         );
         save(
@@ -502,7 +514,7 @@ fn role_declaration(
     name: &'static str,
     reference_inputs: &[ReferenceInput],
 ) -> ScenarioDeclaration {
-    let mut declaration = super::declarations::for_module("role_directories", name, true, false);
+    let mut declaration = super::declarations::for_module("role_directories", name, true);
     declaration.reference_inputs = reference_inputs.to_vec();
     declaration.env_inputs = vec![
         ScenarioEnvironmentInput {
@@ -622,17 +634,12 @@ fn observed_versions(context: &mut ScenarioContext) -> Result<BTreeMap<&'static 
                 .find(|capture| capture["launch_capture"] == launch)
                 .with_context(|| format!("missing original {instance} build information"))?;
             let build = &capture["build_info"];
-            let version = match build["source_commit"].as_str() {
-                Some(commit) => {
-                    ensure!(
-                        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                        "invalid {instance} executable source identity"
-                    );
-                    &commit[..8]
-                }
-                None => required_text(build, "native_build_identity")?,
-            };
-            Ok((instance, format!("novarocks-{version}")))
+            let version = required_text(build, "node_version")?;
+            ensure!(
+                !version.is_empty(),
+                "{instance} reported an empty node version"
+            );
+            Ok((instance, version.to_owned()))
         })
         .collect()
 }

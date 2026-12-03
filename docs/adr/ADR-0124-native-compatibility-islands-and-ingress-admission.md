@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0185
     scope: "Compatibility material additionally includes the sole compiled-package interpreter and its exact sealed pure catalogue digest; exact-island admission, ingress ownership and no negotiation remain active"
     link: "ADR-0185-compiled-packages-are-the-sole-static-plan-path.md"
+  - id: ADR-0295
+    scope: "Release-version placement, compatibility identity and islands, ingress version policy, mismatch replanning, and readiness; exact Exchange routing remains in effect"
+    link: "ADR-0295-admit-native-backends-by-release-version.md"
 date: 2026-08-28
 provenance:
   - "discussion: 2026-08-28 native compatibility identity and rolling execution"

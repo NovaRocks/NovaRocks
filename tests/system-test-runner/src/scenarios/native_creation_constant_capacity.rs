@@ -132,12 +132,7 @@ impl Scenario for Witness {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        declarations::for_module(
-            "native_creation",
-            self.name(),
-            self.is_explicit_stage(),
-            false,
-        )
+        declarations::for_module("native_creation", self.name(), self.is_explicit_stage())
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
@@ -177,7 +172,6 @@ impl Scenario for Witness {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let statements = self
@@ -205,7 +199,6 @@ impl Scenario for Witness {
             statements,
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

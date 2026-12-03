@@ -73,7 +73,6 @@ impl RootWireFixture {
             TaskOperationId::new_v7(),
             participation,
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            test_attempt_facts().native_compatibility_id,
             novarocks_execution_contract::AdmissionEpochCapability::try_from_bytes([0x58; 16])
                 .unwrap(),
         );

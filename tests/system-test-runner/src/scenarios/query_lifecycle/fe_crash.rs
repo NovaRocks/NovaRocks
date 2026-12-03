@@ -33,6 +33,7 @@ use novarocks_failpoint::observation_marker::{
 };
 use novarocks_types::{BackendProcessId, QueryExecutionId};
 use serde_json::{Value, json};
+use std::sync::Mutex;
 
 const SCHEMA: &str = "i4_catalog.crash_schema";
 const CRASH_TABLE: &str = "i4_catalog.crash_schema.fe_crash";
@@ -307,7 +308,6 @@ impl Scenario for FrontendCrash {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            false,
         )
     }
 
@@ -323,7 +323,6 @@ impl Scenario for FrontendCrash {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let mut actions = vec![
@@ -352,11 +351,10 @@ impl Scenario for FrontendCrash {
             }],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?;
         let successor = plan.reserve_launch(RoleSlot::Frontend)?;
-        plan.authorize_ordinary_launch(&successor, binary.to_path_buf())?;
+        plan.authorize_ordinary_launch(&successor)?;
         plan.validate_selected_intents(cluster_size)?;
         let mut saved = self
             .successor

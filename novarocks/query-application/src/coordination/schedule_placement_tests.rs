@@ -227,7 +227,6 @@ fn catalog_backend(
         AdmissionEpochCapability, BackendProcessDescriptor, CatalogManifest,
         CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint,
     };
-    use novarocks_types::NativeCompatibilityId;
 
     let process = BackendProcessId::new_v7();
     let descriptor = BackendProcessDescriptor::try_new(
@@ -236,7 +235,7 @@ fn catalog_backend(
         RuntimeEndpoint::new("control.test.invalid", 7901).unwrap(),
         "deployment",
         "build",
-        NativeCompatibilityId::new([0x71; 32]),
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         4,
     )
     .unwrap();

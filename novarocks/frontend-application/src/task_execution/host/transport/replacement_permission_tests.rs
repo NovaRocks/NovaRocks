@@ -152,7 +152,6 @@ struct Cut {
     clock: Arc<SampleClock>,
     owner: PermissionOwner,
     material: Arc<AttemptEstablishMaterial>,
-    compatibility: novarocks_types::NativeCompatibilityId,
     next: u64,
     round_failure: Option<AttemptFailure>,
 }
@@ -164,7 +163,6 @@ impl Cut {
         owner: PermissionOwner,
         material: Arc<AttemptEstablishMaterial>,
     ) -> Self {
-        let compatibility = start.plan.compatibility;
         let sources = start.sources;
         let mut cut = Self {
             core: <Core as AttemptCore>::new(start).unwrap(),
@@ -172,7 +170,6 @@ impl Cut {
             clock,
             owner,
             material,
-            compatibility,
             next: 100,
             round_failure: None,
         };
@@ -366,7 +363,7 @@ impl Cut {
         let projected = novarocks_attempt_protocol::port_projection::project_attempt_message(
             port,
             &mut |_| panic!("this original refusal owns no Host failure reference"),
-            &mut |p, op| self.material.authorization_facts(p, op, self.compatibility),
+            &mut |p, op| self.material.authorization_facts(p, op),
             &mut |_, _, _| panic!("these cases have no original Abort receipt"),
         )
         .unwrap();
@@ -423,23 +420,14 @@ impl Cut {
                             operation_id,
                             ticket_id,
                             semantics,
-                            native_compatibility_id,
                         },
                     ..
-                } if *participation == p && *operation_id == op => {
-                    Some((*ticket_id, *semantics, *native_compatibility_id))
-                }
+                } if *participation == p && *operation_id == op => Some((*ticket_id, *semantics)),
                 _ => None,
             })
             .unwrap();
-        let expected = self
-            .material
-            .authorization_facts(p, op, self.compatibility)
-            .unwrap();
-        assert_eq!(
-            original,
-            (ticket.ticket_id(), expected.semantics, self.compatibility)
-        );
+        let expected = self.material.authorization_facts(p, op).unwrap();
+        assert_eq!(original, (ticket.ticket_id(), expected.semantics));
         self.owner.assert_unconcluded();
     }
     async fn permission(&mut self, port: Port, expected: bool) -> AttemptStep {

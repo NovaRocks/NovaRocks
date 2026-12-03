@@ -38,7 +38,6 @@ novarocks-sql.workspace = true
 novarocks-state-store-sqlite.workspace = true
 novarocks-type-contract.workspace = true
 novarocks-types.workspace = true
-novarocks-version.workspace = true
 novarocks-worker.workspace = true
 novarocks-workload-control.workspace = true
 anyhow.workspace = true
@@ -73,7 +72,6 @@ default = ["jemalloc"]
 # feature keeps the system allocator for same-revision baselines and for tools
 # that require it; such a build is not a supported deployment.
 jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemallocator"]
-native-compatibility-test-fixture = ["novarocks-version/native-compatibility-test-fixture"]
 [[test]]
 name = "be_type_metadata_funding"
 

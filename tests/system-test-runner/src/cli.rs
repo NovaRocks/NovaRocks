@@ -6,13 +6,9 @@ use std::path::PathBuf;
 pub struct Cli {
     pub list: bool,
     pub list_default: bool,
-    pub list_compatibility: bool,
-    pub list_binary_requirements: bool,
     pub list_declarations: bool,
     pub only: Vec<String>,
     pub binary: Option<PathBuf>,
-    pub compatible_binary: Option<PathBuf>,
-    pub other_island_binary: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub artifact_root: Option<PathBuf>,
     pub cluster_size: usize,
@@ -29,13 +25,9 @@ impl Cli {
         let mut cli = Self {
             list: false,
             list_default: false,
-            list_compatibility: false,
-            list_binary_requirements: false,
             list_declarations: false,
             only: Vec::new(),
             binary: None,
-            compatible_binary: None,
-            other_island_binary: None,
             config: None,
             artifact_root: None,
             cluster_size: 3,
@@ -54,16 +46,8 @@ impl Cli {
                 "--list" => cli.list = true,
                 "--list-declarations" => cli.list_declarations = true,
                 "--list-default" => cli.list_default = true,
-                "--list-compatibility" => cli.list_compatibility = true,
-                "--list-binary-requirements" => cli.list_binary_requirements = true,
                 "--only" => cli.only.push(value("--only")?),
                 "--binary" => cli.binary = Some(PathBuf::from(value("--binary")?)),
-                "--compatible-binary" => {
-                    cli.compatible_binary = Some(PathBuf::from(value("--compatible-binary")?));
-                }
-                "--other-island-binary" => {
-                    cli.other_island_binary = Some(PathBuf::from(value("--other-island-binary")?));
-                }
                 "--config" => cli.config = Some(PathBuf::from(value("--config")?)),
                 "--artifact-root" => {
                     cli.artifact_root = Some(PathBuf::from(value("--artifact-root")?));
@@ -93,16 +77,10 @@ impl Cli {
                 _ => bail!("unknown option {argument}\n{}", Self::usage()),
             }
         }
-        if [
-            cli.list,
-            cli.list_default,
-            cli.list_compatibility,
-            cli.list_binary_requirements,
-            cli.list_declarations,
-        ]
-        .into_iter()
-        .filter(|value| *value)
-        .count()
+        if [cli.list, cli.list_default, cli.list_declarations]
+            .into_iter()
+            .filter(|value| *value)
+            .count()
             > 1
         {
             bail!("list modes are mutually exclusive");
@@ -118,9 +96,8 @@ impl Cli {
 
     pub const fn usage() -> &'static str {
         concat!(
-            "usage: novarocks-system-tests [--list | --list-default | --list-compatibility | --list-binary-requirements | --list-declarations] [--only <exact-name>]... ",
-            "[--binary <path> [--compatible-binary <path>] ",
-            "[--other-island-binary <path>] --config <path> ",
+            "usage: novarocks-system-tests [--list | --list-default | --list-declarations] [--only <exact-name>]... ",
+            "[--binary <path> --config <path> ",
             "--artifact-root <path>] [--cluster-size <N>] [--timeout-secs <N>] [--fixture-budget-secs <N>] ",
             "[--launch-profile <fault-scenario|performance>]"
         )
@@ -161,22 +138,21 @@ mod tests {
     }
 
     #[test]
-    fn parses_optional_compatibility_island_binaries() {
-        let cli = Cli::parse(vec![
-            "--compatible-binary".to_string(),
-            "/tmp/compatible".to_string(),
-            "--other-island-binary".to_string(),
-            "/tmp/other-island".to_string(),
-        ])
-        .expect("parse optional island binaries");
-        assert_eq!(
-            cli.compatible_binary,
-            Some(PathBuf::from("/tmp/compatible"))
-        );
-        assert_eq!(
-            cli.other_island_binary,
-            Some(PathBuf::from("/tmp/other-island"))
-        );
+    fn retired_variant_options_are_unknown() {
+        for flag in [
+            "--compatible-binary",
+            "--other-island-binary",
+            "--list-compatibility",
+            "--list-binary-requirements",
+        ] {
+            let error =
+                Cli::parse([flag.to_string()]).expect_err("retired options must be refused");
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("unknown option {flag}"))
+            );
+        }
     }
 
     #[test]
@@ -213,12 +189,7 @@ mod declaration_tests {
         .unwrap();
         assert!(cli.list_declarations);
         assert_eq!(cli.only, ["paused/scenario"]);
-        for flag in [
-            "--list",
-            "--list-default",
-            "--list-compatibility",
-            "--list-binary-requirements",
-        ] {
+        for flag in ["--list", "--list-default"] {
             assert!(Cli::parse([flag.into(), "--list-declarations".into()]).is_err());
             assert!(!Cli::parse([flag.into()]).unwrap().list_declarations);
         }

@@ -99,12 +99,7 @@ fn original_small_method_runs_invoice_the_actual_codec_without_a_composition_env
         let plan = joint_action::original_run_encoding(&operations, budget).unwrap();
         let encoded = operations
             .iter()
-            .map(|item| {
-                (
-                    is_small_control(item),
-                    encode_operation(item, &test_attempt_facts()).unwrap(),
-                )
-            })
+            .map(|item| (is_small_control(item), encode_operation(item).unwrap()))
             .collect();
         let batches = encode_method_batches(encoded, budget).unwrap();
         assert_eq!(batches.len(), 1);
@@ -357,14 +352,6 @@ fn released_batch(backend: BackendProcessId, intents: Vec<OperationIntent>) -> D
     DispatchBatch::test_fixture(backend, lane, intents, queued_bytes)
 }
 
-/// A seam double for operations that need no retained typed content.
-/// The attempt-level wire facts every test sink carries.
-fn test_attempt_facts() -> AttemptWireFacts {
-    AttemptWireFacts {
-        native_compatibility_id: novarocks_types::NativeCompatibilityId::new([0x71; 32]),
-    }
-}
-
 #[test]
 fn an_establish_encodes_the_query_options_owned_by_its_intent() {
     let backend = BackendProcessId::new_v7();
@@ -401,8 +388,7 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
         LeaseValidFor::new(Duration::from_secs(30)).expect("a legal lease"),
     ));
 
-    let encoded = encode_participation_operation(&request, &test_attempt_facts())
-        .expect("the establish is codec-owned");
+    let encoded = encode_participation_operation(&request).expect("the establish is codec-owned");
     let UpdateParticipation::Establish(original) = &request else {
         unreachable!()
     };
@@ -476,7 +462,7 @@ fn source_backs_the_native_clones_of_both_managed_catalog_assignments() {
             OperationIntent::UpdateParticipation(Arc::new(UpdateParticipation::Establish(request))),
         ] {
             let cloned = joint_action::clone_input_backing(&[operation]).unwrap();
-            assert_eq!(cloned, 4 * 16 + 32 + catalog_bytes);
+            assert_eq!(cloned, 4 * 16 + catalog_bytes);
         }
     }
 }
@@ -2696,7 +2682,7 @@ fn test_descriptor(
         control,
         "task-wire-test",
         "task-wire-test",
-        novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
     )
     .expect("independent fixture endpoints")
@@ -2744,7 +2730,6 @@ fn sink_fixture_with_budget(
     let sink = NativeTaskOperationSink::new(
         &[loopback.descriptor(backend)],
         budget,
-        test_attempt_facts(),
         acks.handle(),
         runtime.clone(),
         governed.authority(),
@@ -2983,12 +2968,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
     assert_ne!(fixture.loopback.endpoint, fixture.loopback.control_endpoint);
     let operations = [update_intent(1, backend, 1), cancel_intent(1, backend)]
         .iter()
-        .map(|intent| {
-            (
-                is_small_control(intent),
-                encode_operation(intent, &test_attempt_facts()).unwrap(),
-            )
-        })
+        .map(|intent| (is_small_control(intent), encode_operation(intent).unwrap()))
         .collect();
     let runs = encode_method_batches(operations, TransportBudget::DEFAULT).unwrap();
     assert_eq!(runs.len(), 2);
@@ -3164,7 +3144,7 @@ fn mixed_operation_shapes_keep_order_across_method_batches() {
         .map(|intent| {
             (
                 is_small_control(intent),
-                encode_operation(intent, &test_attempt_facts()).expect("encodable intent"),
+                encode_operation(intent).expect("encodable intent"),
             )
         })
         .collect();
@@ -3225,8 +3205,7 @@ async fn a_later_control_run_does_not_restart_its_expired_submit_deadline() {
         .iter()
         .enumerate()
         .map(|(index, intent)| {
-            let mut operation =
-                encode_operation(intent, &test_attempt_facts()).expect("encodable intent");
+            let mut operation = encode_operation(intent).expect("encodable intent");
             operation
                 .envelope
                 .as_mut()
@@ -3286,7 +3265,7 @@ async fn adjacent_control_items_with_different_waits_keep_each_submit_deadline()
         .iter()
         .enumerate()
         .map(|(index, intent)| {
-            let mut operation = encode_operation(intent, &test_attempt_facts()).unwrap();
+            let mut operation = encode_operation(intent).unwrap();
             operation.envelope.as_mut().unwrap().max_wait_millis =
                 if index == 1 { 100 } else { 300_000 };
             (is_small_control(intent), operation)
@@ -3327,7 +3306,7 @@ async fn send_started_is_published_only_when_the_exact_rpc_future_is_polled() {
     let intent = update_intent(1, backend, 1);
     let operation_id = intent.operation_id();
     let participation = participation(backend);
-    let operation = encode_operation(&intent, &test_attempt_facts()).expect("encodable");
+    let operation = encode_operation(&intent).expect("encodable");
     let batch = encode_method_batches(vec![(false, operation)], TransportBudget::DEFAULT)
         .expect("one legal request")
         .pop()
@@ -3357,10 +3336,7 @@ async fn send_started_is_published_only_when_the_exact_rpc_future_is_polled() {
     ));
 
     let expired = encode_method_batches(
-        vec![(
-            false,
-            encode_operation(&intent, &test_attempt_facts()).expect("encodable"),
-        )],
+        vec![(false, encode_operation(&intent).expect("encodable"))],
         TransportBudget::DEFAULT,
     )
     .expect("one legal request")
@@ -3401,7 +3377,6 @@ async fn submitting_after_original_role_drain_rejects_the_original_batch_without
     let mut sink = NativeTaskOperationSink::new(
         &[fixture.loopback.descriptor(backend)],
         TransportBudget::DEFAULT,
-        test_attempt_facts(),
         fixture.acks.handle(),
         original_role,
         fixture.governed.authority(),
@@ -3936,9 +3911,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
     // old cancellation fixture would exercise the separate Control lane.
     let intent = update_intent(1, backend, 1);
     let wire = proto::ApplyTaskOperationsRequest {
-        operations: vec![
-            encode_operation(&intent, &test_attempt_facts()).map_err(anyhow::Error::msg)?,
-        ],
+        operations: vec![encode_operation(&intent).map_err(anyhow::Error::msg)?],
     };
     let encoded = prost::Message::encode_to_vec(&wire);
     let mut expected = vec![0];
@@ -4058,8 +4031,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
         ));
     let request = proto::ApplyTaskOperationsRequest {
         operations: vec![
-            encode_operation(&update_intent(1, backend, 1), &test_attempt_facts())
-                .map_err(anyhow::Error::msg)?,
+            encode_operation(&update_intent(1, backend, 1)).map_err(anyhow::Error::msg)?,
         ],
     };
     let operation = tokio::time::timeout(Duration::from_secs(5), async {
@@ -4538,7 +4510,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
     let error = NativeTaskOperationSink::new(
         &[],
         TransportBudget::DEFAULT,
-        test_attempt_facts(),
         acks.handle(),
         fixture.runtime.clone(),
         governed.authority(),
@@ -4549,7 +4520,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
     let error = NativeTaskOperationSink::new(
         &[descriptor.clone(), descriptor.clone()],
         TransportBudget::DEFAULT,
-        test_attempt_facts(),
         acks.handle(),
         fixture.runtime.clone(),
         governed.authority(),
@@ -4578,7 +4548,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
     let error = NativeTaskOperationSink::new(
         &[descriptor],
         other_budget,
-        test_attempt_facts(),
         acks.handle(),
         fixture.runtime.clone(),
         governed.authority(),
@@ -4625,11 +4594,10 @@ fn every_task_transport_collector_registers() {
 // -----------------------------------------------------------------------
 
 #[test]
-fn an_admission_request_and_receipt_keep_the_exact_participation_validity_and_compatibility() {
+fn an_admission_request_and_receipt_keep_the_exact_participation_validity_and_epoch() {
     let backend = BackendProcessId::new_v7();
     let participation = participation(backend);
     let valid_for = LeaseValidFor::new(Duration::from_secs(10)).expect("a legal validity");
-    let compatibility = novarocks_types::NativeCompatibilityId::new([0x71; 32]);
     let admission_epoch_capability =
         novarocks_execution::task_execution::AdmissionEpochCapability::try_from_bytes([0x61; 16])
             .expect("nonzero epoch");
@@ -4637,13 +4605,11 @@ fn an_admission_request_and_receipt_keep_the_exact_participation_validity_and_co
         TaskOperationId::new_v7(),
         participation,
         valid_for,
-        compatibility,
         admission_epoch_capability,
     );
-    let encoded = encode_operation(
-        &OperationIntent::AcquireParticipationAdmissionTicket(request),
-        &test_attempt_facts(),
-    )
+    let encoded = encode_operation(&OperationIntent::AcquireParticipationAdmissionTicket(
+        request,
+    ))
     .expect("the admission request is encodable");
     assert_eq!(
         codec::wire_size::acquire(request).unwrap(),
@@ -4656,11 +4622,8 @@ fn an_admission_request_and_receipt_keep_the_exact_participation_validity_and_co
     };
     assert_eq!(encoded.valid_for_millis, 10_000);
     assert_eq!(
-        encoded
-            .native_compatibility_id
-            .expect("compatibility is required")
-            .value,
-        compatibility.as_bytes()
+        encoded.admission_epoch_capability.unwrap().value,
+        admission_epoch_capability.to_bytes()
     );
 
     let ticket = AdmissionTicketId::try_from_bytes([0x57; 16]).expect("the ticket is nonzero");

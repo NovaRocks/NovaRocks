@@ -92,7 +92,6 @@ struct LaunchIntent {
     required_capabilities: Vec<(String, String)>,
     authorized: bool,
     ordinary: bool,
-    binary: Option<PathBuf>,
 }
 
 // Design: ADR-0174 (docs/adr/ADR-0174-test-capabilities-and-finite-role-authorization.md)
@@ -251,7 +250,6 @@ impl ClusterTestSessionPlan {
                 required_capabilities: vec![],
                 authorized: false,
                 ordinary: false,
-                binary: None,
             });
         Ok(reference)
     }
@@ -288,19 +286,14 @@ impl ClusterTestSessionPlan {
     }
     /// A reserved normal successor carries no product authority. Its actual
     /// binary is still checked before spawn, and the slot cannot be reused.
-    pub fn authorize_ordinary_launch(
-        &mut self,
-        reference: &RoleLaunchReference,
-        binary: PathBuf,
-    ) -> Result<()> {
-        self.authorize_uncontrolled_launch(reference, binary, vec![])
+    pub fn authorize_ordinary_launch(&mut self, reference: &RoleLaunchReference) -> Result<()> {
+        self.authorize_uncontrolled_launch(reference, vec![])
     }
     /// Freeze a launch with no role session. Compiled capabilities are facts,
-    /// and required capabilities can bind a variant without granting actions.
+    /// and required capabilities can be checked without granting actions.
     pub fn authorize_uncontrolled_launch(
         &mut self,
         reference: &RoleLaunchReference,
-        binary: PathBuf,
         required_capabilities: Vec<(String, String)>,
     ) -> Result<()> {
         ensure!(
@@ -309,7 +302,7 @@ impl ClusterTestSessionPlan {
                 .all(|(owner, capability)| !owner.is_empty() && !capability.is_empty()),
             "invalid required build capability"
         );
-        self.set_launch_binary(reference, binary)?;
+        ensure!(!self.frozen, "cannot change grants after launch");
         let intent = self
             .intents
             .values_mut()
@@ -323,29 +316,6 @@ impl ClusterTestSessionPlan {
         intent.ordinary = true;
         intent.required_capabilities = required_capabilities;
         intent.authorized = true;
-        Ok(())
-    }
-    pub fn set_launch_binary(
-        &mut self,
-        reference: &RoleLaunchReference,
-        binary: PathBuf,
-    ) -> Result<()> {
-        ensure!(!self.frozen, "cannot change a role binary after launch");
-        let intent = self
-            .intents
-            .values_mut()
-            .flat_map(|queue| queue.iter_mut())
-            .find(|intent| {
-                intent.reference.session_id == reference.session_id
-                    && intent.reference.process_receipt == reference.process_receipt
-            })
-            .context("unknown reserved role launch binary")?;
-        ensure!(
-            intent.binary.is_none(),
-            "role launch binary was already selected"
-        );
-        ensure!(binary.is_file(), "selected role launch binary is missing");
-        intent.binary = Some(binary);
         Ok(())
     }
     /// Observe only this plan's exact original slot. Unknown references fail.
@@ -415,22 +385,6 @@ impl ClusterTestSessionPlan {
         Ok(intent)
     }
 
-    pub(crate) fn binary_for_next_launch(
-        &self,
-        role: RoleSlot,
-        fallback: &Path,
-    ) -> Result<PathBuf> {
-        match self.intents.get(&role) {
-            Some(queue) => Ok(queue
-                .front()
-                .context("role restart exceeds frozen launch slots")?
-                .binary
-                .as_deref()
-                .unwrap_or(fallback)
-                .to_path_buf()),
-            None => Ok(fallback.to_path_buf()),
-        }
-    }
     pub fn declare_launch(
         &mut self,
         role: RoleSlot,
@@ -450,7 +404,7 @@ impl ClusterTestSessionPlan {
                     intents.iter().map(move |intent|
             serde_json::json!({"role":role.label(),"session_id":intent.reference.session_id,
                 "process_receipt":intent.reference.process_receipt,"ordinary":intent.ordinary,
-                "binary":intent.binary,"grants":intent.declaration.domain_grants.iter().map(|grant| {
+                "grants":intent.declaration.domain_grants.iter().map(|grant| {
                     let mut summary = serde_json::json!({"domain":grant.domain,"grant_id":grant.grant_id,
                         "action":grant.parameters.get("action")});
                     if let Some(enabled) = grant.parameters.get("hold_split_consumption_until_replay").and_then(Value::as_bool) {
@@ -1829,11 +1783,9 @@ mod tests {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(2)).unwrap();
         let issued_ordinary = plan.reserve_launch(RoleSlot::Frontend).unwrap();
-        plan.authorize_ordinary_launch(&issued_ordinary, std::env::current_exe().unwrap())
-            .unwrap();
+        plan.authorize_ordinary_launch(&issued_ordinary).unwrap();
         let a = plan.reserve_launch(RoleSlot::Frontend).unwrap();
-        plan.authorize_ordinary_launch(&a, std::env::current_exe().unwrap())
-            .unwrap();
+        plan.authorize_ordinary_launch(&a).unwrap();
         let b = plan
             .declare_launch(
                 RoleSlot::Frontend,
@@ -1888,8 +1840,7 @@ mod tests {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(10)).unwrap();
         let fe = plan.reserve_launch(RoleSlot::Frontend).unwrap();
-        plan.authorize_ordinary_launch(&fe, std::env::current_exe().unwrap())
-            .unwrap();
+        plan.authorize_ordinary_launch(&fe).unwrap();
         let a = reserve_native_role(&mut plan, 1, &["statement-a"]);
         let a_post = reserve_native_role(&mut plan, 1, &["statement-a-post"]);
         let b = reserve_native_role(&mut plan, 1, &["statement-b"]);
@@ -2091,7 +2042,7 @@ mod tests {
     }
     #[test]
     #[cfg(unix)]
-    fn inert_variant_is_self_reported_without_creating_role_authority() {
+    fn compiled_capabilities_are_self_reported_without_creating_role_authority() {
         let directory = tempfile::tempdir().unwrap();
         let native = info("test-controls", vec!["test-controls"]).to_string();
         let binary = executable(directory.path(), &format!("printf '%s' '{}'", native));
@@ -2100,7 +2051,6 @@ mod tests {
         let reference = plan.reserve_launch(RoleSlot::Backend(0)).unwrap();
         plan.authorize_uncontrolled_launch(
             &reference,
-            binary.clone(),
             vec![("novarocks-server".into(), "test-controls".into())],
         )
         .unwrap();
@@ -2133,9 +2083,7 @@ mod tests {
         );
         let mut normal = ClusterTestSessionPlan::new(deadline).unwrap();
         let reference = normal.reserve_launch(RoleSlot::Backend(0)).unwrap();
-        normal
-            .authorize_ordinary_launch(&reference, binary.clone())
-            .unwrap();
+        normal.authorize_ordinary_launch(&reference).unwrap();
         normal.validate_and_freeze(1).unwrap();
         assert!(
             normal

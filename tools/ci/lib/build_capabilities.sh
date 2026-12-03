@@ -46,7 +46,6 @@ ci_target_directory() {
   local kind="$1" root="${2:-${REPO_ROOT:-$PWD}}"
   case "$kind" in
     main) printf '%s\n' "$root/target" ;;
-    variants) printf '%s\n' "$root/target/variants" ;;
     *) echo "error: unsupported target kind" >&2; return 2 ;;
   esac
 }
@@ -147,12 +146,12 @@ ci_bound_binary() {
 
 # Preserve raw self-report and actual exit before interpreting any fields.
 ci_capture_build_info() {
-  local binary="$1" evidence="$2" expected_identity="${3:-}" code=0
+  local binary="$1" evidence="$2" code=0
   mkdir -p "$(dirname "$evidence")" || return $?
   "$binary" --build-info >"$evidence.stdout.json" 2>"$evidence.stderr.log" || code=$?
   printf '%s\n' "$code" >"$evidence.exit"
   [ "$code" -eq 0 ] || return "$code"
-  python3 - "$evidence.stdout.json" "$expected_identity" <<'INFO'
+  python3 - "$evidence.stdout.json" <<'INFO'
 import json, sys
 try:
     v=json.load(open(sys.argv[1]))
@@ -163,8 +162,6 @@ try:
     if v.get("package") == "novarocks-server":
         assert v["build_kind"] == "test-controls"
         assert "test-controls" in next(x["compiled_capabilities"] for x in v["capabilities"] if x["owner"] == "novarocks-server")
-    if sys.argv[2]:
-        assert v["explicit_build_identity"] == sys.argv[2]
 except (ValueError, KeyError, AssertionError, TypeError, StopIteration):
     sys.exit("error: invalid actual binary build information")
 INFO

@@ -47,7 +47,6 @@ pub(super) const fn outcome_name(outcome: OperationOutcome) -> &'static str {
         OperationOutcome::Idempotent => "idempotent",
         OperationOutcome::OperationTimedOut => "operation_timed_out",
         OperationOutcome::IdentityMismatch => "identity_mismatch",
-        OperationOutcome::CompatibilityMismatch => "compatibility_mismatch",
         OperationOutcome::ParticipationNotEstablished => "context_not_established",
         OperationOutcome::ParticipationConflict => "context_conflict",
         OperationOutcome::DomainConflict => "domain_conflict",

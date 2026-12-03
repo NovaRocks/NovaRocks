@@ -285,7 +285,6 @@ impl Scenario for IcebergDeleteApplicability {
             "iceberg_delete_applicability",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

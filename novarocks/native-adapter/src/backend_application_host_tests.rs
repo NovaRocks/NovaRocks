@@ -47,7 +47,6 @@ fn backend_config(grpc_port: u16, advertise_port: u16) -> BackendServerConfig {
         exchange_flow_limits:
             novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
         build_identity: "fixture-backend-build".to_owned(),
-        server_version: "fixture".into(),
         started_at: std::time::Instant::now(),
         #[cfg(novarocks_dev_controls)]
         test_session: None,
@@ -75,7 +74,10 @@ fn backend_config(grpc_port: u16, advertise_port: u16) -> BackendServerConfig {
             port: control_grpc_port,
         },
         native_trust: test_native_trust(),
-        native_compatibility_id: novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+        node_version: novarocks_execution_contract::membership::NodeVersion::try_new(
+            "novarocks-test",
+        )
+        .unwrap(),
         function_set: test_execution_function_set(),
         native_transport: BackendNativeTransport::Plaintext,
         frontend_endpoint: novarocks_types::NativeEndpoint::from_host_port(

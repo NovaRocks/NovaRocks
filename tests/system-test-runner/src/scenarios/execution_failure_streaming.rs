@@ -106,7 +106,6 @@ impl Scenario for ExecutionFailureScene {
             "execution_failure_streaming",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
     fn name(&self) -> &'static str {
@@ -127,7 +126,6 @@ impl Scenario for ExecutionFailureScene {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let specs = vec![
@@ -154,12 +152,9 @@ impl Scenario for ExecutionFailureScene {
         match self.stage {
             Stage::BeforeSchema => {
                 self.intent
-                    .freeze_before_schema_failure(specs, &[], cluster_size, binary, deadline)
+                    .freeze_before_schema_failure(specs, &[], cluster_size, deadline)
             }
-            Stage::AfterVisibleRow => {
-                self.intent
-                    .freeze(specs, &[], cluster_size, binary, deadline)
-            }
+            Stage::AfterVisibleRow => self.intent.freeze(specs, &[], cluster_size, deadline),
         }
         .map(Some)
     }

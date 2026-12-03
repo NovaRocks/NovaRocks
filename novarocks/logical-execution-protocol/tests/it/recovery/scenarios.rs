@@ -609,7 +609,7 @@ fn late_parent_refusal_during_preparation_revokes_witness_before_dispatch() {
     });
     r.settle(
         issued.expect("this late parent refusal retains its original issued Establish"),
-        AttemptIssueSettlement::Worker(OperationOutcome::CompatibilityMismatch),
+        AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
     )
     .unwrap();
     r.f.ack(
@@ -1478,7 +1478,7 @@ fn authorized_establish_already_requires_exact_abort_before_any_transport_observ
 #[test]
 fn late_old_worker_refusals_do_not_gate_nonempty_successor_establish_or_success() {
     for outcome in [
-        OperationOutcome::CompatibilityMismatch,
+        OperationOutcome::ParticipationConflict,
         OperationOutcome::IdentityMismatch,
         OperationOutcome::OwnerFailed,
     ] {

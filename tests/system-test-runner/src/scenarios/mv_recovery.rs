@@ -105,7 +105,7 @@ impl MvExternallyTriggeredRefresh {
 
 impl Scenario for MvExternallyTriggeredRefresh {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false, false)
+        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {
@@ -136,18 +136,16 @@ impl Scenario for MvExternallyTriggeredRefresh {
         _launch: &ScenarioLaunchConfig,
         scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let mut plan = self.withdrawal_faults.freeze(
             private_aggregate_withdrawal::fault_specs(cluster_size),
             &[],
             cluster_size,
-            binary,
             deadline,
         )?;
         for _ in 0..2 {
-            control_plan::append_recovery_frontend(&mut plan, binary, Vec::new())?;
+            control_plan::append_recovery_frontend(&mut plan, Vec::new())?;
         }
         for erase_store in [false, true] {
             for (token, phase) in private_aggregate::COLD_STOPS {
@@ -163,9 +161,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
                     &token,
                     &directory,
                 )?;
-                control_plan::append_recovery_frontend(&mut plan, binary, vec![grant])?;
+                control_plan::append_recovery_frontend(&mut plan, vec![grant])?;
             }
-            control_plan::append_recovery_frontend(&mut plan, binary, Vec::new())?;
+            control_plan::append_recovery_frontend(&mut plan, Vec::new())?;
         }
         for grants in [
             Vec::new(),
@@ -173,7 +171,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             vec![private_aggregate_withdrawal::healthy_grant(scenario_root)?],
             Vec::new(),
         ] {
-            control_plan::append_recovery_frontend(&mut plan, binary, grants)?;
+            control_plan::append_recovery_frontend(&mut plan, grants)?;
         }
         plan.validate_selected_intents(cluster_size)?;
         Ok(Some(plan))
@@ -830,7 +828,7 @@ impl TwoStagePublicationProxy {
 
 impl Scenario for MvConcurrentExternalRefresh {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false, false)
+        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {
@@ -869,7 +867,6 @@ impl Scenario for MvConcurrentExternalRefresh {
         _launch: &ScenarioLaunchConfig,
         scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let directory = scenario_root.join("shared-pending-cancel");
@@ -885,7 +882,6 @@ impl Scenario for MvConcurrentExternalRefresh {
         )?;
         control_plan::plan(
             cluster_size,
-            binary,
             deadline,
             vec![
                 FeLaunchIntent::MvActions(vec![grant]),
@@ -2164,7 +2160,6 @@ impl Scenario for MvNameGraceRestart {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -2445,7 +2440,6 @@ impl Scenario for MvContentEffect {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -2477,7 +2471,6 @@ impl Scenario for MvContentEffect {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         if self.kind != RetainedMvCommit::Retirement {
@@ -2492,12 +2485,11 @@ impl Scenario for MvContentEffect {
             }],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?;
         if !self.unknown {
             let successor = plan.reserve_launch(RoleSlot::Frontend)?;
-            plan.authorize_ordinary_launch(&successor, binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&successor)?;
         }
         plan.validate_selected_intents(cluster_size)?;
         Ok(Some(plan))
@@ -3061,7 +3053,6 @@ impl Scenario for MvContentPendingRecovery {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -3101,7 +3092,6 @@ impl Scenario for MvContentPendingRecovery {
         _: &ScenarioLaunchConfig,
         scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         if self.mode == ContentRecoveryMode::Budget {
@@ -3138,7 +3128,7 @@ impl Scenario for MvContentPendingRecovery {
             }
         }
         launches.push(FeLaunchIntent::Ordinary);
-        control_plan::plan(cluster_size, binary, deadline, launches).map(Some)
+        control_plan::plan(cluster_size, deadline, launches).map(Some)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -4032,7 +4022,6 @@ impl Scenario for MvStateStoreRestart {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -4059,12 +4048,10 @@ impl Scenario for MvStateStoreRestart {
         _launch: &ScenarioLaunchConfig,
         _scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         control_plan::plan(
             cluster_size,
-            binary,
             original_deadline,
             vec![FeLaunchIntent::Ordinary, FeLaunchIntent::Ordinary],
         )
@@ -4413,7 +4400,6 @@ impl Scenario for MvRewriteBindingBarrier {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -4459,7 +4445,6 @@ impl Scenario for MvRewriteBindingBarrier {
         _launch: &ScenarioLaunchConfig,
         scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let completed = control_plan::rewrite_for(
@@ -4479,7 +4464,6 @@ impl Scenario for MvRewriteBindingBarrier {
         }
         control_plan::plan(
             cluster_size,
-            binary,
             original_deadline,
             vec![FeLaunchIntent::ObservedMvActions(actions)],
         )
@@ -5174,7 +5158,6 @@ impl Scenario for MvCurrentDependencyRecheck {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -5203,7 +5186,6 @@ impl Scenario for MvCurrentDependencyRecheck {
         _launch: &ScenarioLaunchConfig,
         scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let mut grants = vec![control_plan::recovery(
@@ -5234,7 +5216,6 @@ impl Scenario for MvCurrentDependencyRecheck {
         }
         control_plan::plan(
             cluster_size,
-            binary,
             original_deadline,
             vec![FeLaunchIntent::MvActions(grants)],
         )
@@ -5363,7 +5344,6 @@ impl Scenario for MvStagedPublishedRecovery {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -5394,12 +5374,10 @@ impl Scenario for MvStagedPublishedRecovery {
         _launch: &ScenarioLaunchConfig,
         scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         control_plan::plan(
             cluster_size,
-            binary,
             original_deadline,
             vec![
                 FeLaunchIntent::MvActions(vec![control_plan::recovery(
@@ -5572,7 +5550,6 @@ impl Scenario for MvFirstRefreshStaging {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -5598,10 +5575,9 @@ impl Scenario for MvFirstRefreshStaging {
         _launch: &ScenarioLaunchConfig,
         _scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        control_plan::first_refresh_plan(cluster_size, binary, original_deadline).map(Some)
+        control_plan::first_refresh_plan(cluster_size, original_deadline).map(Some)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -5801,7 +5777,6 @@ impl Scenario for MvBaseIdentityReplacement {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -5829,12 +5804,10 @@ impl Scenario for MvBaseIdentityReplacement {
         _launch: &ScenarioLaunchConfig,
         _scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         control_plan::plan(
             cluster_size,
-            binary,
             original_deadline,
             vec![FeLaunchIntent::Ordinary, FeLaunchIntent::Ordinary],
         )
@@ -6020,7 +5993,6 @@ impl Scenario for MvLakePublicationRestartRebuild {
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -6052,12 +6024,10 @@ impl Scenario for MvLakePublicationRestartRebuild {
         _launch: &ScenarioLaunchConfig,
         _scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         control_plan::plan(
             cluster_size,
-            binary,
             original_deadline,
             vec![FeLaunchIntent::Ordinary, FeLaunchIntent::Ordinary],
         )
@@ -6937,19 +6907,15 @@ fn remove_if_exists(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod control_plan_tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     struct PlanInputs {
         root: tempfile::TempDir,
-        binary: PathBuf,
     }
     impl PlanInputs {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let binary = root.path().join("binary-selection");
-            // Selection-only fixtures; no executable is started or self-report trusted.
-            fs::write(&binary, b"selection fixture").unwrap();
-            Self { root, binary }
+            Self { root }
         }
         fn summaries(&self, scenario: &dyn Scenario) -> Value {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -6958,21 +6924,12 @@ mod control_plan_tests {
                     &ScenarioLaunchConfig::default(),
                     self.root.path(),
                     3,
-                    &self.binary,
                     deadline,
                 )
                 .unwrap()
                 .unwrap();
             assert_eq!(plan.deadline(), deadline);
-            let summaries = plan.planned_launch_summaries();
-            assert!(
-                summaries
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|launch| launch["binary"] == json!(self.binary))
-            );
-            summaries
+            plan.planned_launch_summaries()
         }
     }
     fn frontend_launches(value: &Value) -> Vec<&Value> {
@@ -7026,7 +6983,6 @@ mod control_plan_tests {
         let launches = frontend_launches(&value);
         assert_eq!(launches.len(), 2);
         for launch in launches {
-            assert_eq!(launch["binary"], json!(input.binary));
             assert_eq!(launch["ordinary"], true);
             assert!(actions(launch).is_empty());
         }
@@ -7041,7 +6997,6 @@ mod control_plan_tests {
         for launch in value.as_array().unwrap() {
             assert_eq!(launch["ordinary"], true);
             assert!(actions(launch).is_empty());
-            assert_eq!(launch["binary"], json!(input.binary));
         }
     }
 
@@ -7090,24 +7045,6 @@ mod control_plan_tests {
         assert_eq!(launches[1]["ordinary"], true);
         assert!(actions(launches[1]).is_empty());
         assert_backends_ordinary(&value);
-    }
-
-    #[test]
-    fn selected_mv_control_requires_an_existing_primary_binary() {
-        let input = PlanInputs::new();
-        let result = MvStagedPublishedRecovery::default().test_session_plan(
-            &ScenarioLaunchConfig::default(),
-            input.root.path(),
-            3,
-            &input.root.path().join("missing-primary"),
-            Instant::now() + Duration::from_secs(5),
-        );
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("binary is missing")
-        );
     }
 }
 

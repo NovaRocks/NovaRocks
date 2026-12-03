@@ -68,7 +68,6 @@ impl Scenario for ManagementResponseDrain {
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -99,7 +98,6 @@ impl Scenario for ManagementResponseDrain {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         ensure!(
@@ -151,11 +149,10 @@ impl Scenario for ManagementResponseDrain {
                     (role_owner.into(), "test-controls".into()),
                 ],
             )?;
-            plan.set_launch_binary(launch, binary.to_path_buf())?;
         }
         for index in 1..cluster_size {
             let backend = plan.reserve_launch(RoleSlot::Backend(index))?;
-            plan.authorize_ordinary_launch(&backend, binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&backend)?;
         }
         let mut slot = self
             .bearers

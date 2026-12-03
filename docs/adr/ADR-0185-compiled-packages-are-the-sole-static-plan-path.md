@@ -13,6 +13,9 @@ partially-superseded-by:
   - id: ADR-0285
     scope: "Production pure function installation evidence, exact overload admission and compatibility material"
     link: "ADR-0285-checked-function-installations-own-execution-admission.md"
+  - id: ADR-0295
+    scope: "Use of interpreter and pure catalogue digests in compatibility material; the sole compiled-package path and diagnostic reports remain in effect"
+    link: "ADR-0295-admit-native-backends-by-release-version.md"
 date: 2026-10-19
 provenance:
   - "discussion: 2026-10-19 sole compiled-package composition, phased capability restoration and complete final verification"

@@ -412,7 +412,6 @@ pub(crate) fn build(
     inputs: &[PreparedSqlInputs],
     cluster_size: usize,
     startup: Duration,
-    binary: &Path,
     auto_case_db: &BTreeMap<String, bool>,
     session_sql: &[String],
     absolute_limit: Option<Instant>,
@@ -792,7 +791,7 @@ pub(crate) fn build(
             grants: launch.grants.clone(),
         });
         if launch.grants.is_empty() {
-            plan.authorize_ordinary_launch(&launch.reference, binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&launch.reference)?;
         } else {
             let mut owners = vec![("novarocks-server".into(), "test-controls".into())];
             owners.push((
@@ -803,7 +802,6 @@ pub(crate) fn build(
                 .into(),
                 "test-controls".into(),
             ));
-            plan.set_launch_binary(&launch.reference, binary.to_path_buf())?;
             plan.authorize_launch(&launch.reference, launch.grants, owners)?;
         }
     }
@@ -846,15 +844,11 @@ mod tests {
             meta,
         }
     }
-    fn plan(
-        inputs: &[PreparedSqlInputs],
-        file: &Path,
-    ) -> Result<(ClusterTestSessionPlan, SqlControlExecution)> {
+    fn plan(inputs: &[PreparedSqlInputs]) -> Result<(ClusterTestSessionPlan, SqlControlExecution)> {
         build(
             inputs,
             3,
             Duration::from_secs(5),
-            file,
             &BTreeMap::new(),
             &[],
             None,
@@ -864,7 +858,6 @@ mod tests {
     use std::path::PathBuf;
     #[test]
     fn document_tag_never_grants_wipe_and_reserves_distinct_retry_observations() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
@@ -874,7 +867,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let (plan, execution) = plan(&input, file.path()).unwrap();
+        let (plan, execution) = plan(&input).unwrap();
         let summaries = plan.planned_launch_summaries();
         let grants = summaries
             .as_array()
@@ -895,7 +888,6 @@ mod tests {
     }
     #[test]
     fn whole_family_wipe_has_one_old_fe_claim_and_a_normal_successor() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "SELECT 1",
@@ -908,7 +900,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let (plan, execution) = plan(&input, file.path()).unwrap();
+        let (plan, execution) = plan(&input).unwrap();
         assert!(execution.has_restarts);
         let summaries = plan.planned_launch_summaries();
         let fes = summaries
@@ -926,7 +918,6 @@ mod tests {
     }
     #[test]
     fn replay_barrier_refines_only_the_selected_ack_drop_on_both_real_roles() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         for enabled in [false, true] {
             let input =
                 inputs(vec![step(1, "SELECT 45", QueryMeta {
@@ -937,7 +928,7 @@ mod tests {
                 task_update_replay_barrier: enabled.then_some(true),
                 ..Default::default()
             })]);
-            let (plan, _) = plan(&input, file.path()).unwrap();
+            let (plan, _) = plan(&input).unwrap();
             let summaries = plan.planned_launch_summaries();
             let selected = summaries
                 .as_array()
@@ -970,7 +961,7 @@ mod tests {
             },
         )]);
         assert!(
-            plan(&orphan, file.path())
+            plan(&orphan)
                 .unwrap_err()
                 .to_string()
                 .contains("requires exactly one")
@@ -979,7 +970,6 @@ mod tests {
 
     #[test]
     fn iceberg_dictionary_grants_follow_every_planned_submission() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "SELECT 1; SELECT 2",
@@ -989,7 +979,7 @@ mod tests {
             },
         )]);
         assert!(required(&input));
-        let (_, control) = plan(&input, file.path()).unwrap();
+        let (_, control) = plan(&input).unwrap();
         let selected = control.steps.values().next().unwrap();
         assert!(selected.needs_nomination);
         let submission_slots = selected
@@ -1021,7 +1011,6 @@ mod tests {
 
     #[test]
     fn cancellation_rejects_a_step_that_can_replace_its_submitted_query() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         for meta in [
             QueryMeta {
                 cancel_query_after_be_log_contains: Some(
@@ -1039,7 +1028,7 @@ mod tests {
             },
         ] {
             let multiple = inputs(vec![step(1, "SELECT 1; SELECT sleep(10)", meta.clone())]);
-            let error = plan(&multiple, file.path()).unwrap_err();
+            let error = plan(&multiple).unwrap_err();
             assert!(
                 error
                     .to_string()
@@ -1047,7 +1036,7 @@ mod tests {
                 "{error:#}"
             );
             let shell = inputs(vec![step(1, "shell: printf USER_CANCELED", meta)]);
-            let error = plan(&shell, file.path()).unwrap_err();
+            let error = plan(&shell).unwrap_err();
             assert!(
                 error.to_string().contains("requires a SQL step"),
                 "{error:#}"
@@ -1063,7 +1052,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        plan(&single, file.path()).unwrap();
+        plan(&single).unwrap();
         let observations = inputs(vec![step(
             1,
             "SELECT 1; SELECT 2",
@@ -1074,12 +1063,11 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        plan(&observations, file.path()).unwrap();
+        plan(&observations).unwrap();
     }
 
     #[test]
     fn split_assignment_metadata_authorizes_the_actual_reader_owner() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "SELECT 1",
@@ -1091,7 +1079,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let (plan, execution) = plan(&input, file.path()).unwrap();
+        let (plan, execution) = plan(&input).unwrap();
         // TrinoCaseSession permits the initial submission and one transient
         // reconnect. Both need separate observation permission, while these
         // two split markers still share one reader action per submission.
@@ -1129,7 +1117,6 @@ mod tests {
     }
     #[test]
     fn pre_query_be_restart_observations_target_the_fresh_successor_slot() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "SELECT 1",
@@ -1142,7 +1129,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let (plan, _) = plan(&input, file.path()).unwrap();
+        let (plan, _) = plan(&input).unwrap();
         let summaries = plan.planned_launch_summaries();
         let bes = summaries
             .as_array()
@@ -1164,7 +1151,6 @@ mod tests {
     }
     #[test]
     fn unrelated_sql_text_and_unknown_tags_cannot_implicitly_request_internal_actions() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'wipe')",
@@ -1176,7 +1162,6 @@ mod tests {
                 &input,
                 3,
                 Duration::from_secs(5),
-                file.path(),
                 &BTreeMap::new(),
                 &[],
                 None,
@@ -1199,7 +1184,6 @@ mod tests {
     }
     #[test]
     fn original_budget_overflow_fails_before_spawn() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let mut input = inputs(vec![step(
             1,
             "SELECT 1",
@@ -1213,12 +1197,7 @@ mod tests {
             },
         )]);
         input[0].query_timeout = u64::MAX;
-        assert!(
-            plan(&input, file.path())
-                .unwrap_err()
-                .to_string()
-                .contains("overflow")
-        );
+        assert!(plan(&input).unwrap_err().to_string().contains("overflow"));
     }
     #[test]
     fn distributed_resilience_preserves_real_launches_and_exact_submission_authority() {
@@ -1250,8 +1229,7 @@ mod tests {
         input[0].suite_name = "distributed-resilience".into();
         input[0].sql_dir = sql_dir;
         input[0].cases = cases;
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let (plan, execution) = plan(&input, file.path()).unwrap();
+        let (plan, execution) = plan(&input).unwrap();
         // This includes the independently bounded serialized declarations,
         // not just the number of grants visible in the public summaries.
         plan.validate_selected_intents(3).unwrap();
@@ -1430,7 +1408,6 @@ mod tests {
 
     #[test]
     fn nomination_slots_keep_each_actual_retry_and_the_whole_outer_set_text_distinct() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let sql = "SET @query = (SELECT 1)";
         let input = inputs(vec![step(
             7,
@@ -1443,7 +1420,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let (_, execution) = plan(&input, file.path()).unwrap();
+        let (_, execution) = plan(&input).unwrap();
         let targets = &execution.step("selected", "one", 7).unwrap().submissions;
         assert_eq!(targets.len(), 4);
         let unique = targets
@@ -1502,7 +1479,6 @@ mod tests {
 
     #[test]
     fn recovering_kill_case_predeclares_only_its_finite_observation_slots() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "SELECT COUNT(*) FROM t WHERE sleep(delay_s)",
@@ -1515,7 +1491,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let (plan, execution) = plan(&input, file.path()).unwrap();
+        let (plan, execution) = plan(&input).unwrap();
         let step = execution.step("selected", "one", 1).unwrap();
         assert!(
             step.native_faults.is_empty(),
@@ -1552,7 +1528,6 @@ mod tests {
                 .is_err()
             );
         }
-        let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "SELECT 1",
@@ -1562,7 +1537,7 @@ mod tests {
             },
         )]);
         assert!(
-            plan(&input, file.path())
+            plan(&input)
                 .unwrap_err()
                 .to_string()
                 .contains("requires a selected Native observation marker")
@@ -1570,7 +1545,6 @@ mod tests {
     }
     #[test]
     fn post_step_restart_references_keep_their_original_case_and_step() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let mut input = inputs(vec![step(
             4,
             "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
@@ -1585,7 +1559,7 @@ mod tests {
         b.case_id = "b".into();
         b.steps[0].query_number = 7;
         input[0].cases.push(b);
-        let (_, execution) = plan(&input, file.path()).unwrap();
+        let (_, execution) = plan(&input).unwrap();
         let a = &execution.step_role_launches[&("selected".into(), "a".into(), 4)][0].1;
         let b = &execution.step_role_launches[&("selected".into(), "b".into(), 7)][0].1;
         assert!(
@@ -1612,7 +1586,6 @@ mod tests {
     }
     #[test]
     fn same_step_post_role_references_preserve_backend_and_frontend_originals() {
-        let file = tempfile::NamedTempFile::new().unwrap();
         let mut input = inputs(vec![step(
             4,
             "SELECT 1",
@@ -1629,7 +1602,7 @@ mod tests {
         b.case_id = "b".into();
         b.steps[0].query_number = 7;
         input[0].cases.push(b);
-        let (_, execution) = plan(&input, file.path()).unwrap();
+        let (_, execution) = plan(&input).unwrap();
         assert_eq!(execution.step_role_launches.len(), 2);
         let mut all_references = BTreeSet::new();
         for (case, query, fe_generation, be_first_generation) in [("a", 4, 1, 1), ("b", 7, 2, 3)] {

@@ -22,9 +22,7 @@ use crate::{
         ReplacementQualificationScopeError,
     },
     native::{
-        data_runtime::FrontendDataRuntime,
-        task_transport::{tests::Loopback, wire::AttemptWireFacts},
-        transport::Client,
+        data_runtime::FrontendDataRuntime, task_transport::tests::Loopback, transport::Client,
         transport_capacity::TOTAL_ITEMS,
     },
     task_execution::{clock::ProcessMonotonicClock, host::transport::GovernedQueuedInputFixture},
@@ -47,10 +45,7 @@ use novarocks_query_application::api::{
     BackendProcessObservation, BackendProcessObservationPort, BackendTopologyError,
 };
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-    QueryId,
-};
+use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
 use std::{
     future::Future,
     num::{NonZeroU64, NonZeroUsize},
@@ -199,7 +194,6 @@ fn request() -> AcquireParticipationAdmissionTicket {
         TaskOperationId::new_v7(),
         participation,
         LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        NativeCompatibilityId::new([0x71; 32]),
         AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
     )
 }
@@ -343,9 +337,6 @@ async fn cancellation_after_queue_binding_retires_the_same_unstarted_send() {
         peer.descriptor(request.participation().backend_process_id()),
         runtime.clone(),
     );
-    let wire = AttemptWireFacts {
-        native_compatibility_id: request.native_compatibility_id(),
-    };
     let (cancel, mut cancellation) = watch::channel(false);
     let expiry = Instant::now() + Duration::from_secs(5);
     let result = {
@@ -355,7 +346,6 @@ async fn cancellation_after_queue_binding_retires_the_same_unstarted_send() {
             layout: &fixture.layout,
             transport: fixture.layout.transport_budget(),
             authority: &authority,
-            wire: &wire,
             client: &client,
             apply: runtime.apply_send_port(),
             clock: &clock,
@@ -439,9 +429,6 @@ async fn fresh_send_generations_share_the_same_frozen_acquire_and_retire_apply()
     let parent = qualification.parent();
     let layout = attempts.transport_capacity();
     let client = Client::for_backend(descriptor, runtime.clone());
-    let wire = AttemptWireFacts {
-        native_compatibility_id: request.native_compatibility_id(),
-    };
     let ticket = ParticipationAdmissionTicketReceipt::new(
         AdmissionTicketId::try_from_bytes([0x73; 16]).unwrap(),
         request.participation(),
@@ -465,7 +452,6 @@ async fn fresh_send_generations_share_the_same_frozen_acquire_and_retire_apply()
             layout,
             transport: layout.transport_budget(),
             authority: &authority,
-            wire: &wire,
             client: &client,
             apply: runtime.apply_send_port(),
             clock: &clock,
