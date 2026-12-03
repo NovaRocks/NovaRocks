@@ -2211,6 +2211,7 @@ mod tests {
             config.started_at = Instant::now() - Duration::from_secs(1);
             config.installation_id = "be-deployment-id".into();
             config.environment = "warehouse_a".into();
+            let expected_node_version = config.node_version.clone();
             let metrics_port = config.metrics_http_port;
             let (request, stop) = crate::role_stop::role_stop_channel();
             let host =
@@ -2249,7 +2250,10 @@ mod tests {
             let initial = info();
             assert_eq!(initial.as_object().unwrap().len(), 7);
             assert_eq!(initial["nodeId"], "be-deployment-id");
-            assert_eq!(initial["nodeVersion"]["version"], "fixture");
+            assert_eq!(
+                initial["nodeVersion"]["version"],
+                expected_node_version.as_str()
+            );
             assert_eq!(initial["environment"], "warehouse_a");
             assert_eq!(initial["coordinator"], false);
             assert_eq!(initial["starting"], true);
