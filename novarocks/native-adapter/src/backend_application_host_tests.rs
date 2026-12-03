@@ -139,6 +139,7 @@ fn host_accepts_an_empty_sealed_execution_role_binding_factory_set() {
             BackendNativeTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         ),
+        None,
     )
     .expect("empty sealed catalog runtime set must start");
     host.shutdown()

@@ -21,7 +21,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 
-use super::{MetricsHttpServer, RoleMetricsRenderer};
+use super::{ManagementWork, MetricsHttpServer, RoleMetricsRenderer};
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole};
 
 struct StaticMetrics;
@@ -42,6 +42,7 @@ fn listener_reads_only_the_role_renderer() {
         HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
         axum::Router::new(),
+        ManagementWork::default(),
         #[cfg(novarocks_dev_controls)]
         None,
         #[cfg(novarocks_dev_controls)]
@@ -71,6 +72,7 @@ fn stopping_preserves_an_unreported_worker_failure() {
         HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
         axum::Router::new(),
+        ManagementWork::default(),
         #[cfg(novarocks_dev_controls)]
         None,
         #[cfg(novarocks_dev_controls)]

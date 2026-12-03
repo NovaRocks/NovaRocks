@@ -46,22 +46,25 @@ pub async fn run_until_shutdown(
     shutdown: &RoleStop,
 ) -> Result<(), BackendApplicationError> {
     let memory = Arc::clone(&config.memory_authority);
-    let mut host =
-        tokio::task::spawn_blocking(move || BackendApplicationHost::prepare(config, data_runtime))
-            .await
-            .map_err(|error| {
-                BackendApplicationError::new(
-                    BackendApplicationErrorKind::Start,
-                    format!("join backend role preparation: {error}"),
-                )
-            })??;
+    let management_stop = shutdown.clone();
+    let mut host = tokio::task::spawn_blocking(move || {
+        BackendApplicationHost::prepare(config, data_runtime, Some(management_stop))
+    })
+    .await
+    .map_err(|error| {
+        BackendApplicationError::new(
+            BackendApplicationErrorKind::Start,
+            format!("join backend role preparation: {error}"),
+        )
+    })??;
 
     #[cfg(novarocks_dev_controls)]
-    let ready = hold_before_ready(&host, shutdown)
+    let ready = host
+        .hold_role_test_point(novarocks_native_adapter::role_test_control::BEFORE_READY)
         .await
-        .and_then(|()| decide_ready(&host, shutdown));
+        .and_then(|()| decide_ready(&mut host, shutdown));
     #[cfg(not(novarocks_dev_controls))]
-    let ready = decide_ready(&host, shutdown);
+    let ready = decide_ready(&mut host, shutdown);
     let primary = match ready {
         Err(error) => Err(error),
         Ok(false) => {
@@ -127,39 +130,27 @@ pub async fn run_until_shutdown(
 }
 
 fn decide_ready(
-    host: &BackendApplicationHost,
+    host: &mut BackendApplicationHost,
     shutdown: &RoleStop,
 ) -> Result<bool, BackendApplicationError> {
-    match shutdown.before_stop(|| host.publish_ready()) {
-        Some(true) => {
-            println!("{}", host.ready_marker());
-            Ok(true)
+    let ready = shutdown.before_stop(|| {
+        if let Some(error) = host.poll_failure()? {
+            return Err(error);
         }
-        Some(false) => Err(BackendApplicationError::new(
-            BackendApplicationErrorKind::Readiness,
-            "Worker startup publication was already decided",
-        )),
-        None => Ok(false),
-    }
-}
-
-#[cfg(novarocks_dev_controls)]
-async fn hold_before_ready(
-    host: &BackendApplicationHost,
-    shutdown: &RoleStop,
-) -> Result<(), BackendApplicationError> {
-    let before_ready =
-        host.hold_role_test_point(novarocks_native_adapter::role_test_control::BEFORE_READY);
-    tokio::pin!(before_ready);
-    tokio::select! {
-        biased;
-        _ = shutdown.wait() => {
-            host.freeze_management_deadline(
-                shutdown.requested_at().expect("the role received stop"),
-            );
-            before_ready.await
+        if !host.publish_ready() {
+            return Err(BackendApplicationError::new(
+                BackendApplicationErrorKind::Readiness,
+                "Worker startup publication was already decided",
+            ));
         }
-        result = &mut before_ready => result,
+        Ok(())
+    });
+    if let Some(result) = ready {
+        result?;
+        println!("{}", host.ready_marker());
+        Ok(true)
+    } else {
+        Ok(false)
     }
 }
 

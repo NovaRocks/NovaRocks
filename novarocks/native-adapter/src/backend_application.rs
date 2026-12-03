@@ -32,8 +32,9 @@ use novarocks_worker::{
 use crate::backend_metrics::BackendMetricsRegistry;
 use crate::backend_rpc_service::BackendRpcService;
 use crate::backend_task_execution::{CompiledPackageCompiler, CompiledPackageInterpreter};
-use crate::management_http::MetricsHttpServer;
+use crate::management_http::{ManagementWork, MetricsHttpServer};
 use crate::native_transport_admission::{NativeTransportAdmission, TransportClass};
+use crate::role_stop::RoleStop;
 use crate::root_result_session::{RootProducerLimits, RootProducerPool};
 use crate::runtime_filter_ingress::native_runtime_filter_envelope_ingress;
 use crate::runtime_filter_participant::NativeRuntimeFilterParticipantFactory;
@@ -780,8 +781,9 @@ impl BackendApplicationHost {
     pub fn prepare(
         config: BackendServerConfig,
         data_runtime: BackendDataRuntime,
+        role_stop: Option<RoleStop>,
     ) -> Result<Self, BackendApplicationError> {
-        Self::prepare_with_readiness_timeout(config, data_runtime, READINESS_TIMEOUT)
+        Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
     }
 
     pub fn ready_marker(&self) -> &str {
@@ -824,18 +826,14 @@ impl BackendApplicationHost {
         published
     }
 
-    pub fn freeze_management_deadline(&self, decided_at: std::time::Instant) {
-        self.metrics_http_server
-            .begin_drain_at(decided_at, crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
-    }
-
     /// The Worker first closes original new Work. HTTP and Native observers
     /// read this same published fact; already admitted operations keep custody.
     pub fn begin_drain(
         &self,
         decided_at: std::time::Instant,
     ) -> Result<(), BackendApplicationError> {
-        self.freeze_management_deadline(decided_at);
+        self.metrics_http_server
+            .begin_drain_at(decided_at, crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
         self.worker_node.begin_drain().map_err(|error| {
             BackendApplicationError::new(BackendApplicationErrorKind::Shutdown, error)
         })?;
@@ -944,6 +942,7 @@ impl BackendApplicationHost {
     fn prepare_with_readiness_timeout(
         config: BackendServerConfig,
         data_runtime: BackendDataRuntime,
+        role_stop: Option<RoleStop>,
         readiness_timeout: Duration,
     ) -> Result<Self, BackendApplicationError> {
         let BackendServerConfig {
@@ -1266,12 +1265,19 @@ impl BackendApplicationHost {
                     }
                 }
             });
+            let management_work = ManagementWork::default();
+            let management_work = match role_stop {
+                Some(stop) => management_work
+                    .with_role_stop(stop, || crate::native_server::SHUTDOWN_DRAIN_TIMEOUT),
+                None => management_work,
+            };
             metrics_http_server = Some(
                 MetricsHttpServer::start(
                     std::net::SocketAddr::new(metrics_bind_ip, metrics_http_port),
                     metrics_access,
                     metrics_registry,
                     node_info,
+                    management_work,
                     #[cfg(novarocks_dev_controls)]
                     test_session
                         .as_ref()
@@ -2074,7 +2080,7 @@ mod tests {
                 .root_joint_retained_bytes_per_process as usize;
         config.result_retained_limits =
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
-        let error = BackendApplicationHost::prepare(config, test_data_runtime()).unwrap_err();
+        let error = BackendApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
         assert_eq!(error.kind(), BackendApplicationErrorKind::Configuration);
         assert!(
             error
@@ -2109,7 +2115,8 @@ mod tests {
             let required = config.result_retained_limits.per_process().get();
             config.result_retained_limits =
                 WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
-            let error = BackendApplicationHost::prepare(config, test_data_runtime()).unwrap_err();
+            let error =
+                BackendApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
             assert_eq!(error.kind(), BackendApplicationErrorKind::Configuration);
             assert!(
                 error
@@ -2133,7 +2140,7 @@ mod tests {
         let metrics_port = config.metrics_http_port;
         config.control_grpc_port = control_port;
         config.advertise_control_endpoint.port = control_port;
-        let error = BackendApplicationHost::prepare(config, test_data_runtime()).unwrap_err();
+        let error = BackendApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
         assert_eq!(error.kind(), BackendApplicationErrorKind::Start);
         assert!(
             error
@@ -2159,6 +2166,7 @@ mod tests {
         let error = BackendApplicationHost::prepare_with_readiness_timeout(
             config,
             test_data_runtime(),
+            None,
             Duration::from_millis(25),
         )
         .unwrap_err();
@@ -2179,6 +2187,7 @@ mod tests {
         let error = BackendApplicationHost::prepare_with_readiness_timeout(
             config,
             test_data_runtime(),
+            None,
             std::time::Duration::from_millis(25),
         )
         .expect_err("unreachable advertised endpoint must fail readiness");
@@ -2210,8 +2219,10 @@ mod tests {
             config.installation_id = "be-deployment-id".into();
             config.environment = "warehouse_a".into();
             let metrics_port = config.metrics_http_port;
-            let host = BackendApplicationHost::prepare(config, test_data_runtime())
-                .expect("all local components installed");
+            let (request, stop) = crate::role_stop::role_stop_channel();
+            let host =
+                BackendApplicationHost::prepare(config, test_data_runtime(), Some(stop.clone()))
+                    .expect("all local components installed");
             let worker = host.worker_node.task_control();
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(5, 6), AttemptId::new(1).unwrap()).unwrap(),
@@ -2258,7 +2269,6 @@ mod tests {
                 Err(WorkerRequestError::StartupIncomplete)
             ));
 
-            let (request, stop) = crate::role_stop::role_stop_channel();
             if startup_wins {
                 assert_eq!(stop.before_stop(|| host.publish_ready()), Some(true));
                 assert_eq!(info()["starting"], false);
@@ -2297,7 +2307,7 @@ mod tests {
         let metrics_port = unused_port();
         let mut config = backend_config(grpc_port, grpc_port);
         config.metrics_http_port = metrics_port;
-        let host = BackendApplicationHost::prepare(config, test_data_runtime())
+        let host = BackendApplicationHost::prepare(config, test_data_runtime(), None)
             .expect("native backend host starts");
 
         let mut missing_auth = NovaRocksGrpcClient::new(connect_live_channel(grpc_port).await);
@@ -2420,7 +2430,7 @@ mod tests {
         let metrics_port = unused_port();
         let mut config = backend_config(grpc_port, grpc_port);
         config.metrics_http_port = metrics_port;
-        let host = BackendApplicationHost::prepare(config, test_data_runtime())
+        let host = BackendApplicationHost::prepare(config, test_data_runtime(), None)
             .expect("native backend host starts");
 
         if let Ok(native_response) = http_get(grpc_port, "/metrics") {

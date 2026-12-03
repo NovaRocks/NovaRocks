@@ -801,18 +801,27 @@ pub struct FrontendManagementServer {
 pub fn start_frontend_management_server(
     config: &FrontendManagementConfig,
     host: &FrontendApplicationHost,
+    shutdown: &RoleStop,
+    drain_timeout: Duration,
+    cleanup_timeout: Duration,
 ) -> Result<FrontendManagementServer, FrontendApplicationError> {
     let metrics_registry = crate::metrics::FrontendMetricsRegistry::with_role_observations(
         config.process_memory.clone(),
         Some(&host.attempt_runtime()),
     )
     .map_err(FrontendApplicationError::server)?;
-    let work = ManagementWork::default();
+    let lifecycle = host.serving_lifecycle();
+    let admission = lifecycle.admission();
+    let work = ManagementWork::default().with_role_stop(shutdown.clone(), move || {
+        if admission.phase().ever_ready {
+            drain_timeout
+        } else {
+            cleanup_timeout
+        }
+    });
     #[cfg(novarocks_dev_controls)]
     let work = work.with_test_scope(host.test_session.as_ref().map(|s| s.scope().clone()));
-    let serving_reader = Arc::new(LateBoundFrontendServingSnapshotReader::new(
-        host.serving_lifecycle(),
-    ));
+    let serving_reader = Arc::new(LateBoundFrontendServingSnapshotReader::new(lifecycle));
     let island_reader = Arc::new(crate::topology::LateBoundBackendIslandSnapshotReader::new(
         config.native_compatibility_id,
     ));

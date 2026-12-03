@@ -7,9 +7,12 @@
 use std::fs::{self, OpenOptions};
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::{RunBudget, rejected};
+use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::resource_registration::register;
 use novarocks_test_support::{CapturedCommandOutcome, ManagedCommand, capture_command_until};
@@ -262,12 +265,80 @@ impl Scenario for RoleHealthTrino484 {
         context.action(
             "Observed the official Trino 484 script exit successfully for each of the four exact NovaRocks role processes",
         );
+        verify_restart(prepared, context, &image, &versions, &roles[1])?;
         context.shutdown()?;
-        context.action("Observed the four probed NovaRocks role processes exit");
+        context.action("Observed the original and replacement NovaRocks role processes exit");
         edge::verify(prepared, &binary, &image, &versions["be0"])?;
         context.action("Verified the published port of a non-loopback BE and its disabled HTTP self-reporting policy");
         Ok(())
     }
+}
+
+fn verify_restart(
+    prepared: &Prepared,
+    context: &mut ScenarioContext,
+    image: &str,
+    versions: &std::collections::BTreeMap<&str, String>,
+    prior: &ProcessLaunchIdentity,
+) -> Result<()> {
+    let previous_process_id = context.handle().backend_process_id(0)?;
+    let original_start = Instant::now();
+    let deadline = context.deadline();
+    context.handle().restart_be_until(0, deadline)?;
+    let replacement_process_id = context.handle().backend_process_id(0)?;
+    let current = context.recheck_live_process_launch_identities()?;
+    let replacement = current
+        .get(1)
+        .context("missing replacement BE launch identity")?;
+    let live = replacement
+        .ready
+        .as_ref()
+        .context("missing replacement BE ready identity")?;
+    let expected_id = &prepared.installation_ids["be0"];
+    let port = prepared.deployment.runtime.be[0].http;
+    ensure!(
+        replacement_process_id != previous_process_id
+            && (replacement.pid, &replacement.process_start_token)
+                != (prior.pid, &prior.process_start_token)
+            && live.installation_node_id == *expected_id
+            && live.http_port == port
+            && live.etc_dir == prepared.deployment.backends[0],
+        "the replacement BE did not keep its installation identity and publish a new process"
+    );
+    let inode = listener_inode(replacement.pid, Ipv4Addr::UNSPECIFIED, port)?;
+    let base = format!("http://{}:{port}", prepared.deployment.advertise_host);
+    let output = run_probe(
+        prepared,
+        "b0rev",
+        "bridge",
+        None,
+        image,
+        &[EXTERNAL_PROBE, "restart", &base],
+    )?;
+    let elapsed = original_start.elapsed().as_millis();
+    let (_, responses) = split_probe_sections(&output);
+    let (_, body) = split_http(
+        responses.get("info").context("replacement BE HTTP info")?,
+        200,
+    )?;
+    let uptime = verify_info(prepared, versions, "be0", body)?;
+    ensure!(
+        uptime <= elapsed,
+        "replacement uptime {uptime}ms started before the observed replacement operation ({elapsed}ms)"
+    );
+    save(
+        &prepared.root,
+        "be0-restart-health.json",
+        &json!({
+            "prior": prior,
+            "prior_native_id": previous_process_id.to_string(),
+            "replacement": replacement,
+            "replacement_native_id": replacement_process_id.to_string(),
+            "listener_socket_inode": inode,
+            "uptime_ms": uptime,
+            "max_elapsed_ms_from_restart": elapsed,
+        }),
+    )
 }
 
 fn listener_inode(pid: u32, bind: Ipv4Addr, port: u16) -> Result<u64> {

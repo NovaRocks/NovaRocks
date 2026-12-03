@@ -848,6 +848,7 @@ mod tests {
             ),
             Arc::new(BackendMetrics),
             Router::new(),
+            ManagementWork::default(),
             #[cfg(novarocks_dev_controls)]
             None,
             #[cfg(novarocks_dev_controls)]

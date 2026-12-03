@@ -97,8 +97,13 @@ pub async fn run_until_shutdown(
         return shutdown_frontend_application_to_convergence(&mut owner.host, cleanup_timeout)
             .await;
     }
-    owner.management = match start_frontend_management_server(&owner.config.management, &owner.host)
-    {
+    owner.management = match start_frontend_management_server(
+        &owner.config.management,
+        &owner.host,
+        shutdown,
+        owner.config.serving.frontend_drain_timeout,
+        cleanup_timeout,
+    ) {
         Ok(server) => Some(server),
         Err(error) => {
             let cleanup =

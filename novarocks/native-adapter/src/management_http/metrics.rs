@@ -16,6 +16,7 @@
 // under the License.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::{
     http::{HeaderMap, StatusCode, header},
@@ -26,6 +27,7 @@ use tokio::sync::Semaphore;
 use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
 use crate::metrics_encoding::{MetricsFormat, VARY_ACCEPT};
+use crate::role_stop::RoleStop;
 
 /// The management listener owns the exit of its blocking samples, including
 /// samples whose requester disconnected. One permit represents the role's
@@ -34,6 +36,7 @@ use crate::metrics_encoding::{MetricsFormat, VARY_ACCEPT};
 pub struct ManagementWork {
     tracker: Arc<Mutex<TaskTracker>>,
     scrape: Arc<Semaphore>,
+    role_stop: Option<(RoleStop, Arc<dyn Fn() -> Duration + Send + Sync>)>,
     #[cfg(novarocks_dev_controls)]
     test_scope: Option<novarocks_failpoint::scope::SessionScope>,
 }
@@ -43,6 +46,7 @@ impl Default for ManagementWork {
         Self {
             tracker: Arc::new(Mutex::new(TaskTracker::new())),
             scrape: Arc::new(Semaphore::new(1)),
+            role_stop: None,
             #[cfg(novarocks_dev_controls)]
             test_scope: None,
         }
@@ -57,6 +61,23 @@ impl ManagementWork {
     ) -> Self {
         self.test_scope = scope;
         self
+    }
+
+    pub fn with_role_stop(
+        mut self,
+        stop: RoleStop,
+        timeout: impl Fn() -> Duration + Send + Sync + 'static,
+    ) -> Self {
+        self.role_stop = Some((stop, Arc::new(timeout)));
+        self
+    }
+
+    pub(super) async fn observed_stop(&self) -> (Instant, Duration) {
+        let Some((stop, timeout)) = &self.role_stop else {
+            return std::future::pending().await;
+        };
+        stop.wait().await;
+        (stop.requested_at().expect("role stop observed"), timeout())
     }
 
     pub(super) fn close(&self) {

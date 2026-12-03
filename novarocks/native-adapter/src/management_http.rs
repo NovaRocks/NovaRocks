@@ -69,10 +69,10 @@ impl MetricsHttpServer {
         access: novarocks_http_access::HttpAccess,
         metrics: Arc<dyn RoleMetricsRenderer>,
         additional_routes: Router,
+        work: ManagementWork,
         #[cfg(novarocks_dev_controls)] observation: Option<ManagementResponseObservation>,
         #[cfg(novarocks_dev_controls)] test_scope: Option<novarocks_failpoint::scope::SessionScope>,
     ) -> Result<Self, String> {
-        let work = ManagementWork::default();
         #[cfg(novarocks_dev_controls)]
         let work = work.with_test_scope(test_scope);
         let app = access
@@ -115,6 +115,7 @@ impl MetricsHttpServer {
         })?;
         let (shutdown_tx, shutdown_rx) = watch::channel(transport::Stop::default());
         let thread_stop = shutdown_rx.clone();
+        let observed_shutdown = shutdown_tx.clone();
         let thread_work = work.clone();
         let (failure_tx, failure_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -142,7 +143,16 @@ impl MetricsHttpServer {
                             format!("create Tokio backend management HTTP listener: {error}")
                         })?;
                         let _ = ready_success_tx.send(Ok(()));
-                        let result = transport::serve(listener, app, shutdown_rx).await;
+                        let serve = transport::serve(listener, app, shutdown_rx);
+                        tokio::pin!(serve);
+                        let result = tokio::select! {
+                            biased;
+                            (requested_at, timeout) = thread_work.observed_stop() => {
+                                freeze_write_deadline(&observed_shutdown, requested_at, timeout);
+                                serve.await
+                            }
+                            result = &mut serve => result,
+                        };
                         thread_work.close();
                         thread_work.wait().await;
                         result.map_err(|error| format!("management HTTP serve failed: {error}"))
@@ -204,13 +214,7 @@ impl MetricsHttpServer {
 
     /// Freeze the common write deadline at the original stop decision.
     pub fn begin_drain_at(&self, requested_at: Instant, timeout: Duration) {
-        self.shutdown_tx.send_if_modified(|state| {
-            if state.write_deadline.is_some() {
-                return false;
-            }
-            state.write_deadline = Some(requested_at.checked_add(timeout).unwrap_or(requested_at));
-            true
-        });
+        freeze_write_deadline(&self.shutdown_tx, requested_at, timeout);
     }
 
     pub fn begin_stop(&self, timeout: Duration) {
@@ -248,6 +252,20 @@ impl Drop for MetricsHttpServer {
         self.close();
         let _ = self.join();
     }
+}
+
+fn freeze_write_deadline(
+    stop: &watch::Sender<transport::Stop>,
+    requested_at: Instant,
+    timeout: Duration,
+) {
+    stop.send_if_modified(|state| {
+        if state.write_deadline.is_some() {
+            return false;
+        }
+        state.write_deadline = Some(requested_at.checked_add(timeout).unwrap_or(requested_at));
+        true
+    });
 }
 
 async fn handle_metrics(
