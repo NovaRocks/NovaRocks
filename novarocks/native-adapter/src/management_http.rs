@@ -115,6 +115,7 @@ impl MetricsHttpServer {
         })?;
         let (shutdown_tx, shutdown_rx) = watch::channel(transport::Stop::default());
         let thread_stop = shutdown_rx.clone();
+        let final_deadline = shutdown_rx.clone();
         let observed_shutdown = shutdown_tx.clone();
         let thread_work = work.clone();
         let (failure_tx, failure_rx) = mpsc::channel();
@@ -154,8 +155,17 @@ impl MetricsHttpServer {
                             result = &mut serve => result,
                         };
                         thread_work.close();
-                        thread_work.wait().await;
-                        result.map_err(|error| format!("management HTTP serve failed: {error}"))
+                        let deadline = final_deadline.borrow().write_deadline;
+                        let work_result = settle_management_work(&thread_work, deadline).await;
+                        match (result, work_result) {
+                            (Ok(()), work_result) => work_result,
+                            (Err(error), Ok(())) => {
+                                Err(format!("management HTTP serve failed: {error}"))
+                            }
+                            (Err(error), Err(cleanup)) => {
+                                Err(format!("management HTTP serve failed: {error}; {cleanup}"))
+                            }
+                        }
                     })
                 }));
                 let error = match outcome {
@@ -252,6 +262,25 @@ impl Drop for MetricsHttpServer {
         self.close();
         let _ = self.join();
     }
+}
+
+async fn settle_management_work(
+    work: &ManagementWork,
+    deadline: Option<Instant>,
+) -> Result<(), String> {
+    const OVERRUN: &str = "management work did not finish before the original shutdown deadline";
+    if let Some(deadline) = deadline
+        && tokio::time::timeout_at(deadline.into(), work.wait())
+            .await
+            .is_err()
+    {
+        tracing::error!("{OVERRUN}");
+        // An already running synchronous sample is still the listener's work.
+        work.wait().await;
+        return Err(OVERRUN.into());
+    }
+    work.wait().await;
+    Ok(())
 }
 
 fn freeze_write_deadline(

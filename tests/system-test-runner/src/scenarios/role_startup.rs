@@ -134,6 +134,22 @@ fn info(client: &reqwest::blocking::Client, port: u16) -> Result<Value> {
         .json()?)
 }
 
+fn frontend_starting_refusal(client: &reqwest::blocking::Client, local_port: u16) -> Result<Value> {
+    let response: Value = client
+        .post(format!("http://127.0.0.1:{local_port}/v1/statement"))
+        .header("X-Trino-User", "role-startup-test")
+        .body("SELECT 1")
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let error = &response["error"];
+    ensure!(
+        error["errorCode"] == 65548 && error["errorName"] == "SERVER_STARTING_UP",
+        "FE admitted a statement before its final startup publication"
+    );
+    Ok(error.clone())
+}
+
 fn exercise_role(
     context: &ScenarioContext,
     role: SessionRole,
@@ -159,6 +175,7 @@ fn exercise_role(
     );
     let fe = role == SessionRole::Fe;
     let port = http.port();
+    let local_port = secondary.port();
     let installation_id = format!("{label}-startup-test");
     let secrets = ClusterTestSessionPlan::new(deadline)?;
     let token = secrets.fresh_domain_secret()?;
@@ -261,6 +278,10 @@ internal-communication.shared-secret={}
         let before = info(&client, port)?;
         ensure!(before["nodeId"] == installation_id && before["coordinator"] == fe);
         ensure!(before["starting"] == true && before["state"] == "ACTIVE");
+        let starting_refusal = fe
+            .then(|| frontend_starting_refusal(&client, local_port))
+            .transpose()?;
+        let mut stopping_refusal = None;
         let after_ready = if startup_first {
             drop(held);
             process
@@ -281,6 +302,9 @@ internal-communication.shared-secret={}
                 ROLE_TERMINATION_OBSERVED,
                 deadline.saturating_duration_since(Instant::now()),
             )?;
+            if fe {
+                stopping_refusal = Some(frontend_starting_refusal(&client, local_port)?);
+            }
             drop(held);
             None
         };
@@ -303,6 +327,7 @@ internal-communication.shared-secret={}
                 "role": label, "ordering": ordering, "pid": process.pid(), "native_process_id": receipt.process_id,
                 "main_http_port": port, "binary": context.primary_binary(), "before": before,
                 "ready": after_ready, "ready_publications": ready_count, "first_running_announcements": running_announce_count,
+                "fe_starting_refusal": starting_refusal, "fe_pre_release_stop_refusal": stopping_refusal,
             "exit_code": exit.code(),
             }))?,
         )?;
