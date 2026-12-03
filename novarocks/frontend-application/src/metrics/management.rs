@@ -622,9 +622,10 @@ async fn latest_lifecycle_convergence_snapshot(
 mod tests {
     use std::sync::{Arc, RwLock};
 
-    use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
+    use axum::{Router, body::Body};
     use novarocks_http_access::HttpAccess;
+    use novarocks_native_adapter::management_http::ManagementWork;
     use tower::ServiceExt;
 
     use super::{

@@ -586,7 +586,6 @@ mod tests {
     use crate::composition::compose_process_function_set;
     use novarocks_functions::{FunctionKind, FunctionVisibility};
     use std::sync::Arc;
-    use std::time::Instant;
 
     #[test]
     fn build_information_reports_the_production_pure_support_boundary() {

@@ -199,12 +199,7 @@ mod tests {
             let result = supervise_all_in_one(
                 async { Err(anyhow::anyhow!("frontend listener failed")) },
                 async move {
-                    while !*backend_stop_rx.borrow() {
-                        backend_stop_rx
-                            .changed()
-                            .await
-                            .expect("supervisor owns sender");
-                    }
+                    backend_stop_rx.wait().await;
                     stopped_tx.send(()).expect("record backend stop");
                     Ok(())
                 },
@@ -311,12 +306,7 @@ mod tests {
             let error = supervise_all_in_one(
                 async { Err(anyhow::anyhow!("frontend failed first")) },
                 async move {
-                    while !*backend_stop_rx.borrow() {
-                        backend_stop_rx
-                            .changed()
-                            .await
-                            .expect("supervisor owns sender");
-                    }
+                    backend_stop_rx.wait().await;
                     Err(anyhow::anyhow!("backend cleanup failed"))
                 },
                 frontend_stop_tx,
