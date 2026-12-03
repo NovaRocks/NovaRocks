@@ -560,10 +560,20 @@ fn source_custody_resources_flat_ipc_quote_uses_the_original_request_geometry() 
             .unwrap()
             .request_facts();
         let (quote, allocation) = measured(|| {
-            SourceBackingOwner::<()>::flat_ipc_request_upper(array.data_type(), count).unwrap()
+            SourceBackingOwner::<()>::flat_ipc_request_upper(array.data_type(), count, 0).unwrap()
         });
         assert_eq!(allocation, (0, 0, 0, 0));
         assert_eq!(quote, actual);
+        let (tagged, allocation) = measured(|| {
+            SourceBackingOwner::<()>::flat_ipc_request_upper(array.data_type(), count, 512).unwrap()
+        });
+        assert_eq!(allocation, (0, 0, 0, 0));
+        assert_eq!(tagged.typed(), quote.typed());
+        assert_eq!(
+            quote.global().requests() - tagged.global().requests(),
+            2 * (count + 2)
+        );
+        assert!(tagged.global_peak_upper() < quote.global_peak_upper());
         if let Some(previous) = previous {
             assert_eq!(quote.typed(), previous.typed());
             assert!(quote.global().bytes() > previous.global().bytes());
@@ -582,14 +592,16 @@ fn source_custody_resources_flat_ipc_quote_uses_the_original_request_geometry() 
         .unwrap()
         .request_facts();
     let (quote, allocation) = measured(|| {
-        SourceBackingOwner::<()>::flat_ipc_request_upper(dictionary.data_type(), 0).unwrap()
+        SourceBackingOwner::<()>::flat_ipc_request_upper(dictionary.data_type(), 0, 0).unwrap()
     });
     assert_eq!(allocation, (0, 0, 0, 0));
     assert_eq!(quote, actual);
-    assert!(SourceBackingOwner::<()>::flat_ipc_request_upper(dictionary.data_type(), 1).is_err());
-    assert!(SourceBackingOwner::<()>::flat_ipc_request_upper(&DataType::Int64, 0).is_err());
+    assert!(
+        SourceBackingOwner::<()>::flat_ipc_request_upper(dictionary.data_type(), 1, 0).is_err()
+    );
+    assert!(SourceBackingOwner::<()>::flat_ipc_request_upper(&DataType::Int64, 0, 0).is_err());
     assert_eq!(
-        SourceBackingOwner::<()>::flat_ipc_request_upper(&DataType::Utf8View, usize::MAX),
+        SourceBackingOwner::<()>::flat_ipc_request_upper(&DataType::Utf8View, usize::MAX, 0),
         Err(KernelFailure::ResourceExhausted)
     );
 }

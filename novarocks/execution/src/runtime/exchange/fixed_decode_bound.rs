@@ -151,10 +151,8 @@ impl ReadAheadBound {
         // is the aligned whole Unit extent for each original descriptor,
         // plus the normal aligned body copy. The eight-byte lower bound
         // also covers the reader's empty offset repair geometry.
-        let rounded = usize::try_from(wire_bytes)
-            .ok()?
-            .max(8)
-            .checked_next_multiple_of(64)?;
+        let wire_bytes = usize::try_from(wire_bytes).ok()?;
+        let rounded = wire_bytes.max(8).checked_next_multiple_of(64)?;
         let each = with_attribution(rounded)?;
         let extra = match self.shape {
             ReadAheadShape::Flat(geometry) => {
@@ -171,10 +169,7 @@ impl ReadAheadBound {
                     opaque: &mut |bytes, _| add(bytes),
                     work: &mut || Ok(()),
                 }
-                .flat_int64_utf8_view_record_batch_headers(
-                    schema,
-                    usize::try_from(wire_bytes).ok()?,
-                )
+                .flat_int64_utf8_view_record_batch_headers(schema, wire_bytes)
                 .ok()?;
                 add_string_custody(&DataType::Utf8View, view.variadic_buffers, &mut |bytes| {
                     add(bytes).ok()
@@ -182,9 +177,14 @@ impl ReadAheadBound {
                 let view_peak = headers.get().checked_add(
                     each.checked_mul(view.repair_buffer_descriptors.checked_add(1)?)?,
                 )?;
-                // Two bodies, two record repairs and one dictionary offset
-                // repair fit within these five aligned full-wire envelopes.
-                let dictionary_peak = dictionary_structures.checked_add(each.checked_mul(5)?)?;
+                // The record and dictionary bodies are disjoint in the Unit.
+                // Their copies and repairs charge at most three times the
+                // record body and twice the dictionary body, plus the tail
+                // alignment and a footer for each actual allocation.
+                let dictionary_payload = wire_bytes
+                    .checked_mul(3)?
+                    .checked_add(5 * (64 + ATTRIBUTION_TOKEN_BYTES))?;
+                let dictionary_peak = dictionary_structures.checked_add(dictionary_payload)?;
                 view_peak.max(dictionary_peak)
             }
         };
@@ -315,9 +315,12 @@ fn add_string_custody(
     add: &mut impl FnMut(usize) -> Option<()>,
 ) -> Option<()> {
     let source = SourceBackingOwner::<ValueTypeStorageLifetime>::owned_request_facts().ok()?;
-    let geometry =
-        SourceBackingOwner::<ValueTypeStorageLifetime>::flat_ipc_request_upper(data_type, variadic)
-            .ok()?;
+    let geometry = SourceBackingOwner::<ValueTypeStorageLifetime>::flat_ipc_request_upper(
+        data_type,
+        variadic,
+        ATTRIBUTION_THRESHOLD_BYTES,
+    )
+    .ok()?;
     add(source.typed_peak_upper())?;
     add(source.global_peak_upper())?;
     add(geometry.typed_peak_upper())?;
@@ -328,7 +331,12 @@ fn add_string_custody(
 fn string_slice_peak() -> Option<usize> {
     let mut total = 0usize;
     let mut add = |layout: Layout| -> Option<()> {
-        total = total.checked_add(with_attribution(layout.size())?)?;
+        // Each is a distinct allocation under the global writer. The
+        // construction observer still accounts all requests to its original
+        // host, while only tagged backing can consume this Work stock.
+        if layout.size() >= ATTRIBUTION_THRESHOLD_BYTES {
+            total = total.checked_add(layout.size().checked_add(ATTRIBUTION_TOKEN_BYTES)?)?;
+        }
         Some(())
     };
     for scope in ObservedInputConstructionFactory::schema_scope_allocation_layouts().ok()? {
@@ -376,8 +384,11 @@ fn string_split_budget(
         )
     };
     let mut sizing_bytes = 0usize;
+    // A distinct dictionary key needs one Int64 record value and one
+    // dictionary offset. The two IPC messages cannot overlap each other.
+    let dictionary_keys = u128::from(wire_bytes / 12).min(row_limit);
     original_fresh_insertion_allocation_requests_observed::<(usize, usize), (), HashMapResourceError>(
-        usize::try_from(rows.min(row_limit)).ok()?,
+        usize::try_from(dictionary_keys).ok()?,
         &mut |layout| {
             let overflow = HashMapResourceError::Arithmetic("exchange sizing table extent overflow");
             sizing_bytes = sizing_bytes

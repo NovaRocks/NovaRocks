@@ -1104,14 +1104,17 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
     /// dictionary. The caller supplies a proved upper bound on external
     /// view buffers, or zero for a dictionary. Either carrier may have
     /// validity buffers. The original payload, preparation prefix and typed
-    /// source owner initialization are separate.
+    /// source owner initialization are separate. A nonzero global size floor
+    /// excludes individually known smaller view-buffer wrappers.
     pub fn flat_ipc_request_upper(
         data_type: &DataType,
         max_variadic_buffers: usize,
+        global_minimum_size: usize,
     ) -> Result<SourceCustodyRequestFacts, KernelFailure> {
         source_custody_resources::flat_ipc_request_upper(
             data_type,
             max_variadic_buffers,
+            global_minimum_size,
             &source_request_pricing::<C>(),
         )
     }

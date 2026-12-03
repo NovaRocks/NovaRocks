@@ -324,6 +324,9 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
     for original in [plain, dictionary] {
         let bytes = encode(&recipe, &original, factory.as_ref(), &control).unwrap();
         let (decode, split) = recipe.read_ahead(bytes.len() as u64, policy).unwrap();
+        // The contiguous slices retain the original payload. Only the sizing
+        // table needs separate physical Work on these small flat wrappers.
+        assert_eq!(split.peak_bytes, 0);
         let (wire, construction) =
             ExchangeWireFunding::request_with_decode(&binding, bytes.len() as u64, decode, split)
                 .unwrap();

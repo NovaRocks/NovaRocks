@@ -184,6 +184,13 @@ fn shared(payload: Layout) -> Result<SourceCustodyAllocationFacts, KernelFailure
         .map_err(|_| KernelFailure::ResourceExhausted)
 }
 
+fn buffer_wrapper_layouts(pricing: &SourceRequestPricing) -> Result<[Layout; 2], KernelFailure> {
+    // Existing guard and pinned Arrow source prove private Bytes <= 48/align8.
+    let bytes = Layout::from_size_align(48, 8).map_err(|_| KernelFailure::ResourceExhausted)?;
+    let arc = |payload| arc_layout(payload).map_err(|_| KernelFailure::ResourceExhausted);
+    Ok([arc(pricing.custodian)?, arc(bytes)?])
+}
+
 /// Source construction decides which nodes are inline; the model does not
 /// invent a make_array call for Map entries or physical run ends.
 #[derive(Clone, Copy)]
@@ -409,12 +416,9 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
         to_data = to_data.plus(validation_table(key)?)?;
     }
 
-    // Existing guard + pinned enum/aggregate source prove Bytes <=48/align8.
-    // This is an upper layout, never a private mirror or exact-size claim.
-    let bytes =
-        shared(Layout::from_size_align(48, 8).map_err(|_| KernelFailure::ResourceExhausted)?)?;
-    let customs = shared(pricing.custodian)?
-        .plus(bytes)?
+    let [custodian, buffer] = buffer_wrapper_layouts(pricing)?;
+    let customs = SourceCustodyAllocationFacts::layout(custodian)
+        .plus(SourceCustodyAllocationFacts::layout(buffer))?
         .times(add(node.data_buffers, usize::from(has_validity))?)?;
     let wrap = buffers
         .plus(child_table)?
@@ -489,6 +493,7 @@ impl crate::array_backing_geometry::MetadataWork for FlatIpcMetadataWork {
 pub(crate) fn flat_ipc_request_upper(
     data_type: &DataType,
     max_variadic_buffers: usize,
+    global_minimum_size: usize,
     pricing: &SourceRequestPricing,
 ) -> Result<SourceCustodyRequestFacts, KernelFailure> {
     let summarize = |data_type, data_buffers, child_count, body, children| {
@@ -510,7 +515,7 @@ pub(crate) fn flat_ipc_request_upper(
             &mut FlatIpcMetadataWork,
         )
     };
-    let summary = match data_type {
+    let mut summary = match data_type {
         DataType::Utf8View => summarize(
             data_type,
             add(1, max_variadic_buffers)?,
@@ -540,5 +545,20 @@ pub(crate) fn flat_ipc_request_upper(
         }
         _ => return Err(invalid("unsupported flat IPC source custody layout")),
     };
+    if data_type == &DataType::Utf8View {
+        // Each original buffer gets two separately allocated global wrappers.
+        // A caller with a physical size band need not prepay the process-only
+        // wrappers. The variable Buffer tables remain in the known envelope.
+        let mut excluded = SourceCustodyAllocationFacts::empty();
+        for layout in buffer_wrapper_layouts(pricing)? {
+            if layout.size() < global_minimum_size {
+                excluded = excluded.plus(SourceCustodyAllocationFacts::layout(layout))?;
+            }
+        }
+        // One view buffer, the variadic value buffers and possible validity.
+        let excluded = excluded.times(add(max_variadic_buffers, 2)?)?;
+        summary.wrap.bytes -= excluded.bytes;
+        summary.wrap.requests -= excluded.requests;
+    }
     summary.finish(pricing, false)
 }

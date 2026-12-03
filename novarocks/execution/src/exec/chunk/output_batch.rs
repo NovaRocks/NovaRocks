@@ -713,6 +713,7 @@ where
                 let facts = SourceBackingOwner::<ValueTypeStorageLifetime>::flat_ipc_request_upper(
                     column.data_type(),
                     variadic,
+                    novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES,
                 )?;
                 add(facts.typed_peak_upper(), facts.global_peak_upper())?
             }
