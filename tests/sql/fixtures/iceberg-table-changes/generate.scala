@@ -83,7 +83,7 @@ object TableChangesFixture {
     spark.sql(s"CREATE TABLE $name (order_id BIGINT, _change_type STRING) USING iceberg " +
       "TBLPROPERTIES ('format-version'='3', 'commit.manifest-merge.enabled'='false')")
     val t = Iru5SparkCommitInterop.table(spark, name)
-    fixed(t, 101).newFastAppend().appendFile(file(t, "start", Seq.empty)).commit()
+    fixed(t, 101).newFastAppend().commit()
     observed(t, 101, None, "append")
     val inserted = file(t, "inserted", Seq(7, 7))
     fixed(t, 96).newFastAppend().appendFile(inserted).commit()
@@ -106,7 +106,7 @@ object TableChangesFixture {
       println(s"TRC10_DATA path=${dataFile.location()} rows=$actual")
     }
     val current = t.newScan().planFiles()
-    try require(current.asScala.map(_.file().recordCount()).sum == 0L)
+    try require(!current.iterator().hasNext, "The current snapshot must have no live data files")
     finally current.close()
   }
 
@@ -132,7 +132,7 @@ object TableChangesFixture {
     t.refresh()
     val newBusinessId = t.schema().findField("_change_type").fieldId()
     require(newBusinessId != oldBusinessId)
-    fixed(t, 170).newFastAppend().appendFile(file(t, "empty-end", Seq.empty)).commit()
+    fixed(t, 170).newFastAppend().commit()
     observed(t, 170, Some(169L), "append")
     val actual = rows(t, old, oldSchema) { row =>
       (row.get(0, classOf[java.lang.Long]).longValue(),
@@ -182,7 +182,7 @@ object TableChangesFixture {
     spark.sql(s"CREATE TABLE $name (order_id BIGINT, _change_type STRING) USING iceberg " +
       "TBLPROPERTIES ('format-version'='2', 'read.split.target-size'='8192')")
     val t = Iru5SparkCommitInterop.table(spark, name)
-    fixed(t, 201).newFastAppend().appendFile(file(t, "range-start", Seq.empty)).commit()
+    fixed(t, 201).newFastAppend().commit()
     observed(t, 201, None, "append")
     val ids = (0L until 8192L).toVector
     val grouped = file(t, "row-groups", ids, properties = Map(

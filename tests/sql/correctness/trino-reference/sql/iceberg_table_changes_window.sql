@@ -157,5 +157,7 @@ FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_ranges_${uuid0}', 
 AS e(id, business, kind, commit_id, at, ord);
 
 -- query 26
+-- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE ice_rest.${case_db}.trc10_ranges_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.trc10_mv_${uuid0};
+DROP TABLE IF EXISTS ice_rest.${case_db}.trc10_ranges_${uuid0};
