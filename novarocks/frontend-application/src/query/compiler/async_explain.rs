@@ -436,6 +436,8 @@ impl FrontendQueryCompiler {
                     control: encoding_control,
                     #[cfg(novarocks_dev_controls)]
                     rewrite: None,
+                    #[cfg(novarocks_dev_controls)]
+                    statement_observation: None,
                 },
             ))),
         ) {

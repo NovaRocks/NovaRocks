@@ -74,30 +74,31 @@ use {
         EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, ExprId, Fragment,
         FragmentBuilder, FragmentId, FragmentSink, FunctionArgumentType, GroupingOutput,
         HashDefinition, HashPartitionScheme, JoinDistribution as ContractJoinDistribution, JoinKey,
-        JoinKind as ContractJoinKind, JoinSide as ContractJoinSide, MetadataRelation,
-        MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind, NullOrdering,
-        OrderingKey, OutputPort, PartitionCountDomain, PartitionCountParameter, PartitionTopNType,
-        PhysicalProperties, PipelineDopDomain, PlanAnnotation, PlanBuilder, PlanVersionId,
-        PositionShardAggregation, PositionShardInput, PositionShardOutput, PredicateGuarantee,
-        PredicateGuaranteeKind, ProviderReadReference, ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation,
-        RelationField, RequiredInputs, ResultField, ResultPort, RowCountAssertion,
-        RowCountAssertionSpec, RowMultiplicity, RuntimeFilter, RuntimeFilterArtifactCapability,
-        RuntimeFilterCompletion, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-        RuntimeFilterConsumerTarget, RuntimeFilterContributionKind, RuntimeFilterCoverage,
-        RuntimeFilterCoverageNode, RuntimeFilterDomain, RuntimeFilterEndpoint,
-        RuntimeFilterEqualityWitness, RuntimeFilterEqualityWitnessId, RuntimeFilterId,
-        RuntimeFilterKind, RuntimeFilterLifecycle, RuntimeFilterLineageStep,
-        RuntimeFilterNullSemantics, RuntimeFilterOrderKey, RuntimeFilterPolicy,
-        RuntimeFilterProducer, RuntimeFilterProducerProgress, RuntimeFilterProducerTarget,
-        RuntimeFilterReduction, RuntimeFilterWitnessId, SetOperationKind, SortDirection, SortExpr,
-        SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase, TopNSequenceId,
-        UnpivotConstant as ContractUnpivotConstant, UnpivotSpec, UnpivotValueMapping,
-        ValidationErrorCategory, ValidationErrors, ValueId, ValueOrigin, ValueType,
-        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowBound as ContractWindowBound, WindowCallSpec,
-        WindowFrame as ContractWindowFrame, WindowFrameExclusion, WindowFrameUnits, WindowSpec,
-        WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterGroupedUnpivotMapping,
-        WriterGroupedUnpivotSpec, WriterRelationField, WriterRelationFieldRole,
-        WriterRelationSchema, WriterTarget, WriterTargetField,
+        JoinKind as ContractJoinKind, JoinSide as ContractJoinSide, LimitPhase, LimitSequenceId,
+        MetadataRelation, MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind,
+        NullOrdering, OrderingKey, OutputPort, PartitionCountDomain, PartitionCountParameter,
+        PartitionTopNType, PhysicalProperties, PipelineDopDomain, PlanAnnotation, PlanBuilder,
+        PlanVersionId, PositionShardAggregation, PositionShardInput, PositionShardOutput,
+        PredicateGuarantee, PredicateGuaranteeKind, ProviderReadReference,
+        ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField, RequiredInputs, ResultField,
+        ResultPort, RowCountAssertion, RowCountAssertionSpec, RowMultiplicity, RuntimeFilter,
+        RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumer,
+        RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
+        RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
+        RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
+        RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterKind, RuntimeFilterLifecycle,
+        RuntimeFilterLineageStep, RuntimeFilterNullSemantics, RuntimeFilterOrderKey,
+        RuntimeFilterPolicy, RuntimeFilterProducer, RuntimeFilterProducerProgress,
+        RuntimeFilterProducerTarget, RuntimeFilterReduction, RuntimeFilterWitnessId,
+        SetOperationKind, SortDirection, SortExpr, SortMode, TableFunctionOutput,
+        TopNPhase as ContractTopNPhase, TopNSequenceId, UnpivotConstant as ContractUnpivotConstant,
+        UnpivotSpec, UnpivotValueMapping, ValidationErrorCategory, ValidationErrors, ValueId,
+        ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
+        WindowBound as ContractWindowBound, WindowCallSpec, WindowFrame as ContractWindowFrame,
+        WindowFrameExclusion, WindowFrameUnits, WindowSpec, WriterAggregateCall, WriterDerivedKind,
+        WriterFinishSpec, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
+        WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
+        WriterTargetField,
     },
 };
 
@@ -542,6 +543,7 @@ struct ContractLoweringVisitor<'a> {
     exchange_hash_schemes: BTreeMap<FragmentId, HashPartitionScheme>,
     write_stage_placements: BTreeMap<FragmentId, novarocks_physical_plan::StagePlacementPolicy>,
     next_topn_sequence: u32,
+    next_limit_sequence: u32,
     next_aggregate_sequence: u32,
     next_aggregate_call: u32,
     pending_aggregate_sequences: Option<Box<[AggregateSequenceId]>>,
@@ -1761,6 +1763,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             exchange_hash_schemes: BTreeMap::new(),
             write_stage_placements: BTreeMap::new(),
             next_topn_sequence: 1,
+            next_limit_sequence: 1,
             next_aggregate_sequence: 1,
             next_aggregate_call: 0,
             pending_aggregate_sequences: None,
@@ -2622,10 +2625,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
     }
 
-    fn lower_node(
-        &mut self,
-        plan: &PhysicalPlanNode,
-    ) -> Result<LoweredNode, ContractLoweringError> {
+    fn begin_lower_node(&mut self, plan: &PhysicalPlanNode) -> Result<(), ContractLoweringError> {
         self.work.step()?;
         if self.input_completion == novarocks_physical_plan::FragmentInputCompletion::MustDrain
             && !self
@@ -2635,6 +2635,14 @@ impl<'a> ContractLoweringVisitor<'a> {
         {
             check_maintenance_input(&plan.kind)?;
         }
+        Ok(())
+    }
+
+    fn lower_node(
+        &mut self,
+        plan: &PhysicalPlanNode,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        self.begin_lower_node(plan)?;
         let lowered = match &plan.kind {
             PhysicalPlanKind::Scan(scan) => self.lower_scan(plan, scan),
             PhysicalPlanKind::Values(values) => self.lower_values(plan, values),
@@ -2678,9 +2686,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 demand_keys,
             } => self.lower_content_apply(plan, *verify_only, route_keys, demand_keys),
         }?;
-        self.record_runtime_filter_probes(plan, &lowered)?;
-        self.annotate_node(plan, &lowered)?;
+        self.finish_lower_node(plan, &lowered)?;
         Ok(lowered)
+    }
+
+    fn finish_lower_node(
+        &mut self,
+        plan: &PhysicalPlanNode,
+        lowered: &LoweredNode,
+    ) -> Result<(), ContractLoweringError> {
+        self.record_runtime_filter_probes(plan, lowered)?;
+        self.annotate_node(plan, lowered)
     }
 
     fn record_runtime_filter_probes(
@@ -8968,8 +8984,6 @@ impl<'a> ContractLoweringVisitor<'a> {
     ) -> Result<LoweredNode, ContractLoweringError> {
         expect_children(plan, 1)?;
         require_passthrough_shape("Limit", &plan.output_columns, &plan.children[0])?;
-        let child = self.lower_node(&plan.children[0])?;
-        let child = self.ensure_singleton(child, &plan.output_columns)?;
         let offset = limit
             .offset
             .map(|value| non_negative_row_count("Limit offset", value))
@@ -8986,7 +9000,68 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "node has neither a limit nor an offset",
             });
         }
-        self.append_limit(child, limit, offset)
+        let child_plan = &plan.children[0];
+        if let PhysicalPlanKind::Redistribute(redistribute) = &child_plan.kind
+            && matches!(redistribute.mode, RedistributeMode::Gather)
+        {
+            self.begin_lower_node(child_plan)?;
+            let input = redistribute_input(child_plan, redistribute)?;
+            let (child, phase) = if let PhysicalPlanKind::CTEConsume(consume) = &input.kind {
+                let layout = self.redistribute_layout(redistribute, None)?;
+                (
+                    self.lower_fused_cte_consume(input, consume, layout)?,
+                    LimitPhase::Single,
+                )
+            } else {
+                let source = self.lower_exchange_source(input, "Redistribute")?;
+                self.redistribute_layout(redistribute, None)?;
+                self.append_limit_gather(source, &child_plan.output_columns, limit, offset)?
+            };
+            self.finish_lower_node(child_plan, &child)?;
+            return self.append_limit(child, limit, offset, phase);
+        }
+        let child = self.lower_node(child_plan)?;
+        let (child, phase) = if child.properties.distribution == Distribution::Singleton
+            && child.properties.row_multiplicity == RowMultiplicity::SingleCopy
+        {
+            (child, LimitPhase::Single)
+        } else {
+            self.current_fragment = self.allocate_fragment()?;
+            self.append_limit_gather(child, &plan.output_columns, limit, offset)?
+        };
+        self.append_limit(child, limit, offset, phase)
+    }
+
+    fn append_limit_gather(
+        &mut self,
+        mut source: LoweredNode,
+        output_columns: &[OutputColumn],
+        limit: Option<u64>,
+        offset: u64,
+    ) -> Result<(LoweredNode, LimitPhase), ContractLoweringError> {
+        let bound = limit
+            .filter(|limit| *limit > 0)
+            .and_then(|limit| limit.checked_add(offset));
+        let phase = if let Some(bound) = bound
+            && source.properties.row_multiplicity == RowMultiplicity::SingleCopy
+            && source.properties.ordering.is_empty()
+            && self.relational_delivery()
+                == novarocks_physical_plan::DeliveryRequirement::DemandDriven
+            && !self.completions.contains_key(&source.fragment)
+        {
+            // append_exchange closes this source fragment with its sole root
+            // stream. A fused CTE read uses the multicast path instead.
+            let sequence = LimitSequenceId::new(self.next_limit_sequence);
+            self.next_limit_sequence = self.next_limit_sequence.checked_add(1).ok_or(
+                ContractLoweringError::IdentitySpaceExhausted("Limit sequence"),
+            )?;
+            source = self.append_limit(source, Some(bound), 0, LimitPhase::Partial { sequence })?;
+            LimitPhase::Final { sequence }
+        } else {
+            LimitPhase::Single
+        };
+        let receiver = self.append_exchange(source, output_columns, ExchangeLayout::Gather)?;
+        Ok((receiver, phase))
     }
 
     fn append_limit(
@@ -8994,17 +9069,21 @@ impl<'a> ContractLoweringVisitor<'a> {
         child: LoweredNode,
         limit: Option<u64>,
         offset: u64,
+        phase: LimitPhase,
     ) -> Result<LoweredNode, ContractLoweringError> {
-        let node = self.fragment_mut().reserve_node_id()?;
-        self.fragment_mut()
-            .add_limit(node, child.node, limit, offset)?;
-        let properties = self
-            .fragment_mut()
+        self.work.step()?;
+        let fragment = self
+            .fragments
+            .get_mut(&child.fragment)
+            .expect("the limit input belongs to an allocated fragment");
+        let node = fragment.reserve_node_id()?;
+        fragment.add_limit(node, child.node, limit, offset, phase)?;
+        let properties = fragment
             .node_output_properties(node)
             .expect("the limit was just inserted")
             .clone();
         Ok(LoweredNode {
-            fragment: self.current_fragment,
+            fragment: child.fragment,
             node,
             output: child.output,
             columns: child.columns,
@@ -9158,7 +9237,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         if offset == 0 {
             Ok(sorted)
         } else {
-            self.append_limit(sorted, None, offset)
+            self.append_limit(sorted, None, offset, LimitPhase::Single)
         }
     }
 
@@ -19445,6 +19524,325 @@ mod tests {
         }
     }
 
+    fn limit_plan(child: PhysicalPlanNode, limit: Option<i64>, offset: i64) -> PhysicalPlanNode {
+        PhysicalPlanNode {
+            kind: PhysicalPlanKind::Limit(PlanLimitNode {
+                limit,
+                offset: Some(offset),
+            }),
+            output_columns: child.output_columns.clone(),
+            children: vec![child],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        }
+    }
+
+    fn distributed_limit_input() -> PhysicalPlanNode {
+        let input = column(1, "number", DataType::Int64, false);
+        redistribute(
+            values(vec![input.clone()], vec![vec![literal_int(7)]]),
+            RedistributeMode::Hash {
+                cols: vec![input.column_id],
+                source: crate::planner::physical::HashSource::ShuffleJoin,
+            },
+        )
+    }
+
+    #[test]
+    fn limit_splits_on_explicit_and_inserted_gathers() {
+        use novarocks_physical_plan::{DeliveryRequirement, FragmentOutputPort, OutputRole};
+
+        for explicit_gather in [false, true] {
+            let input = distributed_limit_input();
+            let child = if explicit_gather {
+                redistribute(input, RedistributeMode::Gather)
+            } else {
+                input
+            };
+            for offset in [0, 5] {
+                let compiled =
+                    finish_for_test(&limit_plan(child.clone(), Some(10), offset)).unwrap();
+                let gathers = compiled
+                    .edges()
+                    .values()
+                    .filter(|edge| edge.partitioning.destination == Distribution::Singleton)
+                    .collect::<Vec<_>>();
+                let [gather] = gathers.as_slice() else {
+                    panic!("one gather per limit, explicit={explicit_gather}");
+                };
+                assert_eq!(gather.kind, EdgeKind::Stream);
+                assert_eq!(gather.role, OutputRole::Relational);
+                assert_eq!(gather.delivery, DeliveryRequirement::DemandDriven);
+                assert_eq!(gather.source.port, FragmentOutputPort::Root);
+                let sender = &compiled.fragments()[&gather.source.fragment];
+                let partial = &sender.nodes()[&sender.root()];
+                let receiver = &compiled.fragments()[&gather.destination.fragment];
+                let final_limit = &receiver.nodes()[&receiver.root()];
+                assert_eq!(sender.sink(), &FragmentSink::Stream { edge: gather.id });
+                assert_eq!(gather.source.projection, partial.output.columns);
+                assert_eq!(
+                    partial.output.columns,
+                    sender.nodes()[&partial.inputs[0]].output.columns
+                );
+                assert_eq!(final_limit.inputs.as_ref(), &[gather.destination.node]);
+                let source = &receiver.nodes()[&gather.destination.node];
+                assert!(
+                    matches!(source.kind, NodeKind::ExchangeSource { edge, .. } if edge == gather.id)
+                );
+                assert_eq!(source.output.columns, final_limit.output.columns);
+                let NodeKind::Limit {
+                    limit: Some(bound),
+                    offset: 0,
+                    phase: LimitPhase::Partial { sequence },
+                } = partial.kind
+                else {
+                    panic!("a partial limit owns the sender root");
+                };
+                assert_eq!(bound, 10 + u64::try_from(offset).unwrap());
+                assert_eq!(
+                    final_limit.kind,
+                    NodeKind::Limit {
+                        limit: Some(10),
+                        offset: offset as u64,
+                        phase: LimitPhase::Final { sequence },
+                    }
+                );
+                let control = crate::compiler::SqlCompileControl::unbounded();
+                let lines = crate::explain::completed_tree::render_completed_plan_tree(
+                    &compiled,
+                    crate::explain::ExplainLevel::Normal,
+                    &control,
+                )
+                .unwrap();
+                let text = lines.join(
+                    "
+",
+                );
+                assert!(text.contains(&format!("LOCAL LIMIT (limit={bound})")));
+                assert!(text.contains("GATHER"));
+                if offset == 5 {
+                    assert!(text.contains("LIMIT (limit=10, offset=5)"));
+                }
+                let text = crate::explain::completed::render_completed_plan(
+                    &compiled,
+                    &[],
+                    crate::explain::ExplainLevel::Contract,
+                    None,
+                    crate::explain::completed::ExplainRenderBudget::default(),
+                    &control,
+                )
+                .unwrap()
+                .join(
+                    "
+",
+                );
+                assert!(text.contains(&format!("LOCAL LIMIT (limit={bound})")));
+                assert!(text.contains(&format!("limit=10, offset={offset}")));
+            }
+        }
+    }
+
+    #[test]
+    fn nested_limits_pair_only_with_their_own_gather() {
+        let inner = limit_plan(
+            redistribute(distributed_limit_input(), RedistributeMode::Gather),
+            Some(20),
+            3,
+        );
+        let outer = limit_plan(redistribute(inner, RedistributeMode::Gather), Some(10), 5);
+        let compiled = finish_for_test(&outer).unwrap();
+        let pairs = compiled
+            .edges()
+            .values()
+            .filter(|edge| edge.partitioning.destination == Distribution::Singleton)
+            .map(|edge| {
+                let source = &compiled.fragments()[&edge.source.fragment];
+                let NodeKind::Limit {
+                    limit: Some(bound),
+                    phase: LimitPhase::Partial { sequence },
+                    ..
+                } = source.nodes()[&source.root()].kind
+                else {
+                    panic!("each gather sends from its own partial limit");
+                };
+                let destination = &compiled.fragments()[&edge.destination.fragment];
+                let final_node = destination
+                    .nodes()
+                    .values()
+                    .find(|node| node.inputs.as_ref() == [edge.destination.node])
+                    .unwrap();
+                let NodeKind::Limit {
+                    limit: Some(limit),
+                    offset,
+                    phase:
+                        LimitPhase::Final {
+                            sequence: final_sequence,
+                        },
+                } = final_node.kind
+                else {
+                    panic!("each gather feeds its own final limit directly");
+                };
+                assert_eq!(sequence, final_sequence);
+                assert_eq!(bound, limit + offset);
+                (bound, sequence)
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(pairs.len(), 2);
+        assert_ne!(pairs[&15], pairs[&23]);
+    }
+
+    #[test]
+    fn single_limits_keep_zero_and_offset_only_counts() {
+        let input = column(1, "number", DataType::Int64, false);
+        let singleton = values(vec![input], vec![vec![literal_int(7)]]);
+        for (child, limit, offset, has_gather) in [
+            (singleton, Some(10), 5, false),
+            (distributed_limit_input(), None, 7, true),
+            (distributed_limit_input(), Some(0), 0, true),
+            (
+                redistribute(distributed_limit_input(), RedistributeMode::Gather),
+                Some(0),
+                7,
+                true,
+            ),
+        ] {
+            let compiled = finish_for_test(&limit_plan(child, limit, offset)).unwrap();
+            let limits = compiled
+                .fragments()
+                .values()
+                .flat_map(|fragment| fragment.nodes().values())
+                .filter_map(|node| match node.kind {
+                    NodeKind::Limit {
+                        limit,
+                        offset,
+                        phase,
+                    } => Some((limit, offset, phase)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                limits,
+                [(
+                    limit.map(|limit| limit as u64),
+                    offset as u64,
+                    LimitPhase::Single
+                )]
+            );
+            assert_eq!(
+                compiled
+                    .edges()
+                    .values()
+                    .any(|edge| { edge.partitioning.destination == Distribution::Singleton }),
+                has_gather,
+            );
+        }
+    }
+
+    #[test]
+    fn limit_gather_preserves_replica_rejection_and_skips_split_on_overflow() {
+        let input = column(1, "number", DataType::Int64, false);
+        let replicate = values(vec![input], vec![vec![literal_int(7)]]);
+        let replicate = redistribute(replicate, RedistributeMode::Broadcast);
+        assert!(matches!(
+            finish_for_test(&limit_plan(replicate, Some(1), 0)),
+            Err(ContractLoweringError::PropertyRequirementUnsatisfied {
+                node: "Redistribute",
+                detail: "exchange source is not single-copy",
+            })
+        ));
+
+        // Planner IR uses i64 counts. Isolate the u64 contract boundary at
+        // the same placement function used by both production Gather paths.
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut visitor = ContractLoweringVisitor::new(
+            version(),
+            dop(),
+            None,
+            crate::functions::builtin_sql_function_catalog().snapshot(),
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::constant::test_constant_policy(),
+            &control,
+        )
+        .unwrap();
+        let input = distributed_limit_input();
+        let child = visitor.lower_node(&input).unwrap();
+        let source_fragment = child.fragment;
+        let source_node = child.node;
+        visitor.current_fragment = visitor.allocate_fragment().unwrap();
+        let (_, phase) = visitor
+            .append_limit_gather(child, &input.output_columns, Some(u64::MAX), 1)
+            .unwrap();
+        assert_eq!(phase, LimitPhase::Single);
+        assert_eq!(visitor.completions[&source_fragment].0, source_node);
+    }
+
+    #[test]
+    fn fused_cte_gather_keeps_the_shared_producer_before_its_single_limit() {
+        use crate::planner::payload::{PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode};
+
+        let cte_id = 1;
+        let input = column(1, "source_number", DataType::Int64, false);
+        let output = column(2, "number", DataType::Int64, false);
+        let producer = PhysicalPlanNode {
+            kind: PhysicalPlanKind::CTEProduce(PlanCTEProduceNode {
+                cte_id,
+                output_columns: vec![input.clone()],
+            }),
+            output_columns: vec![input.clone()],
+            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        };
+        let consumer = PhysicalPlanNode {
+            kind: PhysicalPlanKind::CTEConsume(PlanCTEConsumeNode {
+                cte_id,
+                alias: "shared".into(),
+                output_columns: vec![output.clone()],
+                producer_column_ids: vec![input.column_id],
+            }),
+            output_columns: vec![output.clone()],
+            children: vec![],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        };
+        let plan = PhysicalPlanNode {
+            kind: PhysicalPlanKind::CTEAnchor(PlanCTEAnchorNode { cte_id }),
+            output_columns: vec![output],
+            children: vec![
+                producer,
+                limit_plan(
+                    redistribute(consumer, RedistributeMode::Gather),
+                    Some(10),
+                    5,
+                ),
+            ],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        };
+        let compiled = finish_for_test(&plan).unwrap();
+        let edges = compiled.edges().values().collect::<Vec<_>>();
+        let [edge] = edges.as_slice() else {
+            panic!("the Gather must fuse into the CTE consumer");
+        };
+        assert!(edge.kind.cte_delivery_mode().is_some());
+        let producer = &compiled.fragments()[&edge.source.fragment];
+        assert!(matches!(
+            producer.nodes()[&producer.root()].kind,
+            NodeKind::Values { .. }
+        ));
+        let receiver = &compiled.fragments()[&edge.destination.fragment];
+        let root = &receiver.nodes()[&receiver.root()];
+        assert_eq!(root.inputs.as_ref(), &[edge.destination.node]);
+        assert_eq!(
+            root.kind,
+            NodeKind::Limit {
+                limit: Some(10),
+                offset: 5,
+                phase: LimitPhase::Single
+            }
+        );
+    }
+
     #[test]
     fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
         let input = column(1, "number", DataType::Int64, false);
@@ -19480,7 +19878,8 @@ mod tests {
             root.kind,
             NodeKind::Limit {
                 limit: Some(5),
-                offset: 2
+                offset: 2,
+                phase: LimitPhase::Single,
             }
         ));
         let sort = fragment.nodes().get(&root.inputs[0]).unwrap();

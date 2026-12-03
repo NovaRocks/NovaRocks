@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole};
 use novarocks_native_trust::NativeTrust;
+use novarocks_types::{NativeEndpoint, NativeReferenceHost};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,9 +30,7 @@ use tracing::info;
 mod root_observation_identity;
 
 use crate::capabilities as core_capabilities;
-use crate::workload_lifecycle::{
-    FrontendServingSnapshotReader, LateBoundFrontendServingSnapshotReader,
-};
+use crate::workload_lifecycle::LateBoundFrontendServingSnapshotReader;
 use novarocks_mv_application::service::MvKeyedProductService;
 use novarocks_native_adapter::FrontendNativeTransport;
 use novarocks_query_application::cancellation::QueryCancellationReason;
@@ -76,7 +76,13 @@ pub struct FrontendApplicationOpenConfig {
 /// Inputs for the Frontend-owned management listener.
 #[derive(Clone)]
 pub struct FrontendManagementConfig {
-    pub bind_host: String,
+    pub bind_ip: std::net::IpAddr,
+    pub reference_host: NativeReferenceHost,
+    pub installation_id: String,
+    pub environment: String,
+    pub server_version: String,
+    pub forwarded: ForwardedPolicy,
+    pub management_read_enabled: bool,
     pub http_port: u16,
     pub native_compatibility_id: novarocks_types::NativeCompatibilityId,
     /// The one memory capacity authority this OS process was given, so the
@@ -282,8 +288,7 @@ async fn build_frontend_role_products(
     };
     let mv_effect_policy = novarocks_mv_application::management::RemoteEffectPolicy::default();
     let mv_management_entrance = Arc::new(ManagementEntrance::new(
-        DeploymentOwner::parse(host.native_deployment_id())
-            .map_err(FrontendApplicationError::server)?,
+        DeploymentOwner::parse("local").expect("fixed MV local management owner"),
         ProcessIncarnation::parse(process.as_uuid().to_string())
             .expect("Frontend process identity is UUIDv7"),
     ));
@@ -660,7 +665,6 @@ fn build_frontend_query_session_factory_from_role_products(
             .and_then(|session| session.result_handoff.clone()),
     );
     let query_service = Arc::new(query_service);
-    host.mark_ready()?;
     Ok(query_service)
 }
 
@@ -687,6 +691,7 @@ async fn build_frontend_query_session_factory(
     .await?;
     let session_factory =
         build_frontend_query_session_factory_from_role_products(host, &products, None)?;
+    host.mark_ready()?;
     Ok((session_factory, products))
 }
 
@@ -780,7 +785,12 @@ pub struct FrontendManagementServer {
     serving_reader: Arc<LateBoundFrontendServingSnapshotReader>,
     island_reader: Arc<crate::topology::LateBoundBackendIslandSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
-    metrics_http_server: crate::metrics::MetricsHttpServer,
+    metrics_http_server: novarocks_native_adapter::management_http::MetricsHttpServer,
+    local_routes: axum::Router,
+    local_access: HttpAccess,
+    primary_endpoint: NativeEndpoint,
+    installation_id: String,
+    environment: String,
 }
 
 pub fn start_frontend_management_server(
@@ -798,29 +808,58 @@ pub fn start_frontend_management_server(
     ));
     let convergence_reader =
         Arc::new(crate::metrics::LateBoundQueryLifecycleConvergenceReader::default());
-    let management_reader: Arc<dyn FrontendServingSnapshotReader> = serving_reader.clone();
-    let management_island_reader: Arc<dyn crate::topology::BackendIslandSnapshotReader> =
-        island_reader.clone();
-    let management_convergence_reader: Arc<
-        dyn crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader,
-    > = convergence_reader.clone();
-
+    let primary_access = HttpAccess::primary(
+        HttpRole::Frontend,
+        config.forwarded,
+        config.management_read_enabled,
+    );
+    let local_access = HttpAccess::local_client(config.forwarded);
+    let info = novarocks_trino_adapter::TrinoInfo::new(
+        config.server_version.clone(),
+        config.environment.clone(),
+        host.serving_lifecycle().admission(),
+    );
     #[cfg(novarocks_dev_controls)]
     let statement_observation = host
         .test_session
         .as_ref()
         .and_then(|session| session.statement.clone());
-    let metrics_http_server = crate::metrics::MetricsHttpServer::start(
-        &config.bind_host,
-        config.http_port,
-        Arc::clone(&metrics_registry),
-        management_reader,
-        management_island_reader,
-        Some(management_convergence_reader),
-        Arc::clone(&config.memory_authority),
-        Some(host.catalog_activity_observer()),
-        #[cfg(novarocks_dev_controls)]
-        statement_observation,
+    let management_routes = |access| {
+        crate::metrics::frontend_management_router_with_readers(
+            Arc::clone(&metrics_registry),
+            serving_reader.clone(),
+            island_reader.clone(),
+            #[cfg(novarocks_dev_controls)]
+            Some(convergence_reader.clone()),
+            Arc::clone(&config.memory_authority),
+            Some(host.catalog_activity_observer()),
+            access,
+            #[cfg(novarocks_dev_controls)]
+            statement_observation.clone(),
+        )
+        .merge(info.routes(access))
+    };
+    let local_routes = management_routes(local_access);
+    let primary = primary_access.finish(management_routes(primary_access).merge(
+        novarocks_trino_adapter::primary_statement_refusals(primary_access),
+    ));
+    #[cfg(novarocks_dev_controls)]
+    let primary = novarocks_native_adapter::management_http::ManagementResponseObservation::install(
+        host.test_session
+            .as_ref()
+            .and_then(|session| session.management_response.clone()),
+        primary,
+    );
+    let metrics_http_server =
+        novarocks_native_adapter::management_http::MetricsHttpServer::start_router(
+            "frontend-management-http",
+            std::net::SocketAddr::new(config.bind_ip, config.http_port),
+            primary,
+        )
+        .map_err(FrontendApplicationError::server)?;
+    let primary_endpoint = NativeEndpoint::new(
+        config.reference_host.clone(),
+        metrics_http_server.bound_addr().port(),
     )
     .map_err(FrontendApplicationError::server)?;
     Ok(FrontendManagementServer {
@@ -829,6 +868,11 @@ pub fn start_frontend_management_server(
         island_reader,
         convergence_reader,
         metrics_http_server,
+        local_routes,
+        local_access,
+        primary_endpoint,
+        installation_id: config.installation_id.clone(),
+        environment: config.environment.clone(),
     })
 }
 
@@ -866,7 +910,11 @@ impl FrontendManagementServer {
             .map_err(FrontendApplicationError::server)
     }
 
-    pub fn stop(&mut self) -> Result<(), String> {
+    pub fn begin_stop(&self, timeout: Duration) {
+        self.metrics_http_server.begin_stop(timeout);
+    }
+
+    pub fn stop(self) -> Result<(), String> {
         self.metrics_http_server.stop()
     }
 }
@@ -908,6 +956,7 @@ where
     {
         Ok(products) => products,
         Err(error) => {
+            management_server.begin_stop(config.frontend_cleanup_timeout);
             let stop_result = report_server
                 .stop()
                 .map_err(FrontendApplicationError::server);
@@ -928,6 +977,7 @@ where
     ) {
         Ok(factory) => factory,
         Err(error) => {
+            management_server.begin_stop(config.frontend_cleanup_timeout);
             let product_shutdown = shutdown_frontend_role_products_to_convergence(
                 &mut products,
                 config.frontend_cleanup_timeout,
@@ -947,7 +997,6 @@ where
         Arc::clone(&config.native_trust),
         ClientListenerInputs {
             trino_listener: config.trino_listener,
-            server_version: config.server_version,
             session_factory,
             query_control: products.query_control.clone(),
             runtime_metadata,
@@ -979,7 +1028,6 @@ where
 
 struct ClientListenerInputs {
     trino_listener: novarocks_trino_adapter::TrinoListenerSettings,
-    server_version: String,
     session_factory: Arc<dyn QuerySessionFactory>,
     query_control: novarocks_query_application::session_control::QueryControlService,
     runtime_metadata: Arc<crate::system_tables::FrontendRuntimeMetadata>,
@@ -1000,23 +1048,39 @@ where
 {
     let ClientListenerInputs {
         trino_listener,
-        server_version,
         session_factory,
         query_control,
         runtime_metadata,
     } = listeners;
-    let mut trino_server = novarocks_trino_adapter::TrinoListener::bind(
+    let mut trino_server = match novarocks_trino_adapter::TrinoListener::bind_with_access(
         &trino_listener,
-        server_version,
-        host.serving_lifecycle().admission(),
         Arc::clone(&session_factory),
         query_control.clone(),
+        management_server.local_access,
+        management_server.local_routes.clone(),
     )
     .await
-    .map_err(FrontendApplicationError::server)?;
+    {
+        Ok(server) => server,
+        Err(error) => {
+            management_server.begin_stop(cleanup_timeout);
+            return Err(FrontendApplicationError::server(error));
+        }
+    };
     let result = async {
+        tokio::pin!(shutdown);
+        let stopped_during_startup = tokio::select! {
+            biased;
+            _ = &mut shutdown => true,
+            _ = std::future::ready(()) => false,
+        };
+        if stopped_during_startup {
+            management_server.begin_stop(cleanup_timeout);
+            host.serving_lifecycle().mark_stopping();
+            return Ok(());
+        }
         runtime_metadata
-            .publish_http(trino_server.bound_addr())
+            .publish_http(format!("http://{}", management_server.primary_endpoint))
             .map_err(FrontendApplicationError::server)?;
         management_server.metrics_registry.install_query_history(query_control)
             .map_err(FrontendApplicationError::server)?;
@@ -1029,10 +1093,12 @@ where
                 session.scope().grants_for(root_observation_identity::DOMAIN)
             }),
         )?;
-        emit_frontend_trino_ready(trino_server.bound_addr(), &trino_listener.user);
+        host.mark_ready()?;
+        emit_frontend_trino_ready(trino_server.bound_addr(), &trino_listener.user, management_server);
         tokio::select! {
-            _ = shutdown => {
+            _ = &mut shutdown => {
                 crate::application::trace_shutdown_stage("shutdown_signal_observed");
+                management_server.begin_stop(drain_timeout);
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
                 crate::application::trace_shutdown_stage("client_drain_started");
@@ -1055,6 +1121,7 @@ where
                 Ok(())
             }
             error = wait_for_frontend_listener_failure(report_server, management_server, &mut trino_server, host) => {
+                management_server.begin_stop(cleanup_timeout);
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
                 host.cancel_governed_work_at_drain_deadline();
@@ -1064,6 +1131,9 @@ where
             }
         }
     }.await;
+    if result.is_err() {
+        management_server.begin_stop(cleanup_timeout);
+    }
     trino_server.finalize();
     crate::application::trace_shutdown_stage("client_listener_join_started");
     let stopped = trino_server
@@ -1075,16 +1145,23 @@ where
 }
 
 // Design: ADR-0217 (docs/adr/ADR-0217-sole-trino-entry-and-application-owned-completion.md)
-fn emit_frontend_trino_ready(bind_addr: std::net::SocketAddr, user: &str) {
+fn emit_frontend_trino_ready(
+    bind_addr: std::net::SocketAddr,
+    user: &str,
+    management: &FrontendManagementServer,
+) {
     info!(
         "standalone Trino server listening on {} (user={})",
         bind_addr, user
     );
     println!(
-        "{} role=fe trino_port={} pid={}",
+        "{} role=fe trino_port={} pid={} http_port={} node_id={} environment={}",
         novarocks_failpoint::observation_marker::READY,
         bind_addr.port(),
         std::process::id(),
+        management.primary_endpoint.port(),
+        management.installation_id,
+        management.environment,
     );
 }
 
@@ -1364,16 +1441,24 @@ mod tests {
                 novarocks_types::FrontendProcessId::new_v7(),
             ),
         ));
-        let mut listener = novarocks_trino_adapter::TrinoListener::bind(
+        let access = novarocks_http_access::HttpAccess::local_client(
+            novarocks_http_access::ForwardedPolicy::Reject,
+        );
+        let info = novarocks_trino_adapter::TrinoInfo::new(
+            "test".into(),
+            "test".into(),
+            FrontendServingAdmission::new(),
+        );
+        let mut listener = novarocks_trino_adapter::TrinoListener::bind_with_access(
             &novarocks_trino_adapter::TrinoListenerSettings {
                 port: 0,
                 user: "root".into(),
                 ..Default::default()
             },
-            "test".into(),
-            FrontendServingAdmission::new(),
             Arc::new(NoExecution),
             control,
+            access,
+            info.routes(access),
         )
         .await
         .unwrap();

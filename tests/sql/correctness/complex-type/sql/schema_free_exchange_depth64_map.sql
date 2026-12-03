@@ -20,8 +20,8 @@
 -- Keep a non-NULL logical-depth-64 value across derived input branches and
 -- explicit shuffle/broadcast joins under the real distributed topology.
 -- Storage holds only the shallow id seed; no deep Provider schema is used.
--- Expected rows are two ids, each wrapped exactly 63 times. Row children
--- retain their positional value; Map keys remain the string "k" at every level.
+-- Construct 31 MAP layers before UNNEST and 32 after it so each expression
+-- stays within the control depth limit. Each id is wrapped 63 times with key "k".
 
 -- query 1
 -- @skip_result_check=true
@@ -34,7 +34,47 @@ SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
 -- @order_sensitive=true
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 SELECT l.id, r.value AS deep_value
-FROM ${case_db}.deep_seed l JOIN  (SELECT id, MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[id])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])]) AS value FROM ${case_db}.deep_seed) r ON l.id = r.id
+FROM ${case_db}.deep_seed l
+JOIN (
+    SELECT s.id,
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           u.lower_value
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])]) AS value
+    FROM ${case_db}.deep_seed s
+    CROSS JOIN UNNEST(ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        s.id
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])
+    ]) AS u(lower_value)
+) r ON l.id = r.id
 ORDER BY l.id;
 
 -- query 3
@@ -45,5 +85,45 @@ SET SESSION cbo_broadcast_node_mem_budget_bytes = 1073741824;
 -- @order_sensitive=true
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
 SELECT l.id, r.value AS deep_value
-FROM ${case_db}.deep_seed l JOIN  (SELECT id, MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[MAP(ARRAY['k'], ARRAY[id])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])]) AS value FROM ${case_db}.deep_seed) r ON l.id = r.id
+FROM ${case_db}.deep_seed l
+JOIN (
+    SELECT s.id,
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+           u.lower_value
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])])
+           ])])])]) AS value
+    FROM ${case_db}.deep_seed s
+    CROSS JOIN UNNEST(ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[MAP(ARRAY[CAST('k' AS VARCHAR)], ARRAY[
+        s.id
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])])
+        ])])])
+    ]) AS u(lower_value)
+) r ON l.id = r.id
 ORDER BY l.id;

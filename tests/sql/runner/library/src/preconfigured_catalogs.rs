@@ -22,7 +22,8 @@ use crate::types::{ConnectionConfig, RunnerConfig, SqlExecutionFailure};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::fixture_run::{FixtureRunContext, RunBudget};
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreparedRoleCatalogDirectory, RoleCatalogFixture,
+    PreparedRoleCatalogDirectory, RoleCatalogFixture, launcher_property_value,
+    role_directory_digest,
 };
 use novarocks_cluster_harness::{CrossProcessChildEnvironment, CrossProcessConfigOverlay};
 use novarocks_test_trino_client::StatementFailure;
@@ -383,26 +384,21 @@ struct PreparedExternalFixture {
     version: u8,
     run_context: FixtureRunContext,
     selection_sha256: String,
-    catalogs: Option<[ExternalCatalogInputs; 2]>,
-    fe_config_path: PathBuf,
-    fe_config_sha256: String,
-    be_config_path: PathBuf,
-    be_config_sha256: String,
+    roles: Vec<ExternalRoleInput>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ExternalCatalogInputs {
-    root: PathBuf,
+struct ExternalRoleInput {
+    role: String,
+    backend_index: Option<usize>,
+    etc_dir: PathBuf,
     sha256: String,
 }
 
-impl From<&PreparedRoleCatalogDirectory> for ExternalCatalogInputs {
-    fn from(value: &PreparedRoleCatalogDirectory) -> Self {
-        Self {
-            root: value.root().to_owned(),
-            sha256: value.sha256().to_owned(),
-        }
+impl ExternalRoleInput {
+    fn slot_name(index: Option<usize>) -> String {
+        index.map_or_else(|| "fe".to_owned(), |index| format!("be-{index}"))
     }
 }
 
@@ -414,6 +410,8 @@ pub(crate) struct ExternalFixtureProof {
     port: u16,
     pid: u32,
     node_id: String,
+    main_http_port: u16,
+    installation_id: String,
 }
 
 impl ExternalFixtureProof {
@@ -427,29 +425,50 @@ impl ExternalFixtureProof {
         budget: &RunBudget,
         selection_sha256: &str,
         catalogs: Option<&FixtureCatalogs>,
+        backends: usize,
     ) -> Result<()> {
         let prepared: PreparedExternalFixture =
             serde_json::from_slice(&std::fs::read(&self.prepared)?)?;
-        let catalog_hashes_match = match (catalogs, &prepared.catalogs) {
-            (Some(catalogs), Some([frontend, backend])) => {
-                frontend.sha256 == catalogs.frontend.sha256()
-                    && backend.sha256 == catalogs.backend.sha256()
-                    && frontend.sha256 == PreparedRoleCatalogDirectory::digest(&frontend.root)?
-                    && backend.sha256 == PreparedRoleCatalogDirectory::digest(&backend.root)?
-            }
-            (None, None) => true,
-            _ => false,
-        };
         ensure!(
-            prepared.version == 2
+            prepared.version == 3
                 && serde_json::to_value(&prepared.run_context)?
                     == serde_json::to_value(budget.context())?
                 && prepared.selection_sha256 == selection_sha256
-                && catalog_hashes_match
-                && prepared.fe_config_sha256 == file_digest(&prepared.fe_config_path)?
-                && prepared.be_config_sha256 == file_digest(&prepared.be_config_path)?,
+                && prepared.roles.len() == backends + 1,
             "external fixture launch proof differs from the selected invocation"
         );
+        let root = self
+            .prepared
+            .parent()
+            .context("prepared role parent")?
+            .canonicalize()?;
+        for (role, index) in prepared
+            .roles
+            .iter()
+            .zip(std::iter::once(None).chain((0..backends).map(Some)))
+        {
+            let expected_role = if index.is_some() { "be" } else { "fe" };
+            let expected_directory = root.join("roles").join(ExternalRoleInput::slot_name(index));
+            ensure!(
+                role.role == expected_role
+                    && role.backend_index == index
+                    && role.etc_dir == expected_directory
+                    && role.etc_dir.canonicalize()? == expected_directory
+                    && role.sha256 == role_directory_digest(&role.etc_dir)?,
+                "external fixture role directory differs from its prepared invocation"
+            );
+            if let Some(catalogs) = catalogs {
+                let expected = if index.is_some() {
+                    &catalogs.backend
+                } else {
+                    &catalogs.frontend
+                };
+                ensure!(
+                    PreparedRoleCatalogDirectory::digest(&role.etc_dir)? == expected.sha256(),
+                    "external fixture role catalog inputs differ from the selected invocation"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -459,7 +478,10 @@ impl ExternalFixtureProof {
             "external fixture target differs from the launcher READY endpoint"
         );
         ensure!(
-            self.pid != 0 && !self.node_id.is_empty(),
+            self.pid != 0
+                && self.main_http_port != 0
+                && !self.node_id.is_empty()
+                && !self.installation_id.is_empty(),
             "external fixture omitted its READY process identity"
         );
         let mut session = TrinoCaseSession::new_with_deadline(conn, Some(deadline))?;
@@ -479,63 +501,102 @@ impl ExternalFixtureProof {
             query.rows.as_slice() == [vec![self.node_id.clone()]],
             "external fixture coordinator differs from the launcher READY identity"
         );
-        Ok(())
+        session.finish()
     }
 }
 
 pub(crate) fn prepare_external_fixture(
     directory: &Path,
-    fe_config: &Path,
-    be_config: &Path,
+    fe_etc_dir: &Path,
+    be_etc_dirs: &[PathBuf],
     budget: &RunBudget,
     selection_sha256: String,
     catalogs: Option<&FixtureCatalogs>,
+    backends: usize,
 ) -> Result<()> {
+    ensure!(
+        be_etc_dirs.len() == backends,
+        "external fixture requires one directory per backend"
+    );
     let directory = std::fs::canonicalize(directory)?;
-    let contents = std::fs::read_to_string(fe_config)?;
-    let mut config: toml::Table = toml::from_str(&contents)?;
-    if let Some(state_store) = config
-        .get_mut("state_store")
-        .and_then(toml::Value::as_table_mut)
-        && state_store.get("provider").and_then(toml::Value::as_str) == Some("sqlite")
-    {
-        state_store.insert(
-            "path".into(),
-            directory
-                .join("frontend-state.sqlite")
+    let roles_root = directory.join("roles");
+    std::fs::create_dir(&roles_root)?;
+    let mut roles = Vec::with_capacity(backends + 1);
+    for (index, source) in std::iter::once((None, fe_etc_dir)).chain(
+        be_etc_dirs
+            .iter()
+            .enumerate()
+            .map(|(i, path)| (Some(i), path.as_path())),
+    ) {
+        let slot = ExternalRoleInput::slot_name(index);
+        let destination = roles_root.join(&slot);
+        std::fs::create_dir(&destination)?;
+        for (name, required) in [
+            ("config.properties", true),
+            ("node.properties", false),
+            ("novarocks.properties", false),
+            ("log.properties", false),
+            ("jvm.config", false),
+            ("secrets.toml", false),
+            ("catalog-store.properties", false),
+        ] {
+            match std::fs::read(source.join(name)) {
+                Ok(contents) => publish_new_file(&destination.join(name), &contents)?,
+                Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("read external {slot} {name}"));
+                }
+            }
+        }
+        let catalog_source = catalogs.map_or(source, |catalogs| {
+            if index.is_some() {
+                catalogs.backend.root()
+            } else {
+                catalogs.frontend.root()
+            }
+        });
+        novarocks_cluster_harness::stage_role_catalogs(&destination, catalog_source)?;
+        if catalogs.is_some() {
+            append_role_property(
+                &destination.join("config.properties"),
+                "catalog.config-dir",
+                "etc/catalog",
+            )?;
+        }
+        let data_dir = directory.join("data").join(&slot);
+        std::fs::create_dir_all(&data_dir)?;
+        let data_path = launcher_property_value(
+            data_dir
                 .to_str()
-                .context("external FE state store path must be UTF-8")?
-                .into(),
+                .context("external data directory is not UTF-8")?,
         );
+        let node = destination.join("node.properties");
+        let mut stream = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(node)?;
+        writeln!(stream, "\nnode.data-dir={data_path}")?;
+        if index.is_none() {
+            let path = directory.join("frontend-state.sqlite");
+            append_role_property(
+                &destination.join("novarocks.properties"),
+                "novarocks.state-store.path",
+                path.to_str()
+                    .context("external FE StateStore path must be UTF-8")?,
+            )?;
+        }
+        roles.push(ExternalRoleInput {
+            role: if index.is_some() { "be" } else { "fe" }.to_owned(),
+            backend_index: index,
+            sha256: role_directory_digest(&destination)?,
+            etc_dir: destination,
+        });
     }
-    let contents = toml::to_string(&config)?;
-    let (fe_contents, fe_config_path, be_contents, be_config_path) = match catalogs {
-        Some(catalogs) => (
-            catalogs.frontend.apply_to_config(&contents)?,
-            catalogs.frontend.root().join("fe.toml"),
-            catalogs
-                .backend
-                .apply_to_config(&std::fs::read_to_string(be_config)?)?,
-            catalogs.backend.root().join("be.toml"),
-        ),
-        None => (
-            contents,
-            directory.join("fe.toml"),
-            std::fs::read_to_string(be_config)?,
-            directory.join("be.toml"),
-        ),
-    };
-    publish_new_file(&fe_config_path, fe_contents.as_bytes())?;
-    publish_new_file(&be_config_path, be_contents.as_bytes())?;
     let prepared = PreparedExternalFixture {
-        version: 2,
+        version: 3,
         run_context: budget.context().clone(),
         selection_sha256,
-        catalogs: catalogs.map(|value| [(&value.frontend).into(), (&value.backend).into()]),
-        fe_config_sha256: file_digest(&fe_config_path)?,
-        be_config_sha256: file_digest(&be_config_path)?,
-        fe_config_path,
-        be_config_path,
+        roles,
     };
     publish_new_file(
         &directory.join("prepared.json"),
@@ -543,9 +604,16 @@ pub(crate) fn prepare_external_fixture(
     )
 }
 
-fn file_digest(path: &Path) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    Ok(format!("{:x}", Sha256::digest(std::fs::read(path)?)))
+fn append_role_property(path: &Path, key: &str, value: &str) -> Result<()> {
+    let property = novarocks_cluster_harness::preconfigured_catalog::java_properties(
+        &BTreeMap::from([(key.to_owned(), value.to_owned())]),
+    );
+    let mut stream = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?;
+    writeln!(stream, "\n{property}")?;
+    Ok(())
 }
 
 fn publish_new_file(path: &Path, contents: &[u8]) -> Result<()> {
@@ -556,4 +624,81 @@ fn publish_new_file(path: &Path, contents: &[u8]) -> Result<()> {
     staged.write_all(contents)?;
     staged.persist_noclobber(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod external_binding_tests {
+    use super::*;
+    use novarocks_cluster_harness::fixture_run::{FixturePolicy, ScratchIdentity};
+
+    #[test]
+    fn external_roles_require_every_slot_and_exact_selection_even_with_equal_digests() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let now = Instant::now();
+        let epoch = 1_800_000_000_000;
+        let identity = ScratchIdentity::create_at(
+            "s3://novarocks/prepared-fixture-test",
+            epoch,
+            "0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        let budget =
+            RunBudget::admit_at(FixturePolicy::default(), identity, 600, None, epoch, now).unwrap();
+        let roles = [None, Some(0), Some(1)]
+            .into_iter()
+            .map(|index| {
+                let directory = root.join("roles").join(ExternalRoleInput::slot_name(index));
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(
+                    directory.join("config.properties"),
+                    format!("coordinator={}\n", index.is_none()),
+                )
+                .unwrap();
+                ExternalRoleInput {
+                    role: if index.is_some() { "be" } else { "fe" }.to_owned(),
+                    backend_index: index,
+                    sha256: role_directory_digest(&directory).unwrap(),
+                    etc_dir: directory,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(roles[1].sha256, roles[2].sha256);
+        let mut prepared = PreparedExternalFixture {
+            version: 3,
+            run_context: budget.context().clone(),
+            selection_sha256: "selected-suite".to_owned(),
+            roles,
+        };
+        let proof = ExternalFixtureProof {
+            prepared: root.join("prepared.json"),
+            host: "127.0.0.1".to_owned(),
+            port: 31000,
+            pid: 123,
+            node_id: "process".to_owned(),
+            main_http_port: 32000,
+            installation_id: "installation".to_owned(),
+        };
+        let save = |prepared: &PreparedExternalFixture| {
+            std::fs::write(&proof.prepared, serde_json::to_vec(prepared).unwrap()).unwrap();
+        };
+        save(&prepared);
+        assert!(
+            proof
+                .require_prepared(&budget, "selected-suite", None, 2)
+                .is_ok()
+        );
+        assert!(
+            proof
+                .require_prepared(&budget, "different-suite", None, 2)
+                .is_err()
+        );
+        prepared.roles.pop().unwrap();
+        save(&prepared);
+        assert!(
+            proof
+                .require_prepared(&budget, "selected-suite", None, 2)
+                .is_err()
+        );
+    }
 }

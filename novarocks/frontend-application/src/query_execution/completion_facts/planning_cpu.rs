@@ -107,6 +107,9 @@ pub(crate) struct ReadEncodingInput {
     pub(crate) control: SqlCompileControl,
     #[cfg(novarocks_dev_controls)]
     pub(crate) rewrite: Option<Arc<ReadRewriteInput>>,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) statement_observation:
+        Option<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
 }
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ReadRewriteInput {
@@ -613,6 +616,13 @@ impl PlanningCpuOriginal {
         let prepared = encoded
             .prepare_access(access)
             .map_err(FrontendQueryCompilerError::from_encode)?;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observation) = &input.statement_observation {
+            crate::query_execution::physical_encoding::observe_frozen_limits(
+                prepared.candidate().plan(),
+                &observation.statement_run_token,
+            );
+        }
         let description = novarocks_query_application::preparation::FrozenExecutionDescription::for_completed_plan(
             novarocks_query_application::api::QueryExecutionKind::Read,
             prepared.candidate().clone(),
@@ -1554,6 +1564,7 @@ mod client_render_error_tests {
             parametric_interval: false,
             variant: true,
             variant_binary: false,
+            number: false,
         });
         let FrozenRootOutput::ClientRows(schema) =
             root_output_for_read(purpose, Some(&family), Some(&port)).unwrap()

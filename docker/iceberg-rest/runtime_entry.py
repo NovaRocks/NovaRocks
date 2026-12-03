@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -41,7 +42,18 @@ import entry_publication as publication
 import oss_ops
 
 HERE = Path(__file__).resolve().parent
-LOCAL_RANGES = {"trino": 8640, "fe_grpc": 9080, "be_grpc": 9280, "be_control_grpc": 9480, "fe_http": 8240, "be_http": 8440}
+LOCAL_RANGES = {
+    "trino": 8640, "fe_grpc": 9080, "fe_http": 8240,
+    "be_grpc": 9280, "be_control_grpc": 9480, "be_http": 8440,
+    "be1_grpc": 9680, "be1_control_grpc": 9880, "be1_http": 10080,
+    "be2_grpc": 10280, "be2_control_grpc": 10480, "be2_http": 10680,
+}
+ROLE_ETC_VARIABLES = {
+    "fe": "NOVAROCKS_FE_ETC_DIR",
+    "be0": "NOVAROCKS_BE_ETC_DIR",
+    "be1": "NOVAROCKS_BE1_ETC_DIR",
+    "be2": "NOVAROCKS_BE2_ETC_DIR",
+}
 MANAGED = """NOVA_ENV_CONFIG_FILE NOVA_ENV_ID NOVA_ENV_SHARED_DOCKER NOVA_ENV_COMPOSE_PROJECT
 NOVA_ENV_RUNTIME_DIR NOVA_ENV_CURRENT_DIR NOVA_ENV_REST_ENV_FILE NOVA_ENV_MANIFEST NOVA_ENV_README
 NOVA_ENV_COMPOSE_FILE NOVA_ENV_COMPOSE_ENV NOVA_ENV_MINIO_PORT NOVA_ENV_MINIO_CONSOLE_PORT
@@ -55,8 +67,9 @@ AWS_REQUEST_CHECKSUM_CALCULATION AWS_RESPONSE_CHECKSUM_VALIDATION
 iceberg_object_store_credential_name iceberg_object_store_credential_generation CATALOG_WAREHOUSE_URI
 NOVAROCKS_ICEBERG_TEST_WAREHOUSE NOVAROCKS_ICEBERG_REST_URI NOVA_ENV_REST_SERVER_WAREHOUSE_URI
 NOVA_ENV_REST_WAREHOUSE_URI NOVAROCKS_ICEBERG_REST_WAREHOUSE NOVA_ENV_SHARED_BENCHMARK_ROOT
-NOVA_ENV_BENCHMARK_BUILD_TIMEOUT_SECONDS NOVAROCKS_FE_CONFIG NOVAROCKS_BE_CONFIG
+NOVA_ENV_BENCHMARK_BUILD_TIMEOUT_SECONDS
 NOVAROCKS_STATE_STORE_PATH NOVAROCKS_SQL_TEST_CONFIG NOVAROCKS_ICE_REST_CATALOG_SQL
+NOVA_TRINO_NODE_ADDRESS NOVA_TRINO_DISCOVERY_URI
 NOVAROCKS_SPARK_IMAGE NOVA_ENV_SPARK_VERSION NOVA_ENV_ICEBERG_VERSION NOVAROCKS_SPARK_UI
 NOVAROCKS_SPARK_REST_URI NOVAROCKS_SPARK_S3_ENDPOINT NOVAROCKS_SPARK_DEFAULTS
 NOVAROCKS_SPARK_V3_SMOKE_SQL NOVAROCKS_SPARK_SQL NOVA_FIXTURE_INPUT_BOM NOVA_FIXTURE_INPUT_LOCK_SHA256
@@ -65,6 +78,8 @@ NOVA_ENV_SHARED_COMPOSE_PROJECT NOVA_ENV_SHARED_REST_WAREHOUSE_URI NOVA_ENV_PUBL
 NOVA_FIXTURE_MACHINE_ID NOVA_FIXTURE_MACHINE_DAEMON NOVA_FIXTURE_MACHINE_VERSION NOVA_FIXTURE_MACHINE_GENERATION
 NOVA_FIXTURE_MACHINE_ROOT NOVAROCKS_PAIMON_DOCKER_NETWORK NOVA_FIXTURE_SCRATCH_TTL_SECONDS
 NOVA_FIXTURE_MAX_RUN_SECONDS NOVA_FIXTURE_CLEANUP_GRACE_SECONDS""".split()
+MANAGED += list(ROLE_ETC_VARIABLES.values())
+MANAGED += ["NOVA_ENV_" + name.upper() + "_PORT" for name in LOCAL_RANGES if name.startswith(("be1_", "be2_"))]
 MANAGED += "NOVA_ENV_OBJECT_STORE_CONFIG NOVA_ENV_OBJECT_STORE_KIND NOVA_OSS_ROLE_NAME NOVA_OSS_OPS_PYTHON iceberg_object_store_credential_mode iceberg_object_store_metadata_credential_name iceberg_object_store_data_credential_name oss_region oss_path_style".split()
 
 
@@ -160,7 +175,9 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
     config = context["config"]
     publication_dir = Path(context["publication_dir"])
     stable = Path(context["stable_runtime_dir"])
-    role_paths = {role: publication_dir / publication.role_config_path(role) for role in ("fe", "be")}
+    role_paths = {instance: publication_dir / publication.role_etc_path(instance)
+                  for instance in publication.ROLE_INSTANCES}
+    data_paths = {instance: stable / "data" / instance for instance in publication.ROLE_INSTANCES}
     env_id = context.get("env_id", context["worktree"])
     ready = bool(context["ready"])
     shared = config.get("shared_docker", True)
@@ -184,7 +201,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         "NOVA_ENV_SHARED_BENCHMARK_ROOT": config["benchmark"]["shared_root"],
         "NOVA_ENV_BENCHMARK_BUILD_TIMEOUT_SECONDS": config["benchmark"]["build_timeout_seconds"],
     }
-    files = publication.files_for_renderer(publication.ROLE_CATALOGS_REVISION)
+    files = publication.files_for_renderer(context.get("renderer_revision", publication.RENDERER_REVISION))
     for name in files:
         text_file(staging, name, "# Fixture is not ready; run docker/iceberg-rest/up.sh.\n")
     if ready:
@@ -235,8 +252,11 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "ui": endpoint["spark_ui"], "container_rest_uri": endpoint["container_rest_uri"], "object_store_endpoint": container_endpoint,
             "defaults_file": str(publication_dir / "spark-defaults.conf"), "v3_smoke_sql": str(publication_dir / "spark-iceberg-v3-smoke.sql"), "helper": str(repo / "docker/iceberg-rest/spark-sql.sh")}
         manifest["novarocks"] = {**{name + "_port": value for name, value in ports.items()},
-            "native_trust_deployment_id": trust["deployment_id"], "fe_config": str(role_paths["fe"]),
-            "be_config": str(role_paths["be"]), "state_store_path": str(stable / "frontend-state.sqlite"),
+            "node_environment": fixture_environment(env_id),
+            "role_etc_dirs": {instance: str(path) for instance, path in role_paths.items()},
+            "role_data_dirs": {instance: str(path) for instance, path in data_paths.items()},
+            "role_endpoints": fixture_role_endpoints(env_id, ports),
+            "state_store_path": str(stable / "frontend-state.sqlite"),
             "sql_test_config": str(publication_dir / "sql-test.toml"),
             "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"]}
         exports.update({
@@ -252,7 +272,9 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "CATALOG_WAREHOUSE_URI": warehouse["catalog"], "NOVAROCKS_ICEBERG_TEST_WAREHOUSE": warehouse["test"],
             "NOVAROCKS_ICEBERG_REST_URI": endpoint["rest_uri"], "NOVA_ENV_REST_SERVER_WAREHOUSE_URI": server_warehouses["rest"],
             "NOVA_ENV_REST_WAREHOUSE_URI": rest, "NOVAROCKS_ICEBERG_REST_WAREHOUSE": rest,
-            "NOVAROCKS_FE_CONFIG": str(role_paths["fe"]), "NOVAROCKS_BE_CONFIG": str(role_paths["be"]),
+            **{variable: str(role_paths[instance]) for instance, variable in ROLE_ETC_VARIABLES.items()},
+            "NOVA_TRINO_NODE_ADDRESS": "127.0.0.1",
+            "NOVA_TRINO_DISCOVERY_URI": f"http://127.0.0.1:{ports['fe_http']}",
             "NOVAROCKS_STATE_STORE_PATH": str(stable / "frontend-state.sqlite"), "NOVAROCKS_SQL_TEST_CONFIG": str(publication_dir / "sql-test.toml"),
             "NOVAROCKS_SPARK_IMAGE": record["images"]["spark"]["tag"],
             "NOVA_ENV_SPARK_VERSION": versions["spark"], "NOVA_ENV_ICEBERG_VERSION": versions["iceberg"],
@@ -287,9 +309,9 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             })
         if context.get("control_uri"):
             exports["NOVA_ENV_PUBLICATION_HOOK_CONTROL_URI"] = context["control_uri"]
-        render_role_configs(staging, stable, env_id, ports, trust,
+        render_role_configs(staging, stable, env_id, ports,
                             rest=manifest["iceberg_rest"], rest_mv=manifest.get("iceberg_rest_mv"),
-                            hadoop_warehouse=warehouse["catalog"], store_endpoint=store_endpoint,
+                            hadoop_warehouse=warehouse["catalog"],
                             region=region, path_style=path_style, object_store=cloud)
         values = {"url": "http://127.0.0.1:8030", "oss_endpoint": store_endpoint,
                   "iceberg_catalog_type": "hadoop", "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"],
@@ -355,16 +377,49 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
     return list(files)
 
 
-def write_properties(root, filename, properties):
+
+def write_properties(root, filename, properties, *, launcher=False):
     def escape(value):
-        return (str(value).replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+        text = (str(value).replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
                 .replace("\t", "\\t").replace("\f", "\\f"))
-    text_file(root, filename, ''.join(f"{key}={escape(value)}\n" for key, value in sorted(properties.items())))
+        if launcher:
+            return text
+        # Java Properties.load(InputStream) reads Latin-1. The Launcher node
+        # reader keeps UTF-8 instead and does not combine surrogate escapes.
+        return "".join(
+            c if ord(c) < 128 else "".join(
+                f"\\u{int.from_bytes(octets[i:i + 2], 'big'):04x}"
+                for octets in [c.encode("utf-16-be")] for i in range(0, len(octets), 2)
+            )
+            for c in text
+        )
+
+    text_file(root, filename, "".join(f"{key}={escape(value)}\n" for key, value in sorted(properties.items())))
 
 
-def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, trust: dict, *,
-                        rest, rest_mv, hadoop_warehouse, store_endpoint, region, path_style, object_store=None) -> None:
-    storage = {"fs.s3.enabled": "true", "s3.endpoint": store_endpoint,
+def fixture_environment(env_id):
+    return "fixture_" + hashlib.sha256(env_id.encode()).hexdigest()[:16]
+
+
+def fixture_role_endpoints(env_id, ports):
+    environment = fixture_environment(env_id)
+    endpoints = {}
+    for instance in publication.ROLE_INSTANCES:
+        port_prefix = "be" if instance == "be0" else instance
+        facts = {"installation_id": f"{environment}-{instance}",
+                 "http_port": ports[port_prefix + "_http"],
+                 "native_port": ports[port_prefix + "_grpc"]}
+        if instance == "fe":
+            facts.update(local_sql_port=ports["trino"], local_sql_user="root")
+        else:
+            facts["control_port"] = ports[port_prefix + "_control_grpc"]
+        endpoints[instance] = facts
+    return endpoints
+
+
+def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *,
+                        rest, rest_mv, hadoop_warehouse, region, path_style, object_store=None) -> None:
+    storage = {"fs.s3.enabled": "true", "s3.endpoint": "${ENV:AWS_S3_ENDPOINT}",
                "s3.region": region, "s3.path-style-access": path_style}
     extension = {}
     scopes = []
@@ -376,60 +431,78 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, t
     else:
         storage.update({"s3.aws-access-key": "${ENV:AWS_S3_ACCESS_KEY_ID}",
                         "s3.aws-secret-key": "${ENV:AWS_S3_SECRET_ACCESS_KEY}"})
-    for role in ("fe", "be"):
-        control = f'control_grpc_port = {ports["be_control_grpc"]}\n' if role == "be" else ""
-        value = f'''[native_trust]
-deployment_id = {json_string(trust["deployment_id"])}
-shared_secret = "${{ENV:NOVAROCKS_NATIVE_SHARED_SECRET}}"
 
-[server]
-host = "127.0.0.1"
-http_port = {ports[role + "_http"]}
-grpc_port = {ports[role + "_grpc"]}
-{control}
-[cluster]
-role = "{role}"
-'''
-        if role == "be":
-            value += f'advertise_host = "127.0.0.1"\nfrontend_endpoint = "127.0.0.1:{ports["fe_grpc"]}"\n'
-        value += '\n[catalog]\nmanagement = "static"\n'
+    environment = fixture_environment(env_id)
+    for instance, endpoint in fixture_role_endpoints(env_id, ports).items():
+        front = instance == "fe"
+        root = staging / publication.role_etc_path(instance)
+        settings = {
+            "coordinator": str(front).lower(),
+            "http-server.http.port": endpoint["http_port"],
+            "discovery.uri": "${ENV:NOVA_TRINO_DISCOVERY_URI}",
+            "internal-communication.shared-secret": "${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}",
+            "catalog.management": "static",
+        }
+        if front:
+            settings["node-scheduler.include-coordinator"] = "false"
         if rest_mv is None:
-            value += 'disabled_catalogs = ["ice_rest_mv"]\n'
-        value += '\n[runtime]\n'
-        if role == "fe":
-            value += f'''connector_split_initial_dynamic_filter_wait_cap_ms = 1000
-query_control_task_update_rpc_timeout_ms = 5000
-query_control_task_update_retry_error_duration_ms = 30000
-query_control_task_update_retry_initial_backoff_ms = 100
-query_control_task_update_retry_max_backoff_ms = 1000
+            settings["catalog.disabled-catalogs"] = "ice_rest_mv"
+        write_properties(root, "config.properties", settings)
+        write_properties(root, "node.properties", {
+            "node.environment": environment,
+            "node.id": endpoint["installation_id"],
+            "node.data-dir": stable / "data" / instance,
+            "node.internal-address": "${ENV:NOVA_TRINO_NODE_ADDRESS}",
+            "node.bind-ip": "0.0.0.0",
+        }, launcher=True)
+        sidecar = {
+            "novarocks.native.port": endpoint["native_port"],
+            "novarocks.public-source.node.internal-address": "env:NOVA_TRINO_NODE_ADDRESS",
+        }
+        if front:
+            sidecar.update({
+                "novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms": 1000,
+                "novarocks.runtime.query-control-task-update-rpc-timeout-ms": 5000,
+                "novarocks.runtime.query-control-task-update-retry-error-duration-ms": 30000,
+                "novarocks.runtime.query-control-task-update-retry-initial-backoff-ms": 100,
+                "novarocks.runtime.query-control-task-update-retry-max-backoff-ms": 1000,
+                "novarocks.state-store.path": stable / "frontend-state.sqlite",
+                "novarocks.state-store.cluster-id": env_id,
+                "novarocks.local-client.port": endpoint["local_sql_port"],
+                "novarocks.local-client.user": endpoint["local_sql_user"],
+            })
+        else:
+            sidecar.update({
+                "novarocks.native.control-port": endpoint["control_port"],
+                "novarocks.native.frontend-endpoint": f"127.0.0.1:{ports['fe_grpc']}",
+            })
+        write_properties(root, "novarocks.properties", sidecar)
+        text_file(root, "jvm.config",
+                  "-server\n-XX:+ExitOnOutOfMemoryError\n-Djdk.attach.allowAttachSelf=true\n")
 
-[state_store]
-provider = "sqlite"
-path = {json_string(stable / "frontend-state.sqlite")}
-cluster_id = {json_string(env_id)}
-
-[standalone_server]
-trino_port = {ports["trino"]}
-user = "root"
-'''
-        config_path = Path(publication.role_config_path(role))
-        text_file(staging, config_path, value)
-        role_root = staging / config_path.parent
-        for name, catalog in (("ice_rest", rest), ("ice_rest_mv", rest_mv)):
+        for name, catalog, uri in (
+            ("ice_rest", rest, "${ENV:NOVAROCKS_ICEBERG_REST_URI}"),
+            ("ice_rest_mv", rest_mv, "${ENV:NOVAROCKS_ICEBERG_REST_MV_URI}"),
+        ):
             if catalog is not None:
-                write_properties(role_root, f"catalog/{name}.properties", {
+                write_properties(root, f"catalog/{name}.properties", {
                     "connector.name": "iceberg", "iceberg.catalog.type": "rest",
-                    "iceberg.rest-catalog.uri": catalog["uri"],
+                    "iceberg.rest-catalog.uri": uri,
                     "iceberg.rest-catalog.warehouse": catalog["warehouse"], **storage,
                 })
-                write_properties(role_root, f"novarocks/catalog-extensions/{name}.properties", extension)
-        text_file(role_root, "novarocks/catalog-extensions/storage-scope.json", json.dumps(scopes) + "\n")
+                write_properties(root, f"novarocks/catalog-extensions/{name}.properties", extension)
+        text_file(root, "novarocks/catalog-extensions/storage-scope.json", json.dumps(scopes) + "\n")
         hadoop_extension = {key: "../catalog-extensions/" + value if key.endswith(".scope-prefixes-file") else value
                             for key, value in extension.items()}
-        write_properties(role_root, "novarocks/catalog/ice_hadoop.properties", {
+        write_properties(root, "novarocks/catalog/ice_hadoop.properties", {
             "connector.name": "iceberg", "iceberg.catalog.type": "hadoop",
             "iceberg.catalog.warehouse": hadoop_warehouse, **storage, **hadoop_extension,
         })
+        # The stock image uses its own UID. Role inputs expose references, so
+        # only the separately published environment needs owner-only access.
+        root.chmod(0o755)
+        for path in root.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o644)
 
 
 def sections(text: str) -> dict[str, str]:
@@ -667,10 +740,13 @@ def request_config(workspace: Path, settings: dict, config_file: Path, entry: Pa
     if timeout < 1:
         raise runtime.RuntimeFailure('InvalidConfiguration', 'benchmark timeout must be positive')
     store = Path(os.environ.get('NOVA_FIXTURE_STORE', str(Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'novarocks/fixture-inputs'))).resolve()
+    trust = old_config.get('native_trust') or {}
+    if 'deployment_id' in trust or 'shared_secret' not in trust:
+        trust = {'shared_secret': secrets.token_urlsafe(32)}
     result = {'workspace_root': str(workspace), 'repo_root': str(HERE.parent.parent), 'config_file': str(config_file),
             'env_id': env_id, 'shared_docker': shared, 'current_link': str(entry.parent / 'current'), 'update_current': update_current,
             'credentials': None if cloud else {'access_key': settings['MINIO_ROOT_USER'], 'secret_key': settings['MINIO_ROOT_PASSWORD']}, 'buckets': ['warehouse', 'novarocks'],
-            'local_ports': ports, 'native_trust': old_config.get('native_trust') or {'deployment_id': env_id, 'shared_secret': 'local-native-trust-fixture-' + hashlib.sha256(str(workspace).encode()).hexdigest()},
+            'local_ports': ports, 'native_trust': trust,
             'benchmark': {'shared_root': benchmark_root, 'build_timeout_seconds': timeout},
             'versions': machine.recommended_versions(),
             'fixture_inputs': {'recommendations': str(workspace / 'docker/fixture-inputs/versions.json')},

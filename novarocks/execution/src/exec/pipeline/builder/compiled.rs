@@ -67,7 +67,7 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::ExecutionResult;
 use crate::runtime_filter::OrderedTopNAllocationHost;
 use novarocks_local_program::{
-    AssertRowsMode, BindingRequirement, FilterConsumerActivation, FilterConsumerAtExpr,
+    AssertRowsMode, BindingRequirement, FilterConsumerActivation, FilterConsumerAtExpr, LimitScope,
     LocalProgram, ProgramNodeId, ProgramNodeKind, RowAssertion, StaticFilterContract,
 };
 
@@ -1127,16 +1127,19 @@ fn build_recursive_node(
             input,
             limit,
             offset,
+            scope,
         } => {
             let build = build_node(program, *input, ctx, error, ordered)?;
-            let mut build = gather_to_one(build, ctx, node_id);
+            let mut build = match scope {
+                LimitScope::WholeInput => gather_to_one(build, ctx, node_id),
+                LimitScope::PerInstance => build,
+            };
             build
                 .pipeline
                 .factories
                 .push(Box::new(LimitProcessorFactory::new(
                     node_id, *limit, *offset,
                 )));
-            build.stream = StreamDesc::single();
             Ok(build)
         }
         ProgramNodeKind::Sort { input, .. } => {

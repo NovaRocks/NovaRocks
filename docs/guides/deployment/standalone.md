@@ -31,84 +31,45 @@ cargo build -p novarocks-server
 
 ## 准备一对角色配置
 
-从仓库根目录的 `novarocks-fe.toml.example` 和
-`novarocks-be.toml.example` 开始。两份 deployable TOML 都必须显式写入
-`[cluster].role`：前者是 `fe`，后者是 `be`。
+使用仓库根目录的 [FE 示例](../../../novarocks-fe.example) 和
+[BE 示例](../../../novarocks-be.example)。`config.properties` 中的
+`coordinator` 须与命令中的角色一致。两份 `node.properties` 共享一个
+`node.environment`，各自声明 `node.id`、通告地址和数据目录。用
+`internal-communication.shared-secret` 引用同一部署凭据。
 
-FE 配置必须包括：
+FE 在 `novarocks.properties` 指定本机 SQL 端口 `novarocks.local-client.port`，
+`novarocks.local-client.user` 缺省为 `root`。FE 与 BE 各使用
+`http-server.http.port` 声明主监听，Native 的 `novarocks.native.port` 独立配置。
+BE 还须提供 `novarocks.native.control-port` 与
+`novarocks.native.frontend-endpoint`。Native Data 和 Control 对外共用通告主机，
+各有自己的端口。
 
-- FE 客户端端口 `[standalone_server].trino_port`；
-- FE Native gRPC 的 `[server].grpc_port`；
-- FE management HTTP 的 `[server].http_port`；
-- 静态目录 `[catalog].config_dir`，缺省为 TOML 同目录下的 `catalog/`；
-- 可选本地 `[state_store]` Accelerator carrier，SQLite 可放在随 Pod 重建的 `emptyDir`；
-- 所需 catalog 的定义模板及各角色本机能力见[角色本地 catalog 部署](catalogs.md)；
-- 与 BE 相同的 mandatory `[native_trust]` deployment id、shared secret 和 transport mode；
-- BE 会向 FE Native gRPC endpoint 自注册；`[cluster].backends` 不是 deployment 配置。
-
-Trino 入口的 FE 配置如下，省略时分别使用 `8080` 与 `300000`：
-
-```toml
-[standalone_server]
-trino_port = 8080
-trino_client_timeout_ms = 300000
-trino_query_max_length = 1000000
-user = "root"
-```
-
-`trino_client_timeout_ms` 是客户端两次查询请求之间的放弃期限，默认五分钟；针对该查询的 `HEAD` 也刷新期限。
-它不设置查询执行期限。每次 HTTP 响应另有固定 30 秒写出期限，写出失败或到期保留原页供重试；CLI 会处理分页与最后一页确认。
-Trino 固定绑定 `127.0.0.1`；`[server].host` 不扩展客户端入口的监听地址。
-
-BE 配置必须包括 Data 的 `[server].grpc_port`、显式非零 Control 的
-`[server].control_grpc_port` 与 `[server].http_port`，三个端口必须独立；Control 不从
-Data 端口推导。BE 使用 `[cluster].frontend_endpoint` 向 FE 原有 Native endpoint announce。
-每次 announce 的完整 descriptor 都包含 Data 与 Control endpoint，FE 对准确 Control
-endpoint 的 heartbeat 必须返回完全相同的 descriptor，才允许新查询调度。
-
-Data 与 Control 使用同一个准确 advertised host；可选 `[cluster].advertise_control_port`
-单独指定 Control 外部端口，未配置时等于显式的 Control bind 端口。若本地也使用 NAT，
-两条端口映射必须分别正确。BE 还必须配置本地 connector object-store binding。Paimon 读取恢复后，FE 与 BE 的 binding
-仍须指向同一 warehouse 访问域。两份配置在同一进程共享 logging 与 data-runtime
-sizing，其他 role-local 字段各自生效。
-
-两份正常角色配置都可包含 `[runtime.native_ingress]`：FE 只使用
-`worker_threads`、`max_blocking_threads` 调整自己的 Native report listener；BE
-使用同节的普通/控制运行及等待资格、消息界和控制执行器参数。all-in-one 沿用
-正常 role-local listener：FE report 一条，BE Data/Control 两条，没有 all-in-one
-专用的入口容量或 FE 整集群 Task 配额。
-完整键与默认值见 [分布式部署](distributed.md#配置-be-节点)。
-
-`all-in-one` 不共享或绕过 Native trust：Server 仍分别为 FE 与 BE 构造 role-scoped
-trust snapshot，并在任何 listener 或 outbound connect 前拒绝两份配置的 deployment id、secret
-或 transport mode 不一致。省略 `[native_trust.transport]` 是 authenticated plaintext h2c；若
-启用 `automatic` 或 `pem`，两份配置必须一起使用同一 TLS 1.3 profile，JWT 仍为 mandatory。
-参阅 [Native trust、JWT 与可选 TLS](native-trust.md)。
-
-同一 address family 内，任意两个 listener 不能重叠：相同地址/端口冲突，wildcard
-地址也与同端口具体地址冲突。启动会在 logging、runtime、StateStore 或 listener
-创建之前拒绝冲突和不兼容的 process-owned 配置。
+两份角色目录均预检成功后才初始化共享日志、内存与执行服务。共享设置需要一致。
+检查包括角色、Native 互信、实际地址覆盖和端口冲突。控制器按相同配置目录规则检查
+静态 catalog、本机凭据和 FE SQLite 路径。完整配置见[分布式部署](distributed.md)、
+[角色本地 catalog 部署](catalogs.md)和 [Native trust](native-trust.md)。
 
 ## 启动
 
 ```bash
+export NOVAROCKS_NATIVE_SHARED_SECRET="$(openssl rand -hex 32)"
 NO_PROXY=127.0.0.1,localhost \
 ./target/debug/novarocks standalone --role all-in-one \
-  --fe-config ./novarocks-fe.toml \
-  --be-config ./novarocks-be.toml
+  --fe-etc-dir ./novarocks-fe.example \
+  --be-etc-dir ./novarocks-be.example
 ```
 
 任一 role runner 返回时，supervisor 会请求另一侧 shutdown、等待双方完成清理，并
 保留 primary error。BE 两条 advertised endpoint 的启动就绪检查成功后会打印：
 
 ```text
-NOVAROCKS_READY role=be grpc_port=9081 control_grpc_port=9082 advertise_host=127.0.0.1 pid=<pid>
+NOVAROCKS_READY role=be grpc_port=9081 control_grpc_port=9082 advertise_host=127.0.0.1 pid=<pid> http_port=8082 node_id=example-be0 environment=local_example
 ```
 
 FE 在 Trino 客户端监听绑定后另行打印就绪 marker；具体端口取自本次实际绑定：
 
 ```text
-NOVAROCKS_READY role=fe trino_port=8080 pid=<pid>
+NOVAROCKS_READY role=fe trino_port=8080 pid=<pid> http_port=8081 node_id=example-fe environment=local_example
 ```
 
 看到 marker 后再连接客户端。Trino CLI 使用当前 NovaRocks SQL 方言：
@@ -125,14 +86,17 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 结果中的宽整数、无符号整数、opaque 与精度大于 38 的 decimal 在 Trino 呈现规划期返回不支持的具名错误。
 完成结果从准入后各页保留 `updateType`。空命令的 `columns` 为 `[]`；计数类命令提供 `rows bigint` 列，真实计数同时出现在数据行与 `updateCount`，没有真实计数时行值为 NULL 且不返回 `updateCount`。计数数据页仍带 `nextUri`，请求终页后才结算。
 
-`trino_query_max_length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`trino_port = 0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
+`query.max-length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`novarocks.local-client.port=0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
 
-## 五个 Native／management listener surface
+## Native 与主 HTTP 监听
 
-| Role | Native listener | Management listener |
+| Role | Native listener | 主 HTTP |
 | --- | --- | --- |
-| FE | `[server].grpc_port`：coordinator-report 与 authenticated announce | `[server].http_port`：FE-scoped metrics 与现有 gated lifecycle debug |
-| BE | `[server].grpc_port`：Data；`[server].control_grpc_port`：Control | `[server].http_port`：BE-scoped metrics |
+| FE | `novarocks.native.port` 接收 report 与 announce | `http-server.http.port` 提供健康探针及管理读取 |
+| BE | `novarocks.native.port` 为 Data，`novarocks.native.control-port` 为 Control | `http-server.http.port` 提供管理读取 |
+
+`/metrics` 等管理读取需要 `X-Trino-User`。本机 SQL、续页和取消使用 FE 本机
+端口，开发诊断也使用本机端口并经过原测试会话授权。
 
 BE Data 接受 task submission、status/result、普通 split/domain updates、catalog prune 和 peer
 exchange/runtime-filter RPC；Control 接受 `ApplyTaskControlOperations` 与 `Heartbeat`。
@@ -167,17 +131,17 @@ async/blocking/registry 排队归因见 [分布式部署](distributed.md#native-
 ```bash
 docker/fixture-inputs/provision.sh
 docker/iceberg-rest/up.sh
-source docker/iceberg-rest/runtime/current/env.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
 
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" \
-  --be-config "$NOVAROCKS_BE_CONFIG"
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" \
+  --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 ```
 
-该 fixture 为当前工作区生成一对正常 FE/BE 配置，以及 FE Native/management、BE
-Data/Control/management 五个不冲突 listener port，并另外配置 Trino 客户端端口。Trino 端口通过 `NOVA_ENV_TRINO_PORT` 导出；不要
-猜测端口或重用旧的 standalone config 环境变量。
+同一次 fixture 发布包含四份角色目录。all-in-one 使用其中的 FE 与 BE0。
+连接时使用 READY 中的实际 FE 本机端口，生成的固定端口也由 `NOVA_ENV_TRINO_PORT` 导出。
 
 当前 Server 的封闭 provider manifest 保留 Iceberg 与 Paimon。Paimon catalog 配置与
 投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待

@@ -560,6 +560,91 @@ fn nested_decimal256_map_keys_keep_their_declared_scale() {
     );
 }
 #[test]
+fn number_payloads_are_canonical_strings_in_both_capability_modes() {
+    use novarocks_type_contract::Number;
+
+    let wide = "1234567890".repeat(19) + "1234567891";
+    let finite: Number = wide.parse().unwrap();
+    let small: Number = "0.00000015".parse().unwrap();
+    let infinity: Number = "+Infinity".parse().unwrap();
+    let nan: Number = "NaN".parse().unwrap();
+    let numbers: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(small.as_bytes()),
+        None,
+        Some(infinity.as_bytes()),
+        Some(nan.as_bytes()),
+    ]));
+    let list = Arc::new(ListArray::new(
+        Arc::new(Field::new("item", numbers.data_type().clone(), true)),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 4, 4])),
+        Arc::clone(&numbers),
+        None,
+    ));
+    let (map, map_field) = map(
+        Arc::new(StringArray::from(vec!["x", "y"])),
+        numbers.slice(0, 2),
+        field(N::String, false),
+        field(N::Number, true),
+    );
+    let maps = down::<MapArray>(&map).unwrap();
+    let DataType::Map(entries, _) = maps.data_type() else {
+        unreachable!();
+    };
+    let maps = Arc::new(MapArray::new(
+        Arc::clone(entries),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 2])),
+        maps.entries().clone(),
+        None,
+        false,
+    ));
+    let row: ArrayRef = Arc::new(StructArray::new(
+        vec![
+            Arc::new(Field::new("a", list.data_type().clone(), true)),
+            Arc::new(Field::new("m", maps.data_type().clone(), true)),
+        ]
+        .into(),
+        vec![list, maps],
+        Some(vec![true, false].into()),
+    ));
+    let row_field = field(
+        N::Struct(vec![
+            NamedRenderField {
+                name: "a".into(),
+                field: field(N::List(Box::new(field(N::Number, true))), true),
+            },
+            NamedRenderField {
+                name: "m".into(),
+                field: map_field,
+            },
+        ]),
+        true,
+    );
+    let scalar: ArrayRef = Arc::new(LargeBinaryArray::from(vec![Some(finite.as_bytes()), None]));
+    for number in [false, true] {
+        let rows = payloads(
+            encoder(
+                vec![Arc::clone(&scalar), Arc::clone(&row)],
+                vec![field(N::Number, true), row_field.clone()],
+                TrinoJsonFacts {
+                    number,
+                    ..TrinoJsonFacts::default()
+                },
+            ),
+            9,
+        );
+        assert_eq!(
+            rows,
+            [
+                format!(
+                    r#"["{wide}",[["1.5E-7",null,"+Infinity","NaN"],{{"x":"1.5E-7","y":null}}]]"#
+                ),
+                "[null,null]".into(),
+            ],
+        );
+    }
+}
+
+#[test]
 fn nested_rows_arrays_and_map_keys_use_their_distinct_projections() {
     let (m, mf) = map(
         Arc::new(Int64Array::from(vec![2, 7])),

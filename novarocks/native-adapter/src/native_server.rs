@@ -62,7 +62,7 @@ use crate::native_transport_admission::{
 /// a bidirectional data pipe that GOAWAY does not end, and cutting it is what
 /// cancelling it means. Anything still open when this expires is cancelled,
 /// so the bound is what keeps one open stream from holding a stopping process.
-const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long to wait after a failed `accept` before trying again, so a full
 /// descriptor table cannot turn this loop into a spin.

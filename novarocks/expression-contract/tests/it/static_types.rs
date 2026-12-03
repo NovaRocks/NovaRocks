@@ -420,14 +420,14 @@ fn cast_list_type(item: DataType, child_nullable: bool, root_nullable: bool) -> 
     )
 }
 
-fn cast_json_list_type(child_nullable: bool, root_nullable: bool) -> ValueType {
+fn cast_nominal_list_type(
+    domain: ValueLogicalType,
+    child_nullable: bool,
+    root_nullable: bool,
+) -> ValueType {
     let storage = ValueTypeStorageLifetime::pure();
-    let child = ValueTypeRef::try_new(
-        ValueKind::Nominal(ValueLogicalType::Json),
-        child_nullable,
-        storage.clone(),
-    )
-    .unwrap();
+    let child =
+        ValueTypeRef::try_new(ValueKind::Nominal(domain), child_nullable, storage.clone()).unwrap();
     let value =
         ValueTypeRef::try_new(ValueKind::List(child), root_nullable, storage.clone()).unwrap();
     let layout = ValueLayout::try_new(
@@ -442,7 +442,7 @@ fn cast_json_list_type(child_nullable: bool, root_nullable: bool) -> ValueType {
     ValueType::try_from_value(value, layout).unwrap()
 }
 
-fn checked_array_cast(
+fn checked_cast(
     source: ValueType,
     result: ValueType,
     source_kind: ExprKind,
@@ -514,7 +514,7 @@ fn array_cast_modes_preserve_live_and_unused_declarations() {
             Mode::Implicit,
             Mode::StoreAssignment,
         ] {
-            checked_array_cast(
+            checked_cast(
                 list(DataType::Int32, true),
                 list(DataType::Int64, true),
                 ExprKind::input(ValueId::new(0)),
@@ -523,7 +523,7 @@ fn array_cast_modes_preserve_live_and_unused_declarations() {
             )
             .unwrap();
             type_error(
-                checked_array_cast(
+                checked_cast(
                     list(DataType::Int32, true),
                     list(DataType::Int64, false),
                     ExprKind::input(ValueId::new(0)),
@@ -537,13 +537,76 @@ fn array_cast_modes_preserve_live_and_unused_declarations() {
 }
 
 #[test]
+fn implicit_number_cast_checks_live_and_unused_numeric_promotions() {
+    let input = ExprKind::input(ValueId::new(0));
+    for unused in [false, true] {
+        let number =
+            ValueType::try_with_logical_type(DataType::LargeBinary, true, ValueLogicalType::Number)
+                .unwrap();
+        let list_number = cast_nominal_list_type(ValueLogicalType::Number, true, true);
+        for carrier in [
+            DataType::Int8,
+            DataType::Int16,
+            DataType::Int32,
+            DataType::Int64,
+            DataType::Decimal128(38, 19),
+            DataType::Null,
+        ] {
+            checked_cast(
+                ValueType::new(carrier.clone(), true),
+                number.clone(),
+                input.clone(),
+                TrinoCastMode::Implicit,
+                unused,
+            )
+            .unwrap();
+            checked_cast(
+                cast_list_type(carrier, true, true),
+                list_number.clone(),
+                input.clone(),
+                TrinoCastMode::Implicit,
+                unused,
+            )
+            .unwrap();
+        }
+        let json =
+            ValueType::try_with_logical_type(DataType::LargeBinary, true, ValueLogicalType::Json)
+                .unwrap();
+        for (source, result) in [
+            (ValueType::new(DataType::Float32, true), number.clone()),
+            (ValueType::new(DataType::Float64, true), number.clone()),
+            (ValueType::new(DataType::Utf8, true), number.clone()),
+            (ValueType::new(DataType::LargeBinary, true), number.clone()),
+            (json, number.clone()),
+            (number, ValueType::new(DataType::Int64, true)),
+            (cast_list_type(DataType::Float64, true, true), list_number),
+            (
+                cast_list_type(DataType::Null, true, true),
+                cast_nominal_list_type(ValueLogicalType::Number, false, true),
+            ),
+        ] {
+            type_error(
+                checked_cast(
+                    source,
+                    result,
+                    input.clone(),
+                    TrinoCastMode::Implicit,
+                    unused,
+                ),
+                "carrier CAST cannot establish or erase a logical identity",
+            );
+        }
+    }
+}
+
+#[test]
 fn null_list_json_cast_checks_live_and_unused_definitions_and_full_types() {
     let input = ExprKind::input(ValueId::new(0));
     for unused in [false, true] {
         for (source_nullable, result_nullable) in [(false, false), (false, true), (true, true)] {
-            checked_array_cast(
+            checked_cast(
                 cast_list_type(DataType::Null, true, source_nullable),
-                cast_json_list_type(true, result_nullable),
+                cast_nominal_list_type(ValueLogicalType::Json, true, result_nullable),
                 input.clone(),
                 TrinoCastMode::Implicit,
                 unused,
@@ -553,19 +616,19 @@ fn null_list_json_cast_checks_live_and_unused_definitions_and_full_types() {
         for (source, result) in [
             (
                 cast_list_type(DataType::Null, true, false),
-                cast_json_list_type(false, true),
+                cast_nominal_list_type(ValueLogicalType::Json, false, true),
             ),
             (
                 cast_list_type(DataType::Null, true, true),
-                cast_json_list_type(true, false),
+                cast_nominal_list_type(ValueLogicalType::Json, true, false),
             ),
             (
                 ValueType::new(DataType::Null, true),
-                cast_json_list_type(true, true),
+                cast_nominal_list_type(ValueLogicalType::Json, true, true),
             ),
         ] {
             type_error(
-                checked_array_cast(
+                checked_cast(
                     source,
                     result,
                     input.clone(),
@@ -601,7 +664,7 @@ fn checked_nonempty_list_constant_cannot_gain_json_identity_in_live_or_unused_ca
     )));
     binary.values().append_value(b"\x02\x20");
     binary.append(true);
-    let target = cast_json_list_type(true, true);
+    let target = cast_nominal_list_type(ValueLogicalType::Json, true, true);
     let arrays: [(ArrayRef, bool); 2] = [
         (Arc::new(utf8.finish()), false),
         (Arc::new(binary.finish()), true),
@@ -635,7 +698,7 @@ fn checked_nonempty_list_constant_cannot_gain_json_identity_in_live_or_unused_ca
         work.finish().unwrap();
         for unused in [false, true] {
             type_error(
-                checked_array_cast(
+                checked_cast(
                     original.value_type().clone(),
                     target.clone(),
                     ExprKind::Constant(reference),

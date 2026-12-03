@@ -189,7 +189,7 @@ ORDER BY t.pk;
 -- query 25
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
 WITH json_rows(s4) AS (
-    VALUES CAST(ROW(1, JSON '1') AS ROW(c0 INTEGER, c1 JSON))
+    SELECT CAST(ROW(1, JSON '1') AS ROW(c0 INTEGER, c1 JSON))
 )
 SELECT s.s4, t.s5
 FROM ${case_db}.struct_test t CROSS JOIN json_rows s
@@ -227,12 +227,8 @@ ORDER BY t.pk;
 -- ========== IN / NOT IN subquery ==========
 
 -- query 30
--- Cross-type IN — STRUCT<int, array<string>> against STRUCT<int, string>.
--- StarRocks emits "of in predict are not compatible"; NovaRocks emits the
--- same shape diagnostic used for bare `=` between incompatible composites
--- ("does not support binary predicate operation"). Either is a valid
--- rejection.
--- @expect_error=does not support binary predicate operation
+-- Reject mismatched field types in the ROW-valued IN predicate.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
 SELECT s2 FROM ${case_db}.struct_test t
 WHERE s2 IN (SELECT s0 FROM ${case_db}.struct_test s)
 ORDER BY t.pk;
@@ -240,7 +236,7 @@ ORDER BY t.pk;
 -- query 31
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
 WITH json_rows(s4) AS (
-    VALUES CAST(ROW(1, JSON '1') AS ROW(c0 INTEGER, c1 JSON))
+    SELECT CAST(ROW(1, JSON '1') AS ROW(c0 INTEGER, c1 JSON))
 )
 SELECT s4 FROM json_rows
 WHERE s4 IN (SELECT s1 FROM ${case_db}.struct_test);

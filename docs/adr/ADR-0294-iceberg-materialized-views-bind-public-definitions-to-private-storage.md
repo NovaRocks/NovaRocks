@@ -1,5 +1,5 @@
 ---
-id: ADR-0293
+id: ADR-0294
 title: "Iceberg materialized views bind public definitions to private storage"
 domain: [frontend-mv, provider-spi, catalog]
 status: active

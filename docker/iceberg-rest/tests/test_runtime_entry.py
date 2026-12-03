@@ -40,6 +40,17 @@ import runtime_entry as entry
 from test_machine_runtime import Backend, Sweeper, bom
 
 
+def role_properties(path):
+    return dict(line.split("=", 1) for line in path.read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#"))
+
+
+def original_runtime(settings):
+    prefix = "novarocks.runtime."
+    return {key.removeprefix(prefix).replace("-", "_"): int(value)
+            for key, value in settings.items() if key.startswith(prefix)}
+
+
 class RendererCase(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -118,12 +129,12 @@ class RendererTests(RendererCase):
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertNotIn("minio", manifest)
         self.assertEqual(manifest["storage_owner"], snapshot["storage_owner"])
-        for role in ("fe", "be"):
-            config_path = output / publication.role_config_path(role)
-            config = tomllib.loads(config_path.read_text())
-            self.assertEqual(config["catalog"], {"management": "static"})
-            self.assertNotIn("connector", config)
-            extensions = config_path.parent / "novarocks/catalog-extensions"
+        for role in publication.ROLE_INSTANCES:
+            role_root = output / publication.role_etc_path(role)
+            config = role_properties(role_root / "config.properties")
+            self.assertEqual(config["catalog.management"], "static")
+            self.assertTrue((role_root / "jvm.config").is_file())
+            extensions = role_root / "novarocks/catalog-extensions"
             facts = (extensions / "ice_rest.properties").read_text()
             self.assertIn("s3.credential-source=aliyun-ecs-ram-role\n", facts)
             self.assertIn("s3.role-name=test-role\n", facts)
@@ -131,7 +142,7 @@ class RendererTests(RendererCase):
             self.assertIn("s3.data.scope-prefixes-file=storage-scope.json\n", facts)
             self.assertEqual(json.loads((extensions / "storage-scope.json").read_text()),
                              ["s3://test-bucket/fixture/"])
-            self.assertNotIn("s3.aws-access-key", (config_path.parent / "catalog/ice_rest.properties").read_text())
+            self.assertNotIn("s3.aws-access-key", (role_root / "catalog/ice_rest.properties").read_text())
         values = tomllib.loads((output / "sql-test.toml").read_text())["env"]
         self.assertNotIn("oss_ak", values)
         self.assertEqual(values["oss_path_style"], "false")
@@ -163,20 +174,44 @@ class RendererTests(RendererCase):
         self.assertEqual(env['NOVA_FIXTURE_MACHINE_GENERATION'], self.snapshot['generation'])
         self.assertEqual(env['AWS_S3_ACCESS_KEY_ID'], self.snapshot['credentials']['access_key'])
         self.assertEqual(env['NOVAROCKS_PAIMON_DOCKER_NETWORK'], self.snapshot['network'])
-        fe_path = directory / publication.role_config_path("fe")
-        fe = tomllib.loads(fe_path.read_text())
-        self.assertEqual(env["NOVAROCKS_FE_CONFIG"], str(fe_path))
-        self.assertEqual(env["NOVAROCKS_BE_CONFIG"], str(directory / publication.role_config_path("be")))
-        self.assertEqual(fe["catalog"], {"management": "static"})
-        properties = (fe_path.parent / "catalog/ice_rest.properties").read_text()
-        self.assertIn("iceberg.rest-catalog.uri=" + env["NOVAROCKS_ICEBERG_REST_URI"], properties)
-        self.assertIn("s3.aws-access-key=${ENV:AWS_S3_ACCESS_KEY_ID}\n", properties)
-        self.assertNotIn(self.snapshot["credentials"]["secret_key"], properties)
-        self.assertEqual(fe['state_store']['path'], str(self.entry / 'frontend-state.sqlite'))
+        ids, bind_ports, data_roots = set(), set(), set()
+        for instance in publication.ROLE_INSTANCES:
+            role_root = directory / publication.role_etc_path(instance)
+            self.assertEqual(env[entry.ROLE_ETC_VARIABLES[instance]], str(role_root))
+            self.assertEqual(manifest["novarocks"]["role_etc_dirs"][instance], str(role_root))
+            settings = role_properties(role_root / "config.properties")
+            node = role_properties(role_root / "node.properties")
+            sidecar = role_properties(role_root / "novarocks.properties")
+            self.assertEqual(settings["catalog.management"], "static")
+            self.assertEqual(settings["coordinator"], str(instance == "fe").lower())
+            if instance == "fe":
+                self.assertEqual(settings["node-scheduler.include-coordinator"], "false")
+                self.assertEqual(sidecar["novarocks.state-store.path"], str(self.entry / "frontend-state.sqlite"))
+                bind_ports.add(int(sidecar["novarocks.local-client.port"]))
+            else:
+                self.assertNotIn("node-scheduler.include-coordinator", settings)
+                bind_ports.add(int(sidecar["novarocks.native.control-port"]))
+            self.assertEqual(node["node.environment"], manifest["novarocks"]["node_environment"])
+            self.assertEqual(node["node.id"], manifest["novarocks"]["role_endpoints"][instance]["installation_id"])
+            self.assertEqual(node["node.data-dir"], manifest["novarocks"]["role_data_dirs"][instance])
+            self.assertEqual(node["node.internal-address"], "${ENV:NOVA_TRINO_NODE_ADDRESS}")
+            ids.add(node["node.id"])
+            data_roots.add(node["node.data-dir"])
+            bind_ports.add(int(settings["http-server.http.port"]))
+            bind_ports.add(int(sidecar["novarocks.native.port"]))
+            properties = (role_root / "catalog/ice_rest.properties").read_text()
+            self.assertIn("iceberg.rest-catalog.uri=${ENV:NOVAROCKS_ICEBERG_REST_URI}", properties)
+            self.assertIn("s3.endpoint=${ENV:AWS_S3_ENDPOINT}", properties)
+            self.assertIn("s3.aws-access-key=${ENV:AWS_S3_ACCESS_KEY_ID}\n", properties)
+            self.assertNotIn(self.snapshot["credentials"]["secret_key"], properties)
+            self.assertEqual((role_root / "config.properties").stat().st_mode & 0o777, 0o644)
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(len(data_roots), 4)
+        self.assertEqual(len(bind_ports), 12)
         cluster = tomllib.loads((directory / 'sql-test.toml').read_text())['cluster']
         self.assertEqual(cluster, {
             'host': '127.0.0.1',
-            'trino_port': str(fe['standalone_server']['trino_port']),
+            'trino_port': str(manifest["novarocks"]["role_endpoints"]["fe"]["local_sql_port"]),
             'user': 'root',
         })
         self.assertEqual(env['NOVA_ENV_TRINO_PORT'], cluster['trino_port'])
@@ -186,9 +221,16 @@ class RendererTests(RendererCase):
 
     @staticmethod
     def flatten_role_configs(directory):
-        for role in ("fe", "be"):
-            path = directory / publication.role_config_path(role)
-            (directory / f"{role}.toml").write_text(path.read_text())
+        # Build the old revision's fixture argument directly for its archival
+        # retirement assertions. The active renderer produces only role directories.
+        for role, instance in (("fe", "fe"), ("be", "be0")):
+            path = directory / publication.role_etc_path(instance) / "novarocks.properties"
+            sidecar = role_properties(path)
+            runtime_keys = "".join(f"{key} = {value}\n" for key, value in original_runtime(sidecar).items())
+            text = "[runtime]\n" + runtime_keys
+            if role == "fe":
+                text += "\n[standalone_server]\ntrino_port = " + sidecar["novarocks.local-client.port"] + "\n"
+            (directory / f"{role}.toml").write_text(text)
 
     def test_retired_exchange_keys_get_new_publication_without_rewriting_old_configs(self):
         render_current = entry.render_role_configs
@@ -214,9 +256,9 @@ class RendererTests(RendererCase):
         self.assertNotEqual(original, current)
         self.assertEqual(original_bytes,
             {name: (original / name).read_bytes() for name in names})
-        for role in ('fe', 'be'):
+        for role, instance in (('fe', 'fe'), ('be', 'be0')):
             old_runtime = tomllib.loads((original / f'{role}.toml').read_text())['runtime']
-            new_runtime = tomllib.loads((current / publication.role_config_path(role)).read_text())['runtime']
+            new_runtime = original_runtime(role_properties(current / publication.role_etc_path(instance) / "novarocks.properties"))
             self.assertEqual(old_runtime.pop('exchange_wait_ms'), 300000)
             self.assertEqual(old_runtime.pop('exchange_io_threads'), 1)
             self.assertNotIn('exchange_wait_ms', new_runtime)
@@ -245,9 +287,9 @@ class RendererTests(RendererCase):
         self.assertNotEqual(original, current)
         self.assertEqual(self.publication_hashes(original), old_hashes)
         original_fe = tomllib.loads((original / 'fe.toml').read_text())['standalone_server']
-        current_fe = tomllib.loads((current / publication.role_config_path("fe")).read_text())['standalone_server']
+        current_fe = role_properties(current / publication.role_etc_path("fe") / "novarocks.properties")
         self.assertTrue(original_fe['mv_refresh_scheduler_enabled'])
-        self.assertNotIn('mv_refresh_scheduler_enabled', current_fe)
+        self.assertFalse(any('mv-refresh-scheduler-enabled' in key for key in current_fe))
 
     def test_same_configuration_reuses_exact_publication_and_env_bytes(self):
         first = self.bind()
@@ -373,9 +415,9 @@ class RendererTests(RendererCase):
         self.assertEqual(publication.read(self.entry)['published_dir'], str(current_directory))
         cluster = tomllib.loads((current_directory / 'sql-test.toml').read_text())['cluster']
         self.assertEqual(set(cluster), {'host', 'trino_port', 'user'})
-        fe = tomllib.loads((current_directory / publication.role_config_path("fe")).read_text())
-        self.assertEqual(cluster['trino_port'], str(fe['standalone_server']['trino_port']))
-        self.assertNotIn('mysql_port', fe['standalone_server'])
+        fe = role_properties(current_directory / publication.role_etc_path("fe") / "novarocks.properties")
+        self.assertEqual(cluster['trino_port'], fe['novarocks.local-client.port'])
+        self.assertNotIn('novarocks.local-client.mysql-port', fe)
         old_fe = tomllib.loads((old_directory / 'fe.toml').read_text())
         self.assertEqual(old_cluster['port'], str(old_fe['standalone_server']['mysql_port']))
         self.assertEqual(old_hashes, self.publication_hashes(old_directory))
@@ -460,7 +502,8 @@ class RendererTests(RendererCase):
 
     def test_corrupt_publication_fails_closed(self):
         first = self.bind()
-        (Path(first['published_dir']) / "roles/be/catalog/ice_rest.properties").write_text('corrupt')
+        (Path(first['published_dir']) / publication.role_etc_path("be0")
+         / "catalog/ice_rest.properties").write_text('corrupt')
         with self.assertRaisesRegex(runtime.RuntimeFailure, 'IncompletePublication'):
             publication.read(self.entry)
         with self.assertRaisesRegex(runtime.RuntimeFailure, 'IncompletePublication'):

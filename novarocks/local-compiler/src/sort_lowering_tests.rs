@@ -134,7 +134,15 @@ pub(super) fn package(
             )
             .unwrap();
         let limit = NodeId::new(9);
-        builder.add_limit(limit, project, Some(1), 0).unwrap();
+        builder
+            .add_limit(
+                limit,
+                project,
+                Some(1),
+                0,
+                novarocks_physical_plan::LimitPhase::Single,
+            )
+            .unwrap();
         limit
     } else {
         sort
@@ -292,6 +300,7 @@ fn global_sort_downstream_project_filter_limit_keep_original_ordered_source() {
         ProgramNodeKind::Limit {
             limit: Some(1),
             offset: 0,
+            scope: novarocks_local_program::LimitScope::WholeInput,
             ..
         }
     ));

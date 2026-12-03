@@ -1333,6 +1333,7 @@ mod tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
             provider_source:

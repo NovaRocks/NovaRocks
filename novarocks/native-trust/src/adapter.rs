@@ -24,7 +24,10 @@ use novarocks_resource_contract::{
 };
 use novarocks_transport_io::BoxedIo;
 
-use crate::{AutomaticTlsMaterial, NativeTlsMaterial, NativeTransportMode, NativeTrustFailureKind};
+use crate::{
+    AutomaticTlsMaterial, NativeTlsMaterial, NativeTransportMode, NativeTrustFailureKind,
+    decode_ip_hostname,
+};
 
 /// How many Native DNS resolutions may run at once in one process.
 ///
@@ -39,8 +42,8 @@ static PROCESS_DNS_RESOLVER: LazyLock<NativeDnsResolver> =
 
 /// Bounded resolution of a Native endpoint's reference host.
 ///
-/// An IP-literal endpoint is used as is. A DNS endpoint is resolved with the
-/// standard library resolver inside a closure NovaRocks hands to
+/// A literal or Airlift-encoded IP needs no DNS resolution. Other DNS hosts
+/// use the standard library resolver inside a closure NovaRocks hands to
 /// `spawn_blocking`; the concurrency position is moved into that closure, so
 /// it is returned only when the blocking call itself has returned, even if
 /// the future that awaited it was cancelled first. Resolved addresses are only
@@ -107,7 +110,12 @@ impl NativeDnsResolver {
         let port = endpoint.port();
         let host = match endpoint.reference_host() {
             NativeReferenceHost::Ip(address) => return Ok(vec![SocketAddr::new(*address, port)]),
-            NativeReferenceHost::Dns(name) => name.as_str().to_owned(),
+            NativeReferenceHost::Dns(name) => {
+                if let Some(address) = decode_ip_hostname(name.as_str()) {
+                    return Ok(vec![SocketAddr::new(address, port)]);
+                }
+                name.as_str().to_owned()
+            }
         };
         let position = Arc::clone(&self.positions)
             .acquire_owned()
@@ -484,21 +492,38 @@ mod dns_tests {
     }
 
     #[tokio::test]
-    async fn ip_literal_endpoints_skip_resolution_and_take_no_position() {
+    async fn literal_and_encoded_ip_endpoints_skip_dns_resolution() {
         let resolver = NativeDnsResolver::new(0);
         for (text, expected) in [
             ("127.0.0.1:9070", "127.0.0.1:9070"),
             ("[::1]:9071", "[::1]:9071"),
+            ("192-0-2-7.ip:9070", "192.0.2.7:9070"),
+            ("x2001-db8--7.ip:9071", "[2001:db8::7]:9071"),
         ] {
             let endpoint: NativeEndpoint = text.parse().unwrap();
             let resolved = resolver
                 .resolve_with(&endpoint, |_, _| -> std::io::Result<Vec<SocketAddr>> {
-                    panic!("an IP literal must not reach the resolver")
+                    panic!("a known IP must not reach the DNS resolver")
                 })
                 .await
                 .unwrap();
             assert_eq!(resolved, vec![expected.parse::<SocketAddr>().unwrap()]);
         }
+    }
+
+    #[tokio::test]
+    async fn ordinary_ip_suffix_still_uses_dns() {
+        let resolver = NativeDnsResolver::new(1);
+        let endpoint: NativeEndpoint = "catalog.ip:9072".parse().unwrap();
+        let resolved = resolver
+            .resolve_with(&endpoint, |host, port| {
+                assert_eq!(host, "catalog.ip");
+                assert_eq!(port, 9072);
+                Ok(vec![SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)])
+            })
+            .await
+            .unwrap();
+        assert_eq!(resolved, vec!["127.0.0.1:9072".parse().unwrap()]);
     }
 
     #[tokio::test]

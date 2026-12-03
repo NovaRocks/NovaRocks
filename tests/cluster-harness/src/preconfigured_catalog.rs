@@ -31,20 +31,31 @@ use crate::effective_launch_config::sha256_bytes;
 /// Exact role-local inputs owned by one generated READY fixture publication.
 pub struct PublishedRoleCatalogs {
     frontend: PathBuf,
-    backend: PathBuf,
+    backends: [PathBuf; 3],
     ecs_role_name: Option<String>,
 }
 
 impl PublishedRoleCatalogs {
     pub fn from_environment(env_file: &Path) -> Result<Self> {
-        let frontend = std::env::var_os("NOVAROCKS_FE_CONFIG")
-            .context("missing published NOVAROCKS_FE_CONFIG fixture config")?;
-        let backend = std::env::var_os("NOVAROCKS_BE_CONFIG")
-            .context("missing published NOVAROCKS_BE_CONFIG fixture config")?;
-        Self::read(env_file, Path::new(&frontend), Path::new(&backend))
+        let role_input = |name| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .with_context(|| format!("missing published {name} fixture directory"))
+        };
+        let frontend = role_input("NOVAROCKS_FE_ETC_DIR")?;
+        let backends = [
+            role_input("NOVAROCKS_BE_ETC_DIR")?,
+            role_input("NOVAROCKS_BE1_ETC_DIR")?,
+            role_input("NOVAROCKS_BE2_ETC_DIR")?,
+        ];
+        Self::read(
+            env_file,
+            &frontend,
+            backends.each_ref().map(PathBuf::as_path),
+        )
     }
 
-    fn read(env_file: &Path, frontend: &Path, backend: &Path) -> Result<Self> {
+    fn read(env_file: &Path, frontend: &Path, backends: [&Path; 3]) -> Result<Self> {
         let env_file = env_file.canonicalize()?;
         let root = env_file.parent().context("fixture publication directory")?;
         let manifest: serde_json::Value =
@@ -61,15 +72,16 @@ impl PublishedRoleCatalogs {
             "fixture manifest identifies a different publication"
         );
         let role_config = |role: &str, supplied: &Path| -> Result<PathBuf> {
-            let expected = root.join("roles").join(role).join(format!("{role}.toml"));
-            let declared = manifest["novarocks"][format!("{role}_config")]
+            let expected = root.join("roles").join(role);
+            let declared = manifest["novarocks"]["role_etc_dirs"][role]
                 .as_str()
-                .context("fixture publication omitted a role configuration")?;
+                .context("fixture publication omitted a role directory")?;
             anyhow::ensure!(
                 Path::new(declared) == expected
                     && supplied.canonicalize()? == expected
-                    && expected.canonicalize()? == expected,
-                "{role} config does not belong to the original fixture publication"
+                    && expected.canonicalize()? == expected
+                    && expected.join("config.properties").is_file(),
+                "{role} directory does not belong to the original fixture publication"
             );
             Ok(expected)
         };
@@ -94,7 +106,11 @@ impl PublishedRoleCatalogs {
         };
         Ok(Self {
             frontend: role_config("fe", frontend)?,
-            backend: role_config("be", backend)?,
+            backends: [
+                role_config("be0", backends[0])?,
+                role_config("be1", backends[1])?,
+                role_config("be2", backends[2])?,
+            ],
             ecs_role_name,
         })
     }
@@ -108,24 +124,30 @@ impl PublishedRoleCatalogs {
             .ecs_role_name
             .as_deref()
             .context("publication does not own ECS credentials")?;
-        let role_config = match role {
-            ClusterRole::Fe => &self.frontend,
-            ClusterRole::Be => &self.backend,
+        let directories: &[PathBuf] = match role {
+            ClusterRole::Fe => std::slice::from_ref(&self.frontend),
+            ClusterRole::Be => self.backends.as_slice(),
         };
-        // Both files have the same generated basename, under distinct role roots.
-        let scope = role_config
-            .parent()
-            .context("published role configuration directory")?
-            .join("novarocks/catalog-extensions/storage-scope.json");
-        anyhow::ensure!(
-            scope.canonicalize()? == scope,
-            "published ECS scope leaves its role configuration directory"
-        );
-        let prefixes: Vec<String> = serde_json::from_slice(&std::fs::read(scope)?)?;
-        anyhow::ensure!(
-            !prefixes.is_empty() && prefixes.iter().all(|prefix| !prefix.is_empty()),
-            "published ECS fixture scope is empty"
-        );
+        let read_scope = |role_directory: &Path| -> Result<Vec<String>> {
+            let scope = role_directory.join("novarocks/catalog-extensions/storage-scope.json");
+            anyhow::ensure!(
+                scope.canonicalize()? == scope,
+                "published ECS scope leaves its role directory"
+            );
+            let prefixes: Vec<String> = serde_json::from_slice(&std::fs::read(scope)?)?;
+            anyhow::ensure!(
+                !prefixes.is_empty() && prefixes.iter().all(|prefix| !prefix.is_empty()),
+                "published ECS fixture scope is empty"
+            );
+            Ok(prefixes)
+        };
+        let prefixes = read_scope(&directories[0])?;
+        for directory in &directories[1..] {
+            anyhow::ensure!(
+                read_scope(directory)? == prefixes,
+                "published backend scopes differ for a shared SQL fixture"
+            );
+        }
         Ok((role_name, prefixes))
     }
 }
@@ -139,7 +161,7 @@ pub struct RoleCatalogFixture {
     pub trino_compatible: bool,
 }
 
-/// A frozen fixture directory whose sidecars accompany the role TOML.
+/// A frozen fixture directory whose declarations accompany the role properties.
 pub struct PreparedRoleCatalogDirectory {
     root: PathBuf,
     sha256: String,
@@ -293,7 +315,39 @@ impl PreparedRoleCatalogDirectory {
     }
 }
 
-fn java_properties(properties: &BTreeMap<String, String>) -> String {
+/// Bind the authored role settings and any selected catalog declaration files.
+/// Credential references remain in their original authored form here.
+pub fn role_directory_digest(root: &Path) -> Result<String> {
+    let mut canonical = Vec::new();
+    let mut append = |name: &str, content: &[u8]| {
+        for part in [name.as_bytes(), content] {
+            canonical.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            canonical.extend_from_slice(part);
+        }
+    };
+    for (name, required) in [
+        ("config.properties", true),
+        ("node.properties", false),
+        ("novarocks.properties", false),
+        ("log.properties", false),
+        ("jvm.config", false),
+        ("secrets.toml", false),
+        ("catalog-store.properties", false),
+    ] {
+        match std::fs::read(root.join(name)) {
+            Ok(content) => append(name, &content),
+            Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("read role input {name}")),
+        }
+    }
+    if root.join("catalog").is_dir() {
+        let catalog = PreparedRoleCatalogDirectory::digest(root)?;
+        append("catalog", catalog.as_bytes());
+    }
+    Ok(sha256_bytes(&canonical))
+}
+
+pub fn java_properties(properties: &BTreeMap<String, String>) -> String {
     let mut text = String::new();
     for (key, value) in properties {
         push_property_text(&mut text, key);
@@ -317,6 +371,16 @@ fn push_property_text(destination: &mut String, text: &str) {
     }
 }
 
+/// Escape a Launcher node-property value while preserving its UTF-8 bytes.
+pub fn launcher_property_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+        .replace('\u{0c}', "\\f")
+}
+
 #[cfg(test)]
 mod published_role_catalog_tests {
     use super::*;
@@ -328,15 +392,18 @@ mod published_role_catalog_tests {
         let root = directory.path().canonicalize().unwrap();
         let env_file = root.join("env.sh");
         std::fs::write(&env_file, "").unwrap();
-        let frontend = root.join("roles/fe/fe.toml");
-        let backend = root.join("roles/be/be.toml");
-        for (role, config) in [("fe", &frontend), ("be", &backend)] {
-            let scopes = config
-                .parent()
-                .unwrap()
-                .join("novarocks/catalog-extensions");
+        let frontend = root.join("roles/fe");
+        let backends = ["be0", "be1", "be2"].map(|name| root.join("roles").join(name));
+        for (role, directory) in
+            std::iter::once(("fe", &frontend)).chain(backends.iter().map(|path| ("be", path)))
+        {
+            let scopes = directory.join("novarocks/catalog-extensions");
             std::fs::create_dir_all(&scopes).unwrap();
-            std::fs::write(config, "[catalog]\nmanagement = \"static\"\n").unwrap();
+            std::fs::write(
+                directory.join("config.properties"),
+                "catalog.management=static\n",
+            )
+            .unwrap();
             std::fs::write(
                 scopes.join("storage-scope.json"),
                 serde_json::to_vec(&[format!("s3://bucket/{role}")]).unwrap(),
@@ -349,13 +416,12 @@ mod published_role_catalog_tests {
             serde_json::to_vec(&json!({
                 "ready": true,
                 "runtime": {"publication_dir": root},
-                "novarocks": {"fe_config": frontend, "be_config": backend},
+                "novarocks": {"role_etc_dirs": {"fe":frontend,"be0":backends[0],"be1":backends[1],"be2":backends[2]}},
                 "object_store": {"config": {"role_name": "fixture-role"}},
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let catalogs = PublishedRoleCatalogs::read(&env_file, &frontend, &backend).unwrap();
+            })).unwrap(),
+        ).unwrap();
+        let backend_paths = backends.each_ref().map(PathBuf::as_path);
+        let catalogs = PublishedRoleCatalogs::read(&env_file, &frontend, backend_paths).unwrap();
         assert!(catalogs.is_node_local());
         for (role, prefix) in [
             (ClusterRole::Fe, "s3://bucket/fe"),
@@ -365,9 +431,17 @@ mod published_role_catalog_tests {
             assert_eq!(name, "fixture-role");
             assert_eq!(prefixes, [prefix]);
         }
-        assert!(PublishedRoleCatalogs::read(&env_file, &backend, &frontend).is_err());
-        let outside = root.join("fe.toml");
-        std::fs::write(&outside, "").unwrap();
-        assert!(PublishedRoleCatalogs::read(&env_file, &outside, &backend).is_err());
+        assert!(PublishedRoleCatalogs::read(&env_file, &backends[0], backend_paths).is_err());
+        assert!(
+            PublishedRoleCatalogs::read(
+                &env_file,
+                &frontend,
+                [&backends[0], &backends[0], &backends[2]]
+            )
+            .is_err()
+        );
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        assert!(PublishedRoleCatalogs::read(&env_file, &outside, backend_paths).is_err());
     }
 }

@@ -16,3 +16,5 @@
 // under the License.
 
 mod deployment_config;
+mod role_catalogs;
+mod role_state_store;

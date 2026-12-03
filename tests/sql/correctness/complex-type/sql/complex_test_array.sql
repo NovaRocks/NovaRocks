@@ -278,7 +278,7 @@ insert into t2 VALUES ROW(1, ARRAY[ARRAY[ARRAY['10'], ARRAY['20'], ARRAY['30']],
 
 -- query 44
 USE ${case_db};
-select aad_1 != aas_1  from t2;
+SELECT aad_1 <> CAST(aas_1 AS ARRAY(ARRAY(ARRAY(DECIMAL(26,2))))) FROM t2;
 
 -- name: test_array_generate
 -- query 45
@@ -314,139 +314,133 @@ USE ${case_db};
 select sequence(3,3);
 
 -- query 53
--- @skip_result_check=true
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR,2
 USE ${case_db};
-select sequence(3,2,1);
+SELECT sequence(3, 2, 1);
 
 -- query 54
 USE ${case_db};
-select sequence('2025-10-01', '2025-10-05',1);
+SELECT sequence(DATE '2025-10-01', DATE '2025-10-05');
 
 -- query 55
 USE ${case_db};
-select sequence('2025-10-01', '2025-10-05',1, 'day');
+SELECT sequence(DATE '2025-10-01', DATE '2025-10-05', INTERVAL '1' DAY);
 
 -- query 56
--- @skip_result_check=true
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR,2
 USE ${case_db};
-select sequence('2025-10-01', '2025-10-05',0, 'day');
+SELECT sequence(DATE '2025-10-01', DATE '2025-10-05', INTERVAL '0' DAY);
 
 -- query 57
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,2
 USE ${case_db};
-select sequence('2025-10-01', 10000, 0, 'day');
+SELECT sequence(DATE '2025-10-01', BIGINT '10000', INTERVAL '0' DAY);
 
 -- query 58
 USE ${case_db};
-select sequence('2025-10-01', 'abc', 1);
+SELECT sequence(DATE '2025-10-01', TRY_CAST('abc' AS DATE), INTERVAL '1' DAY);
 
 -- query 59
--- @expect_error_tier=target
--- @expect_sql_code=query.execution.invalid_data
--- @expect_sql_phase=Execution
--- @expect_error=[query.execution.invalid_data]
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR,2
 USE ${case_db};
-select sequence('2025-10-01', '2025-10-05',-1, 'day');
+SELECT sequence(DATE '2025-10-01', DATE '2025-10-05', INTERVAL '-1' DAY);
 
 -- query 60
 USE ${case_db};
-select sequence(DATE'2025-10-01', DATE'2025-10-05',1, 'day');
+SELECT sequence(DATE '2025-10-01', DATE '2025-10-05', INTERVAL '1' DAY);
 
 -- query 61
 USE ${case_db};
-select sequence(TIMESTAMP'2025-10-01', TIMESTAMP'2025-10-05',1, 'day');
+SELECT sequence(TIMESTAMP '2025-10-01 00:00:00', TIMESTAMP '2025-10-05 00:00:00', INTERVAL '1' DAY);
 
 -- query 62
 USE ${case_db};
-select sequence('2025-10-01', '2027-10-05',1, 'year');
+SELECT sequence(DATE '2025-10-01', DATE '2027-10-05', INTERVAL '1' YEAR);
 
 -- query 63
 USE ${case_db};
-select sequence('2025-10-01', '2027-10-05',1, 'quarter');
+SELECT sequence(DATE '2025-10-01', DATE '2027-10-05', INTERVAL '3' MONTH);
 
 -- query 64
 USE ${case_db};
-select sequence('2025-10-01', '2026-10-05',2, 'month');
+SELECT sequence(DATE '2025-10-01', DATE '2026-10-05', INTERVAL '2' MONTH);
 
 -- query 65
 USE ${case_db};
-select sequence('2025-10-01', '2025-12-05',2, 'week');
+SELECT sequence(DATE '2025-10-01', DATE '2025-12-05', INTERVAL '14' DAY);
 
 -- query 66
 USE ${case_db};
-select sequence('2025-10-01', '2025-10-05',2, 'day');
+SELECT sequence(DATE '2025-10-01', DATE '2025-10-05', INTERVAL '2' DAY);
 
 -- query 67
 USE ${case_db};
-select sequence('2025-10-01 14:28:31', '2025-10-01 23:12:36',3, 'hour');
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:31', TIMESTAMP '2025-10-01 23:12:36', INTERVAL '3' HOUR);
 
 -- query 68
 USE ${case_db};
-select sequence('2025-10-01 14:28:31', '2025-10-01 15:12:36',8, 'minute');
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:31', TIMESTAMP '2025-10-01 15:12:36', INTERVAL '8' MINUTE);
 
 -- query 69
 USE ${case_db};
-select sequence('2025-10-01 14:28:31', '2025-10-01 14:29:36',10, 'second');
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:31', TIMESTAMP '2025-10-01 14:29:36', INTERVAL '10' SECOND);
 
 -- query 70
 USE ${case_db};
-select sequence('2025-10-01 14:28:31', '2025-10-01 14:28:34',500, 'millisecond');
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:31', TIMESTAMP '2025-10-01 14:28:34', INTERVAL '0.500' SECOND);
 
 -- query 71
 USE ${case_db};
-select sequence('2025-10-01 14:28:31', '2025-10-01 14:28:32.800000',500000, 'microsecond');
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:31', TIMESTAMP '2025-10-01 14:28:32.800000', INTERVAL '0.500' SECOND);
 
 -- query 72
 USE ${case_db};
-select sequence('2027-10-05', '2025-10-01',1, 'year');
+SELECT sequence(DATE '2027-10-05', DATE '2025-10-01', INTERVAL '-1' YEAR);
 
 -- query 73
 USE ${case_db};
-select sequence('2027-10-05', '2025-10-01',1, 'quarter');
+SELECT sequence(DATE '2027-10-05', DATE '2025-10-01', INTERVAL '-3' MONTH);
 
 -- query 74
 USE ${case_db};
-select sequence('2026-10-05', '2025-10-01',2, 'month');
+SELECT sequence(DATE '2026-10-05', DATE '2025-10-01', INTERVAL '-2' MONTH);
 
 -- query 75
 USE ${case_db};
-select sequence('2025-12-05', '2025-10-01',2, 'week');
+SELECT sequence(DATE '2025-12-05', DATE '2025-10-01', INTERVAL '-14' DAY);
 
 -- query 76
 USE ${case_db};
-select sequence('2025-10-05', '2025-10-01',2, 'day');
+SELECT sequence(DATE '2025-10-05', DATE '2025-10-01', INTERVAL '-2' DAY);
 
 -- query 77
 USE ${case_db};
-select sequence('2025-10-01 23:12:36', '2025-10-01 14:28:31',3, 'hour');
+SELECT sequence(TIMESTAMP '2025-10-01 23:12:36', TIMESTAMP '2025-10-01 14:28:31', INTERVAL '-3' HOUR);
 
 -- query 78
 USE ${case_db};
-select sequence('2025-10-01 15:12:36', '2025-10-01 14:28:31',8, 'minute');
+SELECT sequence(TIMESTAMP '2025-10-01 15:12:36', TIMESTAMP '2025-10-01 14:28:31', INTERVAL '-8' MINUTE);
 
 -- query 79
 USE ${case_db};
-select sequence('2025-10-01 14:29:36', '2025-10-01 14:28:31',10, 'second');
+SELECT sequence(TIMESTAMP '2025-10-01 14:29:36', TIMESTAMP '2025-10-01 14:28:31', INTERVAL '-10' SECOND);
 
 -- query 80
 USE ${case_db};
-select sequence('2025-10-01 14:28:34', '2025-10-01 14:28:31',500, 'millisecond');
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:34', TIMESTAMP '2025-10-01 14:28:31', INTERVAL '-0.500' SECOND);
 
 -- query 81
 USE ${case_db};
-select sequence('2025-10-01 14:28:32.800000', '2025-10-01 14:28:31',500000, 'microsecond');
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:32.800000', TIMESTAMP '2025-10-01 14:28:31', INTERVAL '-0.500' SECOND);
 
 -- query 82
--- @expect_error_tier=target
--- @expect_sql_code=query.execution.invalid_data
--- @expect_sql_phase=Execution
--- @expect_error=[query.execution.invalid_data]
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR,2
 USE ${case_db};
-select sequence('2025-10-05', '2025-10-01',-1, 'day');
+SELECT sequence(DATE '2025-10-05', DATE '2025-10-01', INTERVAL '1' DAY);
 
 -- query 83
--- @expect_error=array_generate requires step parameter must be a constant integer
 USE ${case_db};
-select sequence('2025-10-01 14:28:32.800000', '2025-10-01 14:28:31',NULL);
+SELECT sequence(TIMESTAMP '2025-10-01 14:28:32.800000', TIMESTAMP '2025-10-01 14:28:31', CAST(NULL AS INTERVAL DAY TO SECOND));
 
 -- name: test_array_repeat
 -- query 84
@@ -458,9 +452,9 @@ USE ${case_db};
 select repeat([1,2],3);
 
 -- query 86
--- @skip_result_check=true
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR,2
 USE ${case_db};
-select repeat(1,-1);
+SELECT repeat(1, -1);
 
 -- query 87
 -- @skip_result_check=true
@@ -518,17 +512,17 @@ USE ${case_db};
 INSERT INTO flatten_one_layer_arr_test (COLA, COLB) VALUES ROW(1, [1, 2, 3]);
 
 -- query 99
--- @expect_error=The only one input of array_flatten should be an array of arrays, rather than array<int(11)>
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,2
 USE ${case_db};
 SELECT flatten(COLB) FROM flatten_one_layer_arr_test ORDER BY COLA;
 
 -- query 100
--- @expect_error=The only one input of array_flatten should be an array of arrays, rather than array<int(11)>
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,2
 USE ${case_db};
 SELECT slice(flatten(COLB), 1, 2) FROM flatten_one_layer_arr_test ORDER BY COLA;
 
 -- query 101
--- @expect_error=The only one input of array_flatten should be an array of arrays, rather than array<int(11)>
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,2
 USE ${case_db};
 SELECT flatten(slice(COLB, 1, 2)) FROM flatten_one_layer_arr_test ORDER BY COLA;
 

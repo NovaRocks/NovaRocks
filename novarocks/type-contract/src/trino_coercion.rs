@@ -83,6 +83,12 @@ pub fn trino_common_scalar_kind(left: &ValueKind, right: &ValueKind) -> Option<V
             Scalar(DataType::Date32),
             Temporal(kind @ (TemporalType::Timestamp(_) | TemporalType::TimestampWithTimeZone(_))),
         ) => Some(Temporal(*kind)),
+        (ValueKind::Nominal(crate::ValueLogicalType::Number), Scalar(ty))
+        | (Scalar(ty), ValueKind::Nominal(crate::ValueLogicalType::Number))
+            if can_promote_to_number(ty) =>
+        {
+            Some(ValueKind::Nominal(crate::ValueLogicalType::Number))
+        }
         (Scalar(left), Scalar(right)) => common_numeric(left, right).map(Scalar),
         (String, String) => Some(String),
         (ValueKind::Binary, ValueKind::Binary) => Some(ValueKind::Binary),
@@ -406,8 +412,13 @@ fn common_value<E>(
                     .ordinary_byte_execution_layout()
                     .expect("ordinary SQL byte kind"),
                 ValueKind::Nominal(domain) => {
-                    debug_assert!(domain.validate_carrier(left_carrier).is_ok());
-                    creation.cloned_data_type(left_carrier)?
+                    let carrier = if left == &kind {
+                        left_carrier
+                    } else {
+                        right_carrier
+                    };
+                    debug_assert!(domain.validate_carrier(carrier).is_ok());
+                    creation.cloned_data_type(carrier)?
                 }
                 _ => unreachable!("a scalar common type cannot contain children"),
             };
@@ -432,6 +443,11 @@ fn common_field<E>(
     creation.name(name.len())?;
     creation.exact(|| arc_layout(Layout::new::<Field>()))?;
     Ok(Arc::new(Field::new(name, carrier, nullable)))
+}
+
+fn can_promote_to_number(ty: &DataType) -> bool {
+    integer_rank(ty).is_some()
+        || matches!(ty, DataType::Decimal128(..) if decimal_shape(ty).is_some())
 }
 
 fn common_numeric(left: &DataType, right: &DataType) -> Option<DataType> {
@@ -550,6 +566,31 @@ mod tests {
 
     use DataType::{Boolean, Decimal128, Float32, Int8, Int16, Int64};
     use ValueKind::{BoundedCharacter, Scalar, String, Temporal};
+
+    #[test]
+    fn common_number_type_preserves_its_nominal_carrier_in_either_order() {
+        use crate::ValueLogicalType;
+        let number = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            false,
+            ValueLogicalType::Number,
+        )
+        .unwrap();
+        let expected = number.with_nullable(true).unwrap();
+        for carrier in [Int64, Decimal128(38, 19), DataType::Null] {
+            let other = FunctionValueType::new(carrier, true);
+            for (left, right) in [(&other, &number), (&number, &other)] {
+                let common = trino_common_type_with_construction::<std::convert::Infallible>(
+                    left,
+                    right,
+                    ValueTypeStorageLifetime::pure(),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(common.as_ref(), Some(&expected));
+            }
+        }
+    }
 
     #[test]
     fn common_numeric_type_uses_the_reference_width_and_scale() {

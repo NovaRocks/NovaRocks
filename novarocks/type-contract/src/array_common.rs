@@ -177,6 +177,18 @@ fn pair<E>(
             .with_nullable_with_construction(nullable, storage, creation.observer())
             .map_err(Into::into);
     }
+    if [left, right]
+        .into_iter()
+        .any(|value| value.logical_type() == ValueLogicalType::Number)
+    {
+        return crate::trino_common_type_with_construction(
+            left,
+            right,
+            storage,
+            creation.observer(),
+        )?
+        .ok_or_else(|| rule(ArrayCommonRuleFailure::IncompatibleScalarTypes));
+    }
     if left.logical_type() != right.logical_type() {
         return Err(rule(ArrayCommonRuleFailure::IncompatibleDomains));
     }
@@ -337,6 +349,74 @@ pub fn array_common_coercion_types_valid_observed<E>(
                 observe,
             );
         }
+        if let (
+            ValueKind::Map {
+                key: source_key,
+                value: source_value,
+            },
+            DataType::Map(source_entry, _),
+            ValueKind::Map {
+                key: target_key,
+                value: target_value,
+            },
+            DataType::Map(target_entry, _),
+        ) = (source.kind(), source_layout, target.kind(), target_layout)
+        {
+            let (DataType::Struct(source_fields), DataType::Struct(target_fields)) =
+                (source_entry.data_type(), target_entry.data_type())
+            else {
+                return Ok(false);
+            };
+            // An UNKNOWN non-null key cannot inhabit any entry. The selected
+            // MAP conversion still checks the actual source and assembles the
+            // empty result in the target layout.
+            observe()?;
+            let empty_key_domain = matches!(source_key.kind(), ValueKind::Scalar(DataType::Null))
+                && !source_key.nullable()
+                && source_fields[0].data_type() == &DataType::Null
+                && !source_fields[0].is_nullable()
+                && !source_entry.is_nullable();
+            return Ok((empty_key_domain
+                || visit(
+                    source_key,
+                    source_fields[0].data_type(),
+                    target_key,
+                    target_fields[0].data_type(),
+                    observe,
+                )?)
+                && visit(
+                    source_value,
+                    source_fields[1].data_type(),
+                    target_value,
+                    target_fields[1].data_type(),
+                    observe,
+                )?);
+        }
+        if let (
+            ValueKind::Struct(source_fields),
+            DataType::Struct(source_fields_layout),
+            ValueKind::Struct(target_fields),
+            DataType::Struct(target_fields_layout),
+        ) = (source.kind(), source_layout, target.kind(), target_layout)
+        {
+            if source_fields.len() != target_fields.len() {
+                return Ok(false);
+            }
+            for (index, (source_field, target_field)) in
+                source_fields.iter().zip(target_fields.iter()).enumerate()
+            {
+                if !visit(
+                    source_field.value_type(),
+                    source_fields_layout[index].data_type(),
+                    target_field.value_type(),
+                    target_fields_layout[index].data_type(),
+                    observe,
+                )? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         if crate::function::typed_value::compatible(
             source,
             target,
@@ -359,6 +439,10 @@ pub fn array_common_coercion_types_valid_observed<E>(
             (source.kind(), target.kind())
         {
             return Ok(source.is_lossless_widening_to(*target));
+        }
+        if target.domain() == Some(ValueLogicalType::Number) {
+            return Ok(target_layout == &DataType::LargeBinary
+                && crate::trino_can_coerce_scalar(source.kind(), target.kind()));
         }
         Ok(matches!(
             (source.kind(), target.kind()),

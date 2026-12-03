@@ -47,6 +47,7 @@ enum RenderTypeKind {
   TEMPORAL = 22;
   UUID = 23;
   NATIVE_JSON = 24;
+  NUMBER = 25;
 }
 enum RenderTimeUnit {
   RENDER_TIME_UNIT_UNSPECIFIED = 0;
@@ -105,6 +106,7 @@ message TrinoJsonFamily {
   bool variant = 2;
   bool variant_binary = 3;
   bool parametric_interval = 4;
+  bool number = 5;
 }
 // A tree encoded as a flat table: protobuf depth is independent of semantic
 // nesting. Every node is referenced exactly once; sharing/cycles are refused.

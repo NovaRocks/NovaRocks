@@ -967,6 +967,7 @@ pub(super) fn compiled_fragment(
                         parametric_interval: false,
                         variant: true,
                         variant_binary: true,
+                        number: false,
                     },
                 ),
                 vec![RenderColumn {
@@ -1546,6 +1547,7 @@ fn scrape_frontend_metrics(context: &mut ScenarioContext) -> Result<String> {
         .timeout(Duration::from_secs(5))
         .build()?
         .get(format!("http://127.0.0.1:{port}/metrics"))
+        .header("X-Trino-User", "observer")
         .send()
         .context("scrape FE /metrics")?
         .error_for_status()

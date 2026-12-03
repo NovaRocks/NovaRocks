@@ -17,8 +17,8 @@
 //! Row-limit processor for LIMIT/OFFSET semantics.
 //!
 //! Responsibilities:
-//! - Tracks consumed and emitted row counts against configured limit and offset bounds.
-//! - Truncates or drops chunks deterministically once the row budget is exhausted.
+//! - Shares the row and offset budget among the drivers created by one factory.
+//! - Wakes those drivers when the budget runs out so each can retire its own upstream input.
 //!
 //! Key exported interfaces:
 //! - Types: `LimitProcessorFactory`.
@@ -33,13 +33,15 @@ use crate::runtime::task::ExecutionResult;
 #[cfg(test)]
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator::{
-    ConstructionFailure, InputConstructionFactory, InputEncodingPolicy, Operator,
+    ConstructionFailure, EncodedValueOccurrence, InputConstructionFactory, InputEncodingPolicy,
+    Operator,
 };
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
     driver_step::DriverStep,
     input::PreparedInput,
-    shape::{Transform, TransformKernel, TransformStart},
+    schedule::observer::Observable,
+    shape::{ControlStep, Transform, TransformKernel, TransformStart},
     step::{NextStep, StepResult},
 };
 #[cfg(test)]
@@ -51,6 +53,7 @@ use std::sync::Mutex;
 pub struct LimitProcessorFactory {
     name: String,
     state: Arc<Mutex<LimitState>>,
+    exhausted: Arc<Observable>,
 }
 
 #[derive(Debug)]
@@ -72,6 +75,7 @@ impl LimitProcessorFactory {
                 remaining_offset: offset,
                 remaining_limit: limit,
             })),
+            exhausted: Arc::new(Observable::new()),
         }
     }
 }
@@ -88,6 +92,7 @@ impl OperatorFactory for LimitProcessorFactory {
         Box::new(Transform::hydrating(LimitProcessorKernel {
             name: self.name.clone(),
             state: Arc::clone(&self.state),
+            exhausted: Arc::clone(&self.exhausted),
             construction_factory: None,
             prepared: false,
         }))
@@ -97,6 +102,7 @@ impl OperatorFactory for LimitProcessorFactory {
 struct LimitProcessorKernel {
     name: String,
     state: Arc<Mutex<LimitState>>,
+    exhausted: Arc<Observable>,
     construction_factory: Option<Arc<dyn InputConstructionFactory>>,
     prepared: bool,
 }
@@ -123,8 +129,32 @@ impl OperatorLifecycle for LimitProcessorKernel {
     }
 }
 
-impl InputEncodingPolicy for LimitProcessorKernel {}
+impl InputEncodingPolicy for LimitProcessorKernel {
+    fn retains_encoded_path(&self, _: EncodedValueOccurrence<'_>) -> bool {
+        true
+    }
+}
+
 impl TransformKernel for LimitProcessorKernel {
+    fn control_observable(&self) -> Option<Arc<Observable>> {
+        Some(self.exhausted.clone())
+    }
+
+    fn poll_receiver_control(
+        &mut self,
+        _ctx: &mut DriverStep<'_>,
+        receiver_empty: bool,
+    ) -> ExecutionResult<ControlStep> {
+        // A receiver that already accepted input must still prepare it. Only
+        // subsequent requests can be withdrawn when the shared budget is empty.
+        if receiver_empty && self.state.lock().expect("limit state lock").remaining_limit == Some(0)
+        {
+            Ok(ControlStep::Withdrawn)
+        } else {
+            Ok(ControlStep::Active)
+        }
+    }
+
     fn start(&self) -> TransformStart {
         if self.state.lock().expect("limit state lock").remaining_limit == Some(0) {
             TransformStart::Finished
@@ -142,9 +172,6 @@ impl TransformKernel for LimitProcessorKernel {
             return Err(ConstructionFailure::MissingOwner.into());
         }
         let chunk_rows = chunk.len();
-        if chunk_rows == 0 {
-            return Ok(StepResult::new(None, NextStep::NeedInput, 0));
-        }
         let (skip_rows, take_rows, exhausted_limit) = {
             let mut state = self.state.lock().expect("limit state lock");
             if state.remaining_limit == Some(0) {
@@ -164,7 +191,14 @@ impl TransformKernel for LimitProcessorKernel {
                 (skip_rows, take_rows, state.remaining_limit == Some(0))
             }
         };
-        let output = if take_rows > 0 {
+        if exhausted_limit && take_rows != 0 {
+            self.exhausted.notify_observers();
+        }
+        let output = if take_rows == 0 {
+            None
+        } else if take_rows == chunk_rows && chunk.chunk_schema().is_typed() {
+            Some(chunk)
+        } else {
             let factory = self
                 .construction_factory
                 .as_deref()
@@ -176,8 +210,6 @@ impl TransformKernel for LimitProcessorKernel {
                 owner.storage_lifetime(),
                 |step| owner.observe(0, &[], step),
             )?)
-        } else {
-            None
         };
         Ok(StepResult::new(
             output,
@@ -195,7 +227,7 @@ impl TransformKernel for LimitProcessorKernel {
 mod tests {
     use super::*;
     use crate::exec::pipeline::test_driver::TestDriver;
-    use arrow::array::{Int32Array, StringArray};
+    use arrow::array::{Array, ArrayRef, Int32Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
     use novarocks_types::SlotId;
@@ -402,6 +434,224 @@ mod tests {
         assert_eq!(chunk_values(&out2), vec![5, 6]);
 
         assert!(matches!(p.next(), NextStep::Finished));
+    }
+
+    fn typed_text(input: ArrayRef, layout: &DataType) -> Chunk {
+        use novarocks_type_contract::{
+            TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+        };
+        let pure = ValueTypeStorageLifetime::pure();
+        let slot = crate::exec::chunk::ChunkSlotSchema::try_new_typed(
+            SlotId::new(1),
+            Arc::new(Field::new("value", input.data_type().clone(), false)),
+            TypedValueBinding::try_new(
+                ValueTypeRef::try_new(ValueKind::String, false, pure.clone()).unwrap(),
+                ValueLayout::try_new(layout, pure.clone()).unwrap(),
+            )
+            .unwrap(),
+            None,
+            pure.clone(),
+        )
+        .unwrap();
+        let schema =
+            Arc::new(crate::exec::chunk::ChunkSchema::try_new_typed(vec![slot], pure).unwrap());
+        let rows = input.len();
+        Chunk::try_new_typed_with_columns_observed::<ConstructionFailure, _>(
+            schema,
+            vec![input],
+            rows,
+            |_| Ok(()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn limit_keeps_the_dictionary_backing_until_the_sliced_result_is_released() {
+        use crate::exec::pipeline::operator::hydrate_for_downstream_with_factory;
+        use arrow::array::DictionaryArray;
+        use arrow::datatypes::Int32Type;
+        struct Plain;
+        impl InputEncodingPolicy for Plain {}
+
+        let value = "wide string".repeat(8192);
+        let values: ArrayRef = Arc::new(StringArray::from(vec![value.as_str()]));
+        let values_backing = Arc::downgrade(&values);
+        let dictionary = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0; 8192]), values).unwrap(),
+        );
+        let mut chunk = typed_text(dictionary, &DataType::Utf8);
+        let source = crate::runtime::mem_tracker::MemTracker::new_root("limit dictionary source");
+        chunk.transfer_to(&source);
+        let source_charge = source.current();
+        assert!(source_charge > 0);
+        let declared = chunk.chunk_schema_ref();
+        let state = RuntimeState::default();
+        let mut op = LimitProcessorFactory::new(1, Some(1), 0).create(2, 0);
+        let construction_tracker =
+            crate::runtime::mem_tracker::MemTracker::new_root("limit boundary slice");
+        let construction =
+            crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+                crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+                construction_tracker.clone(),
+                state.error_state(),
+            )
+            .unwrap();
+        op.set_construction_factory(construction.clone());
+        op.prepare().unwrap();
+        let factory_charge = construction_tracker.current();
+        assert!(factory_charge > 0);
+        let mut driver = TestDriver::new(op.as_mut(), &state);
+        let mut result = driver.input_and_collect(chunk).unwrap();
+        assert!(matches!(driver.next(), NextStep::Finished));
+        let limited = result.pop().unwrap();
+        assert!(result.is_empty());
+        assert!(Arc::ptr_eq(&declared, &limited.chunk_schema_ref()));
+        let dictionary = limited.columns()[0]
+            .as_any()
+            .downcast_ref::<DictionaryArray<Int32Type>>()
+            .unwrap();
+        assert_eq!(dictionary.keys().values().as_ref(), &[0]);
+        assert!(Arc::ptr_eq(
+            dictionary.values(),
+            &values_backing.upgrade().unwrap()
+        ));
+        assert_eq!(source.current(), source_charge);
+        assert!(construction_tracker.current() > factory_charge);
+
+        let plain = hydrate_for_downstream_with_factory(
+            &limited,
+            &Plain,
+            Some(construction.as_ref()),
+            &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
+        )
+        .unwrap();
+        let texts = plain.columns()[0]
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts.value(0), value);
+        drop(plain);
+        drop(limited);
+        assert!(values_backing.upgrade().is_none());
+        assert_eq!(source.current(), 0);
+        // The output and hydration scopes have exited. The live factory still
+        // owns its own construction charge until its operator and handle exit.
+        assert_eq!(construction_tracker.current(), factory_charge);
+        drop(op);
+        drop(construction);
+        assert_eq!(construction_tracker.current(), 0);
+    }
+
+    #[test]
+    fn limit_reuses_the_full_batch_and_preserves_views_across_a_boundary_slice() {
+        use arrow::array::StringViewArray;
+
+        for (limit, expected) in [
+            (
+                3,
+                vec![
+                    "first value stored out of line",
+                    "second value stored out of line",
+                ],
+            ),
+            (1, vec!["first value stored out of line"]),
+        ] {
+            let input: ArrayRef = Arc::new(StringViewArray::from(vec![
+                "first value stored out of line",
+                "second value stored out of line",
+            ]));
+            let chunk = typed_text(input.clone(), &DataType::Utf8View);
+            let state = RuntimeState::default();
+            let mut op = LimitProcessorFactory::new(1, Some(limit), 0).create(1, 0);
+            prepare_limit(op.as_mut());
+            let result = TestDriver::new(op.as_mut(), &state)
+                .input_and_collect(chunk)
+                .unwrap();
+            assert_eq!(result.len(), 1);
+            let output = &result[0].columns()[0];
+            assert_eq!(Arc::ptr_eq(&input, output), limit > 2);
+            let output = output.as_any().downcast_ref::<StringViewArray>().unwrap();
+            let original = input.as_any().downcast_ref::<StringViewArray>().unwrap();
+            assert_eq!(
+                output.data_buffers()[0].as_ptr(),
+                original.data_buffers()[0].as_ptr()
+            );
+            assert_eq!(
+                output.iter().map(Option::unwrap).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn shared_limit_drains_the_accepted_receiver_after_a_sibling_claims_the_last_row() {
+        use crate::exec::pipeline::{driver_step::TurnWork, input::RawInput, step::InputResult};
+        use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
+        use arrow::array::DictionaryArray;
+        use arrow::datatypes::Int32Type;
+
+        let state = RuntimeState::default();
+        let factory = LimitProcessorFactory::new(1, Some(1), 0);
+        let mut first = factory.create(2, 0);
+        let mut second = factory.create(2, 1);
+        prepare_limit(first.as_mut());
+        prepare_limit(second.as_mut());
+        let profiles = OperatorProfiles::new(RuntimeProfile::new("occupied limit receiver"));
+        second.set_profiles(profiles.clone());
+
+        let dictionary = ["already accepted"]
+            .into_iter()
+            .collect::<DictionaryArray<Int32Type>>();
+        let encoded = typed_text(Arc::new(dictionary), &DataType::Utf8);
+        assert!(matches!(
+            second.try_push_for_test(&state, RawInput::for_test(encoded)),
+            InputResult::Accepted(Ok(_))
+        ));
+        assert_eq!(
+            TestDriver::new(first.as_mut(), &state)
+                .input_and_collect(make_chunk(0, 1))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let control = state.error_state();
+        let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, 10);
+        let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+        let mut step = DriverStep::new(&control, &mut turn, &mut conversions);
+        assert!(matches!(
+            second.poll_control(&mut step).unwrap(),
+            ControlStep::Active
+        ));
+        let done = second.drive(&mut step).unwrap();
+        assert!(done.output.is_none());
+        assert_eq!(done.committed_rows, 1);
+        assert!(matches!(done.next, NextStep::Finished));
+        assert_eq!(profiles.unique.counter_value("DictKeptColumns"), Some(1));
+    }
+
+    #[test]
+    fn each_limit_factory_issues_its_own_budget_and_signals_exhaustion_once() {
+        for _task in 0..2 {
+            let state = RuntimeState::default();
+            let factory = LimitProcessorFactory::new(1, Some(3), 0);
+            let generation = factory.exhausted.generation();
+            let mut first = factory.create(2, 0);
+            let mut second = factory.create(2, 1);
+            prepare_limit(first.as_mut());
+            prepare_limit(second.as_mut());
+            let first = TestDriver::new(first.as_mut(), &state)
+                .input_and_collect(make_chunk(4, 2))
+                .unwrap();
+            assert_eq!(chunk_values(&first[0]), vec![4, 5]);
+            assert_eq!(factory.exhausted.generation(), generation);
+            let mut second = TestDriver::new(second.as_mut(), &state);
+            let last = second.input_and_collect(make_chunk(6, 2)).unwrap();
+            assert_eq!(chunk_values(&last[0]), vec![6]);
+            assert!(matches!(second.next(), NextStep::Finished));
+            assert_eq!(factory.exhausted.generation(), generation + 1);
+        }
     }
 
     #[test]

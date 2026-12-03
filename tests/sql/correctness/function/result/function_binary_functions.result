@@ -95,3 +95,17 @@ id	input_bytes	key_length	hmac_md5_hex	hmac_sha1_hex	hmac_sha256_hex	hmac_sha512
 id	hmac_md5_hex	hmac_sha1_hex	hmac_sha256_hex	hmac_sha512_hex
 1020	FF	FF	FF	FF
 1021	04362B4401394DFBA80DEFAF8EC28EEA	8D675B7973ED7CFE5CE7C1F9D08D7CB93F183839	1386B4C3D553A4FE115CA0F0C289B4BFE9C30C0CFC73D4EF0FF4757B0736A94E	F11050935173F14CEC1C4EF16D0ED53F6B43A3EE7E90395E62A263368C079DC9B4B889405C9FC833B2D597C4CC3721E63C9FE29F5CC62F567C75A675B2FD15AE
+
+-- query 39
+-- types	varchar	varchar	varbinary	varbinary	varbinary	varbinary
+base32_text	base64url_text	base32_varchar	base32_varbinary	base64url_varchar	base64url_varbinary
+ME======	-_8=	YQ==	YQ==	+/8=	+/8=
+
+-- query 42
+-- types	integer	varchar	varchar	varbinary	varbinary	varbinary	varbinary	varbinary	varbinary
+c0	encoded_base32	encoded_base64url	base32_varchar	base32_varbinary	base64url_varchar	base64url_varbinary	selected_base32	selected_base64url
+1	VMAQ====	qwE=	YQ==	YQ==	+/8=	+/8=	YQ==	+/8=
+2	VOVQ====	q6s=	Zm9v	Zm9v	/w==	/w==	Zm9v	/w==
+3	74AA====	_wA=	NULL	NULL	NULL	NULL	AA==	AA==
+4	""	""	""	""	""	""	""	""
+5	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL

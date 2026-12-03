@@ -60,7 +60,6 @@ fn stream(key_type: DataType, conditional: bool) -> Result<StaticSinkProgram, St
         DataStreamPartitionType::HashPartitioned,
         vec![crate::test_support::root(0, 0)],
         vec![SlotId::new(1)],
-        None,
         StaticStreamContract {
             role: ProgramOutputRole::Relational,
             delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,

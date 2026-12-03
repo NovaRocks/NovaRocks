@@ -79,13 +79,13 @@ select x.st2.ss3 from (select * from ${case_db}.sc2 union all select * from ${ca
 
 -- query 11
 -- Inline struct construction
-select row(1,2,3);
+select CAST(ROW(1, 2, 3) AS ROW(col1 INTEGER, col2 INTEGER, col3 INTEGER));
 
 -- query 12
 select * from ${case_db}.t1;
 
 -- query 13
-select row(1,v1,'a') from ${case_db}.t1;
+select CAST(ROW(1, v1, 'a') AS ROW(col1 INTEGER, col2 BIGINT, col3 VARCHAR(1))) from ${case_db}.t1;
 
 -- query 14
 select CAST(ROW(v1, v2) AS ROW(a BIGINT, b BIGINT)) from ${case_db}.t1;
@@ -94,10 +94,11 @@ select CAST(ROW(v1, v2) AS ROW(a BIGINT, b BIGINT)) from ${case_db}.t1;
 select CAST(ROW(v1, v2, v3) AS ROW(col1 BIGINT, col2 BIGINT, col3 BIGINT)) from ${case_db}.t1;
 
 -- query 16
-select row(map1) from ${case_db}.sc2;
+select CAST(ROW(map1) AS ROW(col1 MAP(INTEGER, MAP(INTEGER, MAP(INTEGER, INTEGER))))) from ${case_db}.sc2;
 
 -- query 17
-select row(map1), row(map1).col1 from ${case_db}.sc2;
+select r AS _col0, r.col1 AS _col1
+from (select CAST(ROW(map1) AS ROW(col1 MAP(INTEGER, MAP(INTEGER, MAP(INTEGER, INTEGER))))) AS r from ${case_db}.sc2) AS shaped;
 
 -- query 18
 select CAST(ROW(st1, st2) AS ROW(a ROW(s1 INTEGER, sm2 MAP(INTEGER, INTEGER), sm3 MAP(INTEGER, MAP(INTEGER, INTEGER))), b ROW(s1 INTEGER, sa2 ARRAY(INTEGER), ss3 ROW(sss1 INTEGER, sss2 ROW(ssss1 INTEGER, ssss2 INTEGER))))) from ${case_db}.sc2;

@@ -382,8 +382,9 @@ struct PreparedConversion {
     _recipe_retained_bytes: usize,
 }
 impl PreparedConversion {
-    fn has_view_text_result(&self) -> bool {
+    fn uses_host_allocator(&self) -> bool {
         self.contract.result_type().data_type() == &arrow_schema::DataType::Utf8View
+            || self.recipe.uses_hosted_array_conversion()
     }
 }
 
@@ -398,8 +399,8 @@ impl PreparedScalarKernel for PreparedConversion {
         // Shared immutable preparation backing belongs to its preparation owner,
         // as for ScalarKernelInstanceHandle. This is the boxed instance handle,
         // not a MEM charge, allocation authorization or recipe backing invoice.
-        if self.has_view_text_result() {
-            std::mem::size_of::<ConversionViewInstance>()
+        if self.uses_host_allocator() {
+            std::mem::size_of::<ScopedConversionInstance>()
         } else {
             std::mem::size_of::<ConversionInstance>()
         }
@@ -412,8 +413,8 @@ impl PreparedScalarKernel for PreparedConversion {
         &self,
         host: Option<Arc<dyn crate::AggregateStateAllocator>>,
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        if self.has_view_text_result() {
-            Ok(Box::new(ConversionViewInstance {
+        if self.uses_host_allocator() {
+            Ok(Box::new(ScopedConversionInstance {
                 recipe: Arc::clone(&self.recipe),
                 host,
             }))
@@ -441,11 +442,11 @@ impl ScalarKernelInstance for ConversionInstance {
     }
 }
 
-struct ConversionViewInstance {
+struct ScopedConversionInstance {
     recipe: Arc<ConversionRecipe>,
     host: Option<Arc<dyn crate::AggregateStateAllocator>>,
 }
-impl ScalarKernelInstance for ConversionViewInstance {
+impl ScalarKernelInstance for ScopedConversionInstance {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,

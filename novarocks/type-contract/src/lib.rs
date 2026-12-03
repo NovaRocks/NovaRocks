@@ -56,10 +56,12 @@ pub use call_context::*;
 mod function;
 mod largeint;
 mod logical;
+mod number;
 pub use depth_profile::{
     ArrowTypeDepth, ArrowTypeProfile, MAX_ARROW_TYPE_PATH_DEPTH,
     MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH, TypeTraversalFrame,
 };
+pub use number::{NUMBER_ORDER_KEY_WIDTH, Number, NumberClass, NumberError, NumberRef};
 mod canonical_fact;
 pub mod owned_resources;
 mod partition;
@@ -207,7 +209,10 @@ pub mod result_scalar_type;
 
 pub use owned_resources::metadata_request::{CompleteMetadataRequestFacts, MetadataRequestError};
 mod value_domain_cast;
-pub use value_domain_cast::{is_null_list_to_json_cast, preserves_value_domains_observed};
+pub use value_domain_cast::{
+    implicit_cast_value_domains_valid_observed, is_null_list_to_json_cast,
+    preserves_value_domains_observed,
+};
 mod client_input;
 pub use client_input::{ClientInputTypeBindings, ValidatedClientInputTypes};
 mod value_schema_creation;

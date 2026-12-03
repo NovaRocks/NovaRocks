@@ -484,6 +484,7 @@ pub(crate) fn validate_fragment_cuts_into(
             .plan_runtime_filters
             .saturating_mul(errors.limits().runtime_filter_endpoints),
     );
+    super::limit::validate_limit_cuts(fragment, cuts, errors);
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
         if let Some(mode) = cut.kind.cte_delivery_mode()

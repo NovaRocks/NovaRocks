@@ -178,4 +178,4 @@ DROP TABLE ${case_db}.t_insert_exact_union_distinct;
 -- Construct nominal VARIANT from JSON and extract a typed member.
 SELECT typeof(CAST(JSON '{"text":"values-direct"}' AS VARIANT)) AS variant_kind,
        CAST(CAST(JSON '{"text":"values-cast"}' AS VARIANT)['text'] AS VARCHAR) AS cast_text,
-       get_json_string(json_parse(CAST('{"text":"varchar-cast"}' AS VARCHAR)),'$.text') AS varchar_text;
+       json_value('{"text":"varchar-cast"}', 'strict $.text') AS varchar_text;

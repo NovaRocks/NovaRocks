@@ -529,10 +529,12 @@ impl Scenario for MvExternallyTriggeredRefresh {
 }
 
 fn disable_aggregate_observation_caches(launch: &mut ScenarioLaunchConfig) {
-    const CACHE: &str = "\n[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\ndatacache_enable = false\n";
-    for role in [&mut launch.config_overlay.fe, &mut launch.config_overlay.be] {
-        role.get_or_insert_with(String::new).push_str(CACHE);
-    }
+    const CACHE: &str = "\n[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\n";
+    launch
+        .config_overlay
+        .be
+        .get_or_insert_with(String::new)
+        .push_str(CACHE);
 }
 
 fn require_read_only_catalog_requests(proxy: &FixtureControl, offset: usize) -> Result<()> {
@@ -848,7 +850,7 @@ impl Scenario for MvConcurrentExternalRefresh {
         disable_aggregate_observation_caches(&mut launch);
         launch.native_trust_fixture = launch
             .native_trust_fixture
-            .with_deployment_id("mv-concurrent-a")?;
+            .with_deployment_id("production")?;
         *self
             .fixture
             .lock()
@@ -895,6 +897,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                     scenario_root,
                 )?),
                 FeLaunchIntent::Ordinary,
+                FeLaunchIntent::Ordinary,
+                // The final reuse-by-name check restarts actor A again.
                 FeLaunchIntent::Ordinary,
             ],
         )
@@ -965,7 +969,7 @@ impl Scenario for MvConcurrentExternalRefresh {
         }
         peer_launch.native_trust_fixture = peer_launch
             .native_trust_fixture
-            .with_deployment_id("mv-concurrent-b")?;
+            .with_deployment_id("production")?;
         let mut peer = context.launch_peer_cluster("actor-b", peer_launch)?;
         let result = (|| -> Result<()> {
             let deadline = context.deadline();
@@ -977,8 +981,26 @@ impl Scenario for MvConcurrentExternalRefresh {
                 "append a source version for the second deployment",
                 "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (3, 30)",
             )?;
+            let initial_uuid =
+                load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?["table-uuid"].clone();
+            ensure!(
+                initial_uuid.is_string(),
+                "actor A did not publish an Iceberg object UUID"
+            );
             b.execute(REFRESH)
                 .context("refresh the same named target from actor B")?;
+            let published = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+            ensure!(
+                published["table-uuid"] == initial_uuid,
+                "actor B replaced the original MV object"
+            );
+            let observed = b.execute(
+                "SELECT count(*) FROM system_mv_concurrent.ns.orders_mv WHERE k1 = 3 AND v2 = 30",
+            )?;
+            ensure!(
+                crate::actors::sql::single_integer(&observed)? == 1,
+                "actor B did not publish and read the new source row"
+            );
             execute(
                 context,
                 &mut a,
@@ -1301,32 +1323,48 @@ impl Scenario for MvConcurrentExternalRefresh {
                 actor_b,
                 &object_exists,
             )?;
-            let fixture = self
-                .fixture
-                .lock()
-                .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-            let fixture = fixture.as_ref().context("missing compaction fixture")?;
-            let actor_a = private_aggregate_concurrent::Actor {
-                user: context.sql_user().to_owned(),
-                port: context.trino_port(),
-                proxy: &first_proxy,
-                object_events: &|| Ok(fixture.objects.events()),
-            };
-            let actor_b = private_aggregate_concurrent::Actor {
-                user: peer.sql_user().to_owned(),
-                port: peer.runtime().fe_trino_port,
-                proxy: &b_proxy,
-                object_events: &|| Ok(peer_objects.events()),
-            };
-            private_aggregate_concurrent::verify_state_lineage_races(
+            {
+                let fixture = self
+                    .fixture
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+                let fixture = fixture.as_ref().context("missing compaction fixture")?;
+                let actor_a = private_aggregate_concurrent::Actor {
+                    user: context.sql_user().to_owned(),
+                    port: context.trino_port(),
+                    proxy: &first_proxy,
+                    object_events: &|| Ok(fixture.objects.events()),
+                };
+                let actor_b = private_aggregate_concurrent::Actor {
+                    user: peer.sql_user().to_owned(),
+                    port: peer.runtime().fe_trino_port,
+                    proxy: &b_proxy,
+                    object_events: &|| Ok(peer_objects.events()),
+                };
+                private_aggregate_concurrent::verify_state_lineage_races(
+                    context,
+                    &mut a,
+                    &mut b,
+                    &fixture.rest,
+                    &peer,
+                    actor_a,
+                    actor_b,
+                )?;
+            }
+            restart_frontend(
                 context,
-                &mut a,
-                &mut b,
-                &fixture.rest,
-                &peer,
-                actor_a,
-                actor_b,
+                "restart actor A with the same production environment and its original Native key",
             )?;
+            let mut restarted = connect(context)?;
+            restarted
+                .execute(REFRESH)
+                .context("refresh the original MV by name after actor A restarts")?;
+            let restarted_uuid =
+                load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?["table-uuid"].clone();
+            ensure!(
+                restarted_uuid == initial_uuid,
+                "actor A did not continue the original MV after restart"
+            );
             Ok(())
         })();
         let cleanup = control_plan::with_cleanup(
@@ -4172,7 +4210,7 @@ impl MvRewriteBindingBarrier {
         }
         launch.native_trust_fixture = launch
             .native_trust_fixture
-            .with_deployment_id("mv-rewrite-earlier-writer")?;
+            .with_deployment_id("mv_rewrite_earlier_writer")?;
         let mut peer = context.launch_peer_cluster("rewrite-peer", launch)?;
         let result = (|| -> Result<()> {
             let deadline = context.deadline();

@@ -1251,27 +1251,26 @@ impl ControlReaderObligation {
             .expect("original control publication")
             .closed = true;
         self.shared.roots.close_after_failure();
-        // Each role has only the passive input constructed in this module.
+        // These roles share the logical Source FIFO with other port owners.
+        // Only the owner of the actual head can dispose its payload.
         let convergence = self.convergence.as_ref().unwrap();
+        let changed = self.changed.as_ref().unwrap();
         convergence.abandon_pending_after_failure();
-        if let Some(payload) = convergence.take_failed_role_payload()? {
+        changed.abandon_pending_after_failure();
+        if let Some(payload) = super::failed_role_head(convergence.take_failed_role_payload())? {
             payload.dispose()?;
         }
         convergence.retire_failed_after_exit()?;
-        let changed = self.changed.as_ref().unwrap();
-        changed.abandon_pending_after_failure();
-        if let Some(payload) = changed.take_failed_role_payload()? {
+        if let Some(payload) = super::failed_role_head(changed.take_failed_role_payload())? {
             payload.dispose()?;
         }
         changed.retire_failed_after_exit()?;
-        {
+        let payload = {
             let stop = self.shared.stop.lock().expect("original Stop role");
-            if let Some(payload) = stop.as_ref().unwrap().take_failed_role_payload()? {
-                payload.dispose()?;
-            }
-            if !stop.as_ref().unwrap().retire_ready_after_exit()? {
-                return Ok(false);
-            }
+            super::failed_role_head(stop.as_ref().unwrap().take_failed_role_payload())?
+        };
+        if let Some(payload) = payload {
+            payload.dispose()?;
         }
         // Published pending commands are abandoned only under the original AP
         // failure fence; local roles still prove their own actual retirement.

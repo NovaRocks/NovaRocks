@@ -64,7 +64,8 @@ Start or reuse the shared Iceberg REST, MinIO, and Spark test fixture:
 
 ```bash
 docker/iceberg-rest/up.sh
-source docker/iceberg-rest/runtime/current/env.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
 ```
 
 Start NovaRocks standalone with the generated worktree config:
@@ -72,7 +73,7 @@ Start NovaRocks standalone with the generated worktree config:
 ```bash
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG"
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 ```
 
 In another shell, resolve the immutable fixture key and run the bootstrap
@@ -80,7 +81,8 @@ driver with that exact resolver output. This path does not connect to the
 NovaRocks MySQL endpoint or create an external catalog:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
 resolved_dataset="$(mktemp)"
 python3 tests/sql/fixtures/benchmarks/resolve_benchmark_fixture.py \
   --suite ssb --scale 1 \
@@ -109,7 +111,8 @@ The SQL test runner auto bootstraps benchmark data before verifying supported
 benchmark suites. For example:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
 docker/iceberg-rest/up.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
@@ -165,7 +168,8 @@ The bootstrap script can print resolved paths without generating data,
 uploading data, or invoking Spark:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
 tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh \
   --suite ssb \
   --scale 1 \

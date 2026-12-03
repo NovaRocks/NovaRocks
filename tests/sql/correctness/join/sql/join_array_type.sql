@@ -41,7 +41,7 @@ s_1   Array<VARCHAR>,
 i_1   Array<BigInt>,
 f_1   Array<Double>,
 d_1   Array<DECIMAL(26, 2)>,
-d_2   Array<DECIMAL(4, 3)>,
+d_2   Array<DECIMAL(7, 3)>,
 d_3   Array<DECIMAL(25, 19)>,
 d_4   Array<DECIMAL(8, 5)> ,
 d_5   Array<DECIMAL(16, 3)>,
@@ -67,14 +67,14 @@ ROW(6,[1,null], ['1',null], [1, null], [1.0, null], [1.00, null], [1.00, null], 
 -- ============================================================
 -- query 4
 -- @order_sensitive=true
-SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 = t.i_1 ORDER BY 1, 2;
+SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 = CAST(t.i_1 AS ARRAY(VARCHAR)) ORDER BY 1, 2;
 
 -- ============================================================
 -- INNER JOIN: Array<String> <=> Array<BigInt> (null-safe equality)
 -- ============================================================
 -- query 5
 -- @order_sensitive=true
-SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1  IS NOT DISTINCT FROM  t.i_1 ORDER BY 1, 2;
+SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 IS NOT DISTINCT FROM CAST(t.i_1 AS ARRAY(VARCHAR)) ORDER BY 1, 2;
 
 -- ============================================================
 -- INNER JOIN: Array<String> > Array<BigInt> (comparison)
@@ -96,12 +96,12 @@ SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON
 SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 < t.i_1 ORDER BY 1, 2;
 
 -- ============================================================
--- INNER JOIN: Array<String> = Array<DECIMAL> (FE common item type is STRING)
+-- INNER JOIN: Array<String> = Array<DECIMAL> (explicit text comparison)
 -- ============================================================
 -- query 8
 -- @order_sensitive=true
 -- Decimal items retain scale when cast to STRING: '1' differs from '1.00'.
-SELECT s.s_1, t.d_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 = t.d_1 ORDER BY 1, 2;
+SELECT s.s_1, t.d_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 = CAST(t.d_1 AS ARRAY(VARCHAR)) ORDER BY 1, 2;
 
 -- ============================================================
 -- FE error: nested array vs decimal array (incompatible types)
@@ -115,7 +115,7 @@ SELECT s.ai_1, t.d_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t O
 -- ============================================================
 -- query 10
 -- @order_sensitive=true
-SELECT s.ai_1, t.as_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.ai_1 != t.as_1 ORDER BY 1, 2;
+SELECT s.ai_1, t.as_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON CAST(s.ai_1 AS ARRAY(ARRAY(VARCHAR))) != t.as_1 ORDER BY 1, 2;
 
 -- ============================================================
 -- INNER JOIN: Array<Array<BigInt>> = / != (same type equality/inequality)
@@ -156,10 +156,10 @@ SELECT s.i_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON
 -- INNER JOIN: count with cross-type <=> and =
 -- ============================================================
 -- query 16
-SELECT count(*) FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.i_1  IS NOT DISTINCT FROM  t.s_1;
+SELECT count(*) FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON CAST(s.i_1 AS ARRAY(VARCHAR)) IS NOT DISTINCT FROM t.s_1;
 
 -- query 17
-SELECT count(*) FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.i_1 = t.s_1;
+SELECT count(*) FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON CAST(s.i_1 AS ARRAY(VARCHAR)) = t.s_1;
 
 -- ============================================================
 -- INNER JOIN: Array<BigInt> = Array<DECIMAL> (various decimal precisions)
@@ -204,12 +204,12 @@ SELECT s_1 FROM ${case_db}.array_test s WHERE EXISTS (SELECT 1 FROM ${case_db}.a
 
 -- query 25
 -- @order_sensitive=true
-SELECT s_1 FROM ${case_db}.array_test s WHERE EXISTS (SELECT 1 FROM ${case_db}.array_test t WHERE t.s_1 = s.i_1) ORDER BY 1;
+SELECT s_1 FROM ${case_db}.array_test s WHERE EXISTS (SELECT 1 FROM ${case_db}.array_test t WHERE t.s_1 = CAST(s.i_1 AS ARRAY(VARCHAR))) ORDER BY 1;
 
 -- query 26
 -- @order_sensitive=true
--- Same STRING item promotion as query 8; no seeded pair compares TRUE.
-SELECT s_1 FROM ${case_db}.array_test s WHERE EXISTS (SELECT 1 FROM ${case_db}.array_test t WHERE t.s_1 = s.d_1) ORDER BY 1;
+-- Same explicit text comparison as query 8; no seeded pair compares TRUE.
+SELECT s_1 FROM ${case_db}.array_test s WHERE EXISTS (SELECT 1 FROM ${case_db}.array_test t WHERE t.s_1 = CAST(s.d_1 AS ARRAY(VARCHAR))) ORDER BY 1;
 
 -- ============================================================
 -- FE error: EXISTS with <=> on array (non-EQ predicate not supported)
@@ -238,7 +238,7 @@ SELECT s_1 FROM ${case_db}.array_test s WHERE NOT EXISTS (SELECT 1 FROM ${case_d
 
 -- query 30
 -- @order_sensitive=true
-SELECT s_1 FROM ${case_db}.array_test s WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.array_test t WHERE t.s_1 = s.i_1) ORDER BY 1;
+SELECT s_1 FROM ${case_db}.array_test s WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.array_test t WHERE t.s_1 = CAST(s.i_1 AS ARRAY(VARCHAR))) ORDER BY 1;
 
 -- query 31
 -- @order_sensitive=true
@@ -263,10 +263,8 @@ SELECT ai_1 FROM ${case_db}.array_test s WHERE ai_1 NOT IN (SELECT ai_1 FROM ${c
 -- FE error: IN with incompatible array types
 -- ============================================================
 -- query 35
--- NovaRocks rejects scalar pk NOT IN (array column) with a precise
--- shape-mismatch diagnostic from `incompatible_complex_compare_pub` (vs.
--- StarRocks's older "in predict are not compatible" message).
--- @expect_error=does not support binary predicate operation
+-- A scalar key cannot be compared with an ARRAY through NOT IN.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
 SELECT pk FROM ${case_db}.array_test s WHERE pk NOT IN (SELECT i_0 FROM ${case_db}.array_test t) ORDER BY 1;
 
 -- ============================================================
@@ -296,7 +294,7 @@ SELECT s.ai_1, t.d_4 FROM ${case_db}.array_test s LEFT JOIN ${case_db}.array_tes
 -- ============================================================
 -- query 40
 -- @order_sensitive=true
-SELECT s.ai_1, t.as_1 FROM ${case_db}.array_test s LEFT JOIN ${case_db}.array_test t ON s.ai_1 = t.as_1 ORDER BY 1, 2;
+SELECT s.ai_1, t.as_1 FROM ${case_db}.array_test s LEFT JOIN ${case_db}.array_test t ON CAST(s.ai_1 AS ARRAY(ARRAY(VARCHAR))) = t.as_1 ORDER BY 1, 2;
 
 -- ============================================================
 -- LEFT JOIN: same-type nested array (ai_1 = ai_1)
@@ -324,14 +322,14 @@ SELECT s.aas_1, t.aas_1 FROM ${case_db}.array_test s LEFT JOIN ${case_db}.array_
 -- ============================================================
 -- query 44
 -- @order_sensitive=true
-SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s RIGHT JOIN ${case_db}.array_test t ON s.s_1 = t.i_1 ORDER BY 1, 2;
+SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s RIGHT JOIN ${case_db}.array_test t ON s.s_1 = CAST(t.i_1 AS ARRAY(VARCHAR)) ORDER BY 1, 2;
 
 -- ============================================================
 -- RIGHT JOIN: Array<String> <=> Array<BigInt>
 -- ============================================================
 -- query 45
 -- @order_sensitive=true
-SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s RIGHT JOIN ${case_db}.array_test t ON s.s_1  IS NOT DISTINCT FROM  t.i_1 ORDER BY 1, 2;
+SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s RIGHT JOIN ${case_db}.array_test t ON s.s_1 IS NOT DISTINCT FROM CAST(t.i_1 AS ARRAY(VARCHAR)) ORDER BY 1, 2;
 
 -- ============================================================
 -- RIGHT JOIN: nested array equality (ai_1 = ai_1)
@@ -352,7 +350,7 @@ SELECT s.aad_1, t.aad_1 FROM ${case_db}.array_test s RIGHT JOIN ${case_db}.array
 -- ============================================================
 -- query 48
 -- @order_sensitive=true
-SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s FULL JOIN ${case_db}.array_test t ON s.s_1 = t.i_1 ORDER BY 1, 2;
+SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s FULL JOIN ${case_db}.array_test t ON s.s_1 = CAST(t.i_1 AS ARRAY(VARCHAR)) ORDER BY 1, 2;
 
 -- ============================================================
 -- FE error: syntax error with => operator
@@ -390,10 +388,10 @@ FROM ${case_db}.array_test ORDER BY pk;
 -- query 54
 -- Pin identities: outer NULL (3,2), internal NULL (6,6), valid (5,5).
 SELECT s.pk AS probe_pk, t.pk AS build_pk
-FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1  IS NOT DISTINCT FROM  t.i_1
+FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 IS NOT DISTINCT FROM CAST(t.i_1 AS ARRAY(VARCHAR))
 ORDER BY s.pk, t.pk;
 
 -- query 55
 SELECT s.pk AS probe_pk, t.pk AS build_pk
-FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 = t.i_1
+FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 = CAST(t.i_1 AS ARRAY(VARCHAR))
 ORDER BY s.pk, t.pk;

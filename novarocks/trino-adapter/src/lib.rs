@@ -17,12 +17,12 @@
 
 //! Trino direct client protocol. Query semantics remain application-owned.
 mod error_mapping;
-mod host;
 mod server;
 mod settings;
 mod update_type;
 pub use request::QueryTextLimit;
-pub use server::TrinoListener;
+pub use routes::primary_statement_refusals;
+pub use server::{TrinoInfo, TrinoListener};
 pub use settings::TrinoListenerSettings;
 
 mod body;

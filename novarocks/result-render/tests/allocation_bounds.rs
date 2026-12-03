@@ -107,6 +107,7 @@ fn prepare(array: ArrayRef, render: RenderField) -> (Arc<ClientRenderSchema>, Re
                     parametric_interval: false,
                     variant: true,
                     variant_binary: false,
+                    number: false,
                 },
             ),
             vec![RenderColumn {
@@ -238,6 +239,17 @@ fn fixed_actual_capacity_and_zero_turn_allocations() {
     );
     probe(schema, batch, 3);
 }
+#[test]
+fn number_render_turns_use_only_inline_scratch() {
+    let text = format!("-{}E-1000", "9".repeat(200));
+    let value: novarocks_type_contract::Number = text.parse().unwrap();
+    let (schema, batch) = prepare(
+        Arc::new(LargeBinaryArray::from(vec![value.as_bytes()])),
+        f(N::Number, P::TrinoValue),
+    );
+    probe(schema, batch, 3);
+}
+
 #[test]
 fn temporal_and_variant_trino_values_do_not_allocate() {
     let arrays: Vec<ArrayRef> = vec![

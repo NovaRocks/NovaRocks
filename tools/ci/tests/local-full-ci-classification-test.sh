@@ -342,7 +342,7 @@ for expected in 0 75 23; do
     verify_fixture_inputs() { echo 'unexpected verifier' >>"$PREPARE_CALLS"; return 92; }
     python3() { echo 'unexpected probe' >>"$PREPARE_CALLS"; return 93; }
     load_fixture_publication() {
-      NOVAROCKS_FE_CONFIG=fe; NOVAROCKS_BE_CONFIG=be; NOVAROCKS_SQL_TEST_CONFIG=sql
+      NOVAROCKS_FE_ETC_DIR=fe; NOVAROCKS_BE_ETC_DIR=be; NOVAROCKS_SQL_TEST_CONFIG=sql
       NOVA_ENV_RUNTIME_DIR=runtime; NOVA_ENV_TRINO_PORT=8080
       NOVAROCKS_ICEBERG_REST_URI=rest; NOVAROCKS_ICEBERG_REST_MV_URI=mv
       NOVA_ENV_REST_ENV_FILE=env; NOVA_ENV_MANIFEST=manifest

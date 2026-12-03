@@ -287,6 +287,7 @@ fn type_info(ty: &NativeRenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_
         }),
         N::Float32 => plain("real"),
         N::Float64 => plain("double"),
+        N::Number => plain(if facts.number { "number" } else { "varchar" }),
         N::Decimal {
             precision, scale, ..
         } if *precision <= 38 && *scale >= 0 => TypeInfo::Scalar(ScalarInfo {
@@ -890,6 +891,7 @@ mod tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: false,
+                    number: false,
                 },
                 "timestamp(6) with time zone",
                 "variant",
@@ -900,6 +902,7 @@ mod tests {
                     parametric_interval: false,
                     variant: false,
                     variant_binary: true,
+                    number: false,
                 },
                 "timestamp with time zone",
                 "variant",
@@ -910,6 +913,7 @@ mod tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
                 "timestamp(6) with time zone",
                 "variant",
@@ -975,6 +979,62 @@ mod tests {
             "map"
         );
     }
+    #[test]
+    fn number_capability_projects_exact_recursive_leaf_signatures() {
+        use NativeRenderType as N;
+
+        let types = vec![
+            N::Number,
+            N::Struct(vec![
+                NamedRenderField {
+                    name: "a".into(),
+                    field: field(N::List(Box::new(field(N::Number)))),
+                },
+                NamedRenderField {
+                    name: "m".into(),
+                    field: field(N::Map {
+                        key: Box::new(field(N::String)),
+                        value: Box::new(field(N::Number)),
+                    }),
+                },
+            ]),
+        ];
+        for number in [false, true] {
+            let schema = schema(
+                types.clone(),
+                TrinoJsonFacts {
+                    number,
+                    ..TrinoJsonFacts::default()
+                },
+            );
+            let expected = if number { "number" } else { "varchar" };
+            let columns = columns(&schema).unwrap();
+            let leaf = json!({"rawType": expected, "arguments": []});
+            assert_eq!(columns[0].type_name, expected);
+            assert_eq!(
+                serde_json::to_value(&columns[0].type_signature).unwrap(),
+                leaf
+            );
+            assert_eq!(
+                columns[1].type_name,
+                format!("row(a array({expected}), m map(varchar, {expected}))")
+            );
+            let nested = serde_json::to_value(&columns[1].type_signature).unwrap();
+            let array = &nested["arguments"][0]["value"]["typeSignature"];
+            assert_eq!(array["arguments"][0]["value"], leaf);
+            let map = &nested["arguments"][1]["value"]["typeSignature"];
+            assert_eq!(
+                map["arguments"][0]["value"],
+                json!({
+                    "rawType": "varchar",
+                    "arguments": [{"kind": "LONG", "value": 2_147_483_647}]
+                })
+            );
+            assert_eq!(map["arguments"][1]["value"], leaf);
+            assert_eq!(schema.columns()[0].field.native_type, N::Number);
+        }
+    }
+
     #[test]
     fn anonymous_row_fields_keep_named_type_with_a_null_field_name() {
         let ty = NativeRenderType::Struct(vec![
@@ -1228,6 +1288,7 @@ mod tests {
                         parametric_interval: false,
                         variant,
                         variant_binary,
+                        number: false,
                     };
                     let mut types = vec![
                         NativeRenderType::Null,
@@ -1239,6 +1300,7 @@ mod tests {
                         NativeRenderType::Date,
                         NativeRenderType::Json,
                         NativeRenderType::Variant,
+                        NativeRenderType::Number,
                     ];
                     for bits in [8, 16, 32, 64] {
                         types.push(NativeRenderType::SignedInteger(bits));
@@ -1270,8 +1332,10 @@ mod tests {
                             },
                         ))));
                     }
-                    let schema = schema(types, facts);
-                    let _ = assert_exact_construction(&schema);
+                    for number in [false, true] {
+                        let schema = schema(types.clone(), TrinoJsonFacts { number, ..facts });
+                        let _ = assert_exact_construction(&schema);
+                    }
                 }
             }
         }

@@ -16,6 +16,8 @@ CREATE SCHEMA sql_tests_drop_force_views_${uuid0};
 CREATE SCHEMA sql_tests_drop_force_absent_${uuid0};
 DROP SCHEMA sql_tests_drop_force_absent_${uuid0};
 USE sql_tests_drop_force_views_${uuid0};
+CREATE SCHEMA sql_tests_drop_force_absent_${uuid0};
+DROP SCHEMA sql_tests_drop_force_absent_${uuid0};
 
 -- query 2
 -- @skip_result_check=true

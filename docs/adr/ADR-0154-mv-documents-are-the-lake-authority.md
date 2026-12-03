@@ -4,7 +4,7 @@ title: "MV documents and exact publication attachments are the lake authority"
 domain: [frontend-mv, provider-spi]
 status: superseded
 supersedes: [ADR-0112]
-superseded-by: ADR-0293
+superseded-by: ADR-0294
 partially-superseded-by:
   - id: ADR-0180
     scope: "Document storage and attachment rules: inline semantic versions, binding documents, slots and snapshot records; lake authority and domain ownership remain unchanged"

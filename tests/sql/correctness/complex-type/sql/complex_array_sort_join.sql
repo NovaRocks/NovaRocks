@@ -33,3 +33,8 @@ SELECT TRY(array_join(ARRAY[JSON '[1]'], ',')) AS element_error,
 -- query 4
 -- @expect_trino_error=OPERATOR_NOT_FOUND,USER_ERROR
 SELECT array_join(ARRAY[ARRAY[1]], ',');
+
+-- query 5
+SELECT
+    array_join(ARRAY[NUMBER '-10', CAST(NULL AS NUMBER), NUMBER '2.5', NUMBER 'NaN'], '|', '<null>') AS with_null,
+    array_join(ARRAY[NUMBER '-10', CAST(NULL AS NUMBER), NUMBER '2.5', NUMBER 'NaN'], '|') AS without_null;

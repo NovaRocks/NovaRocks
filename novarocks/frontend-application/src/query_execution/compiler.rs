@@ -848,6 +848,7 @@ fn test_request_context_with_role(
                         parametric_interval: false,
                         variant: true,
                         variant_binary: true,
+                        number: false,
                     },
                 ),
             ),

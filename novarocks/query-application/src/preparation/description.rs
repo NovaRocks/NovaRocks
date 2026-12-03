@@ -120,7 +120,9 @@ impl OutputContract {
                 for field in &result.fields {
                     let complete = field.ty.logical_type();
                     let agrees = match field.domain {
-                        D::Plain => matches!(complete, L::Physical | L::LargeInt | L::Uuid),
+                        D::Plain => {
+                            matches!(complete, L::Physical | L::LargeInt | L::Uuid | L::Number)
+                        }
                         D::Json => complete == L::Json,
                         D::Variant => complete == L::Variant,
                         D::Hll => complete == L::Hll,
@@ -623,6 +625,7 @@ mod tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
         )

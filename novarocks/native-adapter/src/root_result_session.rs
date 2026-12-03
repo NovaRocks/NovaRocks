@@ -3879,6 +3879,7 @@ pub(crate) mod terminal_observation_tests {
                                 parametric_interval: false,
                                 variant: true,
                                 variant_binary: true,
+                                number: false,
                             },
                         ),
                         vec![RenderColumn {

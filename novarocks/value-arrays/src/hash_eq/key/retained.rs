@@ -76,6 +76,7 @@ pub(super) fn read<'a, E>(
         (Some(KeyLeaf::Variant), Contents::Bytes(bytes)) => {
             Value::Variant(VariantRef::from_serialized(bytes).map_err(ValueError::Variant)?)
         }
+        (Some(KeyLeaf::Number), Contents::Bytes(bytes)) => Value::Number(number_key(bytes)?),
         (Some(KeyLeaf::Character(character)), Contents::Bytes(bytes)) => Value::Bytes(
             key_character_bytes_observed(character, bytes, &mut *work)
                 .map_err(ValueFailure::Caller)?,

@@ -51,6 +51,7 @@ pub mod cgroup_memory;
 mod compiled_composition;
 pub mod composition;
 pub mod deployment_config;
+#[cfg(test)]
 mod env_reference;
 pub mod launch;
 pub mod logging;

@@ -519,7 +519,7 @@ impl<'a> RowArgument<'a> {
             })
     }
 
-    fn json(self) -> Result<&'a [u8], RowFailure> {
+    fn large_binary(self) -> Result<&'a [u8], RowFailure> {
         self.array()
             .as_any()
             .downcast_ref::<LargeBinaryArray>()
@@ -556,7 +556,7 @@ fn evaluate_row(
                 work.step()?;
                 let value = argument(index)?;
                 if !value.is_null()? {
-                    items.push(Input::Encoded(Node::from_root(value.json()?)?));
+                    items.push(Input::Encoded(Node::from_root(value.large_binary()?)?));
                 } else if null_on_null {
                     items.push(Input::Null);
                 }
@@ -585,7 +585,7 @@ fn evaluate_row(
                 }
                 let value = argument(count + index)?;
                 let item = if !value.is_null()? {
-                    let node = Node::from_root(value.json()?)?;
+                    let node = Node::from_root(value.large_binary()?)?;
                     Input::Encoded(node)
                 } else if null_on_null {
                     Input::Null
@@ -639,17 +639,27 @@ fn evaluate_row(
                         .value_argument_types()
                         .next()
                         .ok_or_else(|| invalid("json_scalar has no selected argument type"))?;
-                    let scalar = read_scalar(value.array(), ty, value.row)?
-                        .ok_or_else(|| internal("json_scalar lost a selected non-NULL value"))?;
-                    encode_scalar(scalar, ty.value_type().kind(), work)?
+                    if ty.logical_type() == novarocks_type_contract::ValueLogicalType::Number {
+                        let number =
+                            novarocks_type_contract::NumberRef::decode(value.large_binary()?)
+                                .map_err(|cause| internal(&cause.to_string()))?;
+                        json_value::encode_sql_number(number, work).map_err(format_failure)?
+                    } else {
+                        let scalar =
+                            read_scalar(value.array(), ty, value.row)?.ok_or_else(|| {
+                                internal("json_scalar lost a selected non-NULL value")
+                            })?;
+                        encode_scalar(scalar, ty.value_type().kind(), work)?
+                    }
                 }
                 JsonFunction::Format | JsonFunction::SerializeBinary(JsonEncoding::Utf8) => {
-                    json_value::format(value.json()?, work)
+                    json_value::format(value.large_binary()?, work)
                         .map_err(format_failure)?
                         .into_bytes()
                 }
                 JsonFunction::SerializeBinary(encoding) => {
-                    let text = json_value::format(value.json()?, work).map_err(format_failure)?;
+                    let text =
+                        json_value::format(value.large_binary()?, work).map_err(format_failure)?;
                     let text = ReservedText {
                         text,
                         _charge: work.output.take().ok_or_else(|| {

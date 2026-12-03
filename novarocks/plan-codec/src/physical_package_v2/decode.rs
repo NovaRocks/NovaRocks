@@ -344,12 +344,12 @@ impl std::error::Error for PackageDecodeError {
 
 type Error = PackageDecodeError;
 
-fn validate_json_constants_in(
+fn validate_nominal_binary_constants_in(
     pools: &ConstantPools,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), PhysicalConstantCodecError> {
     for pool in pools.entries().values() {
-        crate::physical_constant_v2::validate_json_constant(pool, work)?;
+        crate::physical_constant_v2::validate_nominal_binary_constant(pool, work)?;
     }
     Ok(())
 }
@@ -1094,7 +1094,7 @@ fn decode_fragment_package_factory_core<
         let requests = prepared.facts().new_allocation_request_bytes_upper_bound;
         (prepared.materialize_in(&mut |_| Ok(()), work)?, requests)
     };
-    validate_json_constants_in(&pools, work)?;
+    validate_nominal_binary_constants_in(&pools, work)?;
     invoice = add(add(invoice, pool_requests)?, size_of_val(&pools))?;
     let (requests, request_storage, _) = if let Some(creator) = creation.as_deref_mut() {
         let prepared = prepare_call_requests_decode_with_creator_in(

@@ -72,6 +72,18 @@ impl EnvNamespaces {
         }
         Ok(Self(namespaces))
     }
+
+    pub(super) fn identity_for_binding(&self, binding: &str) -> Option<WholeReferenceIdentity> {
+        let (namespace, key) = binding.split_once(':')?;
+        let namespace = namespace.to_ascii_lowercase();
+        if !self.0.contains(&namespace) || key.is_empty() {
+            return None;
+        }
+        Some(WholeReferenceIdentity {
+            namespace,
+            key: key.to_owned(),
+        })
+    }
 }
 
 fn line_at(input: &[u8], offset: usize) -> usize {

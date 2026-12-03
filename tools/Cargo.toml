@@ -35,7 +35,6 @@ novarocks-connector-iceberg.workspace = true
 novarocks-fs.workspace = true
 novarocks-server-application = { workspace = true, default-features = true }
 novarocks-spi.workspace = true
-novarocks-types.workspace = true
 
 [lints]
 workspace = true

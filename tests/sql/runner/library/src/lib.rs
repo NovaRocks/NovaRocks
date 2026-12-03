@@ -513,16 +513,16 @@ pub(crate) struct Cli {
     #[arg(long)]
     results_file: Option<String>,
 
-    /// Freeze the external invocation and write both role launch settings.
-    #[arg(long, requires_all = ["external_fe_config", "external_be_config"], conflicts_with_all = ["external_fixture_proof", "dry_run"])]
+    /// Freeze the external invocation and write each role directory.
+    #[arg(long, requires_all = ["external_fe_etc_dir", "external_be_etc_dir"], conflicts_with_all = ["external_fixture_proof", "dry_run"])]
     prepare_fixture_catalogs: Option<PathBuf>,
 
-    /// Launcher-owned base FE config for --prepare-fixture-catalogs.
+    /// Launcher-owned base FE role directory for --prepare-fixture-catalogs.
     #[arg(long, requires = "prepare_fixture_catalogs")]
-    external_fe_config: Option<PathBuf>,
-    /// Base deployable BE configuration to pair with the external FE.
+    external_fe_etc_dir: Option<PathBuf>,
+    /// Base BE role directories, one option per backend in index order.
     #[arg(long, requires = "prepare_fixture_catalogs")]
-    external_be_config: Option<PathBuf>,
+    external_be_etc_dir: Vec<PathBuf>,
 
     /// Launcher receipt binding this invocation to its live FE coordinator.
     #[arg(long, conflicts_with = "dry_run")]
@@ -6582,6 +6582,10 @@ fn finish_run_with_server_cleanup_recorded(
     writer_exit: Option<&AtomicBool>,
 ) -> Result<i32> {
     let primary_failed = !matches!(&primary_result, Ok(0));
+    let role_launches = cluster_owner
+        .lock()
+        .map(|owner| owner.actual_role_launches())
+        .unwrap_or_default();
     // A real cross-process shutdown removes its runtime directory even when
     // process cleanup reports an error. Stage one bounded terminal candidate
     // while the logs still exist, but persist it only if shutdown is the
@@ -6609,7 +6613,11 @@ fn finish_run_with_server_cleanup_recorded(
         observed.store(writer_exit_observed, Ordering::Release);
     }
     if let Some(results) = results {
-        results.observe(serde_json::json!({"kind":"server","cleanup":{"status":if cleanup_result.is_err(){"failed"}else if external{"external"}else{"ok"},"error":cleanup_result.as_ref().err().map(|e|format!("{e:#}")),"residual_pids":[],"writer_exit_observed":writer_exit_observed}}));
+        let mut record = serde_json::json!({"kind":"server","cleanup":{"status":if cleanup_result.is_err(){"failed"}else if external{"external"}else{"ok"},"error":cleanup_result.as_ref().err().map(|e|format!("{e:#}")),"residual_pids":[],"writer_exit_observed":writer_exit_observed}});
+        if !role_launches.is_empty() {
+            record["role_launches"] = serde_json::to_value(role_launches)?;
+        }
+        results.observe(record);
     }
     if let Err(error) = &cleanup_result {
         failure_artifacts.record_provenance(
@@ -6781,7 +6789,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     }));
     let selected_cluster_mode = cli.cluster_mode;
     let selected_cluster_size = cli.cluster_size.unwrap_or(1);
-    if let Err(error) = validate_cluster_args(selected_cluster_mode, selected_cluster_size) {
+    let external_binding =
+        cli.prepare_fixture_catalogs.is_some() || cli.external_fixture_proof.is_some();
+    let validation_mode = if external_binding {
+        ClusterMode::CrossProcess
+    } else {
+        selected_cluster_mode
+    };
+    if let Err(error) = validate_cluster_args(validation_mode, selected_cluster_size) {
         println!("❌ ERROR: {error}");
         return Ok(1);
     }
@@ -7207,17 +7222,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 if let Some(directory) = prepare_external {
                     preconfigured_catalogs::prepare_external_fixture(
                         directory,
-                        cli.external_fe_config
+                        cli.external_fe_etc_dir
                             .as_deref()
-                            .context("external base FE config absent")?,
-                        cli.external_be_config
-                            .as_deref()
-                            .context("external base BE config absent")?,
+                            .context("external base FE role directory absent")?,
+                        &cli.external_be_etc_dir,
                         &fixture_budget,
                         external_selection
                             .clone()
                             .context("external selected inputs absent")?,
                         fixture_catalogs.as_ref(),
+                        selected_cluster_size,
                     )?;
                     return Ok(0);
                 }
@@ -7228,6 +7242,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             .as_deref()
                             .context("external selected inputs absent")?,
                         fixture_catalogs.as_ref(),
+                        selected_cluster_size,
                     )?;
                 }
 

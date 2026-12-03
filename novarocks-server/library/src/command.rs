@@ -30,35 +30,11 @@ use novarocks_types::NativeCompatibilityId;
 
 fn usage() {
     eprintln!("Usage:");
-    eprintln!("  novarocks standalone --role fe --config <fe.toml>");
-    eprintln!("  novarocks standalone --role be --config <be.toml>");
+    eprintln!("  novarocks standalone --role fe --etc-dir <FE-etc-dir>");
+    eprintln!("  novarocks standalone --role be --etc-dir <BE-etc-dir>");
     eprintln!(
-        "  novarocks standalone --role all-in-one --fe-config <fe.toml> --be-config <be.toml>"
+        "  novarocks standalone --role all-in-one --fe-etc-dir <FE-etc-dir> --be-etc-dir <BE-etc-dir>"
     );
-}
-
-/// The tracing filter this process runs with.
-///
-/// `NOVAROCKS_LOG_FILTER` takes precedence over both config keys, matching how
-/// `NOVAROCKS_LOG_DIR` already overrides the configured log directory. A
-/// deployment states its intent in config; an operator diagnosing a live
-/// process cannot always edit that config, and in a launched test cluster the
-/// configs are generated per run.
-fn resolve_log_filter(config: &NovaRocksConfig) -> String {
-    if let Ok(filter) = std::env::var("NOVAROCKS_LOG_FILTER") {
-        let filter = filter.trim();
-        if !filter.is_empty() {
-            return filter.to_owned();
-        }
-    }
-    config
-        .log_filter
-        .clone()
-        .unwrap_or_else(|| match config.log_level.as_str() {
-            "debug" => "info,novarocks=debug".to_string(),
-            "trace" => "info,novarocks=trace".to_string(),
-            other => other.to_string(),
-        })
 }
 
 #[derive(Clone, Copy)]
@@ -104,15 +80,9 @@ fn start_backend_scan_io(
     )
 }
 
-fn init_process(config: &NovaRocksConfig) -> anyhow::Result<tokio::runtime::Runtime> {
-    logging::init_with_level(
-        &resolve_log_filter(config),
-        &logging::LogFileSettings {
-            dir: config.sys_log_dir.clone(),
-            roll_mode: config.sys_log_roll_mode.clone(),
-            roll_num: config.sys_log_roll_num,
-        },
-    );
+fn init_process(role: &launch::RoleConfig) -> anyhow::Result<tokio::runtime::Runtime> {
+    logging::init_role(&role.logging)?;
+    let config = &role.config;
     memory_observation::log_installed();
     memory_observation::log_allocator_configuration();
     memory_limit::log_visible_memory();
@@ -134,22 +104,24 @@ fn init_process(config: &NovaRocksConfig) -> anyhow::Result<tokio::runtime::Runt
 /// SIGTERM is the production authority for the one-way FE drain. SIGINT uses
 /// the same path for local operation; neither signal is interpreted as an
 /// immediate process-wide connection cancellation.
-async fn termination_signal() {
+fn termination_signal() -> std::io::Result<impl std::future::Future<Output = ()>> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
 
-        let mut terminate = signal(SignalKind::terminate())
-            .expect("install SIGTERM handler for NovaRocks server process");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terminate.recv() => {}
-        }
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        Ok(async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+        })
     }
     #[cfg(not(unix))]
-    {
+    Ok(async {
         let _ = tokio::signal::ctrl_c().await;
-    }
+    })
 }
 
 fn run_frontend(
@@ -162,6 +134,10 @@ fn run_frontend(
     memory_authority: Arc<MemoryAuthority>,
     runtime: &tokio::runtime::Runtime,
 ) -> anyhow::Result<()> {
+    let shutdown = {
+        let _entered = runtime.enter();
+        termination_signal()?
+    };
     let filesystem = composition::compose_connector_file_planning_resources(
         &role.config,
         runtime.handle().clone(),
@@ -170,6 +146,7 @@ fn run_frontend(
         &role.config,
         build,
         &role.native_trust,
+        &role.http,
         native_compatibility_id,
         static_plan,
         function_catalog,
@@ -188,7 +165,7 @@ fn run_frontend(
     runtime
         .block_on(crate::roles::frontend::run_until_shutdown(
             &mut frontend_owner,
-            termination_signal(),
+            shutdown,
         ))
         .map_err(|error| anyhow::anyhow!("role=fe: {error}"))
 }
@@ -205,6 +182,10 @@ fn run_backend(
     memory_authority: Arc<MemoryAuthority>,
     runtime: &tokio::runtime::Runtime,
 ) -> anyhow::Result<()> {
+    let shutdown = {
+        let _entered = runtime.enter();
+        termination_signal()?
+    };
     initialize_backend_file_caches(&role.config);
     let filesystem =
         composition::compose_backend_file_resources(runtime.handle().clone(), &memory_authority)?;
@@ -213,6 +194,7 @@ fn run_backend(
         &role.config,
         build,
         &role.native_trust,
+        &role.http,
         native_compatibility_id,
         static_plan,
         function_set,
@@ -244,7 +226,7 @@ fn run_backend(
             backend,
             data_runtime,
             scan_io.services(),
-            termination_signal(),
+            shutdown,
         ))
         .map_err(|error| anyhow::anyhow!("role=be: {error}"));
     let drain = runtime.block_on(scan_io.shutdown());
@@ -279,6 +261,7 @@ async fn run_all_in_one(
     memory_authority: Arc<MemoryAuthority>,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<()> {
+    let shutdown = termination_signal()?;
     initialize_backend_file_caches(&be.config);
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
@@ -288,6 +271,7 @@ async fn run_all_in_one(
         &fe.config,
         build,
         &fe.native_trust,
+        &fe.http,
         native_compatibility_id,
         static_plan,
         std::sync::Arc::clone(function_set.catalog()),
@@ -304,6 +288,7 @@ async fn run_all_in_one(
         &be.config,
         build,
         &be.native_trust,
+        &be.http,
         native_compatibility_id,
         static_plan,
         function_set,
@@ -363,7 +348,7 @@ async fn run_all_in_one(
         backend_run,
         frontend_stop_tx,
         backend_stop_tx,
-        termination_signal(),
+        shutdown,
     )
     .await;
     let drain = scan_io.shutdown().await;
@@ -420,13 +405,7 @@ fn compose_memory_authority(config: &NovaRocksConfig) -> anyhow::Result<Arc<Memo
     authority
         .install_control_branch(control_bytes)
         .map_err(|error| anyhow::anyhow!("install process control branch: {error}"))?;
-    tracing::info!(
-        process_bound_bytes = authority.process_bound_bytes(),
-        capacity_bytes = authority.capacity_bytes(),
-        headroom_budget_bytes = authority.headroom_budget_bytes(),
-        control_bytes,
-        "installed the process memory authority"
-    );
+    tracing::info!("Installed the process memory authority");
     Ok(Arc::new(authority))
 }
 
@@ -435,19 +414,22 @@ fn run(
     build: &crate::build_information::BuildInformation,
 ) -> anyhow::Result<()> {
     let resolved = launch::resolve_server_launch(args)?;
-    let process_config = match &resolved {
+    let (process_role, other_role) = match &resolved {
         launch::ResolvedServerLaunch::Fe(role) | launch::ResolvedServerLaunch::Be(role) => {
-            &role.config
+            (role, None)
         }
-        launch::ResolvedServerLaunch::AllInOne { fe, .. } => &fe.config,
+        launch::ResolvedServerLaunch::AllInOne { fe, be } => (fe, Some(be)),
     };
     let provider_manifest = ServerProviderManifest::seal()?;
     let provider_manifest = Arc::new(provider_manifest);
-    let runtime = init_process(process_config)?;
+    let runtime = init_process(process_role)?;
+    for role in std::iter::once(process_role).chain(other_role) {
+        tracing::debug!(?role.report, "Prepared role deployment");
+    }
     // After `init_process`, because composing the authority is the first thing
     // this process reports about its own memory and logging is not installed
     // until then. It does not depend on the runtime.
-    let memory_authority = compose_memory_authority(process_config)?;
+    let memory_authority = compose_memory_authority(&process_role.config)?;
     let function_set = composition::compose_process_function_set()?;
     let functions = std::sync::Arc::clone(function_set.catalog());
     // One interpreter per process, chosen by this binary's build and composed

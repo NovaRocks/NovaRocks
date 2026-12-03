@@ -414,6 +414,7 @@ fn await_actual_exit(context: &mut ScenarioContext, phase: &str, epoch: Instant)
                 }
                 let rows: Value = client
                     .get(format!("http://127.0.0.1:{port}/metrics?type=json"))
+                    .header("X-Trino-User", "observer")
                     .send()?
                     .error_for_status()?
                     .json()?;

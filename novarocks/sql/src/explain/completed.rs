@@ -3134,7 +3134,7 @@ condition,
                 lines.push(format_args!("{pad}  unit=group-key, keys={}, merged-states={}, comparator={}", group_by.len(), calls.len(), comparator.stable_name()));
             }
         },
-        NodeKind::Limit { limit, offset } => match limit {
+        NodeKind::Limit { limit, offset, .. } => match limit {
             Some(limit) => lines.push(format_args!("{pad}  limit={limit}, offset={offset}")),
             None => lines.push(format_args!("{pad}  limit=none, offset={offset}")),
         },
@@ -3822,6 +3822,11 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             }
             NodeKind::Sort { .. } => formatter.write_str("SORT")?,
             NodeKind::TopN { .. } => formatter.write_str("TOP-N")?,
+            NodeKind::Limit {
+                limit: Some(limit),
+                phase: novarocks_physical_plan::LimitPhase::Partial { .. },
+                ..
+            } => write!(formatter, "LOCAL LIMIT (limit={limit})")?,
             NodeKind::Limit { .. } => formatter.write_str("LIMIT")?,
             NodeKind::Window(_) => formatter.write_str("WINDOW")?,
             NodeKind::SetOp { kind, .. } => formatter.write_str(match kind {
@@ -5439,6 +5444,7 @@ mod tests {
                     kind: NodeKind::Limit {
                         limit: Some(1),
                         offset: 0,
+                        phase: novarocks_physical_plan::LimitPhase::Single,
                     },
                 })
                 .expect("deep limit node");

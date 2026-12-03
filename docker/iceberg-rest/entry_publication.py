@@ -30,8 +30,10 @@ import fixture_runtime as runtime
 SCHEMA = 2
 # Presentation changes get a fresh immutable identity without rewriting files
 # still pinned by an existing consumer. Readers verify older schema-2 records.
-RENDERER_REVISION = 10
+RENDERER_REVISION = 12
 ROLE_CATALOGS_REVISION = 10
+ROLE_DIRECTORIES_REVISION = 11
+ROLE_INSTANCES = ("fe", "be0", "be1", "be2")
 LEGACY_CATALOG_SQL = "ice-rest-catalog.sql"
 _LEGACY_ROLE_CONFIGS = ("fe.toml", "be.toml")
 _PUBLICATION_LINKS = tuple(name for name in runtime.ENTRY_FILES if name not in _LEGACY_ROLE_CONFIGS)
@@ -45,8 +47,10 @@ _ROLE_INPUTS = (
 )
 
 
-def role_config_path(role):
-    return f"roles/{role}/{role}.toml"
+def role_etc_path(instance):
+    if instance not in ROLE_INSTANCES:
+        raise ValueError(f"Invalid role instance: {instance}")
+    return f"roles/{instance}"
 
 
 def files_for_renderer(revision):
@@ -54,9 +58,14 @@ def files_for_renderer(revision):
         return (*runtime.ENTRY_FILES, LEGACY_CATALOG_SQL)
     if revision < ROLE_CATALOGS_REVISION:
         return runtime.ENTRY_FILES
+    if revision < ROLE_DIRECTORIES_REVISION:
+        return (*_PUBLICATION_LINKS, *(
+            f"roles/{role}/{part}" for role in ("fe", "be")
+            for part in (f"{role}.toml", *_ROLE_INPUTS)
+        ))
     return (*_PUBLICATION_LINKS, *(
-        name for role in ("fe", "be")
-        for name in (role_config_path(role), *(f"roles/{role}/{part}" for part in _ROLE_INPUTS))
+        f"{role_etc_path(instance)}/{part}" for instance in ROLE_INSTANCES
+        for part in ("node.properties", "config.properties", "novarocks.properties", "jvm.config", *_ROLE_INPUTS)
     ))
 
 

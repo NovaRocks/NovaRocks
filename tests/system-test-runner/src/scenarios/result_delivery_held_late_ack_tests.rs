@@ -24,6 +24,7 @@ fn original_harness_role_tuple_serializes_four_flat_exact_identities() {
     let roles: [_; 4] = std::array::from_fn(|index| ProcessLaunchIdentity {
         role: ["fe", "be-0", "be-1", "be-2"][index].into(),
         pid: 100 + index as u32,
+        ready: None,
         process_start_token: format!("macos:1791559530:{}", 100 + index),
     });
     let actual = original_role_inventory((&roles[0], &roles[1..])).unwrap();

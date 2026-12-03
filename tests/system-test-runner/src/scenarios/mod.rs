@@ -57,6 +57,8 @@ mod result_delivery_support;
 mod result_delivery_trino_protocol;
 mod result_delivery_trino_retention;
 mod result_delivery_trino_rows;
+#[cfg(unix)]
+mod role_directories;
 mod role_local_rest_identity;
 mod role_local_rest_mv;
 mod runtime_filter;
@@ -131,6 +133,8 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(state_family::scenarios());
     scenarios.extend(table_maintenance::scenarios());
     scenarios.extend(trino_interop::scenarios());
+    #[cfg(unix)]
+    scenarios.push(Box::<role_directories::RoleDirectories>::default());
     scenarios.extend(trino_protocol::scenarios());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,

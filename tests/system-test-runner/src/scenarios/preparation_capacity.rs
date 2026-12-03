@@ -645,6 +645,7 @@ fn scrape(context: &mut ScenarioContext, index: usize) -> Result<Option<Snapshot
         )
         .build()?
         .get(format!("http://127.0.0.1:{port}/metrics"))
+        .header("X-Trino-User", "observer")
         .send()?
         .error_for_status()?
         .text()?;

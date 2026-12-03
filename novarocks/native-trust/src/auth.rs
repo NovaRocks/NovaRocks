@@ -1178,6 +1178,31 @@ mod tests {
     }
 
     #[test]
+    fn environment_and_exact_utf8_material_define_the_trust_domain() {
+        let clock = Arc::new(ManualClock::new(1_700_000_000));
+        let trust_for = |name: &str, input: &str| {
+            NativeTrust::new_with_clock(
+                DeploymentId::from_node_environment(name).unwrap(),
+                ValidatedSharedSecret::new(SecretValue::new(input)).unwrap(),
+                NativeCallerSubject::parse("be").unwrap(),
+                NativeTransportMode::Disabled,
+                clock.clone(),
+            )
+        };
+        let input = format!(" {} clé secrète ", "材料".repeat(1024));
+        let issuer = trust_for("blue_", &input);
+        let headers = authorization(&issuer.current_token().unwrap());
+        assert!(trust_for("blue_", &input).verify_headers(&headers).is_ok());
+        assert!(
+            trust_for("blue_", input.trim())
+                .verify_headers(&headers)
+                .is_err()
+        );
+        assert!(trust_for("blue", &input).verify_headers(&headers).is_err());
+        assert!(!format!("{issuer:?}").contains("clé secrète"));
+    }
+
+    #[test]
     fn server_admission_has_one_remote_failure_for_every_auth_problem() {
         let trust = trust(Arc::new(ManualClock::new(1_700_000_001)));
         let error = trust

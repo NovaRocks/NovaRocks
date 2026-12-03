@@ -743,7 +743,7 @@ pub(crate) fn canonical_group_key_fnv_hash_observed(
     Ok(Some(sink.finish()))
 }
 
-pub(crate) fn canonical_temporal_group_key_hash_observed(
+pub(crate) fn canonical_typed_group_key_hash_observed(
     array: &ArrayRef,
     row: usize,
     declaration: &novarocks_type_contract::ValueTypeRef,
@@ -753,7 +753,9 @@ pub(crate) fn canonical_temporal_group_key_hash_observed(
     checkpoint()?;
     if array.is_null(row) {
         if !declaration.nullable() {
-            return Err(group_key_encoding_contract("required temporal key is NULL"));
+            return Err(group_key_encoding_contract(
+                "required partition key is NULL",
+            ));
         }
         return Ok(None);
     }
@@ -781,6 +783,13 @@ pub(crate) fn canonical_temporal_group_key_hash_observed(
     };
     checkpoint()?;
     Ok(Some(hash))
+}
+
+/// NUMBER authors store one payload for each grouping identity. Partition
+/// hashes consume that same payload after checking the declared leaf.
+pub(super) fn checked_number_key_bytes(bytes: &[u8]) -> ExecutionResult<&[u8]> {
+    novarocks_type_contract::NumberRef::decode(bytes).map_err(group_key_encoding_contract)?;
+    Ok(bytes)
 }
 
 /// Exact old tuple bytes, with bounded sizing and writing work. Bounded fixed
@@ -1166,6 +1175,11 @@ fn encode_group_key_non_null_value_with_policy<
         | DataType::BinaryView
         | DataType::LargeBinary => {
             let (value, marker, component) = canonical_byte_value(array, row)?;
+            if declaration.is_some_and(|ty| {
+                ty.domain() == Some(novarocks_type_contract::ValueLogicalType::Number)
+            }) {
+                checked_number_key_bytes(value)?;
+            }
             let len = group_key_component_len(value.len(), component)?;
             work.push(
                 out,
@@ -1406,8 +1420,14 @@ fn encode_nullable_nested_with_policy<
 ) -> ExecutionResult<()> {
     work.step()?;
     if matches!(array.data_type(), DataType::Null) || array.is_null(row) {
-        if declaration.is_some_and(|ty| ty.temporal().is_some() && !ty.nullable()) {
-            return Err(group_key_encoding_contract("required temporal key is NULL"));
+        if declaration.is_some_and(|ty| {
+            !ty.nullable()
+                && (ty.temporal().is_some()
+                    || ty.domain() == Some(novarocks_type_contract::ValueLogicalType::Number))
+        }) {
+            return Err(group_key_encoding_contract(
+                "required partition key is NULL",
+            ));
         }
         work.push(out, 0)?;
         return Ok(());

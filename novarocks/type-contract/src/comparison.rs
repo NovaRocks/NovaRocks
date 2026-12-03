@@ -70,6 +70,7 @@ pub enum KeyLeaf {
     Decimal128,
     Decimal256,
     Bytes,
+    Number,
     Json,
     Character(CharacterType),
     FixedBytes,
@@ -102,6 +103,7 @@ fn key_leaf_in_relation(
         ValueKind::Nominal(ValueLogicalType::LargeInt | ValueLogicalType::Uuid) => {
             KeyLeaf::FixedBytes
         }
+        ValueKind::Nominal(ValueLogicalType::Number) => KeyLeaf::Number,
         ValueKind::Nominal(ValueLogicalType::Json) if admits_json => KeyLeaf::Json,
         ValueKind::Nominal(ValueLogicalType::Json) => return Err(UnsupportedKeyType::Json),
         ValueKind::Nominal(ValueLogicalType::Variant) => return Err(UnsupportedKeyType::Variant),
@@ -347,7 +349,10 @@ impl JoinKeyMatch {
         null_safe: bool,
     ) -> bool {
         match self {
-            Self::Grouping => !matches!(domain, ValueLogicalType::Json | ValueLogicalType::Variant),
+            Self::Grouping => {
+                !matches!(domain, ValueLogicalType::Json | ValueLogicalType::Variant)
+                    && (null_safe || domain != ValueLogicalType::Number)
+            }
             Self::VariantV1 => {
                 domain == ValueLogicalType::Variant && carrier == &DataType::LargeBinary
             }
@@ -368,7 +373,8 @@ impl JoinKeyMatch {
         self.supports(input.data_type(), input.logical_type(), null_safe)
             && (self != Self::Grouping
                 || (!input.value_type().contains_json_leaf()
-                    && !crate::contains_variant(input.value_type())))
+                    && !crate::contains_variant(input.value_type())
+                    && (null_safe || !input.value_type().contains_number_leaf())))
     }
 
     pub const fn supports_null_aware(self) -> bool {

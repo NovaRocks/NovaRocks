@@ -452,7 +452,7 @@ fn require_nodes(
             let uri = reqwest::Url::parse(uri)?;
             ensure!(
                 uri.scheme() == "http"
-                    && uri.port() == Some(context.trino_port())
+                    && uri.port() == Some(context.fe_http_port())
                     && version == fe_version
                     && state == "active",
                 "{phase}: coordinator projection differs from its original HTTP listener: {row:?}"

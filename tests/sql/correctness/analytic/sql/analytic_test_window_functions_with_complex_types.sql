@@ -21,9 +21,10 @@
 --    (array, map, struct, json, varbinary, char, varchar, decimal, etc.).
 -- 2. Validate IGNORE NULLS variants for LEAD/LAG on complex columns.
 -- 3. Confirm that map, struct, varbinary, and json-with-wrong-default raise expected FE errors.
--- Keep c1=128 as an overflow fixture: TINYINT is [-128,127], and OutputNull
--- stores these three inputs as NULL before any window function is evaluated.
+-- Keep c1=128 as an overflow fixture: TINYINT is [-128,127], and TRY_CAST
+-- yields NULL for these three inputs before any window function is evaluated.
 
+-- Parse the stored JSON text before evaluating JSON window arguments.
 -- query 1
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.t1 (
@@ -33,7 +34,7 @@ c1 TINYINT,
 c2 SMALLINT,
 c3 INTEGER,
 c4 BIGINT,
-c5 largeint(40),
+c5 DECIMAL(38,0),
 c6 double,
 c7 REAL,
 c8 decimal(10, 2),
@@ -45,7 +46,7 @@ c13 array<TINYINT>,
 c14 array<SMALLINT>,
 c15 array<INTEGER>,
 c16 array<BIGINT>,
-c17 array<largeint(40)>,
+c17 array<DECIMAL(38,0)>,
 c18 array<double>,
 c19 array<REAL>,
 c20 array<DECIMAL(10,2)>,
@@ -53,146 +54,146 @@ c21 array<char(100)>,
 c22 array<date>,
 c23 array<TIMESTAMP(6)>,
 c24 varchar(100),
-c25 json,
+c25 varchar,
 c26 varbinary,
 c27 map<varchar(1048576),varchar(1048576)>,
 c28 ROW(col1 array<varchar(1048576)>),
 c29 array<varchar(100)>) WITH (format_version = 3);
 INSERT INTO ${case_db}.t1 VALUES
 ROW(
-  '2024-01-01',                    -- k1
+  DATE '2024-01-01',                    -- k1
   TRUE,                            -- c0
   127,                             -- c1
   32000,                           -- c2
   2147483647,                      -- c3
   9223372036854775807,             -- c4
-  CAST('17014118346046923173168730371588410572' AS LARGEINT),  -- c5 (Iceberg-compatible large integer)
+  CAST('17014118346046923173168730371588410572' AS DECIMAL(38,0)),  -- c5 (Iceberg-compatible large integer)
   12345.6789,                      -- c6
   12345.67,                        -- c7
   123.45678901,                    -- c8
   'ExampleCharData',               -- c9
-  '2024-01-02',                    -- c10
-  '2024-01-01 12:34:56',           -- c11
+  DATE '2024-01-02',                    -- c10
+  TIMESTAMP '2024-01-01 12:34:56',           -- c11
   [TRUE, FALSE, TRUE],        -- c15 (<boolean>)
   [1, -1, 127],               -- c16 (<tinyint>)
   [100, -100, 32767],         -- c17 (<smallint>)
   [100000, -100000, 2147483647], -- c18 (<int>)
   [10000000000, -10000000000, 9223372036854775807], -- c19 (<bigint>)
-  [CAST('12345678901234567890' AS LARGEINT), CAST('-12345678901234567890' AS LARGEINT), CAST('17014118346046923173168730371588410572' AS LARGEINT)], -- c20 (<largeint>)
+  [CAST('12345678901234567890' AS DECIMAL(38,0)), CAST('-12345678901234567890' AS DECIMAL(38,0)), CAST('17014118346046923173168730371588410572' AS DECIMAL(38,0))], -- c20 (<DECIMAL(38,0)>)
   [1.23, 4.56, 7.89],         -- c21 (<double>)
   [1.23, 4.56, 7.89],         -- c22 (<float>)
   [1.23456789, 2.34567890, 3.45678901], -- c23 (<decimal(10,8)>)
   ['abc', 'def', 'ghi'],      -- c24 (<char(100)>)
-  ['2024-01-01', '2024-01-02'], -- c25 (<date>)
-  ['2024-01-01 12:34:56', '2024-01-02 12:34:56'], -- c26 (<datetime>)
+  [DATE '2024-01-01', DATE '2024-01-02'], -- c25 (<date>)
+  [TIMESTAMP '2024-01-01 12:34:56', TIMESTAMP '2024-01-02 12:34:56'], -- c26 (<datetime>)
   'ExampleVarcharData',            -- c12
   '{"key": "value"}',              -- c13 (JSON data)
   X'4D7956617262696E61727944617461', -- c14 (VARBINARY data in hexadecimal format)
   MAP(ARRAY['key1', 'key2'], ARRAY['value1', 'value2']), -- c27 (map<varchar, varchar>)
-  row('val1'),    -- c28 (struct<col1 <varchar(1048576)>>)
+  ROW(ARRAY['val1']),    -- c28 (struct<col1 <varchar(1048576)>>)
   ['str1', 'str2', 'str3']    -- c29 (<varchar(100)>)
 ),
 ROW(
-  '2024-01-02',                    -- k1
+  DATE '2024-01-02',                    -- k1
   FALSE,                            -- c0
-  128,                             -- c1
+  TRY_CAST(128 AS TINYINT),                             -- c1
   32100,                           -- c2
   2047483647,                      -- c3
   9023372036854775807,             -- c4
-  CAST('10014118346046923173168730371588410572' AS LARGEINT),  -- c5 (Iceberg-compatible large integer)
+  CAST('10014118346046923173168730371588410572' AS DECIMAL(38,0)),  -- c5 (Iceberg-compatible large integer)
   123450.6789,                      -- c6
   123450.67,                        -- c7
   1230.45678901,                    -- c8
   'a',               -- c9
-  '2024-01-01',                    -- c10
-  '2024-01-01 13:34:56',           -- c11
+  DATE '2024-01-01',                    -- c10
+  TIMESTAMP '2024-01-01 13:34:56',           -- c11
   [FALSE, FALSE, FALSE],        -- c15 (<boolean>)
   [1, 1, 127],               -- c16 (<tinyint>)
   [100, 100, 32767],         -- c17 (<smallint>)
   [100000, 100000, 2147483647], -- c18 (<int>)
   [10000000000, 10000000000, 9223372036854775807], -- c19 (<bigint>)
-  [CAST('12345678901234567890' AS LARGEINT), CAST('12345678901234567890' AS LARGEINT), CAST('17014118346046923173168730371588410572' AS LARGEINT)], -- c20 (<largeint>)
+  [CAST('12345678901234567890' AS DECIMAL(38,0)), CAST('12345678901234567890' AS DECIMAL(38,0)), CAST('17014118346046923173168730371588410572' AS DECIMAL(38,0))], -- c20 (<DECIMAL(38,0)>)
   [1.23, 4.56, 7.89],         -- c21 (<double>)
   [1.23, 4.56, 7.89],         -- c22 (<float>)
   [1.23456789, 2.34567890, 3.45678901], -- c23 (<decimal(10,8)>)
   ['abc', 'def', 'ghi'],      -- c24 (<char(100)>)
-  ['2024-01-01', '2024-01-02'], -- c25 (<date>)
-  ['2024-01-01 12:34:56', '2024-01-02 12:34:56'], -- c26 (<datetime>)
+  [DATE '2024-01-01', DATE '2024-01-02'], -- c25 (<date>)
+  [TIMESTAMP '2024-01-01 12:34:56', TIMESTAMP '2024-01-02 12:34:56'], -- c26 (<datetime>)
   'ExampleVarcharData',            -- c12
   '{"key": "value"}',              -- c13 (JSON data)
   X'4D7956617262696E61727944617461', -- c14 (VARBINARY data in hexadecimal format)
   MAP(ARRAY['key1', 'key2'], ARRAY['value1', 'value2']), -- c27 (map<varchar, varchar>)
-  row('val1'),    -- c28 (struct<col1 <varchar(1048576)>>)
+  ROW(ARRAY['val1']),    -- c28 (struct<col1 <varchar(1048576)>>)
   ['str1', 'str2', 'str3']    -- c29 (<varchar(100)>)
 ),
 ROW(
-  '2024-01-03',                    -- k1
+  DATE '2024-01-03',                    -- k1
   FALSE,                            -- c0
-  128,                             -- c1
+  TRY_CAST(128 AS TINYINT),                             -- c1
   32100,                           -- c2
   2047483647,                      -- c3
   9023372036854775807,             -- c4
-  CAST('10014118346046923173168730371588410572' AS LARGEINT),  -- c5 (Iceberg-compatible large integer)
+  CAST('10014118346046923173168730371588410572' AS DECIMAL(38,0)),  -- c5 (Iceberg-compatible large integer)
   123450.6789,                      -- c6
   123450.67,                        -- c7
   1230.45678901,                    -- c8
   'a',               -- c9
-  '2024-01-01',                    -- c10
-  '2024-01-01 13:34:56',           -- c11
+  DATE '2024-01-01',                    -- c10
+  TIMESTAMP '2024-01-01 13:34:56',           -- c11
   [FALSE, FALSE, FALSE],        -- c15 (<boolean>)
   [1, 1, 127],               -- c16 (<tinyint>)
   [100, 100, 32767],         -- c17 (<smallint>)
   [100000, 100000, 2147483647], -- c18 (<int>)
   [10000000000, 10000000000, 9223372036854775807], -- c19 (<bigint>)
-  [CAST('12345678901234567890' AS LARGEINT), CAST('12345678901234567890' AS LARGEINT), CAST('17014118346046923173168730371588410572' AS LARGEINT)], -- c20 (<largeint>)
+  [CAST('12345678901234567890' AS DECIMAL(38,0)), CAST('12345678901234567890' AS DECIMAL(38,0)), CAST('17014118346046923173168730371588410572' AS DECIMAL(38,0))], -- c20 (<DECIMAL(38,0)>)
   [1.23, 4.56, 7.89],         -- c21 (<double>)
   [1.23, 4.56, 7.89],         -- c22 (<float>)
   [1.23456789, 2.34567890, 3.45678901], -- c23 (<decimal(10,8)>)
   ['abc', 'def', 'ghi'],      -- c24 (<char(100)>)
-  ['2024-01-01', '2024-01-02'], -- c25 (<date>)
-  ['2024-01-01 12:34:56', '2024-01-02 12:34:56'], -- c26 (<datetime>)
+  [DATE '2024-01-01', DATE '2024-01-02'], -- c25 (<date>)
+  [TIMESTAMP '2024-01-01 12:34:56', TIMESTAMP '2024-01-02 12:34:56'], -- c26 (<datetime>)
   'ExampleVarcharData',            -- c12
   '{"key": "value"}',              -- c13 (JSON data)
   X'4D7956617262696E61727944617461', -- c14 (VARBINARY data in hexadecimal format)
   MAP(ARRAY['key1', 'key2'], ARRAY['value1', 'value2']), -- c27 (map<varchar, varchar>)
-  row('val1'),    -- c28 (struct<col1 <varchar(1048576)>>)
+  ROW(ARRAY['val1']),    -- c28 (struct<col1 <varchar(1048576)>>)
   ['str1', 'str2', 'str3']    -- c29 (<varchar(100)>)
 ),
 ROW(
-  '2024-01-04',                    -- k1
+  DATE '2024-01-04',                    -- k1
   FALSE,                            -- c0
-  128,                             -- c1
+  TRY_CAST(128 AS TINYINT),                             -- c1
   32100,                           -- c2
   2047483647,                      -- c3
   9023372036854775807,             -- c4
-  CAST('10014118346046923173168730371588410572' AS LARGEINT),  -- c5 (Iceberg-compatible large integer)
+  CAST('10014118346046923173168730371588410572' AS DECIMAL(38,0)),  -- c5 (Iceberg-compatible large integer)
   123450.6789,                      -- c6
   123450.67,                        -- c7
   1230.45678901,                    -- c8
   'a',               -- c9
-  '2024-01-01',                    -- c10
-  '2024-01-01 13:34:56',           -- c11
+  DATE '2024-01-01',                    -- c10
+  TIMESTAMP '2024-01-01 13:34:56',           -- c11
   [FALSE, FALSE, FALSE],        -- c15 (<boolean>)
   [1, 1, 127],               -- c16 (<tinyint>)
   [100, 100, 32767],         -- c17 (<smallint>)
   [100000, 100000, 2147483647], -- c18 (<int>)
   [10000000000, 10000000000, 9223372036854775807], -- c19 (<bigint>)
-  [CAST('12345678901234567890' AS LARGEINT), CAST('12345678901234567890' AS LARGEINT), CAST('17014118346046923173168730371588410572' AS LARGEINT)], -- c20 (<largeint>)
+  [CAST('12345678901234567890' AS DECIMAL(38,0)), CAST('12345678901234567890' AS DECIMAL(38,0)), CAST('17014118346046923173168730371588410572' AS DECIMAL(38,0))], -- c20 (<DECIMAL(38,0)>)
   [1.23, 4.56, 7.89],         -- c21 (<double>)
   [1.23, 4.56, 7.89],         -- c22 (<float>)
   [1.23456789, 2.34567890, 3.45678901], -- c23 (<decimal(10,8)>)
   ['abc', 'def', 'ghi'],      -- c24 (<char(100)>)
-  ['2024-01-01', '2024-01-02'], -- c25 (<date>)
-  ['2024-01-01 12:34:56', '2024-01-02 12:34:56'], -- c26 (<datetime>)
+  [DATE '2024-01-01', DATE '2024-01-02'], -- c25 (<date>)
+  [TIMESTAMP '2024-01-01 12:34:56', TIMESTAMP '2024-01-02 12:34:56'], -- c26 (<datetime>)
   'ExampleVarcharData',            -- c12
   '{"key": "value"}',              -- c13 (JSON data)
   X'4D7956617262696E61727944617461', -- c14 (VARBINARY data in hexadecimal format)
   MAP(ARRAY['key1', 'key2'], ARRAY['value1', 'value2']), -- c27 (map<varchar, varchar>)
-  row('val1'),    -- c28 (struct<col1 <varchar(1048576)>>)
+  ROW(ARRAY['val1']),    -- c28 (struct<col1 <varchar(1048576)>>)
   ['str1', 'str2', 'str3']    -- c29 (<varchar(100)>)
 ),
 ROW(
-  '2024-01-05',                    -- k1
+  DATE '2024-01-05',                    -- k1
   NULL,                            -- c0
   NULL,                             -- c1
   NULL,                           -- c2
@@ -210,7 +211,7 @@ ROW(
   NULL,         -- c17 (<smallint>)
   NULL, -- c18 (<int>)
   NULL, -- c19 (<bigint>)
-  NULL, -- c20 (<largeint>)
+  NULL, -- c20 (<DECIMAL(38,0)>)
   NULL,         -- c21 (<double>)
   NULL,         -- c22 (<float>)
   NULL, -- c23 (<decimal(10,8)>)
@@ -302,7 +303,7 @@ with cte as( SELECT FIRST_VALUE(c23) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRE
 SELECT FIRST_VALUE(c24) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 27
-SELECT FIRST_VALUE(c25) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 28
 SELECT FIRST_VALUE(c26) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
@@ -321,113 +322,113 @@ SELECT FIRST_VALUE(c28) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CU
 
 -- query 31
 -- FIRST_VALUE(HAS_NULL) without partition by
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 32
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 33
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 34
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 35
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 36
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 37
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 38
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 39
-SELECT FIRST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 40
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 41
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 42
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 43
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 44
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 45
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 46
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 47
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 48
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 49
 -- FIRST_VALUE(HAS_NULL) with partition by
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 50
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 51
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 52
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 53
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 54
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 55
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 56
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 57
-SELECT FIRST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 58
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 59
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 60
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 61
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 62
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 63
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 64
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 65
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 66
-SELECT FIRST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 67
 -- ========================================================= LAST_VALUE =========================================================
@@ -506,7 +507,7 @@ with cte as( SELECT LAST_VALUE(c23) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PREC
 SELECT LAST_VALUE(c24) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 92
-SELECT LAST_VALUE(c25) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 93
 SELECT LAST_VALUE(c26) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
@@ -523,113 +524,113 @@ SELECT LAST_VALUE(c28) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CUR
 
 -- query 96
 -- LAST_VALUE(HAS_NULL) without partition by
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 97
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 98
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 99
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 100
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 101
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 102
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 103
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 104
-SELECT LAST_VALUE(c25) OVER(ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 105
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 106
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 107
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 108
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 109
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 110
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 111
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 112
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 113
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 114
 -- LAST_VALUE(HAS_NULL) with partition by
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 115
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 116
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 117
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 118
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 119
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 120
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 121
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 122
-SELECT LAST_VALUE(c25) OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 123
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 124
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 125
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 126
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 127
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 10 PRECEDING AND 5 PRECEDING) wv FROM ${case_db}.t1;
 
 -- query 128
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 129
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 FOLLOWING AND 10 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 130
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 131
-SELECT LAST_VALUE(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
+SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c3 NULLS LAST ROWS BETWEEN CURRENT ROW AND 5 FOLLOWING) wv FROM ${case_db}.t1;
 
 -- query 132
 -- ========================================================= LAST_VALUE =========================================================
@@ -708,7 +709,7 @@ with cte as( SELECT LEAD(c23) OVER(ORDER BY k1) wv FROM ${case_db}.t1) select su
 SELECT LEAD(c24) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 157
-SELECT LEAD(c25) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25)) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 158
 -- @skip_result_check=true
@@ -728,61 +729,49 @@ SELECT LEAD(c28) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 161
 -- LEAD(HAS_NULL) without partition by
-SELECT LEAD(c25) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25)) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 162
-SELECT LEAD(c25, 3) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25), 3) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 163
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LEAD(c25, 5, -1) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LEAD(json_parse(c25), 5, -1) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 164
-SELECT LEAD(c25 ) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 165
-SELECT LEAD(c25 , 3) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25) , 3) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 166
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LEAD(c25 , 5, -1) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LEAD(json_parse(c25) , 5, -1) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 167
 -- LEAD(HAS_NULL) with partition by
-SELECT LEAD(c25) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 168
-SELECT LEAD(c25, 3) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25), 3) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 169
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LEAD(c25, 5, -1) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LEAD(json_parse(c25), 5, -1) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 170
-SELECT LEAD(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 171
-SELECT LEAD(c25 , 3) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LEAD(json_parse(c25) , 3) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 172
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LEAD(c25 , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LEAD(json_parse(c25) , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 173
 -- ========================================================= LAG =========================================================
@@ -861,7 +850,7 @@ with cte as( SELECT LAG(c23) OVER(ORDER BY k1) wv FROM ${case_db}.t1) select sum
 SELECT LAG(c24) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 198
-SELECT LAG(c25) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25)) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 199
 -- @skip_result_check=true
@@ -881,61 +870,49 @@ SELECT LAG(c28) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 202
 -- LAG(HAS_NULL) without partition by
-SELECT LAG(c25) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25)) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 203
-SELECT LAG(c25, 3) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25), 3) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 204
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LAG(c25, 5, -1) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LAG(json_parse(c25), 5, -1) OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 205
-SELECT LAG(c25 ) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25) ) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 206
-SELECT LAG(c25 , 3) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25) , 3) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 207
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LAG(c25 , 5, -1) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LAG(json_parse(c25) , 5, -1) IGNORE NULLS OVER(ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 208
 -- LAG(HAS_NULL) with partition by
-SELECT LAG(c25) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25)) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 209
-SELECT LAG(c25, 3) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25), 3) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 210
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LAG(c25, 5, -1) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LAG(json_parse(c25), 5, -1) OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 211
-SELECT LAG(c25 ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 212
-SELECT LAG(c25 , 3) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+SELECT LAG(json_parse(c25) , 3) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 213
--- @skip_result_check=true
--- StarRocks rejects this with "type of the third parameter ..." because the
--- INT default is incompatible with the JSON value column. NovaRocks coerces
--- the default to the column type (intentional broader coverage), so the
--- query succeeds; just confirm it runs.
-SELECT LAG(c25 , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
+-- An INTEGER default cannot bind to the JSON window value.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR,1
+SELECT LAG(json_parse(c25) , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 214
 -- Direct column evidence separates INSERT narrowing from window evaluation.
@@ -943,8 +920,8 @@ SELECT k1, c1, c1 IS NULL AS is_null FROM ${case_db}.t1 ORDER BY k1;
 
 -- query 215
 -- Both signed boundaries are valid; both adjacent out-of-range values become NULL.
-SELECT CAST(127 AS TINYINT) AS upper_valid, CAST(128 AS TINYINT) AS upper_overflow,
-       CAST(-128 AS TINYINT) AS lower_valid, CAST(-129 AS TINYINT) AS lower_overflow;
+SELECT CAST(127 AS TINYINT) AS upper_valid, TRY_CAST(128 AS TINYINT) AS upper_overflow,
+       CAST(-128 AS TINYINT) AS lower_valid, TRY_CAST(-129 AS TINYINT) AS lower_overflow;
 
 -- query 216
 SELECT COUNT(*) AS row_count, COUNT(c1) AS valid_count,

@@ -405,10 +405,11 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
     clippy::too_many_arguments,
     reason = "This public BE composition boundary validates independently owned startup inputs; an aggregate request would add a second composition schema without a shared invariant."
 )]
-pub fn compose_backend_server_config(
+pub(crate) fn compose_backend_server_config(
     config: &NovaRocksConfig,
     build: &crate::build_information::BuildInformation,
     native_trust: &NativeTrustSnapshot,
+    http: &crate::launch::RoleHttpConfig,
     native_compatibility_id: NativeCompatibilityId,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
@@ -423,10 +424,6 @@ pub fn compose_backend_server_config(
         novarocks_failpoint::liveness::PreparedRoleSession,
     >,
 ) -> anyhow::Result<BackendServerConfig> {
-    config
-        .server
-        .validate_for_role(novarocks_types::ClusterRole::Be)
-        .map_err(anyhow::Error::msg)?;
     let control_grpc_port = config
         .server
         .control_grpc_port
@@ -443,21 +440,6 @@ pub fn compose_backend_server_config(
     let query_work_limit = runtime_config
         .memory
         .query_work_limit(configured_capacity_bytes)?;
-    let source = if runtime_config
-        .memory
-        .query_max_memory_per_node_bytes
-        .is_some()
-    {
-        "configured"
-    } else {
-        "default"
-    };
-    tracing::info!(
-        query_max_memory_per_node_bytes = query_work_limit.get(),
-        configured_capacity_bytes,
-        source,
-        "resolved BE query memory limit"
-    );
     let frame_envelope = runtime_config.native_ingress.validate()?;
     tracing::info!(
         ordinary_frame_envelope_bytes = frame_envelope.ordinary_bytes,
@@ -504,6 +486,14 @@ pub fn compose_backend_server_config(
         grpc_port: config.server.grpc_port,
         control_grpc_port,
         metrics_http_port: config.server.http_port,
+        metrics_bind_ip: http.bind_ip,
+        metrics_access: novarocks_http_access::HttpAccess::primary(
+            novarocks_http_access::HttpRole::Backend,
+            http.forwarded,
+            http.management_read_enabled,
+        ),
+        installation_id: http.installation_id.clone(),
+        environment: http.environment.clone(),
         advertise_endpoint,
         advertise_control_endpoint,
         native_trust: std::sync::Arc::clone(native_trust.trust()),
@@ -629,10 +619,11 @@ fn frontend_process_memory_observation()
     clippy::too_many_arguments,
     reason = "This public FE composition boundary validates independently owned startup inputs; an aggregate request would add a second composition schema without a shared invariant."
 )]
-pub fn compose_frontend_role_config(
+pub(crate) fn compose_frontend_role_config(
     config: &NovaRocksConfig,
     build: &crate::build_information::BuildInformation,
     native_trust: &NativeTrustSnapshot,
+    http: &crate::launch::RoleHttpConfig,
     native_compatibility_id: NativeCompatibilityId,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -791,7 +782,13 @@ pub fn compose_frontend_role_config(
             native_transport: frontend_native_transport(native_trust.transport()),
         },
         management: FrontendManagementConfig {
-            bind_host: config.server.host.clone(),
+            bind_ip: http.bind_ip,
+            reference_host: http.reference_host.clone(),
+            installation_id: http.installation_id.clone(),
+            environment: http.environment.clone(),
+            server_version: build.short_version.to_owned(),
+            forwarded: http.forwarded,
+            management_read_enabled: http.management_read_enabled,
             http_port: config.server.http_port,
             native_compatibility_id,
             memory_authority: std::sync::Arc::clone(&memory_authority),

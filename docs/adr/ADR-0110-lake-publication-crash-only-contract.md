@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0032, ADR-0035, ADR-0036, ADR-0037, ADR-0046, ADR-0054, ADR-0064, ADR-0068, ADR-0070]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0293
+  - id: ADR-0294
     scope: "Whole-table REST purge for eligible MV backing storage. The table's data publication OCC and contested effect verdicts stay in force."
-    link: "ADR-0293-iceberg-materialized-views-bind-public-definitions-to-private-storage.md"
+    link: "ADR-0294-iceberg-materialized-views-bind-public-definitions-to-private-storage.md"
   - id: ADR-0262
     scope: "CTAS placement in an unanchored staging namespace, age-gated scans of that namespace, and the cross-statement lake publication deadline."
     link: "ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md"

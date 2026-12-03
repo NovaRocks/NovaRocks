@@ -19,15 +19,19 @@ under the License.
 
 # Catalog 部署配置
 
-生产部署的 FE 与各 BE 从各自的角色配置目录安装 catalog。默认目录是角色 TOML 同级的 `catalog/`。同目录中的 `novarocks/catalog-extensions/` 为同名 Trino 文件补充 NovaRocks 属性，`novarocks/catalog/` 用于 Hadoop 等 NovaRocks 专有定义。`[catalog]` 的 `config_dir` 可覆盖 Trino 文件目录，相对路径从同一个角色配置根解析。
+生产部署的 FE 与各 BE 从各自的角色配置目录安装 catalog。默认目录是角色配置目录下的 `catalog/`。同一角色目录中的 `novarocks/catalog-extensions/` 为同名 Trino 文件补充 NovaRocks 属性，`novarocks/catalog/` 用于 Hadoop 等 NovaRocks 专有定义。`config.properties` 中的 `catalog.config-dir` 可覆盖公共目录。相对路径以 `node.data-dir` 为基准，其中 `etc/…` 指向本角色的配置目录。显式指定的目录必须存在。
 
 ```text
 /etc/novarocks/fe/
-  fe.toml
+  config.properties
+  node.properties
+  novarocks.properties
   catalog/lake.properties
   novarocks/catalog-extensions/lake.properties
 /etc/novarocks/be/
-  be.toml
+  config.properties
+  node.properties
+  novarocks.properties
   catalog/lake.properties
   novarocks/catalog-extensions/lake.properties
 ```
@@ -67,7 +71,7 @@ Iceberg HMS 在公共目录声明 `connector.name=iceberg`、`iceberg.catalog.ty
 
 ## 开发动态目录
 
-开发构建的 FE 可在角色 TOML 中选择 `management = "dynamic"` 与 `store = "memory"`。BE 选择 `management = "dynamic"` 并省略 `store`。此模式用 `CREATE CATALOG` 和 `DROP CATALOG` 管理该 FE 进程中的开发目录。FE 重启后重新执行创建。发布构建在启动预检拒绝动态模式。
+开发构建的 FE 可在 `config.properties` 选择 `catalog.management=dynamic` 与 `catalog.store=memory`。BE 选择 `catalog.management=dynamic` 并省略 `catalog.store`。此模式用 `CREATE CATALOG` 和 `DROP CATALOG` 管理该 FE 进程中的开发目录。FE 重启后重新执行创建。发布构建在启动预检拒绝动态模式。
 
 ## 迁移与滚动部署
 
@@ -76,4 +80,4 @@ Iceberg HMS 在公共目录声明 `connector.name=iceberg`、`iceberg.catalog.ty
 3. 分批更新时，为仍使用旧版本与开始使用新版本的 fragment 分别预留 BE 容量。某个版本的 catalog 只在声明了该版本并已通过准入的 BE 上放置。
 4. 回退时成套恢复原二进制、角色配置、本地身份及授权范围。提前保留旧配置及重建旧目录所需的输入。
 
-`oss_parquet_probe` 使用 `--config /path/to/be.toml --catalog analytics` 选择已部署的静态 Iceberg catalog。BE 的 catalog 必须声明静态 S3 凭据与 `s3.endpoint`。传入本轮需要检查的 `--prefix` 和 `--access-domain`。
+`oss_parquet_probe` 使用 `--etc-dir /path/to/be --catalog analytics` 选择已部署的静态 Iceberg catalog。BE 的 catalog 必须声明静态 S3 凭据与 `s3.endpoint`。传入本轮需要检查的 `--prefix` 和 `--access-domain`。

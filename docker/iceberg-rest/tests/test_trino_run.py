@@ -3,6 +3,7 @@
 # information. Licensed under the Apache License, Version 2.0.
 """Hermetic binding checks; actual Trino execution belongs to P08."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -104,6 +105,118 @@ class TrinoTests(unittest.TestCase):
         with patch.dict(os.environ,{},clear=True),self.assertRaisesRegex(fixture_runtime.RuntimeFailure,"captured image"):
             trino_run.start(self.env,"pin","unique",self.root,Backend())
         self.assertEqual(calls[-1],["container","rm","--force","c"*64])
+
+    def publish_cluster_inputs(self):
+        root = self.root.resolve()
+        hashes, etc, data, endpoints = {}, {}, {}, {}
+        with self.env.open("a") as output:
+            output.write(
+                "export NOVAROCKS_SPARK_REST_URI=http://rest:8181\n"
+                "export NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181\n"
+                "export NOVAROCKS_SPARK_S3_ENDPOINT=http://minio:9000\n"
+                "export NOVAROCKS_NATIVE_SHARED_SECRET=private-native-secret\n"
+                "export NOVA_ENV_FE_HTTP_PORT=18888\n"
+            )
+        for instance in ("fe", "be0", "be1", "be2"):
+            place = root / "roles" / instance
+            place.mkdir(parents=True)
+            path = place / "config.properties"
+            body = f"node.id={instance}\n".encode()
+            path.write_bytes(body)
+            hashes[str(path.relative_to(root))] = hashlib.sha256(body).hexdigest()
+            etc[instance] = str(place)
+            data[instance] = str(root / "data" / instance)
+            endpoints[instance] = {"installation_id": instance}
+        self.manifest["novarocks"] = {
+            "role_etc_dirs": etc, "role_data_dirs": data, "role_endpoints": endpoints,
+        }
+        (root / "files.json").write_text(json.dumps(hashes))
+        (root / "manifest.json").write_text(json.dumps(self.manifest))
+        return etc, data
+
+    def stock_backend(self, *, unavailable_mount_at=None):
+        etc, data = self.publish_cluster_inputs()
+        events, live, evidence = [], {}, {}
+        test = self
+
+        class Backend:
+            timeout = 90
+
+            def inspect(self, kind, identity, **_):
+                if kind == "image":
+                    return {"Id": "sha256:captured", "Config": {"Cmd": ["/bin/entry"]}}
+                return live.get(identity)
+
+            def command(self, args):
+                if args[:3] == ["container", "rm", "--force"]:
+                    events.append(("exit", args[3]))
+                    del live[args[3]]
+                    return ""
+                name = args[args.index("--name") + 1]
+                instance = name.removeprefix("cluster-")
+                identity = str(len(events) + 1) * 64
+                events.append(("launch", identity))
+                test.assertIn("novarocks-host:host-gateway", args)
+                test.assertIn(f"type=bind,src={etc[instance]},dst=/etc/trino,readonly", args)
+                test.assertIn(f"type=tmpfs,tmpfs-mode=1777,dst={data[instance]}", args)
+                test.assertNotIn("private-native-secret", json.dumps(args))
+                env_file = Path(args[args.index("--env-file") + 1])
+                test.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+                private = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+                test.assertEqual(private["NOVA_TRINO_NODE_ADDRESS"], name)
+                test.assertEqual(private["NOVA_TRINO_DISCOVERY_URI"], "http://cluster-fe:18888")
+                test.assertEqual(private["NOVAROCKS_ICEBERG_REST_URI"], "http://rest:8181")
+                test.assertEqual(private["NOVAROCKS_ICEBERG_REST_MV_URI"], "http://rest-mv:8181")
+                test.assertEqual(private["AWS_S3_ENDPOINT"], "http://minio:9000")
+                test.assertEqual(private["AWS_S3_ACCESS_KEY_ID"], "private-key")
+                test.assertEqual(private["AWS_S3_SECRET_ACCESS_KEY"], "private-secret")
+                test.assertEqual("--publish" in args, instance == "fe")
+                if instance == "fe":
+                    test.assertIn("127.0.0.1::18888", args)
+                evidence[instance] = env_file
+                live[identity] = {
+                    "Id": identity, "Image": "sha256:captured", "Name": "/" + name,
+                    "NetworkSettings": {"Ports": {"18888/tcp": [{"HostIp": "127.0.0.1", "HostPort": "49154"}]}},
+                    "Mounts": [
+                        {"Type": "bind", "Source": etc[instance], "Destination": "/etc/trino",
+                         "RW": instance == unavailable_mount_at},
+                        {"Type": "tmpfs", "Destination": data[instance], "RW": True},
+                    ],
+                }
+                return identity
+
+        return Backend(), events, live, evidence
+
+    def test_stock_cluster_reuses_four_readonly_directories_and_private_network(self):
+        backend, events, live, private_files = self.stock_backend()
+        path = self.root / "cluster.json"
+        with patch.dict(os.environ, {}, clear=True):
+            receipt = trino_run.start_cluster(self.env, "pin", "cluster", path, backend)
+        self.assertEqual(len(live), 4)
+        self.assertEqual(receipt["coordinator_host_port"], 49154)
+        self.assertEqual(receipt["coordinator_port"], 18888)
+        self.assertTrue(receipt["started"])
+        self.assertTrue(all(row["etc_read_only"] for row in receipt["instances"].values()))
+        self.assertFalse(any(path.exists() for path in private_files.values()))
+        self.assertNotIn("private-secret", path.read_text())
+        self.assertTrue(trino_run.settle_cluster(backend, None, receipt))
+        self.assertFalse(live)
+        self.assertEqual([identity for event, identity in events if event == "exit"],
+                         [identity for event, identity in reversed(events) if event == "launch"])
+
+    def test_stock_cluster_refuses_wrong_mount_and_waits_for_each_created_container(self):
+        backend, events, live, _ = self.stock_backend(unavailable_mount_at="be1")
+        path = self.root / "cluster.json"
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+                fixture_runtime.RuntimeFailure, "unexpected role mount"):
+            trino_run.start_cluster(self.env, "pin", "cluster", path, backend)
+        receipt = json.loads(path.read_text())
+        self.assertEqual(events, [("launch", "1" * 64), ("launch", "2" * 64), ("launch", "3" * 64),
+                                  ("exit", "3" * 64), ("exit", "2" * 64), ("exit", "1" * 64)])
+        self.assertFalse(live)
+        self.assertFalse(receipt["started"])
+        self.assertTrue(receipt["instances"]["be1"]["exited"])
+        self.assertNotIn("container_id", receipt["instances"]["be2"])
 
 def envfile_exists(args):
     return Path(args[args.index("--env-file")+1]).exists()

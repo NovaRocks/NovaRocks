@@ -115,7 +115,7 @@ fn json_constants_validate_only_reachable_nominal_cells() {
         let mut pools = p::ConstantPools::empty();
         pools.insert(p::ConstantPoolId::new(1), pool).unwrap();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-        let result = super::validate_json_constants_in(&pools, &mut work);
+        let result = super::validate_nominal_binary_constants_in(&pools, &mut work);
         if valid {
             assert!(matches!(
                 result,
@@ -863,6 +863,19 @@ fn current_package_refuses_a_legacy_eos_after_a_valid_constant_record() {
 }
 
 #[test]
+fn previous_revision_is_refused_in_package_metadata() {
+    let bytes = mutated(&cv_package(), |dto| {
+        dto.required.as_mut().unwrap().plan_contract_revision = 58;
+    });
+    assert!(matches!(
+        refused(&bytes),
+        PackageDecodeError::Metadata(PackageMetadataCodecError::PlanContractRevision {
+            required: 58
+        })
+    ));
+}
+
+#[test]
 fn original_revision_47_stream_is_refused_by_the_current_receiver() {
     // Original cv_package emitted at a9b7293be9 through the public package
     // encoder. The old payload contains Schema, one RecordBatch, and EOS.
@@ -1448,4 +1461,291 @@ fn json_path_package_requires_its_function_guard_and_environment_owners() {
         refused(&missing_environment),
         PackageDecodeError::Package(p::FragmentPackageError::Parameter(_)),
     ));
+}
+
+#[test]
+fn number_constants_roundtrip_and_reject_damaged_carriers() {
+    use arrow::array::{Array, ArrayRef, LargeBinaryArray, ListArray, StructArray};
+    use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::{DataType, Field};
+    use novarocks_type_contract::{
+        FunctionValueType, Number, NumberError, ValueField, ValueKind, ValueLayout,
+        ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    use std::sync::Arc;
+
+    let control = Control::default();
+    let storage = ValueTypeStorageLifetime::pure();
+    let value_type = |kind| ValueTypeRef::try_new(kind, true, storage.clone()).unwrap();
+    let number_type = value_type(ValueKind::Nominal(ValueLogicalType::Number));
+    let values = [
+        "12345678901234567890123456789012345678901",
+        "0",
+        "NaN",
+        "-Infinity",
+        "+Infinity",
+    ]
+    .map(|text| text.parse::<Number>().unwrap());
+    let mut items = values
+        .iter()
+        .map(|value| Some(value.as_bytes()))
+        .chain([None])
+        .collect::<Vec<_>>();
+
+    let package = |array: ArrayRef, value| {
+        let layout = ValueLayout::try_new(array.data_type(), storage.clone()).unwrap();
+        let ty = FunctionValueType::try_from_value(value, layout).unwrap();
+        let pool = p::ConstantPool::try_new(
+            Arc::new(Field::new("c", array.data_type().clone(), true)),
+            ty,
+            array.to_data(),
+            crate::physical_package_v2::CONSTANT_POLICY_FIXTURE,
+            CompilePhase::Validate,
+            &control,
+        )
+        .unwrap();
+        values_package_with_pool(array.len(), 1, pool)
+    };
+
+    let rows = |items: &[Option<&[u8]>], covered| {
+        let list = ListArray::new(
+            Arc::new(Field::new("item", DataType::LargeBinary, true)),
+            OffsetBuffer::from_lengths([items.len()]),
+            Arc::new(LargeBinaryArray::from(items.to_vec())),
+            None,
+        );
+        let array = StructArray::new(
+            vec![Arc::new(Field::new(
+                "numbers",
+                list.data_type().clone(),
+                true,
+            ))]
+            .into(),
+            vec![Arc::new(list)],
+            Some(vec![covered].into()),
+        );
+        let list_type = value_type(ValueKind::List(number_type.clone()));
+        let ty = value_type(ValueKind::Struct(Box::from([ValueField::new(
+            "numbers",
+            list_type,
+            storage.clone(),
+        )])));
+        (Arc::new(array) as ArrayRef, ty)
+    };
+    let flat = Arc::new(LargeBinaryArray::from(items.clone())) as ArrayRef;
+    let (nested, nested_type) = rows(&items, true);
+    let model = model();
+    for (array, ty) in [(flat, number_type.clone()), (nested, nested_type)] {
+        let mut bytes = encode(&package(Arc::clone(&array), ty.clone())).unwrap();
+        let decoded = decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
+        let pool = &decoded.constants().entries()[&p::ConstantPoolId::new(0)];
+        assert_eq!(pool.value_type().value_type(), &ty);
+        assert_eq!(pool.array().to_data(), array.to_data());
+        let wide = values[0].as_bytes();
+        let at = bytes
+            .windows(wide.len())
+            .position(|slice| slice == wide)
+            .unwrap();
+        bytes[at] = 2;
+        assert!(matches!(
+            decode_fragment_package(&bytes, &model, &decode_limits(), &control),
+            Err(PackageDecodeError::Constant(
+                PhysicalConstantCodecError::NumberValue(NumberError::InvalidCarrier)
+            )),
+        ));
+    }
+
+    items[0] = Some(b"\x02\x00\x40\x01");
+    let (array, ty) = rows(&items, true);
+    assert!(matches!(
+        encode(&package(array, ty)),
+        Err(PackageEncodeError::Constant(
+            PhysicalConstantCodecError::NumberValue(NumberError::InvalidCarrier)
+        )),
+    ));
+    let (array, ty) = rows(&items, false);
+    let bytes = encode(&package(array, ty)).unwrap();
+    decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
+}
+
+#[test]
+fn limit_phases_roundtrip_actual_packages_and_prove_the_local_cut() {
+    use p::{
+        DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
+        EdgePartitioning, EdgeSource, FragmentBuilder, FragmentId, FragmentOutputPort,
+        FragmentSink, LimitPhase, LimitSequenceId, NodeKind, OutputRole, PipelineDopDomain,
+        PlanBuilder, PlanVersionId, RowMultiplicity, StagePlacementPolicy,
+    };
+    let [producer, consumer] = [FragmentId::new(1), FragmentId::new(2)];
+    let gather = EdgeId::new(1);
+    let sequence = LimitSequenceId::new(0);
+    let dop = PipelineDopDomain {
+        min: 1,
+        max: 4,
+        requires_power_of_two: false,
+    };
+    let mut source = FragmentBuilder::new(producer);
+    let values = source.reserve_node_id().unwrap();
+    source
+        .add_values(
+            values,
+            Box::from([Box::<[novarocks_expression_contract::RootOrdinal]>::default()]),
+            Box::default(),
+        )
+        .unwrap();
+    let single = source.reserve_node_id().unwrap();
+    source
+        .add_limit(single, values, Some(30), 0, LimitPhase::Single)
+        .unwrap();
+    let partial = source.reserve_node_id().unwrap();
+    source
+        .add_limit(
+            partial,
+            single,
+            Some(15),
+            0,
+            LimitPhase::Partial { sequence },
+        )
+        .unwrap();
+
+    let mut receiver = FragmentBuilder::new(consumer);
+    let exchange = receiver.reserve_node_id().unwrap();
+    receiver
+        .add_exchange_source(
+            exchange,
+            gather,
+            Box::default(),
+            Box::default(),
+            Distribution::Singleton,
+            RowMultiplicity::SingleCopy,
+        )
+        .unwrap();
+    let final_node = receiver.reserve_node_id().unwrap();
+    receiver
+        .add_limit(
+            final_node,
+            exchange,
+            Some(10),
+            5,
+            LimitPhase::Final { sequence },
+        )
+        .unwrap();
+
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([18; 16]).unwrap());
+    plan.add_fragment(
+        source
+            .finish_definition(
+                partial,
+                FragmentSink::Stream { edge: gather },
+                dop,
+                StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.add_fragment(
+        receiver
+            .finish_definition(
+                final_node,
+                FragmentSink::Noop,
+                dop,
+                StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.add_edge(Edge {
+        id: gather,
+        role: OutputRole::Relational,
+        kind: EdgeKind::Stream,
+        delivery: DeliveryRequirement::DemandDriven,
+        source: EdgeSource {
+            fragment: producer,
+            port: FragmentOutputPort::Root,
+            projection: Box::default(),
+        },
+        destination: EdgeDestination {
+            fragment: consumer,
+            node: exchange,
+            receive_mapping: Box::default(),
+        },
+        partitioning: EdgePartitioning {
+            source: Distribution::Singleton,
+            destination: Distribution::Singleton,
+            source_multiplicity: RowMultiplicity::SingleCopy,
+            destination_multiplicity: RowMultiplicity::SingleCopy,
+            routing_only: Box::default(),
+        },
+    })
+    .unwrap();
+    let packages = plan_packages(&plan.finish().unwrap());
+    for (fragment, nodes) in [
+        (
+            producer,
+            vec![
+                (single, LimitPhase::Single, 30, 0),
+                (partial, LimitPhase::Partial { sequence }, 15, 0),
+            ],
+        ),
+        (
+            consumer,
+            vec![(final_node, LimitPhase::Final { sequence }, 10, 5)],
+        ),
+    ] {
+        let package = &packages[&fragment];
+        let bytes = encode(package).unwrap();
+        let decoded =
+            decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default())
+                .unwrap();
+        for (node, phase, limit, offset) in nodes {
+            assert_eq!(
+                decoded.fragment().nodes()[&node].kind,
+                NodeKind::Limit {
+                    phase,
+                    limit: Some(limit),
+                    offset
+                }
+            );
+        }
+        assert_eq!(encode(&decoded).unwrap(), bytes);
+
+        let withheld = mutated(package, |dto| {
+            let cuts = dto.cuts.as_mut().unwrap();
+            let must_drain = wire::DeliveryRequirement::MustDrain as i32;
+            if fragment == producer {
+                cuts.outbound[0].delivery = must_drain;
+            } else {
+                cuts.inbound[0].delivery = must_drain;
+            }
+        });
+        assert!(
+            refused(&withheld)
+                .to_string()
+                .contains("demand-driven ordinary gather")
+        );
+        for phase in [None, Some(wire::LimitPhase { kind: None })] {
+            let without_phase = mutated(package, |dto| {
+                let root = dto
+                    .fragment
+                    .as_mut()
+                    .unwrap()
+                    .nodes
+                    .iter_mut()
+                    .find(|node| {
+                        node.id
+                            == if fragment == producer {
+                                partial.get()
+                            } else {
+                                final_node.get()
+                            }
+                    })
+                    .unwrap();
+                let Some(wire::physical_node::Kind::Limit(limit)) = &mut root.kind else {
+                    panic!("limit fixture")
+                };
+                limit.phase = phase;
+            });
+            assert!(refused(&without_phase).to_string().contains("limit phase"));
+        }
+    }
 }

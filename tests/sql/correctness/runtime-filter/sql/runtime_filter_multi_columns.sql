@@ -48,10 +48,14 @@ CREATE TABLE ${case_db}.small_table (
 
 CREATE TABLE ${case_db}.empty_t (LIKE ${case_db}.t0);
 
-INSERT INTO ${case_db}.t0 SELECT generate_series, generate_series, generate_series, generate_series FROM TABLE(sequence(1, 12000)) AS generate_series(generate_series);
+INSERT INTO ${case_db}.t0
+SELECT generate_series, CAST(generate_series AS VARCHAR), CAST(generate_series AS VARCHAR), generate_series
+FROM TABLE(sequence(1, 12000)) AS generate_series(generate_series);
 INSERT INTO ${case_db}.t0 VALUES ROW(null, null, null, null);
 INSERT INTO ${case_db}.t1 SELECT * FROM ${case_db}.t0;
-INSERT INTO ${case_db}.small_table SELECT generate_series, generate_series, generate_series, generate_series FROM TABLE(sequence(1, 100)) AS generate_series(generate_series);
+INSERT INTO ${case_db}.small_table
+SELECT generate_series, CAST(generate_series AS VARCHAR), CAST(generate_series AS VARCHAR), generate_series
+FROM TABLE(sequence(1, 100)) AS generate_series(generate_series);
 
 -- query 2
 select count(*) from ${case_db}.t0;
@@ -133,27 +137,27 @@ select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case
 
 -- CTE
 -- query 32
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 33
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 34
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l join  ${case_db}.t0 r on l.c0 = r.c0 and l.c1 = r.c1;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l join  ${case_db}.t0 r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 35
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1;
 
 -- TableFunction
 -- query 36
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(l.c1) from agged_table l join  TABLE(sequence(1, 100)) r(generate_series) on l.c0 = r.generate_series;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(CAST(l.c1 AS DOUBLE)) from agged_table l join  TABLE(sequence(1, 100)) r(generate_series) on l.c0 = r.generate_series;
 -- query 37
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(l.c1) from agged_table l join  TABLE(sequence(1, 100)) r(generate_series) on l.c0 = r.generate_series;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select count(*), sum(l.c0), sum(CAST(l.c1 AS DOUBLE)) from agged_table l join  TABLE(sequence(1, 100)) r(generate_series) on l.c0 = r.generate_series;
 
 -- bucket shuffle with group by
 -- query 38
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 39
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l right join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l right join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 40
-with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l left join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
+with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l left join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 41
 with flat_table as (select c0, c1 from ${case_db}.t0) select  l.c0, l.c1, count(*) from flat_table l join  flat_table r on l.c0 = r.c0 and l.c1 = r.c1 group by 1,2 order by 1,2 OFFSET 10000
 LIMIT 2;
@@ -166,7 +170,7 @@ LIMIT 2;
 
 -- bucket shuffle join with runtime filter
 -- query 44
-with agged_table as (select distinct c0, c1, c3 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(l.c1), sum(r.c1) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1 where r.c3 < 100;
+with agged_table as (select distinct c0, c1, c3 from ${case_db}.t0) select  count(*), sum(l.c0), sum(r.c0), sum(CAST(l.c1 AS DOUBLE)), sum(CAST(r.c1 AS DOUBLE)) from agged_table l join  agged_table r on l.c0 = r.c0 and l.c1 = r.c1 where r.c3 < 100;
 
 -- normal bucket shuffle join
 -- query 45
@@ -188,7 +192,7 @@ with agged_table as (select distinct c0, c1 from ${case_db}.t0) select  count(l.
 
 -- multi fragment: grouping sets
 -- query 52
-select count(*), sum(c0), sum(c1) from (select l.c0, l.c1 from (select c0, c1 from ${case_db}.t0 group by rollup (c0, c1)) l join ${case_db}.t1 r on l.c0 = r.c0 and r.c1 = l.c1) tb;
+select count(*), sum(c0), sum(CAST(c1 AS DOUBLE)) from (select l.c0, l.c1 from (select c0, c1 from ${case_db}.t0 group by rollup (c0, c1)) l join ${case_db}.t1 r on l.c0 = r.c0 and r.c1 = l.c1) tb;
 
 -- WITH TOPN
 -- @order_sensitive=true
@@ -210,9 +214,9 @@ select l.c0, l.c1, r.c1, row_number() over (partition by l.c0, l.c1) from ${case
 -- query 57
 select count(*), count(lc0), count(lc1), count(rc1) from (select l.c0 lc0, l.c1 lc1, r.c1 rc1, row_number() over () rn from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1)tb where rn < 10;
 -- query 58
-select count(*), sum(lc0), sum(lc1), sum(rc1) from (select l.c0 lc0, l.c1 lc1, r.c1 rc1, row_number() over (partition by l.c0) rn from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1)tb where rn < 10;
+select count(*), sum(lc0), sum(CAST(lc1 AS DOUBLE)), sum(CAST(rc1 AS DOUBLE)) from (select l.c0 lc0, l.c1 lc1, r.c1 rc1, row_number() over (partition by l.c0) rn from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1)tb where rn < 10;
 -- query 59
-select count(*), sum(lc0), sum(lc1), sum(rc1) from (select l.c0 lc0, l.c1 lc1, r.c1 rc1, row_number() over (partition by l.c0, l.c1) rn from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1)tb where rn < 10;
+select count(*), sum(lc0), sum(CAST(lc1 AS DOUBLE)), sum(CAST(rc1 AS DOUBLE)) from (select l.c0 lc0, l.c1 lc1, r.c1 rc1, row_number() over (partition by l.c0, l.c1) rn from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1)tb where rn < 10;
 
 -- WITH PARTITION-TOP-N and AGG
 -- query 60
@@ -239,43 +243,43 @@ LIMIT  1;
 
 -- tablet prune (prune left table)
 -- query 65
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1='1';
 -- query 66
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l left join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l left join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1='1';
 -- query 67
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l right join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l right join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1='1';
 -- query 68
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l full join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l full join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where l.c0=1 and l.c1='1';
 
 -- tablet prune (prune right table)
 -- query 69
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1='1';
 -- query 70
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l left join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l left join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1='1';
 -- query 71
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l right join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l right join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1='1';
 -- query 72
-select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l full join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1=1;
+select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from ${case_db}.t0 l full join  ${case_db}.t1 r on l.c0 = r.c0 and l.c1 = r.c1 where r.c0=1 and r.c1='1';
 
 -- CTE with tablet prune (prune left-side CTE)
 -- query 73
 with
-  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1),
+  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1'),
   ty as (select c0, c1 from ${case_db}.t0 where c0 > 0)
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 74
 with
-  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1),
+  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1'),
   ty as (select c0, c1 from ${case_db}.t0 where c0 > 0)
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l left join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 75
 with
-  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1),
+  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1'),
   ty as (select c0, c1 from ${case_db}.t0 where c0 > 0)
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l right join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 76
 with
-  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1),
+  tx as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1'),
   ty as (select c0, c1 from ${case_db}.t0 where c0 > 0)
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l full join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 
@@ -283,22 +287,22 @@ select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l f
 -- query 77
 with
   tx as (select c0, c1 from ${case_db}.t0),
-  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1)
+  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1')
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 78
 with
   tx as (select c0, c1 from ${case_db}.t0),
-  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1)
+  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1')
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l left join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 79
 with
   tx as (select c0, c1 from ${case_db}.t0),
-  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1)
+  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1')
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l right join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 -- query 80
 with
   tx as (select c0, c1 from ${case_db}.t0),
-  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = 1)
+  ty as (select c0, c1 from ${case_db}.t0 where c0 = 1 and c1 = '1')
 select count(l.c0), avg(l.c0), count(l.c1), count(l.c0), count(r.c1) from tx l full join  ty r on l.c0 = r.c0 and l.c1 = r.c1;
 
 -- Join aggregate coverage

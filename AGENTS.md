@@ -150,7 +150,7 @@ SQL client
 
 - `novarocks-server/src/main.rs`
   Native top-level command dispatch. The only server command is `standalone`;
-  it chooses `fe`, `be`, or `all-in-one` before startup side effects.
+  it chooses `fe`, `be`, or `all-in-one` and prepares the selected role directories before startup side effects.
   Server application composition and role runners live in
   `novarocks-server/library/src/**` (`novarocks-server-application`); the root
   `novarocks-server` package owns the thin CLI; the application library owns
@@ -841,43 +841,36 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ## 7. Configuration and Runtime
 
-### 7.1 Config File
+### 7.1 Role directories
 
-- Default config file: `./novarocks.toml`
-- Environment override: `NOVAROCKS_CONFIG=/path/to/file.toml`
-- CLI override: `--config <path>`
+- `novarocks standalone --role fe|be --etc-dir <role-directory>`
+- `novarocks standalone --role all-in-one --fe-etc-dir <FE-directory> --be-etc-dir <BE-directory>`
 
-- The role-local Trino Properties platform lives in
-  `novarocks-server/library/src/deployment_config/`. The caller supplies file
-  purpose, native FE/BE role and path observations. Properties readers and
-  reference handling precede owner projection. Use the embedded Trino 484
-  inventory for binding facts and the resource owner for protection judgments.
-  The production role entrypoint uses TOML. See
-  [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md).
+`novarocks-server/library/src/deployment_config/role_directory.rs` acquires each role's
+Trino 484 `config.properties` and Launcher `node.properties`, plus the role-local
+`novarocks.properties`, optional `secrets.toml` and selected subordinate files.
+Resolve the role directory and literal data root before opening selected files.
+Freeze winning source locations and authenticate public reference sources field by
+field. See [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md)
+and [role deployment](docs/guides/deployment/standalone.md).
 
-### 7.2 Common Config Sections
+### 7.2 Common settings
 
-- `[server]`
-  `host`, `priority_networks`, `http_port`, `grpc_port`, and native advertise
-  identity.
-
-- `[native_trust]`
-  Required in each deployable FE/BE config: a common `deployment_id` and
-  Server-resolved `shared_secret`. Every Native RPC requires its deployment
-  JWT. An absent `[native_trust.transport]` deliberately means authenticated
-  plaintext h2c; `automatic` and `pem` add optional TLS 1.3/h2 without
-  removing JWT. This does not protect Trino client HTTP or management HTTP. Read
-  `docs/guides/deployment/native-trust.md` and ADR-0110 before changing this
-  boundary; NWT-4 protocol slimming remains separate follow-up work.
-
-- `[runtime]`
-  `exchange_instance_floor_slots`, `exchange_instance_max_slots`,
-  `exchange_floating_slots`, `exchange_stream_window`,
-  `exchange_transport_timeout_ms`, `exchange_io_max_inflight_bytes`,
-  `pipeline_exec_thread_pool_thread_num`, `scan_io_*`, `scan_range_*`, `prefetch_*`, `cache.*`
-
-- `[iceberg]`
-  Embedded-JVM toggle for Iceberg metadata-table and remote metadata planning.
+- `node.environment` and `internal-communication.shared-secret` are required in both
+  roles. Derived Native domains bind JWT, KDF and membership. The original environment
+  and installation ID belong to public HTTP and process launch observations.
+  `novarocks.native.transport` defaults to authenticated h2c. `automatic` and `pem`
+  add TLS 1.3/h2 to Native RPC. See
+  [Native Trust](docs/guides/deployment/native-trust.md) and ADR-0110.
+- `http-server.http.port` selects each role's primary listener. FE SQL binds
+  `127.0.0.1` at its explicit `novarocks.local-client.port`. HTTP supports 0 for
+  OS allocation. Native gRPC uses fixed addressable ports.
+- `novarocks.runtime.*`, `novarocks.cluster.*` and `novarocks.server.*` select
+  registered typed settings. `app_config/role_settings.rs` supplies the role,
+  units, defaults and original validation of each runtime leaf.
+- FE owns SQLite and its application policy. Its default is
+  `<node-data-directory>/novarocks/frontend-state.sqlite`; its cluster ID is
+  independent of Native deployment trust.
 
 - Iceberg catalog 写入属性
   `iceberg.max-partitions-per-writer` 为正 SQL INTEGER，默认 100。
@@ -894,23 +887,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   分别覆盖下限，两个 EXECUTE 的缺省 `retention_threshold` 均为 `'7d'`。
   示例见 [角色本地 Catalog 配置](docs/guides/deployment/catalogs.md)。
 
-- `[standalone_server]`
-  `trino_port`（默认 `8080`，`0` 由 OS 分配）、`trino_client_timeout_ms`（默认 `300000`）、
-  `trino_query_max_length`（默认 `1000000`，范围 `0..=1000000000` UTF-16 code units）、
-  `user`、MV scheduler 与 Iceberg maintenance 设置。Trino 固定监听 `127.0.0.1`，
-  使用配置用户；Host 仅接受 `localhost`、`127.0.0.1`、`[::1]`（可带数字端口）。
-  `mysql_port` 与旧 MySQL 载体配置明确拒绝，不转换为 Trino 配置。
-  此入口使用 Trino HTTP 协议和 Trino SQL 文法。见
-  [ADR-0261](docs/adr/ADR-0261-trino-sql-without-syntax-extensions.md)。
-  客户端 TLS、非本机访问与非空认证不在此入口范围。
-
-- `[connector.object_store]`
-  Iceberg Connector 执行使用的进程本地对象存储凭据，不定义 native 内部表存储。
-  Paimon 已暂停，不组合其 SDK 存储资源；恢复前须满足 Arrow 60、zstd 0.14
-  与 ADR-0138 的授权读取边界。
-
-- `[debug]`
-  `exec_node_output`, `exec_batch_plan_json`
+- `query.client.timeout` defaults to 5 minutes and `query.max-length` defaults
+  to 1,000,000 UTF-16 code units. The loopback SQL principal defaults to `root`.
+  Loopback Host checks accept `localhost`, `127.0.0.1` and `[::1]` with an optional
+  numeric port. The primary listener serves public probes and classified management reads.
+  Each role installs its own catalog and credentials. Paimon read remains paused.
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 

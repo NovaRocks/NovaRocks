@@ -19,7 +19,7 @@
 use super::*;
 use novarocks_functions::temporal_value::{TemporalFormatError, TemporalTextFormat};
 use novarocks_result_contract::ClientPresentationFamily;
-use novarocks_type_contract::TemporalType;
+use novarocks_type_contract::{NumberRef, TemporalType};
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 
 pub struct ArrowTrinoJsonEncoder(ArrowClientRowEncoder);
@@ -181,6 +181,21 @@ impl CellCursor {
                 })?;
                 self.literal(b"[")?;
             }
+            N::Number => {
+                let bytes = down::<LargeBinaryArray>(&array)?.value(row);
+                let value = NumberRef::decode(bytes).map_err(|_| invalid_value())?;
+                let atom = if key {
+                    atom!("{value}")
+                } else {
+                    atom!("\"{value}\"")
+                };
+                // Each coefficient byte advances at most ceil(5n/18)
+                // decimal limbs of nine digits. Include canonical validation
+                // and the bounds of the fixed ASCII formatting pass.
+                let width = bytes.len();
+                budget.scan(width * (5 * width).div_ceil(18) + 4 * atom.len);
+                self.push(EncodeStep::Atom(atom))?;
+            }
             N::Json => {
                 self.native_json.as_mut().ok_or_else(invalid)?.reset();
                 let stream =
@@ -207,7 +222,11 @@ impl CellCursor {
                 if !matches!(field.native_type, N::Binary) {
                     stream.utf8 = Some(Utf8::default());
                 }
-                if let N::BoundedCharacter(character) = field.native_type {
+                // VARCHAR declarations constrain typed construction and map-key
+                // object conversion. Ordinary JSON values write the evaluated text.
+                if let N::BoundedCharacter(character) = field.native_type
+                    && (key || character.kind() == CharacterKind::Char)
+                {
                     stream.character = Some((character, character.length()));
                 }
                 if !key {

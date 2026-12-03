@@ -59,24 +59,52 @@ const GRPC_UNIMPLEMENTED: u16 = 12;
 const UNKNOWN_NATIVE_PATH: &str = "/novarocks.NovaRocksGrpc/Nwt3Unknown";
 const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
 const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
+const AUTOMATIC_ENCODED_IP: &str = "native-trust/automatic-encoded-ip";
+const PEM_ENCODED_IP: &str = "native-trust/pem-encoded-ip";
+const ENVIRONMENT_BLOCK: &str = "abcdefghijklmnopqrstuvwxyz0123456789_abcdefghijklmnopqrstuvwxyz0";
+const BLUE_DOMAIN: &str = "env1.lusqjjglyhmkkk4hk3hx4twfgb3prcrv5frvhvw4lxrl6mtblyla";
+const DOMAIN_65_BYTES: &str = "env1.6dssc4c4dofvin6fpdxpgdeovl23i66t7gfvka4k2vyiil3rm3nq";
+const DOMAIN_257_BYTES: &str = "env1.fk6n5xh4rkjprrcaqopew7tyvht5vqz6dihi2f2ltfzs36wf5f4q";
 const VENDED_PARITY_BEARER_ENV: &str = "NOVAROCKS_NATIVE_TRUST_REST_BEARER";
 const VENDED_PARITY_CATALOG: &str = "vended_parity";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
+    let environment_65 = format!("{ENVIRONMENT_BLOCK}x");
+    let environment_257 = format!("{}_", ENVIRONMENT_BLOCK.repeat(4));
     vec![
         Box::new(NativeTrustPositive {
             name: "native-trust/plaintext-ip",
             fixture: NativeTrustFixture::plaintext_ip(),
+            environment: "blue_".to_owned(),
+            expected_domain: BLUE_DOMAIN,
             intent: SqlIntentOwner::default(),
         }),
         Box::new(NativeTrustPositive {
             name: "native-trust/automatic-dns",
             fixture: NativeTrustFixture::automatic_dns(),
+            environment: environment_65.clone(),
+            expected_domain: DOMAIN_65_BYTES,
+            intent: SqlIntentOwner::default(),
+        }),
+        Box::new(NativeTrustPositive {
+            name: AUTOMATIC_ENCODED_IP,
+            fixture: NativeTrustFixture::automatic_encoded_ip(),
+            environment: environment_65,
+            expected_domain: DOMAIN_65_BYTES,
             intent: SqlIntentOwner::default(),
         }),
         Box::new(NativeTrustPositive {
             name: "native-trust/pem-ip",
             fixture: NativeTrustFixture::pem_ip(),
+            environment: environment_257.clone(),
+            expected_domain: DOMAIN_257_BYTES,
+            intent: SqlIntentOwner::default(),
+        }),
+        Box::new(NativeTrustPositive {
+            name: PEM_ENCODED_IP,
+            fixture: NativeTrustFixture::pem_encoded_ip(),
+            environment: environment_257,
+            expected_domain: DOMAIN_257_BYTES,
             intent: SqlIntentOwner::default(),
         }),
         Box::new(NativeTrustNegative::domain_mismatch()),
@@ -91,6 +119,8 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 struct NativeTrustPositive {
     name: &'static str,
     fixture: NativeTrustFixture,
+    environment: String,
+    expected_domain: &'static str,
     intent: SqlIntentOwner,
 }
 
@@ -110,7 +140,7 @@ impl Scenario for NativeTrustPositive {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
-            native_trust_fixture: self.fixture.clone(),
+            native_trust_fixture: self.fixture.clone().with_deployment_id(&self.environment)?,
             ..Default::default()
         })
     }
@@ -143,6 +173,12 @@ impl Scenario for NativeTrustPositive {
         let data_endpoint = context.handle().native_be_endpoint(0)?;
         let control_endpoint = context.handle().native_be_control_endpoint(0)?;
         let trust = context.handle().native_probe_trust()?;
+        ensure!(
+            trust.deployment_id().as_str() == self.expected_domain,
+            "Native trust deployment id differs from the independent digest for {:?}",
+            self.environment
+        );
+        assert_node_environment(context, &self.environment)?;
 
         for (endpoint, path) in [
             (&data_endpoint, APPLY_TASK_OPERATIONS_PATH),
@@ -198,6 +234,13 @@ impl Scenario for NativeTrustPositive {
             "frontend registry does not hold {REQUIRED_BACKENDS} eligible-live backends over transport={:?}: {topology:?}",
             self.fixture.mode()
         );
+        if matches!(self.name, AUTOMATIC_ENCODED_IP | PEM_ENCODED_IP) {
+            assert_encoded_report_reference(
+                context,
+                self.fixture.advertise_host(),
+                self.fixture.mode(),
+            )?;
+        }
         context.action(format!(
             "proved real 1FE+3BE topology, authenticated FE-to-BE reach on every BE, and a completed FE/BE query round trip with transport={:?}; terminal snapshots={}, participating backends={participating:?}",
             self.fixture.mode()
@@ -205,6 +248,81 @@ impl Scenario for NativeTrustPositive {
         ));
         Ok(())
     }
+}
+
+fn assert_node_environment(context: &mut ScenarioContext, expected: &str) -> Result<()> {
+    let (fe, backends) = context.handle().process_launch_identities();
+    for process in std::iter::once(fe).chain(backends) {
+        let ready = process
+            .ready
+            .as_ref()
+            .context("missing role READY identity")?;
+        ensure!(
+            ready.environment == expected,
+            "role {} PID {} reported a different environment in READY",
+            process.role,
+            process.pid
+        );
+    }
+    let timeout = context.remaining("read the FE node environment")?;
+    let response = context
+        .handle()
+        .frontend_management_get("/v1/info", timeout)?;
+    ensure!(response.status == 200, "failed to read FE node info");
+    let info: serde_json::Value = serde_json::from_str(&response.body)?;
+    ensure!(
+        info["environment"].as_str() == Some(expected),
+        "FE node info reported a different environment"
+    );
+    context.action(format!(
+        "verified all four role READY environments and FE node info for the exact {}-byte environment",
+        expected.len()
+    ));
+    Ok(())
+}
+
+fn assert_encoded_report_reference(
+    context: &mut ScenarioContext,
+    host: &str,
+    mode: NativeTrustFixtureMode,
+) -> Result<()> {
+    let report = NativeEndpoint::from_host_port(host, context.handle().runtime().fe_grpc_port)
+        .map_err(anyhow::Error::msg)?;
+    let connector = context
+        .handle()
+        .native_probe_connector(report.clone(), mode)?;
+    connect_probe(connector).context("connect to FE Native report over the encoded reference")?;
+
+    let timeout = context.remaining("read admitted encoded Native endpoints")?;
+    let response = context
+        .handle()
+        .frontend_management_get("/v1/frontend/backends", timeout)?;
+    ensure!(
+        response.status == 200,
+        "failed to read the FE backend projection"
+    );
+    let snapshot: serde_json::Value = serde_json::from_str(&response.body)?;
+    let announced = snapshot["backends"]
+        .as_array()
+        .context("FE backend projection omitted the announced backends")?
+        .iter()
+        .map(|row| {
+            row["endpoint"]
+                .as_str()
+                .context("FE backend projection omitted an announced endpoint")?
+                .parse::<NativeEndpoint>()
+                .map_err(anyhow::Error::msg)
+        })
+        .collect::<Result<BTreeSet<_>>>()?;
+    let expected = (0..REQUIRED_BACKENDS)
+        .map(|index| context.handle().native_be_endpoint(index))
+        .collect::<Result<BTreeSet<_>>>()?;
+    ensure!(
+        announced == expected,
+        "FE did not retain the encoded BE references: {announced:?}"
+    );
+    context.action(format!("connected over {mode:?} TLS to FE report {report} and observed the encoded BE endpoints in the admitted topology"));
+    Ok(())
 }
 
 struct NativeTrustNegative {
@@ -914,7 +1032,9 @@ mod tests {
             vec![
                 "native-trust/plaintext-ip",
                 "native-trust/automatic-dns",
+                "native-trust/automatic-encoded-ip",
                 "native-trust/pem-ip",
+                "native-trust/pem-encoded-ip",
                 "native-trust/reject-jwt-domain-mismatch",
                 "native-trust/reject-plaintext-tls-mismatch",
                 "native-trust/reject-automatic-pem-mismatch",

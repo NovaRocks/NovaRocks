@@ -760,6 +760,51 @@ pub enum TopNPhase {
     Final { sequence: crate::TopNSequenceId },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LimitPhase {
+    Single,
+    Partial { sequence: crate::LimitSequenceId },
+    Final { sequence: crate::LimitSequenceId },
+}
+
+impl LimitPhase {
+    pub(crate) fn admits_counts(self, limit: Option<u64>, offset: u64) -> bool {
+        match self {
+            Self::Single => limit.is_some() || offset != 0,
+            Self::Partial { .. } => limit.is_some_and(|limit| limit > 0) && offset == 0,
+            Self::Final { .. } => {
+                limit.is_some_and(|limit| limit > 0 && limit.checked_add(offset).is_some())
+            }
+        }
+    }
+
+    pub(crate) fn input_requirement(self) -> PhysicalProperties {
+        PhysicalProperties {
+            distribution: match self {
+                Self::Partial { .. } => Distribution::Unconstrained,
+                Self::Single | Self::Final { .. } => Distribution::Singleton,
+            },
+            row_multiplicity: RowMultiplicity::SingleCopy,
+            ordering: Box::default(),
+        }
+    }
+
+    pub(crate) fn output_properties(self, input: &PhysicalProperties) -> PhysicalProperties {
+        match self {
+            Self::Partial { .. } => PhysicalProperties {
+                distribution: input.distribution.clone(),
+                row_multiplicity: RowMultiplicity::SingleCopy,
+                ordering: Box::default(),
+            },
+            Self::Single | Self::Final { .. } => PhysicalProperties {
+                distribution: Distribution::Singleton,
+                row_multiplicity: RowMultiplicity::SingleCopy,
+                ordering: input.ordering.clone(),
+            },
+        }
+    }
+}
+
 /// Exact unit counted and state responsibility of a TopN reduction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TopNReduction {
@@ -993,6 +1038,7 @@ pub enum NodeKind {
     Limit {
         limit: Option<u64>,
         offset: u64,
+        phase: LimitPhase,
     },
     Window(WindowSpec),
     SetOp {

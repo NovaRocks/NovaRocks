@@ -3192,12 +3192,22 @@ impl BuiltinDynamicScalarResolver {
                         borrow_creator(&mut creation),
                     )?;
                     work.step()?;
-                    with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                        super::value_conversion::conversion_intermediate_type_with_construction(
-                            source, &target, cx,
-                        )
-                        .map_err(super::scalar_construction::binding_owner_failure)
-                    })?;
+                    if target.value_type().contains_number_leaf() {
+                        if !novarocks_type_contract::array_common_coercion_types_valid_observed(
+                            source,
+                            &target,
+                            || work.step(),
+                        )? {
+                            return Err(FunctionBindingError::NoMatchingOverload.into());
+                        }
+                    } else {
+                        with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+                            super::value_conversion::conversion_intermediate_type_with_construction(
+                                source, &target, cx,
+                            )
+                            .map_err(super::scalar_construction::binding_owner_failure)
+                        })?;
+                    }
                     work.step()?;
                     Ok(FunctionArgumentType::Value(target))
                 })
@@ -3447,8 +3457,8 @@ fn scalar_overload_effects(
         name if super::bit_shift_owner::operation(name).is_some() => {
             Some(super::bit_shift_owner::effects())
         }
-        name if super::bitwise_owner::operation(name).is_some() => {
-            Some(super::bitwise_owner::effects())
+        name if let Some(operation) = super::bitwise_owner::operation(name) => {
+            Some(super::bitwise_owner::effects(operation))
         }
         "rand" | "random" => Some(super::rand_owner::effects(!signature.starts_with("()"))),
         "sleep" => Some(super::sleep_owner::effects()),
@@ -3834,6 +3844,7 @@ pub fn contribute_builtin_functions(
                             ("real", "json"),
                             ("double", "json"),
                             ("decimal(p,s)", "json"),
+                            ("number", "json"),
                             ("varchar(x)", "json"),
                             ("char(x)", "json"),
                             ("date", "json"),

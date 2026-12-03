@@ -326,7 +326,13 @@ fn package_with_case(
         project_node
     };
     builder
-        .add_limit(limit_node, limit_input, Some(1), 0)
+        .add_limit(
+            limit_node,
+            limit_input,
+            Some(1),
+            0,
+            novarocks_physical_plan::LimitPhase::Single,
+        )
         .unwrap();
     let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
         &FixtureControl,

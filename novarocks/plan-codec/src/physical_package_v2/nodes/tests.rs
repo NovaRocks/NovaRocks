@@ -498,14 +498,17 @@ fn source(at: usize) -> p::PhysicalNode {
         3 => p::NodeKind::Limit {
             limit: None,
             offset: u64::MAX,
+            phase: p::LimitPhase::Single,
         },
         4 => p::NodeKind::Limit {
             limit: Some(0),
             offset: 1 << 63,
+            phase: p::LimitPhase::Single,
         },
         5 => p::NodeKind::Limit {
             limit: Some(u64::MAX),
             offset: 0,
+            phase: p::LimitPhase::Single,
         },
         6 => p::NodeKind::GenerateSeries {
             start: novarocks_expression_contract::RootOrdinal::new(0),
@@ -583,14 +586,29 @@ fn expected(at: usize) -> wire::PhysicalNode {
         3 => wire::physical_node::Kind::Limit(wire::LimitNode {
             limit: None,
             offset: u64::MAX,
+            phase: Some(wire::LimitPhase {
+                kind: Some(wire::limit_phase::Kind::Single(
+                    novarocks_proto_models::physical_control_v2::Empty {},
+                )),
+            }),
         }),
         4 => wire::physical_node::Kind::Limit(wire::LimitNode {
             limit: Some(0),
             offset: 1 << 63,
+            phase: Some(wire::LimitPhase {
+                kind: Some(wire::limit_phase::Kind::Single(
+                    novarocks_proto_models::physical_control_v2::Empty {},
+                )),
+            }),
         }),
         5 => wire::physical_node::Kind::Limit(wire::LimitNode {
             limit: Some(u64::MAX),
             offset: 0,
+            phase: Some(wire::LimitPhase {
+                kind: Some(wire::limit_phase::Kind::Single(
+                    novarocks_proto_models::physical_control_v2::Empty {},
+                )),
+            }),
         }),
         6 => wire::physical_node::Kind::GenerateSeries(wire::GenerateSeriesNode {
             start_root: Some(0),

@@ -129,7 +129,7 @@ class Runtime:
     secret_key: str
     credential_name: str
     credential_generation: str
-    fe_config: Path
+    fe_etc_dir: Path
     sql_config: Path
     env_file: Path | None = None
     run_budget: Any = None
@@ -263,7 +263,7 @@ def load_runtime(env_file: Path) -> Runtime:
         credential_generation=values.get(
             "iceberg_object_store_credential_generation", "v1"
         ),
-        fe_config=Path(require_value(values, "NOVAROCKS_FE_CONFIG")).resolve(),
+        fe_etc_dir=Path(require_value(values, "NOVAROCKS_FE_ETC_DIR")).resolve(),
         sql_config=Path(require_value(values, "NOVAROCKS_SQL_TEST_CONFIG")).resolve(),
         env_file=env_file.resolve(),
         run_budget=budget,
@@ -1047,7 +1047,7 @@ def generated_paths(output_dir: Path) -> Iterable[Path]:
         "objects.json",
         "formats.json",
         "catalog.sql",
-        "base-server.toml",
+        "base-server",
         "sql-runner.toml",
         "dry-run.json",
         "rendered",
@@ -1067,21 +1067,15 @@ def remove_generated_paths(output_dir: Path) -> None:
 
 
 def publish_configs(output_dir: Path, runtime: Runtime, scope: Scope) -> None:
-    if runtime.fe_config.is_file():
-        base_config = redact_config_secrets(runtime.fe_config.read_text(), runtime)
-        # The native harness projects this shared input onto each process role.
-        # The FE template supplies metadata access; scans also need BE data access.
-        base_config = base_config.rstrip() + "\n\n" + f'''[[connector.credentials]]
-purpose = "object-store-data"
-name = {json.dumps(runtime.credential_name)}
-generation = {json.dumps(runtime.credential_generation)}
-kind = "s3"
-access_key_id = "${{ENV:AWS_S3_ACCESS_KEY_ID}}"
-access_key_secret = "${{ENV:AWS_S3_SECRET_ACCESS_KEY}}"
-'''
-        atomic_write(output_dir / "base-server.toml", base_config.encode())
-    else:
-        raise FixtureError(f"FE base config does not exist: {runtime.fe_config}")
+    source = runtime.fe_etc_dir
+    if not (source / "config.properties").is_file():
+        raise FixtureError(f"FE role directory does not contain config.properties: {source}")
+    for path in sorted(source.rglob("*")):
+        if path.is_symlink():
+            raise FixtureError("FE role inputs must come from one immutable fixture publication")
+        if path.is_file():
+            target = output_dir / "base-server" / path.relative_to(source)
+            atomic_write(target, redact_config_secrets(path.read_text(), runtime).encode())
     if runtime.sql_config.is_file():
         sql_config = redact_config_secrets(runtime.sql_config.read_text(), runtime).rstrip() + "\n"
     else:
@@ -1238,10 +1232,12 @@ def write_manifest(
         "objects.json",
         "formats.json",
         "catalog.sql",
-        "base-server.toml",
         "sql-runner.toml",
     ):
         artifacts.append(artifact_entry(output_dir / name, output_dir))
+    for path in sorted((output_dir / "base-server").rglob("*")):
+        if path.is_file():
+            artifacts.append(artifact_entry(path, output_dir))
     manifest = {
         "fixture_kind": FIXTURE_KIND,
         "run_id": scope.run_id,

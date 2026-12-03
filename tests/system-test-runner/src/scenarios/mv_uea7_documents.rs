@@ -90,14 +90,17 @@ impl Scenario for Documents {
             // collected artifacts. Public SQL errors never carry document keys.
             let diagnostics = root.join("provider-diagnostics");
             fs::create_dir_all(&diagnostics)?;
-            launch.child_environment.fe.insert(
-                "NOVAROCKS_LOG_DIR".into(),
-                diagnostics.to_string_lossy().into_owned(),
-            );
-            launch.child_environment.fe.insert(
-                "NOVAROCKS_LOG_BASENAME".into(),
-                "mv-document-consistent".into(),
-            );
+            launch
+                .config_overlay
+                .fe
+                .get_or_insert_with(String::new)
+                .push_str(&format!(
+                    "\n[log]\npath = {:?}\n",
+                    diagnostics
+                        .canonicalize()?
+                        .join("mv-document-consistent.log")
+                        .to_string_lossy(),
+                ));
         }
         let mut slot = self
             .fixture
@@ -1518,7 +1521,7 @@ impl Documents {
             let frozen = load_metadata(context, rest, NS, &storage)?;
             let diagnostic_path = context
                 .scenario_root()
-                .join("provider-diagnostics/mv-document-consistent.WARNING");
+                .join("provider-diagnostics/mv-document-consistent.log");
             let prior_diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
                 format!("read original FE warning log {}", diagnostic_path.display())
             })?;

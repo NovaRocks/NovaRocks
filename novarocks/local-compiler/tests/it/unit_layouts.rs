@@ -446,7 +446,13 @@ fn rng_program(
         )
         .unwrap();
     builder
-        .add_limit(limit, second_project, Some(1), 0)
+        .add_limit(
+            limit,
+            second_project,
+            Some(1),
+            0,
+            novarocks_physical_plan::LimitPhase::Single,
+        )
         .unwrap();
 
     install_claims(

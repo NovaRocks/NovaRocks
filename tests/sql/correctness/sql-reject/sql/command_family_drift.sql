@@ -182,7 +182,7 @@ ALTER MATERIALIZED VIEW IF EXISTS reject_mv RENAME TO reject_mv2;
 
 -- query 40
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER MATERIALIZED VIEW reject_mv EXECUTE p;
+ALTER MATERIALIZED VIEW reject_mv EXECUTE rebuild WHERE true;
 
 -- query 41
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

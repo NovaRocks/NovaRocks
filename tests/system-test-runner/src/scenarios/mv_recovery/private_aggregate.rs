@@ -92,7 +92,9 @@ fn with_successor<T>(
             objects.endpoint(),
         )?;
         disable_aggregate_observation_caches(&mut launch);
-        launch.native_trust_fixture = launch.native_trust_fixture.with_deployment_id(&peer_name)?;
+        launch.native_trust_fixture = launch
+            .native_trust_fixture
+            .with_deployment_id(&peer_name.replace('-', "_"))?;
         let mut peer = if erase_store {
             context.handle().remove_stopped_fe_state_store()?;
             context.launch_peer_cluster(&peer_name, launch)?

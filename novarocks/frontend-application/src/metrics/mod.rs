@@ -36,7 +36,8 @@ pub(crate) mod native_transport;
 mod process_memory;
 mod query_history;
 pub(crate) mod task_creation;
-pub(crate) use http::{LateBoundQueryLifecycleConvergenceReader, MetricsHttpServer};
+pub(crate) use http::LateBoundQueryLifecycleConvergenceReader;
+pub(crate) use management::frontend_management_router_with_readers;
 pub use process_memory::FrontendProcessMemoryObservation;
 
 static TASK_SCHEDULED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {

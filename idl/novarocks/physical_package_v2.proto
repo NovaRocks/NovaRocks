@@ -850,9 +850,17 @@ message GroupedStates {
   repeated AggregateCall calls = 2;
   OrderedComparisonAlgorithm comparator = 3;
 }
+message LimitPhase {
+  oneof kind {
+    novarocks.physical_control_v2.Empty single = 1;
+    uint32 partial_sequence_id = 2;
+    uint32 final_sequence_id = 3;
+  }
+}
 message LimitNode {
   optional uint64 limit = 1;
   uint64 offset = 2;
+  LimitPhase phase = 3;
 }
 message WindowNode {
   repeated SortExpression partition_by = 1;

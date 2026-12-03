@@ -223,6 +223,7 @@ mod tests {
                     input: ProgramNodeId::new(index - 1),
                     limit: Some(7),
                     offset: 0,
+                    scope: crate::LimitScope::WholeInput,
                 }
             };
             nodes.push(if legacy {

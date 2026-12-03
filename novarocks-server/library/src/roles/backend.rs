@@ -44,33 +44,48 @@ where
 {
     let memory = Arc::clone(&config.memory_authority);
     let mut host = BackendApplicationHost::open(config, data_runtime)?;
-    println!("{}", host.ready_marker());
     tokio::pin!(shutdown);
 
-    let primary = loop {
-        tokio::select! {
-            _ = &mut shutdown => {
-                // Which of the two reasons stopped this backend is the first
-                // thing anyone reading a torn-down cluster's logs needs, and
-                // it is not recoverable from the shutdown sequence itself.
-                tracing::info!(reason = "shutdown_signal", "backend supervision is stopping");
-                break Ok(());
-            }
-            _ = tokio::time::sleep(SUPERVISION_POLL_INTERVAL) => match host.poll_failure() {
-                Ok(Some(error)) | Err(error) => {
-                    tracing::error!(
-                        reason = "supervised_failure",
-                        %error,
-                        "backend supervision is stopping"
-                    );
-                    break Err(error);
-                }
-                Ok(None) => {
-                    // Reclaim stopped funding domains even between queries.
-                    memory.maintain(MEMORY_MAINTENANCE_BATCH);
-                }
-            },
+    let ready = tokio::select! {
+        biased;
+        _ = &mut shutdown => false,
+        _ = std::future::ready(()) => {
+            println!("{}", host.ready_marker());
+            true
         }
+    };
+    let primary = if ready {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => {
+                    // Which of the two reasons stopped this backend is the first
+                    // thing anyone reading a torn-down cluster's logs needs, and
+                    // it is not recoverable from the shutdown sequence itself.
+                    tracing::info!(reason = "shutdown_signal", "backend supervision is stopping");
+                    break Ok(());
+                }
+                _ = tokio::time::sleep(SUPERVISION_POLL_INTERVAL) => match host.poll_failure() {
+                    Ok(Some(error)) | Err(error) => {
+                        tracing::error!(
+                            reason = "supervised_failure",
+                            %error,
+                            "backend supervision is stopping"
+                        );
+                        break Err(error);
+                    }
+                    Ok(None) => {
+                        // Reclaim stopped funding domains even between queries.
+                        memory.maintain(MEMORY_MAINTENANCE_BATCH);
+                    }
+                },
+            }
+        }
+    } else {
+        tracing::info!(
+            reason = "shutdown_signal",
+            "backend supervision is stopping"
+        );
+        Ok(())
     };
     let primary = match primary {
         Ok(()) => match host.poll_failure() {

@@ -155,19 +155,23 @@ impl ParsedStatementRequest {
             QueryTextLimit::default(),
         )
     }
+    #[cfg(test)]
     pub(crate) fn parse_body(
         headers: &HeaderMap,
         body: StatementBody,
         configured_user: &str,
         limit: QueryTextLimit,
     ) -> Result<Self, RequestRejection> {
-        let user = singleton(headers, "x-trino-user")?.map(str::trim);
-        if user != Some(configured_user) {
-            return Err(RequestRejection {
-                status: StatusCode::UNAUTHORIZED,
-                message: "Invalid Trino user".into(),
-            });
-        }
+        let principal = statement_principal(headers, configured_user)?;
+        Self::parse_with_principal(headers, body, principal, limit)
+    }
+
+    pub(crate) fn parse_with_principal(
+        headers: &HeaderMap,
+        body: StatementBody,
+        principal: std::sync::Arc<str>,
+        limit: QueryTextLimit,
+    ) -> Result<Self, RequestRejection> {
         let (sql, query_text_too_large) = match body {
             StatementBody::Complete(sql) => {
                 let units = sql.encode_utf16().count();
@@ -250,6 +254,7 @@ impl ParsedStatementRequest {
                 "PARAMETRIC_INTERVAL" => facts.parametric_interval = true,
                 "VARIANT" => facts.variant = true,
                 "VARIANT_BINARY" => facts.variant_binary = true,
+                "NUMBER" => facts.number = true,
                 _ => {} // Other advertised capabilities do not change this presentation contract.
             }
         }
@@ -290,7 +295,7 @@ impl ParsedStatementRequest {
         Ok(Self {
             prepared,
             sql: sql.map(ClientQueryText::new),
-            principal: configured_user.into(),
+            principal,
             catalog,
             schema,
             properties,
@@ -345,6 +350,20 @@ impl ParsedStatementRequest {
         .map(|value| value.with_prepared_statements(std::mem::take(&mut self.prepared)))
         .map_err(RequestSessionError::Session)
     }
+}
+
+pub(crate) fn statement_principal(
+    headers: &HeaderMap,
+    configured_user: &str,
+) -> Result<std::sync::Arc<str>, RequestRejection> {
+    let user = singleton(headers, "x-trino-user")?.map(str::trim);
+    if user != Some(configured_user) {
+        return Err(RequestRejection {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Invalid Trino user".into(),
+        });
+    }
+    Ok(configured_user.into())
 }
 
 fn singleton<'a>(
@@ -886,7 +905,8 @@ mod tests {
                 parametric_datetime: true,
                 parametric_interval: true,
                 variant: true,
-                variant_binary: true
+                variant_binary: true,
+                number: false,
             })
         );
         assert_eq!(request.observation().source.as_deref(), Some("cli"));
@@ -896,6 +916,31 @@ mod tests {
             Some("trace-1")
         );
     }
+    #[test]
+    fn number_capability_is_exact_and_frozen_in_the_session() {
+        for (advertised, number) in [
+            (None, false),
+            (Some("number,NUMBERS"), false),
+            (Some("OTHER, NUMBER, parametric_datetime"), true),
+        ] {
+            let mut input = headers();
+            if let Some(advertised) = advertised {
+                input.insert(
+                    "x-trino-client-capabilities",
+                    HeaderValue::from_static(advertised),
+                );
+            }
+            let mut request = parse(&input).unwrap();
+            assert_eq!(
+                request.session_value().unwrap().presentation(),
+                &ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
+                    number,
+                    ..TrinoJsonFacts::default()
+                })
+            );
+        }
+    }
+
     #[test]
     fn response_headers_are_explicit_effects_with_java_form_encoding() {
         assert!(

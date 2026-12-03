@@ -27,7 +27,7 @@ INSERT INTO ${case_db}.decimal_error_policy VALUES
 ROW(1,1,1.0),ROW(2,CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)),0.1),ROW(3,NULL,0.0),ROW(4,0,0.0);
 
 -- query 2
-SELECT CAST(1000000000 AS DECIMAL(9,0)) AS narrowed;
+SELECT TRY_CAST(1000000000 AS DECIMAL(9,0)) AS narrowed;
 
 -- query 3
 -- @skip_result_check=true
@@ -38,7 +38,7 @@ SELECT CAST(1000000000 AS DECIMAL(9,0)) AS narrowed;
 WITH SESSION sql_mode = '34359738368' SELECT /*+ SET_VAR(sql_mode='34359738368') */ CAST(1000000000 AS DECIMAL(9,0)) AS narrowed;
 
 -- query 4
-SELECT CAST(CAST(999.995 AS DECIMAL(6,3)) AS DECIMAL(5,2)) AS carry;
+SELECT TRY_CAST(CAST(999.995 AS DECIMAL(6,3)) AS DECIMAL(5,2)) AS carry;
 
 -- query 5
 -- @skip_result_check=true
@@ -86,8 +86,11 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mode='ERROR_I
 
 -- query 13
 -- @skip_result_check=true
--- @expect_error=ERROR_IF_OVERFLOW is unsupported for nested Decimal numeric CAST
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ CAST(CAST(['1'] AS ARRAY<DECIMAL(4,0)>) AS ARRAY<DECIMAL(3,0)>) AS unsupported;
+-- @expect_error_tier=target
+-- @expect_sql_code=query.execution.numeric_out_of_range
+-- @expect_sql_phase=Execution
+-- @expect_error=[query.execution.numeric_out_of_range]
+WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ CAST(ARRAY[CAST(1000 AS DECIMAL(4,0))] AS ARRAY<DECIMAL(3,0)>) AS narrowed;
 
 -- query 14
 SELECT CAST(CAST(CAST(['1'] AS ARRAY<DECIMAL(4,0)>) AS ARRAY<DECIMAL(3,0)>)[1] AS VARCHAR) AS allowed_null_policy;

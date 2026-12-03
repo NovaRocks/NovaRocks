@@ -1359,6 +1359,7 @@ fn stream_affinity_rejects_layout_key_leakage_and_nested_layout() {
             kind: NodeKind::Limit {
                 limit: Some(3),
                 offset: 0,
+                phase: crate::LimitPhase::Single,
             },
         },
     );

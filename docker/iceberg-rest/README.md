@@ -139,12 +139,17 @@ runtime/<env-id>/
   published -> publications/<content-id>
   env.sh -> published/env.sh
   publications/<content-id>/
-    entry.json env.sh manifest.json README.md fe.toml be.toml sql-test.toml
+    entry.json env.sh manifest.json README.md sql-test.toml
+    roles/{fe,be0,be1,be2}/
     spark-defaults.conf spark-iceberg-v3-smoke.sql
   frontend-state.sqlite
 ```
 
-生成的 FE/BE 配置只使用当前 runtime schema。Exchange 的 `exchange_wait_ms` 与 `exchange_io_threads` 已退役，配置解析会准确拒绝这些旧键；单次传输期限由 `exchange_transport_timeout_ms` 独立配置，不恢复接收空闲失败。角色配置 renderer 升版后，普通 `up.sh` 在核验并附着 ready 机器时发布新的不可变入口，保留原 publication 与稳定 SQLite。不要原地编辑既有 publication；已启动消费者仍固定原入口，后续消费者须重新解析新的 `published`。
+每个角色目录包含公共 `config.properties`、`node.properties` 和 `jvm.config`，
+以及 NovaRocks 的 `novarocks.properties`、catalog 扩展与专有定义。环境变量
+`NOVAROCKS_FE_ETC_DIR`、`NOVAROCKS_BE_ETC_DIR`、`NOVAROCKS_BE1_ETC_DIR`
+与 `NOVAROCKS_BE2_ETC_DIR` 指向本次发布。后续启动重新解析 `published`。
+renderer 升版后发布新目录，既有消费者继续持有原目录和稳定 SQLite 路径。
 
 SQL correctness 的默认 CI 入口为 `tools/ci/local-full-ci.sh`。它按 suite 启动原生 FE/BE。选择 `--cluster-mode all-in-one --cluster-size 1` 时，CI launcher 为每次外部调用分别准备 FE 配置、catalog 快照和运行上下文，并从原进程的 READY 地址取得 coordinator 身份。该 suite 使用这一地址和回执运行。launcher 等待进程完整退出后，再用同一次运行上下文清理 scratch。需要私有 fixture、故障代理或原生重启的 suite 仍由 cross-process runner 负责。运行材料保留在该 suite 日志旁的 `.external` 目录。
 
@@ -157,6 +162,10 @@ source "$fixture_publication/env.sh"
 ```
 
 `NOVA_ENV_REST_ENV_FILE` 指向不可变env；`NOVA_ENV_RUNTIME_DIR` 只保存稳定SQLite等数据，不能在其下拼env.sh。正常attach失败会禁用发现入口；已固定的旧不可变publication仍保留，没有消费者租约或在线透明切换。
+
+双引擎场景将这四份目录原样挂给 Trino 484。stock launcher 为每个容器使用只读输入、
+独立数据卷与本机网络环境，回执保存精确容器 ID、输入摘要和 coordinator 的回环端口。
+停止时沿同一回执核对进程实际退出。使用该场景的原运行预算和 fixture owner 管理资源。
 
 共享 manifest 的 `runtime.machine` 包含准确 machine ID、daemon、完整version、activation generation、image/container/network/volume facts和producer receipt。私有栈使用 `runtime.catalog`；vended额外携带共享MinIO machine事实。没有旧owner locator或多版本绑定协议。
 
@@ -288,7 +297,8 @@ steps read the MV table's visible materialized columns and verify that
 with the rest of the suite:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
 docker/iceberg-rest/up.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \

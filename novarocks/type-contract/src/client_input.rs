@@ -139,6 +139,7 @@ fn matches_field(
         (N::String, ValueKind::String) | (N::Binary, ValueKind::Binary) => true,
         (N::BoundedCharacter(render), ValueKind::BoundedCharacter(input)) => render == input,
         (N::Json, ValueKind::Nominal(V::Json))
+        | (N::Number, ValueKind::Nominal(V::Number))
         | (N::Variant, ValueKind::Nominal(V::Variant))
         | (N::LargeInt, ValueKind::Nominal(V::LargeInt))
         | (N::Uuid, ValueKind::Nominal(V::Uuid))
@@ -269,6 +270,7 @@ mod tests {
                             parametric_interval: false,
                             variant: true,
                             variant_binary: true,
+                            number: false,
                         },
                     ),
                     vec![RenderColumn {
@@ -348,7 +350,8 @@ mod tests {
                         parametric_datetime: true,
                         parametric_interval: false,
                         variant: true,
-                        variant_binary: true
+                        variant_binary: true,
+                        number: false,
                     }
                 ),
                 vec![RenderColumn {
@@ -362,6 +365,27 @@ mod tests {
             .unwrap_err(),
             novarocks_result_contract::RootContractError::UnsupportedRenderType
         );
+    }
+
+    #[test]
+    fn number_render_input_requires_the_number_domain() {
+        let number = contract(field(N::Number, true));
+        assert!(
+            ValidatedClientInputTypes::try_new(
+                number.clone(),
+                input(ValueKind::Nominal(V::Number), D::LargeBinary, true)
+            )
+            .is_ok()
+        );
+        for kind in [ValueKind::Binary, ValueKind::Nominal(V::Json)] {
+            assert!(
+                ValidatedClientInputTypes::try_new(
+                    number.clone(),
+                    input(kind, D::LargeBinary, true)
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

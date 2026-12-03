@@ -591,6 +591,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             && let Some(original) = original
         {
             observation.emit_values(&original, &records, &program);
+            observation.emit_limits(&original, &program);
         }
         Ok(if native {
             CompiledTaskProgram::native(program, runtime_filters, multicast_edges)

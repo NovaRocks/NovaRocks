@@ -382,6 +382,7 @@ fn complete_scalar_logical_domains_and_temporal_facts_survive_public_table_apis(
     for (logical, carrier) in [
         (ValueLogicalType::Json, DataType::LargeBinary),
         (ValueLogicalType::Variant, DataType::LargeBinary),
+        (ValueLogicalType::Number, DataType::LargeBinary),
         (ValueLogicalType::Hll, DataType::Binary),
         (ValueLogicalType::Bitmap, DataType::Binary),
         (ValueLogicalType::Object, DataType::LargeBinary),

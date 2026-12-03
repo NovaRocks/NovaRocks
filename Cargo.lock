@@ -3567,6 +3567,7 @@ dependencies = [
  "novarocks-failpoint",
  "novarocks-failure-contract",
  "novarocks-functions",
+ "novarocks-http-access",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-logical-execution-protocol",
@@ -3711,6 +3712,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-http-access"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "tokio",
+ "tower 0.5.2",
+]
+
+[[package]]
 name = "novarocks-json-value-format"
 version = "0.1.0"
 
@@ -3826,6 +3837,7 @@ dependencies = [
  "async-trait",
  "axum",
  "bytes",
+ "futures",
  "h2",
  "hyper",
  "hyper-util",
@@ -3839,6 +3851,7 @@ dependencies = [
  "novarocks-expression-contract",
  "novarocks-failpoint",
  "novarocks-functions",
+ "novarocks-http-access",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
@@ -4078,6 +4091,7 @@ dependencies = [
  "bytes",
  "chrono",
  "hex",
+ "http",
  "libc",
  "novarocks-attempt-protocol",
  "novarocks-catalog-application",
@@ -4094,6 +4108,7 @@ dependencies = [
  "novarocks-frontend-application",
  "novarocks-fs",
  "novarocks-functions",
+ "novarocks-http-access",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-mv-application",
@@ -4122,6 +4137,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2 0.6.5",
  "tempfile",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
@@ -4129,6 +4145,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -4476,7 +4493,6 @@ dependencies = [
  "novarocks-fs",
  "novarocks-server-application",
  "novarocks-spi",
- "novarocks-types",
  "parquet",
  "tokio",
 ]
@@ -4501,6 +4517,7 @@ dependencies = [
  "hyper-util",
  "novarocks-execution-contract",
  "novarocks-failure-contract",
+ "novarocks-http-access",
  "novarocks-parser",
  "novarocks-query-application",
  "novarocks-result-contract",
@@ -4525,8 +4542,10 @@ name = "novarocks-type-contract"
 version = "0.1.0"
 dependencies = [
  "arrow-schema",
+ "icu_properties",
  "novarocks-failure-contract",
  "novarocks-result-contract",
+ "num-bigint 0.5.1",
 ]
 
 [[package]]

@@ -121,6 +121,8 @@ enum NominalValue {
   NOMINAL_VALUE_PERCENTILE = 6;
   NOMINAL_VALUE_LARGE_INT = 7;
   NOMINAL_VALUE_UUID = 8;
+  // Canonical NUMBER v1 in LargeBinary.
+  NOMINAL_VALUE_NUMBER = 9;
 }
 
 enum TimeUnit {

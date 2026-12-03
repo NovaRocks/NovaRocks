@@ -434,6 +434,10 @@ pub fn comparison_common_value_type(
         let value = null_common_value(left, right);
         return Ok((value != *left || value != *right).then_some(value));
     }
+    if left.value_type().contains_number_leaf() || right.value_type().contains_number_leaf() {
+        let value = common_number_comparison_type(left, right)?;
+        return Ok((value != *left || value != *right).then_some(value));
+    }
     if left.value_type().temporal().is_some() || right.value_type().temporal().is_some() {
         let value = value_type_for_common_layout(left.data_type().clone(), left, right)?;
         return Ok((value != *left || value != *right).then_some(value));
@@ -463,7 +467,24 @@ pub fn wider_comparison_value_type(
     if left.data_type() == &DataType::Null || right.data_type() == &DataType::Null {
         return Ok(null_common_value(left, right));
     }
+    if left.value_type().contains_number_leaf() || right.value_type().contains_number_leaf() {
+        return common_number_comparison_type(left, right);
+    }
     value_type_for_common_layout(wider_type(left.data_type(), right.data_type()), left, right)
+}
+
+fn common_number_comparison_type(
+    left: &FunctionValueType,
+    right: &FunctionValueType,
+) -> Result<FunctionValueType, ComparisonCoercionFailure> {
+    crate::trino_common_type_with_construction(
+        left,
+        right,
+        crate::ValueTypeStorageLifetime::pure(),
+        None,
+    )
+    .map_err(ComparisonCoercionFailure::from_construction)?
+    .ok_or_else(|| ComparisonCoercionFailure::operands("No common NUMBER comparison type"))
 }
 
 fn validate_operands(

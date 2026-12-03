@@ -35,6 +35,7 @@ const FORMAL_SECRET_ENVIRONMENT: &[&str] = &[
     "AWS_S3_SECRET_ACCESS_KEY",
     "NOVAROCKS_PREPARATION_DIAGNOSTIC_SECRET",
     "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET",
+    "NOVAROCKS_NATIVE_SHARED_SECRET",
     "NOVAROCKS_UEA1_PERF_S3_ACCESS_KEY_ID",
     "NOVAROCKS_UEA1_PERF_S3_SECRET_ACCESS_KEY",
     "NOVAROCKS_UEA4A4_S3_ACCESS_KEY_ID",
@@ -47,11 +48,11 @@ const FORMAL_SECRET_ENVIRONMENT: &[&str] = &[
     "NOVAROCKS_UEA4G_FIXTURE_SECRET",
 ];
 
-/// Secret-free evidence derived from the exact TOML passed to every process.
+/// Snapshot of the harness launch inputs before starting role processes.
 ///
 /// The artifact bytes contain the complete semantic projection. Runtime-owned
-/// ports and paths are replaced only after their exact values have been
-/// checked. Environment values are never serialized.
+/// ports and paths are replaced after validation. Each role launch separately
+/// binds the actual directory and its READY output. Environment values are never serialized.
 #[derive(Debug, Clone)]
 pub struct EffectiveLaunchConfigEvidence {
     artifact_bytes: Vec<u8>,
@@ -129,7 +130,6 @@ struct EnvironmentBinding {
 #[serde(rename_all = "kebab-case")]
 enum EnvironmentClassification {
     SecretPresence,
-    HarnessRuntimeDiagnostics,
     NonFormalUnsealed,
 }
 
@@ -184,25 +184,12 @@ pub(crate) fn build_effective_launch_config_evidence(
         "effective launch config requires one config, environment, runtime, and advertised endpoint per backend"
     );
 
-    let frontend_runtime = if input.frontend_environment.contains_key("NOVAROCKS_LOG_DIR") {
-        input
-            .runtime_dir
-            .canonicalize()
-            .context("resolve FE runtime directory for log evidence")?
-    } else {
-        input.runtime_dir.to_path_buf()
-    };
-    let frontend_log_dir = frontend_runtime.join("fe-server-log");
     let child_environment = ChildEnvironmentContract {
-        frontend: environment_contract(
-            input.launch_profile,
-            input.frontend_environment,
-            Some(&frontend_log_dir),
-        )?,
+        frontend: environment_contract(input.launch_profile, input.frontend_environment)?,
         backends: input
             .backend_environments
             .iter()
-            .map(|environment| environment_contract(input.launch_profile, environment, None))
+            .map(|environment| environment_contract(input.launch_profile, environment))
             .collect::<Result<Vec<_>>>()?,
     };
     let native_proxy = NativeProxyContract {
@@ -278,6 +265,41 @@ pub(crate) fn build_effective_launch_config_evidence(
         artifact_sha256,
         semantics_sha256,
         runtime_dir: input.runtime_dir.to_path_buf(),
+    })
+}
+
+pub(crate) fn build_published_launch_config_evidence(
+    roles: &crate::PublishedRoleDirectories,
+    profile: LaunchProfile,
+    runtime_dir: &Path,
+) -> Result<EffectiveLaunchConfigEvidence> {
+    let role = |kind: &str, index: Option<usize>, directory: &Path| -> Result<_> {
+        ensure!(
+            directory.is_absolute() && directory.is_dir(),
+            "published role requires an absolute directory"
+        );
+        Ok(serde_json::json!({
+            "role": kind,
+            "backend_index": index,
+            "etc_dir": directory,
+            "sha256": crate::preconfigured_catalog::role_directory_digest(directory)?,
+        }))
+    };
+    let mut inputs = vec![role("fe", None, &roles.frontend)?];
+    for (index, directory) in roles.backends.iter().enumerate() {
+        inputs.push(role("be", Some(index), directory)?);
+    }
+    let artifact_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "schema_version": 2,
+        "launch_profile": match profile { LaunchProfile::FaultScenario => "fault-scenario", LaunchProfile::Performance => "performance" },
+        "roles": inputs,
+    }))?;
+    let artifact_sha256 = sha256_bytes(&artifact_bytes);
+    Ok(EffectiveLaunchConfigEvidence {
+        semantics_sha256: artifact_sha256.clone(),
+        artifact_sha256,
+        artifact_bytes,
+        runtime_dir: runtime_dir.to_owned(),
     })
 }
 
@@ -421,12 +443,13 @@ fn normalize_role_config(
     }
 
     let mut attachments = Vec::new();
-    let config_filename = match role.backend_index {
-        Some(index) => format!("be_{index}.toml"),
-        None => "fe.toml".to_owned(),
+    let catalog_root = match role.backend_index {
+        Some(index) => {
+            crate::role_catalog_directory(input.runtime_dir, crate::ClusterProcessRole::Be, index)
+        }
+        None => crate::role_catalog_directory(input.runtime_dir, crate::ClusterProcessRole::Fe, 0),
     };
-    let catalog_root = crate::role_catalog_directory(input.runtime_dir, &config_filename);
-    if catalog_root.is_dir() {
+    if catalog_root.join("catalog").is_dir() {
         ensure!(
             get_path(root, &["catalog", "config_dir"]).and_then(Value::as_str) == Some("catalog"),
             "effective fixture role config must point to its own catalog directory"
@@ -451,7 +474,6 @@ fn normalize_role_config(
 fn environment_contract(
     launch_profile: LaunchProfile,
     environment: &BTreeMap<String, String>,
-    frontend_log_dir: Option<&Path>,
 ) -> Result<Vec<EnvironmentBinding>> {
     environment
         .iter()
@@ -461,12 +483,9 @@ fn environment_contract(
                 "child environment {name} must not be empty"
             );
             let classification = match launch_profile {
-                LaunchProfile::Performance => classify_performance_environment(
-                    name,
-                    value,
-                    frontend_log_dir,
-                )
-                .with_context(|| {
+                LaunchProfile::Performance => FORMAL_SECRET_ENVIRONMENT.contains(&name.as_str())
+                    .then_some(EnvironmentClassification::SecretPresence)
+                    .with_context(|| {
                     format!(
                         "performance child environment {name} has no typed allowlist classification"
                     )
@@ -480,26 +499,6 @@ fn environment_contract(
             })
         })
         .collect()
-}
-
-fn classify_performance_environment(
-    name: &str,
-    value: &str,
-    frontend_log_dir: Option<&Path>,
-) -> Option<EnvironmentClassification> {
-    if FORMAL_SECRET_ENVIRONMENT.contains(&name) {
-        return Some(EnvironmentClassification::SecretPresence);
-    }
-    let frontend_log_dir = frontend_log_dir?;
-    match name {
-        "NOVAROCKS_LOG_DIR" if Path::new(value) == frontend_log_dir => {
-            Some(EnvironmentClassification::HarnessRuntimeDiagnostics)
-        }
-        "NOVAROCKS_LOG_BASENAME" if value == "novarocks" => {
-            Some(EnvironmentClassification::HarnessRuntimeDiagnostics)
-        }
-        _ => None,
-    }
 }
 
 fn replace_exact_integer(
@@ -927,8 +926,7 @@ mod tests {
     fn unknown_performance_environment_fails_closed() {
         for name in ["RUST_LOG", "NOVAROCKS_LOG_DIR", "NOVAROCKS_LOG_BASENAME"] {
             let environment = BTreeMap::from([(name.to_string(), "caller-value".to_string())]);
-            let error =
-                environment_contract(LaunchProfile::Performance, &environment, None).unwrap_err();
+            let error = environment_contract(LaunchProfile::Performance, &environment).unwrap_err();
             assert!(error.to_string().contains(name));
             assert!(
                 error
@@ -936,30 +934,6 @@ mod tests {
                     .contains("no typed allowlist classification")
             );
         }
-    }
-
-    #[test]
-    fn performance_environment_accepts_only_the_harness_frontend_log_sink() {
-        let runtime = tempfile::tempdir().unwrap();
-        let log_dir = runtime.path().join("fe-server-log");
-        let mut environment = BTreeMap::from([
-            ("NOVAROCKS_LOG_DIR".into(), log_dir.to_str().unwrap().into()),
-            ("NOVAROCKS_LOG_BASENAME".into(), "novarocks".into()),
-        ]);
-        let bindings =
-            environment_contract(LaunchProfile::Performance, &environment, Some(&log_dir)).unwrap();
-        assert!(bindings.iter().all(|binding| matches!(
-            binding.classification,
-            EnvironmentClassification::HarnessRuntimeDiagnostics
-        )));
-        assert!(environment_contract(LaunchProfile::Performance, &environment, None).is_err());
-        environment.insert(
-            "NOVAROCKS_LOG_DIR".into(),
-            runtime.path().to_str().unwrap().into(),
-        );
-        assert!(
-            environment_contract(LaunchProfile::Performance, &environment, Some(&log_dir)).is_err()
-        );
     }
 
     #[test]
@@ -982,8 +956,7 @@ mod tests {
                 "secret-canary".to_string(),
             ),
         ]);
-        let bindings =
-            environment_contract(LaunchProfile::Performance, &environment, None).unwrap();
+        let bindings = environment_contract(LaunchProfile::Performance, &environment).unwrap();
         let encoded = serde_json::to_string(&bindings).unwrap();
         assert!(bindings.iter().all(|binding| binding.present));
         assert!(bindings.iter().all(|binding| matches!(
@@ -1135,7 +1108,9 @@ mod tests {
         let private_dir = tempfile::tempdir().unwrap();
         let runtime_dir = private_dir.path().join("runtime");
         fs::create_dir(&runtime_dir).unwrap();
-        let catalog_root = crate::role_catalog_directory(&runtime_dir, "fe.toml");
+        let catalog_root =
+            crate::role_catalog_directory(&runtime_dir, crate::ClusterProcessRole::Fe, 0);
+        fs::create_dir(catalog_root.parent().unwrap()).unwrap();
         let initial = PreparedRoleCatalogDirectory::prepare(&catalog_root, &[]).unwrap();
         let runtime = CrossProcessRuntime {
             be: vec![BePorts {

@@ -223,6 +223,17 @@ fn cases(nullable: bool) -> Vec<ScalarCase> {
         FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
+            ValueLogicalType::Number
+        )
+        .unwrap(),
+        from_binary(b"\x01\x02\xc0\x7d"),
+        try_binary,
+        b"\x01\x02\xc0\x7d".as_slice()
+    );
+    case!(
+        FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            false,
             ValueLogicalType::Json
         )
         .unwrap(),

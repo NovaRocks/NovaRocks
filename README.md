@@ -140,81 +140,21 @@ Build artifacts:
 
 ## Configuration
 
-Use `novarocks-fe.toml.example` and `novarocks-be.toml.example` as the FE and
-BE configurations. Keep each role's TOML beside its own `catalog/` directory.
-For example, install `etc/fe/catalog/lake.properties` and
-`etc/be/catalog/lake.properties` for the roles that use the same Iceberg catalog.
-Each process resolves its own credentials. The declaration templates and
-transport identity determine where the FE can place a fragment.
+Use the [FE example](novarocks-fe.example) and [BE example](novarocks-be.example)
+as starting points. Each role reads `config.properties`, `node.properties`,
+and the optional NovaRocks settings in `novarocks.properties` from its own
+directory. Install static Iceberg catalogs under each role's `catalog/` and
+supply each process with its own credentials. Catalog versions and verified
+Native membership determine where the FE can place fragments.
 
-Both role files declare `[cluster].role`. Production uses default static catalog
-management. A typical FE configuration contains the catalog directory and its
-durable application store.
-
-```toml
-[cluster]
-role = "fe"
-
-[catalog]
-management = "static"
-config_dir = "catalog"
-
-[state_store]
-provider = "sqlite"
-path = "meta/frontend-state.sqlite"
-cluster_id = "local-cluster"
-
-[native_trust]
-deployment_id = "analytics-prod"
-shared_secret = "${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}"
-
-[server]
-grpc_port = 9080
-http_port = 8040
-
-[standalone_server]
-trino_port = 8080
-user = "root"
-```
-
-Every BE enters scheduling after authenticated announce, exact FE heartbeat
-and catalog manifest verification. The external orchestrator owns desired BE
-membership. Iceberg owns native reads and writes against external persistent
-tables. Paimon retains its local configuration and projection with catalog
-browsing and table reads suspended.
-
-See [role-local catalog deployment](docs/guides/deployment/catalogs.md) for
-Iceberg examples, the development mode, credential origins and deployment
-migration.
-
-SQLite is the only production StateStore provider. Its file uses schema v3; an
-older file is rejected rather than migrated or reset, and its bytes are left
-untouched. MySQL and FoundationDB implementations remain experimental leaf
-crates and are not Server configuration options. A configured SQLite failure
-blocks FE startup.
-
-`[state_store.limits]` bounds what the provider enforces, including
-`transaction_timeout_ms` for one physical transaction.
-`[application.state_store_policy]` is separate and holds what the application
-decides: `max_attempts` and `operation_timeout_ms` for one logical operation.
-Both groups may tighten the built-in defaults and never relax them, and neither
-timeout constrains the other, because they bound different things. Unknown keys
-fail startup, so a configuration carrying the retired `history_retention`,
-`runner_max_attempts` or `transaction_deadline_ms` names is rejected rather than
-silently ignored.
-Secret-bearing scalars may be literal for local development or an exact
-`${ENV:VAR}` reference. References are resolved once by Server startup; missing,
-empty, malformed, and non-UTF-8 values fail startup without exposing the value.
-
-`[native_trust]` is mandatory in every deployable FE/BE configuration. Its
-shared secret authenticates every Native RPC in all three directions (FE→BE,
-BE→BE, BE→FE); it is not SQL authorization, backend membership, or a message
-MAC. Omitting `[native_trust.transport]` deliberately selects authenticated
-plaintext h2c for a trusted network. Select `automatic` or `pem` to add the
-fixed TLS 1.3/h2 layer; JWT authentication remains mandatory in either TLS
-mode. See the [Native trust deployment guide](docs/guides/deployment/native-trust.md)
-for exact TLS configuration, rotation, and threat boundaries. Trino client HTTP and
-management HTTP are outside this NWT-3 configuration surface.
+The FE uses SQLite for local application state. Its default path is
+`novarocks/frontend-state.sqlite` under the role's `node.data-dir`. The
+application policy and physical SQLite transaction limits have separate keys
+under `novarocks.application.state-store-policy.*` and
+`novarocks.state-store.limits.*`. Configure Native trust with the same
+`node.environment` and a securely provisioned
+`internal-communication.shared-secret` for all roles in a deployment.
+[Catalog deployment](docs/guides/deployment/catalogs.md) · [Native trust](docs/guides/deployment/native-trust.md)
 
 ## Run
 
@@ -223,24 +163,26 @@ management HTTP are outside this NWT-3 configuration surface.
 The only server command is `standalone`:
 
 ```bash
-novarocks standalone --role fe --config ./novarocks-fe.toml
-novarocks standalone --role be --config ./novarocks-be.toml
-novarocks standalone --role all-in-one --fe-config ./novarocks-fe.toml --be-config ./novarocks-be.toml
+novarocks standalone --role fe --etc-dir ./novarocks-fe.example
+novarocks standalone --role be --etc-dir ./novarocks-be.example
+novarocks standalone --role all-in-one --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
 ```
 
 `--help` and `-h` show the command contract. Historical daemon commands
 (`run`, `start`, `stop`, and `restart`) are not supported.
 
-Native role examples:
+For the local examples, provide one random shared secret to both roles.
 
 ```bash
+export NOVAROCKS_NATIVE_SHARED_SECRET="$(openssl rand -hex 32)"
+
 # One process that supervises the normal FE and BE role runners.
 cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config ./novarocks-fe.toml --be-config ./novarocks-be.toml
+  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
 
 # Split FE/BE deployment.
-cargo run -p novarocks-server -- standalone --role be --config ./novarocks-be.toml
-cargo run -p novarocks-server -- standalone --role fe --config ./novarocks-fe.toml
+cargo run -p novarocks-server -- standalone --role be --etc-dir ./novarocks-be.example
+cargo run -p novarocks-server -- standalone --role fe --etc-dir ./novarocks-fe.example
 ```
 
 Connect with the Trino CLI:
@@ -249,10 +191,11 @@ Connect with the Trino CLI:
 trino --server http://127.0.0.1:8080 --user root
 ```
 
-The HTTP listener binds to `127.0.0.1`; its configured port is reported as
-`NOVAROCKS_READY role=fe trino_port=<actual-port> pid=<pid>`.
-`trino_query_max_length` counts UTF-16 code units, defaults to 1,000,000,
-and accepts `0..=1000000000`. Retired MySQL listener configuration is rejected.
+The FE local SQL listener binds to `127.0.0.1`. The FE READY line reports its
+actual `trino_port`, the process ID, and the distinct main `http_port`. Send
+client SQL to the local listener. Use the main listener for health probes and
+management reads with an `X-Trino-User` header.
+`query.max-length` counts UTF-16 code units and defaults to 1,000,000.
 会话上下文使用 `USE <catalog>.<schema>`，已有 catalog 时也可使用 `USE <schema>`。
 已登记属性使用 `SET SESSION query_timeout = N`、`SET SESSION group_concat_max_len = N`
 等写法；值按属性声明接受类型正确的常量表达式，未知属性明确拒绝。会话属性的声明、求值与
@@ -274,12 +217,12 @@ source "$fixture_publication/env.sh"
 
 Codex setup 的 `up.sh --prepare-only` 不调用 Docker；有保存的 ready 记录时恢复该入口，否则发布没有端点/镜像的 unbound。该 ready 状态不是健康证明，运行前仍需正常 up。输入须由 `docker/fixture-inputs/provision.sh` 显式供给；verify/测试不下载、pull 或构建。BOM 缺失/无效返回 75，CI 报 BLOCKED；owner 端口与身份失败报 VERIFY FAILED。
 
-常用输出是 `NOVA_ENV_OBJECT_STORE_RUNTIME`、`NOVA_ENV_CATALOG_RUNTIME`、`NOVA_ENV_COMPOSE_PROJECT`、`AWS_S3_ENDPOINT`、`NOVAROCKS_ICEBERG_REST_URI`、`NOVAROCKS_FE_CONFIG`、`NOVAROCKS_BE_CONFIG`、`NOVAROCKS_SQL_TEST_CONFIG` 和 `NOVAROCKS_SPARK_DEFAULTS`。Spark 容器使用生成的网络端点，NovaRocks 使用生成的 host 端点。
+常用输出是 `NOVA_ENV_OBJECT_STORE_RUNTIME`、`NOVA_ENV_CATALOG_RUNTIME`、`NOVA_ENV_COMPOSE_PROJECT`、`AWS_S3_ENDPOINT`、`NOVAROCKS_ICEBERG_REST_URI`、`NOVAROCKS_FE_ETC_DIR`、`NOVAROCKS_BE_ETC_DIR`、`NOVAROCKS_SQL_TEST_CONFIG` 和 `NOVAROCKS_SPARK_DEFAULTS`。Spark 容器使用生成的网络端点，NovaRocks 使用生成的 host 端点。
 
 ```bash
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG"
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 
 NOVA_ENV_REST_ENV_FILE="$NOVA_ENV_REST_ENV_FILE" \
   docker/iceberg-rest/spark-sql.sh "$NOVAROCKS_SPARK_V3_SMOKE_SQL"

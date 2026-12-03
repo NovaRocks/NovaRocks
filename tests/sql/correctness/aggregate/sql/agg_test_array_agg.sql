@@ -192,17 +192,18 @@ select id, array_agg(distinct name) from ss where id < 2 group by rollup(id) ord
 USE ${case_db};
 select id, array_agg(name), array_agg(name ORDER BY name) from ss where id < 2 group by rollup(id) order by 1;
 
+-- ORDER BY keys following the DISTINCT value cannot affect its output order.
 -- query 38
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss group by rollup(id) order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss group by rollup(id) order by 1;
 
 -- query 39
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss group by rollup(id) order by id;
+select array_agg(distinct subject ORDER BY subject) from ss group by rollup(id) order by id;
 
 -- query 40
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr ORDER BY score)) from ss group by rollup(id) order by 1;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by rollup(id) order by 1;
 
 -- query 41
 USE ${case_db};
@@ -210,7 +211,7 @@ select array_agg(distinct name ORDER BY name), array_agg(distinct subject ORDER 
 
 -- query 42
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1;
 
 -- query 43
 USE ${case_db};
@@ -262,19 +263,19 @@ select array_agg(name ORDER BY name nulls first), array_agg(name ORDER BY name n
 
 -- query 55
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss group by id order by id;
+select array_agg(distinct subject ORDER BY subject) from ss group by id order by id;
 
 -- query 56
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr ORDER BY score)) from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by id order by 1,2;
 
 -- query 57
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss group by id order by 1,2;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss group by id order by 1,2;
 
 -- query 58
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss group by id order by 1,2;
 
 -- query 59
 USE ${case_db};
@@ -282,31 +283,31 @@ select array_agg(distinct name ORDER BY name) from ss group by id order by 1;
 
 -- query 60
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, cardinality(arr), arr)) from ss group by id order by 1;
+select cardinality(array_agg(distinct arr)) from ss group by id order by 1;
 
 -- query 61
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score, name), count(distinct id), max(score)  from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), count(distinct id), max(score)  from ss group by id order by 1,2;
 
 -- query 62
 USE ${case_db};
-select cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss group by id order by id;
+select cardinality(array_agg(distinct mmap)) from ss group by id order by id;
 
 -- query 63
 USE ${case_db};
-select array_agg(distinct null ORDER BY score, null, 4.00),array_agg(null ORDER BY score, null, 4.00) from ss group by id order by 1, 2;
+select array_agg(distinct null),array_agg(null ORDER BY score, null, 4.00) from ss group by id order by 1, 2;
 
 -- query 64
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, null) from ss group by id order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss group by id order by 1;
 
 -- query 65
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, name, subject)), cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss group by id order by 1,2;
+select cardinality(array_agg(distinct arr)), cardinality(array_agg(distinct mmap)) from ss group by id order by 1,2;
 
 -- query 66
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, 4.00),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss group by id order by 1,2;
+select array_agg(distinct score ORDER BY score),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss group by id order by 1,2;
 
 -- query 67
 USE ${case_db};
@@ -314,7 +315,7 @@ select array_agg(distinct score ORDER BY score) from ss group by id order by 1;
 
 -- query 68
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, name) from ss group by id order by 1;
+select array_agg(distinct score ORDER BY score) from ss group by id order by 1;
 
 -- query 69
 USE ${case_db};
@@ -322,7 +323,7 @@ select array_agg(distinct 1 ORDER BY 1) from ss group by id order by 1;
 
 -- query 70
 USE ${case_db};
-select array_agg(distinct 12 ORDER BY score) from ss group by id order by 1;
+select array_agg(distinct 12) from ss group by id order by 1;
 
 -- query 71
 USE ${case_db};
@@ -341,13 +342,14 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss group by id order by 1,2,3;
 
 -- query 75
--- @expect_error=ORDER BY position 4 is not in array_agg output list.
+-- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
-select array_agg(name ORDER BY score, 4, name), count(distinct id), max(score)  from ss group by id order by 1,2,3;
+select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss group by id ORDER BY 4;
 
 -- query 76
 USE ${case_db};
-select cardinality(array_agg(name ORDER BY score, 4.00)), cardinality(array_agg(distinct name ORDER BY score, 4.00)) from ss group by id order by 1, 2;
+select cardinality(array_agg(name ORDER BY score, 4.00)), cardinality(array_agg(distinct name)) from ss group by id order by 1, 2;
 
 -- query 77
 USE ${case_db};
@@ -367,11 +369,11 @@ select array_agg(distinct 1 ORDER BY 1) from ss group by id order by 1;
 
 -- query 81
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
 
 -- query 82
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss order by 1;
 
 -- query 83
 USE ${case_db};
@@ -379,11 +381,11 @@ select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct ar
 
 -- query 84
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss order by 1;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 85
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss order by 1;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 86
 USE ${case_db};
@@ -391,31 +393,31 @@ select array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 87
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, arr)) from ss order by 1;
+select cardinality(array_agg(distinct arr)) from ss order by 1;
 
 -- query 88
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), max(score)  from ss order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), max(score)  from ss order by 1;
 
 -- query 89
 USE ${case_db};
-select cardinality(array_agg(distinct mmap ORDER BY score, cardinality(mmap), name)),max(id) as a from ss order by a;
+select cardinality(array_agg(distinct mmap)),max(id) as a from ss order by a;
 
 -- query 90
 USE ${case_db};
-select array_agg(distinct null ORDER BY score, null, 4.00),array_agg(null ORDER BY score, null, 4.00) from ss order by 1;
+select array_agg(distinct null),array_agg(null ORDER BY score, null, 4.00) from ss order by 1;
 
 -- query 91
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, null) from ss order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss order by 1;
 
 -- query 92
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, name, subject)), cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss order by 1;
+select cardinality(array_agg(distinct arr)), cardinality(array_agg(distinct mmap)) from ss order by 1;
 
 -- query 93
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, 4.00),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss order by 1;
+select array_agg(distinct score ORDER BY score),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss order by 1;
 
 -- query 94
 USE ${case_db};
@@ -423,7 +425,7 @@ select array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 95
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, name) from ss order by 1;
+select array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 96
 USE ${case_db};
@@ -431,7 +433,7 @@ select array_agg(distinct 1 ORDER BY 1) from ss order by 1;
 
 -- query 97
 USE ${case_db};
-select array_agg(distinct 12 ORDER BY score) from ss order by 1;
+select array_agg(distinct 12) from ss order by 1;
 
 -- query 98
 USE ${case_db};
@@ -450,13 +452,14 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss order by 1;
 
 -- query 102
--- @expect_error=ORDER BY position 4 is not in array_agg output list.
+-- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
-select array_agg(name ORDER BY score, 4, name), count(distinct id), max(score)  from ss order by 1;
+select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss ORDER BY 4;
 
 -- query 103
 USE ${case_db};
-select array_agg(name ORDER BY name, score, 4.00),array_agg(distinct name ORDER BY name, score, 4.00) from ss order by 1;
+select array_agg(name ORDER BY name, score, 4.00),array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 104
 USE ${case_db};
@@ -480,23 +483,23 @@ USE ${case_db};
 
 -- query 109
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1;
 
 -- query 110
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss group by id order by id;
+select array_agg(distinct subject ORDER BY subject) from ss group by id order by id;
 
 -- query 111
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr ORDER BY score)) from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by id order by 1,2;
 
 -- query 112
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss group by id order by 1,2;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss group by id order by 1,2;
 
 -- query 113
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss group by id order by 1,2;
 
 -- query 114
 USE ${case_db};
@@ -504,31 +507,31 @@ select array_agg(distinct name ORDER BY name) from ss group by id order by 1;
 
 -- query 115
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, arr)) from ss group by id order by 1;
+select cardinality(array_agg(distinct arr)) from ss group by id order by 1;
 
 -- query 116
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score, name), count(distinct id), max(score)  from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), count(distinct id), max(score)  from ss group by id order by 1,2;
 
 -- query 117
 USE ${case_db};
-select cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss group by id order by id;
+select cardinality(array_agg(distinct mmap)) from ss group by id order by id;
 
 -- query 118
 USE ${case_db};
-select array_agg(distinct null ORDER BY score, null, 4.00),array_agg(null ORDER BY score, null, 4.00) from ss group by id order by 1, 2;
+select array_agg(distinct null),array_agg(null ORDER BY score, null, 4.00) from ss group by id order by 1, 2;
 
 -- query 119
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, null) from ss group by id order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss group by id order by 1;
 
 -- query 120
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, name, subject)), cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss group by id order by 1, 2;
+select cardinality(array_agg(distinct arr)), cardinality(array_agg(distinct mmap)) from ss group by id order by 1, 2;
 
 -- query 121
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, 4.00),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss group by id order by 1,2;
+select array_agg(distinct score ORDER BY score),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss group by id order by 1,2;
 
 -- query 122
 USE ${case_db};
@@ -536,7 +539,7 @@ select array_agg(distinct score ORDER BY score) from ss group by id order by 1;
 
 -- query 123
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, name) from ss group by id order by 1;
+select array_agg(distinct score ORDER BY score) from ss group by id order by 1;
 
 -- query 124
 USE ${case_db};
@@ -544,7 +547,7 @@ select array_agg(distinct 1 ORDER BY 1) from ss group by id order by 1;
 
 -- query 125
 USE ${case_db};
-select array_agg(distinct 12 ORDER BY score) from ss group by id order by 1;
+select array_agg(distinct 12) from ss group by id order by 1;
 
 -- query 126
 USE ${case_db};
@@ -563,13 +566,14 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss group by id order by 1,2,3;
 
 -- query 130
--- @expect_error=ORDER BY position 4 is not in array_agg output list.
+-- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
-select array_agg(name ORDER BY score, 4, name), count(distinct id), max(score)  from ss group by id order by 1,2,3;
+select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss group by id ORDER BY 4;
 
 -- query 131
 USE ${case_db};
-select cardinality(array_agg(name ORDER BY score, 4.00)), cardinality(array_agg(distinct name ORDER BY score, 4.00)) from ss group by id order by 1, 2;
+select cardinality(array_agg(name ORDER BY score, 4.00)), cardinality(array_agg(distinct name)) from ss group by id order by 1, 2;
 
 -- query 132
 USE ${case_db};
@@ -589,11 +593,11 @@ select array_agg(distinct 1 ORDER BY 1) from ss group by id order by 1;
 
 -- query 136
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
 
 -- query 137
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss order by 1;
 
 -- query 138
 USE ${case_db};
@@ -601,11 +605,11 @@ select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct ar
 
 -- query 139
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss order by 1;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 140
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss order by 1;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 141
 USE ${case_db};
@@ -613,32 +617,32 @@ select array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 142
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, arr)) from ss order by 1;
+select cardinality(array_agg(distinct arr)) from ss order by 1;
 
 -- query 143
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score, name), count(distinct id), max(score)  from ss order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), max(score)  from ss order by 1;
 
 -- query 144
--- @expect_error=No matching function with signature: cardinality(array<map<int(11),varchar(20)>>, varchar(255)).
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR,2
 USE ${case_db};
-select cardinality(array_agg(distinct mmap ORDER BY score, cardinality(mmap)), name),max(id) as a from ss order by a;
+SELECT cardinality(array_agg(DISTINCT mmap), name), max(id) AS a FROM ss ORDER BY a;
 
 -- query 145
 USE ${case_db};
-select array_agg(distinct null ORDER BY score, null, 4.00),array_agg(null ORDER BY score, null, 4.00) from ss order by 1;
+select array_agg(distinct null),array_agg(null ORDER BY score, null, 4.00) from ss order by 1;
 
 -- query 146
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, null) from ss order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss order by 1;
 
 -- query 147
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, name, subject)), cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss order by 1;
+select cardinality(array_agg(distinct arr)), cardinality(array_agg(distinct mmap)) from ss order by 1;
 
 -- query 148
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, 4.00),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss order by 1;
+select array_agg(distinct score ORDER BY score),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss order by 1;
 
 -- query 149
 USE ${case_db};
@@ -646,7 +650,7 @@ select array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 150
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, name) from ss order by 1;
+select array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 151
 USE ${case_db};
@@ -654,7 +658,7 @@ select array_agg(distinct 1 ORDER BY 1) from ss order by 1;
 
 -- query 152
 USE ${case_db};
-select array_agg(distinct 12 ORDER BY score) from ss order by 1;
+select array_agg(distinct 12) from ss order by 1;
 
 -- query 153
 USE ${case_db};
@@ -673,13 +677,14 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss order by 1;
 
 -- query 157
--- @expect_error=ORDER BY position 4 is not in array_agg output list.
+-- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
-select array_agg(name ORDER BY score, 4, name), count(distinct id), max(score)  from ss order by 1;
+select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss ORDER BY 4;
 
 -- query 158
 USE ${case_db};
-select array_agg(name ORDER BY name, score, 4.00),array_agg(distinct name ORDER BY name, score, 4.00) from ss order by 1;
+select array_agg(name ORDER BY name, score, 4.00),array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 159
 USE ${case_db};
@@ -755,23 +760,23 @@ USE ${case_db};
 
 -- query 177
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1,2;
 
 -- query 178
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss group by id order by id;
+select array_agg(distinct subject ORDER BY subject) from ss group by id order by id;
 
 -- query 179
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr ORDER BY score)) from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by id order by 1,2;
 
 -- query 180
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss group by id order by 1,2;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss group by id order by 1,2;
 
 -- query 181
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss group by id order by 1,2;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss group by id order by 1,2;
 
 -- query 182
 USE ${case_db};
@@ -779,31 +784,31 @@ select array_agg(distinct name ORDER BY name) from ss group by id order by 1;
 
 -- query 183
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, arr)) from ss group by id order by 1;
+select cardinality(array_agg(distinct arr)) from ss group by id order by 1;
 
 -- query 184
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score, name), count(distinct id), max(score)  from ss group by id order by 1,2,3;
+select array_agg(distinct name ORDER BY name), count(distinct id), max(score)  from ss group by id order by 1,2,3;
 
 -- query 185
 USE ${case_db};
-select cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss group by id order by id;
+select cardinality(array_agg(distinct mmap)) from ss group by id order by id;
 
 -- query 186
 USE ${case_db};
-select array_agg(distinct null ORDER BY score, null, 4.00),array_agg(null ORDER BY score, null, 4.00) from ss group by id order by 1, 2;
+select array_agg(distinct null),array_agg(null ORDER BY score, null, 4.00) from ss group by id order by 1, 2;
 
 -- query 187
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, null) from ss group by id order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss group by id order by 1;
 
 -- query 188
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, name, subject)), cardinality(array_agg(distinct mmap ORDER BY score, name, subject)) from ss group by id order by 1, 2;
+select cardinality(array_agg(distinct arr)), cardinality(array_agg(distinct mmap)) from ss group by id order by 1, 2;
 
 -- query 189
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, 4.00),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss group by id order by 1, 2;
+select array_agg(distinct score ORDER BY score),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss group by id order by 1, 2;
 
 -- query 190
 USE ${case_db};
@@ -811,7 +816,7 @@ select array_agg(distinct score ORDER BY score) from ss group by id order by 1;
 
 -- query 191
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, name) from ss group by id order by 1;
+select array_agg(distinct score ORDER BY score) from ss group by id order by 1;
 
 -- query 192
 USE ${case_db};
@@ -819,7 +824,7 @@ select array_agg(distinct 1 ORDER BY 1) from ss group by id order by 1;
 
 -- query 193
 USE ${case_db};
-select array_agg(distinct 12 ORDER BY score) from ss group by id order by 1;
+select array_agg(distinct 12) from ss group by id order by 1;
 
 -- query 194
 USE ${case_db};
@@ -838,13 +843,14 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss group by id order by 1, 2, 3;
 
 -- query 198
--- @expect_error=ORDER BY position 4 is not in array_agg output list.
+-- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
-select array_agg(name ORDER BY score, 4, name), count(distinct id), max(score)  from ss group by id order by 1, 2,3;
+select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss group by id ORDER BY 4;
 
 -- query 199
 USE ${case_db};
-select cardinality(array_agg(name ORDER BY score, 4.00)), cardinality(array_agg(distinct name ORDER BY score, 4.00)) from ss group by id order by 1, 2;
+select cardinality(array_agg(name ORDER BY score, 4.00)), cardinality(array_agg(distinct name)) from ss group by id order by 1, 2;
 
 -- query 200
 USE ${case_db};
@@ -864,23 +870,23 @@ select array_agg(distinct 1 ORDER BY 1) from ss group by id order by 1;
 
 -- query 204
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
 
 -- query 205
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss order by 1;
 
 -- query 206
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr ORDER BY score)) from ss order by 1;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss order by 1;
 
 -- query 207
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss order by 1;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 208
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss order by 1;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 209
 USE ${case_db};
@@ -888,31 +894,31 @@ select array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 210
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, arr)) from ss order by 1;
+select cardinality(array_agg(distinct arr)) from ss order by 1;
 
 -- query 211
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score, name), count(distinct id), max(score)  from ss order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), max(score)  from ss order by 1;
 
 -- query 212
 USE ${case_db};
-select cardinality(array_agg(distinct mmap ORDER BY score, cardinality(mmap), name)),max(id) as a from ss order by a;
+select cardinality(array_agg(distinct mmap)),max(id) as a from ss order by a;
 
 -- query 213
 USE ${case_db};
-select array_agg(distinct null ORDER BY score, null, 4.00),array_agg(null ORDER BY score, null, 4.00) from ss order by 1;
+select array_agg(distinct null),array_agg(null ORDER BY score, null, 4.00) from ss order by 1;
 
 -- query 214
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, null) from ss order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss order by 1;
 
 -- query 215
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, cardinality(arr), name)), cardinality(array_agg(distinct mmap ORDER BY score, cardinality(mmap), name)) from ss order by 1;
+select cardinality(array_agg(distinct arr)), cardinality(array_agg(distinct mmap)) from ss order by 1;
 
 -- query 216
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, 4.00),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss order by 1;
+select array_agg(distinct score ORDER BY score),array_agg(subject ORDER BY score, 4.00, subject),array_agg(subject ORDER BY score, 4.00, subject)  from ss order by 1;
 
 -- query 217
 USE ${case_db};
@@ -920,7 +926,7 @@ select array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 218
 USE ${case_db};
-select array_agg(distinct score ORDER BY score, name) from ss order by 1;
+select array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 219
 USE ${case_db};
@@ -928,7 +934,7 @@ select array_agg(distinct 1 ORDER BY 1) from ss order by 1;
 
 -- query 220
 USE ${case_db};
-select array_agg(distinct 12 ORDER BY score) from ss order by 1;
+select array_agg(distinct 12) from ss order by 1;
 
 -- query 221
 USE ${case_db};
@@ -947,13 +953,14 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss order by 1;
 
 -- query 225
--- @expect_error=ORDER BY position 4 is not in array_agg output list.
+-- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
-select array_agg(name ORDER BY score, 4, name), count(distinct id), max(score)  from ss order by 1;
+select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss ORDER BY 4;
 
 -- query 226
 USE ${case_db};
-select array_agg(name ORDER BY name, score, 4.00),array_agg(distinct name ORDER BY name, score, 4.00) from ss order by 1;
+select array_agg(name ORDER BY name, score, 4.00),array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 227
 USE ${case_db};
@@ -1033,23 +1040,23 @@ select count(distinct score), array_agg(name ORDER BY name) from ss order by 1;
 
 -- query 246
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss group by id order by 1;
 
 -- query 247
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss group by id order by id;
+select array_agg(distinct subject ORDER BY subject) from ss group by id order by id;
 
 -- query 248
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr ORDER BY score)) from ss group by id order by 1;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by id order by 1;
 
 -- query 249
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss group by id order by 1;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss group by id order by 1;
 
 -- query 250
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss group by id order by 1;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss group by id order by 1;
 
 -- query 251
 USE ${case_db};
@@ -1057,27 +1064,27 @@ select array_agg(distinct name ORDER BY name) from ss group by id order by 1;
 
 -- query 252
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, arr)) from ss group by id order by 1;
+select cardinality(array_agg(distinct arr)) from ss group by id order by 1;
 
 -- query 253
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
+select array_agg(distinct name ORDER BY name), count(distinct id), array_agg(name ORDER BY name) from ss order by 1;
 
 -- query 254
 USE ${case_db};
-select array_agg(distinct subject ORDER BY subject, name) from ss order by 1;
+select array_agg(distinct subject ORDER BY subject) from ss order by 1;
 
 -- query 255
 USE ${case_db};
-select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr ORDER BY score)) from ss order by 1;
+select array_agg(distinct name ORDER BY name), cardinality(array_agg(distinct arr)) from ss order by 1;
 
 -- query 256
 USE ${case_db};
-select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name, score) from ss order by 1;
+select array_agg(name ORDER BY name), array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 257
 USE ${case_db};
-select array_agg(distinct name ORDER BY name, score), array_agg(distinct score ORDER BY score) from ss order by 1;
+select array_agg(distinct name ORDER BY name), array_agg(distinct score ORDER BY score) from ss order by 1;
 
 -- query 258
 USE ${case_db};
@@ -1085,7 +1092,7 @@ select array_agg(distinct name ORDER BY name) from ss order by 1;
 
 -- query 259
 USE ${case_db};
-select cardinality(array_agg(distinct arr ORDER BY score, arr)) from ss order by 1;
+select cardinality(array_agg(distinct arr)) from ss order by 1;
 
 -- query 260
 USE ${case_db};
@@ -1208,7 +1215,7 @@ select array_agg(null);
 -- query 287
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR,2
 USE ${case_db};
-select array_agg( ORDER BY  separator '');
+SELECT array_agg(ORDER BY );
 
 -- query 288
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR,2
@@ -1221,7 +1228,7 @@ select array_agg(DISTINCT name ORDER BY name asc), array_agg(distinct name ORDER
 
 -- query 290
 USE ${case_db};
-select array_agg(DISTINCT name ORDER BY name), cardinality(array_agg(DISTINCT arr ORDER BY score)) from ss group by id order by 1;
+select array_agg(DISTINCT name ORDER BY name), cardinality(array_agg(distinct arr)) from ss group by id order by 1;
 
 -- name: test_array_agg_all_type
 -- query 291
@@ -1238,7 +1245,7 @@ create table test_array_agg (
     col_smallint SMALLINT,
     col_int INT,
     col_bigint BIGINT,
-    col_largeint LARGEINT,
+    col_wide_decimal DECIMAL(38,0),
     col_float REAL,
     col_double DOUBLE,
     col_varchar VARCHAR(100),
@@ -1254,13 +1261,13 @@ create table test_array_agg (
 -- @skip_result_check=true
 USE ${case_db};
 insert into test_array_agg values
-ROW(1, true, 10, 100, 1000, 10000, 100000, 1.1, 2.2, 'hello', 'char_test', '2024-01-01 12:00:00', '2024-01-01', [1,2,3], MAP(ARRAY['key1', 'key2'], ARRAY[1, 2]), row(1, 'test1')),
-ROW(2, false, 20, 200, 2000, 20000, 200000, 3.3, 4.4, 'world', 'char_test2', '2024-02-02 13:00:00', '2024-02-02', [4,5,6], MAP(ARRAY['key3', 'key4'], ARRAY[3, 4]), row(2, 'test2')),
+ROW(1, true, 10, 100, 1000, 10000, 100000, 1.1, 2.2, 'hello', 'char_test', TIMESTAMP '2024-01-01 12:00:00', DATE '2024-01-01', [1,2,3], MAP(ARRAY['key1', 'key2'], ARRAY[1, 2]), row(1, 'test1')),
+ROW(2, false, 20, 200, 2000, 20000, 200000, 3.3, 4.4, 'world', 'char_test2', TIMESTAMP '2024-02-02 13:00:00', DATE '2024-02-02', [4,5,6], MAP(ARRAY['key3', 'key4'], ARRAY[3, 4]), row(2, 'test2')),
 ROW(3, null, 30, 300, 3000, 30000, 300000, 5.5, 6.6, null, null, null, null, null, null, null),
-ROW(4, true, 10, 100, 1000, 10000, 100000, 1.1, 2.2, 'hello', 'char_test', '2024-01-01 12:00:00', '2024-01-01', [1,2,3], MAP(ARRAY['key1', 'key2'], ARRAY[1, 2]), row(1, 'test1')),
-ROW(5, false, 20, 200, 2000, 20000, 200000, 3.3, 4.4, 'world', 'char_test2', '2024-02-02 13:00:00', '2024-02-02', [4,5,6], MAP(ARRAY['key3', 'key4'], ARRAY[3, 4]), row(2, 'test2')),
-ROW(1, true, 10, 100, 1000, 10000, 100000, 1.1, 2.2, 'hello', 'char_test', '2024-01-01 12:00:00', '2024-01-01', [1,2,3], MAP(ARRAY['key1', 'key2'], ARRAY[1, 2]), row(1, 'test1')),
-ROW(2, false, 20, 200, 2000, 20000, 200000, 3.3, 4.4, 'world', 'char_test2', '2024-02-02 13:00:00', '2024-02-02', [4,5,6], MAP(ARRAY['key3', 'key4'], ARRAY[3, 4]), row(2, 'test2'));
+ROW(4, true, 10, 100, 1000, 10000, 100000, 1.1, 2.2, 'hello', 'char_test', TIMESTAMP '2024-01-01 12:00:00', DATE '2024-01-01', [1,2,3], MAP(ARRAY['key1', 'key2'], ARRAY[1, 2]), row(1, 'test1')),
+ROW(5, false, 20, 200, 2000, 20000, 200000, 3.3, 4.4, 'world', 'char_test2', TIMESTAMP '2024-02-02 13:00:00', DATE '2024-02-02', [4,5,6], MAP(ARRAY['key3', 'key4'], ARRAY[3, 4]), row(2, 'test2')),
+ROW(1, true, 10, 100, 1000, 10000, 100000, 1.1, 2.2, 'hello', 'char_test', TIMESTAMP '2024-01-01 12:00:00', DATE '2024-01-01', [1,2,3], MAP(ARRAY['key1', 'key2'], ARRAY[1, 2]), row(1, 'test1')),
+ROW(2, false, 20, 200, 2000, 20000, 200000, 3.3, 4.4, 'world', 'char_test2', TIMESTAMP '2024-02-02 13:00:00', DATE '2024-02-02', [4,5,6], MAP(ARRAY['key3', 'key4'], ARRAY[3, 4]), row(2, 'test2'));
 
 -- query 294
 -- @skip_result_check=true
@@ -1288,7 +1295,7 @@ SELECT array_agg(col_bigint ORDER BY id ASC) FROM test_array_agg;
 
 -- query 300
 USE ${case_db};
-SELECT array_agg(col_largeint ORDER BY id DESC) FROM test_array_agg;
+SELECT array_agg(col_wide_decimal ORDER BY id DESC) FROM test_array_agg;
 
 -- query 301
 USE ${case_db};
@@ -1348,7 +1355,7 @@ SELECT id, array_agg(col_bigint ORDER BY id ASC) FROM test_array_agg GROUP BY id
 
 -- query 315
 USE ${case_db};
-SELECT id, array_agg(col_largeint ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(col_wide_decimal ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 316
 USE ${case_db};
@@ -1386,122 +1393,153 @@ SELECT id, array_agg(col_map ORDER BY id DESC) FROM test_array_agg GROUP BY id O
 USE ${case_db};
 SELECT id, array_agg(col_struct ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
 
+-- Reduce each input value to its first id in the requested order before aggregation.
 -- query 325
 USE ${case_db};
-SELECT array_agg(DISTINCT col_boolean ORDER BY id ASC NULLS LAST) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_boolean AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_boolean) AS distinct_values;
 
 -- query 326
 USE ${case_db};
-SELECT array_agg(DISTINCT col_tinyint ORDER BY id DESC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id DESC)
+FROM (SELECT col_tinyint AS value, max(id) AS source_id
+      FROM test_array_agg GROUP BY col_tinyint) AS distinct_values;
 
 -- query 327
 USE ${case_db};
-SELECT array_agg(DISTINCT col_smallint ORDER BY id ASC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_smallint AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_smallint) AS distinct_values;
 
 -- query 328
 USE ${case_db};
-SELECT array_agg(DISTINCT col_int ORDER BY id DESC NULLS FIRST) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id DESC)
+FROM (SELECT col_int AS value, max(id) AS source_id
+      FROM test_array_agg GROUP BY col_int) AS distinct_values;
 
 -- query 329
 USE ${case_db};
-SELECT array_agg(DISTINCT col_bigint ORDER BY id ASC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_bigint AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_bigint) AS distinct_values;
 
 -- query 330
 USE ${case_db};
-SELECT array_agg(DISTINCT col_largeint ORDER BY id DESC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id DESC)
+FROM (SELECT col_wide_decimal AS value, max(id) AS source_id
+      FROM test_array_agg GROUP BY col_wide_decimal) AS distinct_values;
 
 -- query 331
 USE ${case_db};
-SELECT array_agg(DISTINCT col_float ORDER BY id ASC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_float AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_float) AS distinct_values;
 
 -- query 332
 USE ${case_db};
-SELECT array_agg(DISTINCT col_double ORDER BY id DESC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id DESC)
+FROM (SELECT col_double AS value, max(id) AS source_id
+      FROM test_array_agg GROUP BY col_double) AS distinct_values;
 
 -- query 333
 USE ${case_db};
-SELECT array_agg(DISTINCT col_varchar ORDER BY id ASC NULLS FIRST) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_varchar AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_varchar) AS distinct_values;
 
 -- query 334
 USE ${case_db};
-SELECT array_agg(DISTINCT col_char ORDER BY id DESC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id DESC)
+FROM (SELECT col_char AS value, max(id) AS source_id
+      FROM test_array_agg GROUP BY col_char) AS distinct_values;
 
 -- query 335
 USE ${case_db};
-SELECT array_agg(DISTINCT col_datetime ORDER BY id ASC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_datetime AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_datetime) AS distinct_values;
 
 -- query 336
 USE ${case_db};
-SELECT array_agg(DISTINCT col_date ORDER BY id DESC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id DESC)
+FROM (SELECT col_date AS value, max(id) AS source_id
+      FROM test_array_agg GROUP BY col_date) AS distinct_values;
 
 -- query 337
 USE ${case_db};
-SELECT array_agg(DISTINCT col_array ORDER BY id ASC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_array AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_array) AS distinct_values;
 
 -- query 338
 USE ${case_db};
-SELECT array_agg(DISTINCT col_map ORDER BY id DESC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id DESC)
+FROM (SELECT col_map AS value, max(id) AS source_id
+      FROM test_array_agg GROUP BY col_map) AS distinct_values;
 
 -- query 339
 USE ${case_db};
-SELECT array_agg(DISTINCT col_struct ORDER BY id ASC) FROM test_array_agg;
+SELECT array_agg(value ORDER BY source_id ASC)
+FROM (SELECT col_struct AS value, min(id) AS source_id
+      FROM test_array_agg GROUP BY col_struct) AS distinct_values;
 
 -- query 340
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_boolean ORDER BY id ASC NULLS LAST) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_boolean) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 341
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_tinyint ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_tinyint) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 342
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_smallint ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_smallint) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 343
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_int ORDER BY id DESC NULLS FIRST) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_int) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 344
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_bigint ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_bigint) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 345
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_largeint ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_wide_decimal) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 346
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_float ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_float) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 347
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_double ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_double) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 348
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_varchar ORDER BY id ASC NULLS FIRST) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_varchar) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 349
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_char ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_char) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 350
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_datetime ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_datetime) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 351
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_date ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_date) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 352
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_array ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_array) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 353
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_map ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_map) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 354
 USE ${case_db};
-SELECT id, array_agg(DISTINCT col_struct ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
+SELECT id, array_agg(DISTINCT col_struct) FROM test_array_agg GROUP BY id ORDER BY id;

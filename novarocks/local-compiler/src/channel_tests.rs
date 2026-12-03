@@ -416,7 +416,15 @@ fn package_with_outputs(
     } else {
         second_project
     };
-    builder.add_limit(limit, limit_input, Some(1), 0).unwrap();
+    builder
+        .add_limit(
+            limit,
+            limit_input,
+            Some(1),
+            0,
+            novarocks_physical_plan::LimitPhase::Single,
+        )
+        .unwrap();
     let nodes = builder
         .construction_nodes()
         .filter_map(|(&id, _)| builder.construction_unit(id).is_some().then_some(id))

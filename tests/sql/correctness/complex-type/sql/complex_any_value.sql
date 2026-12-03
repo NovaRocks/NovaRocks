@@ -94,7 +94,13 @@ select any_value(12), any_value(123), any_value('a') from ${case_db}.t0;
 
 -- query 7
 -- any_value of literal complex values: always same result
-select any_value([9,2,3]), any_value(MAP(ARRAY[1, 2], ARRAY[row(19, [119, 229, 339]), row(22, [229, 229, 339])])), any_value(row(1, [row(1,9), row(2,9)], MAP(ARRAY[1, 2], ARRAY[19, 29]), row(1,9))) from ${case_db}.sc3;
+SELECT any_value(ARRAY[9, 2, 3]),
+       any_value(CAST(MAP(ARRAY[1, 2], ARRAY[ROW(19, ARRAY[119, 229, 339]), ROW(22, ARRAY[229, 229, 339])])
+                      AS MAP(INTEGER, ROW(col1 INTEGER, col2 ARRAY(INTEGER))))),
+       any_value(CAST(ROW(1, ARRAY[ROW(1, 9), ROW(2, 9)], MAP(ARRAY[1, 2], ARRAY[19, 29]), ROW(1, 9))
+                      AS ROW(col1 INTEGER, col2 ARRAY(ROW(col1 INTEGER, col2 INTEGER)),
+                             col3 MAP(INTEGER, INTEGER), col4 ROW(col1 INTEGER, col2 INTEGER))))
+FROM ${case_db}.sc3;
 
 -- query 8
 -- any_value(distinct ...) is a syntax error
@@ -102,6 +108,7 @@ select any_value([9,2,3]), any_value(MAP(ARRAY[1, 2], ARRAY[row(19, [119, 229, 3
 select any_value(distinct v1) from ${case_db}.t0;
 
 -- query 9
--- any_value() as window function is not supported
--- @expect_error=not supported with OVER clause
+-- The BIGINT any_value window overload has no installed implementation.
+-- @expect_sql_code=sql.analyze.unavailable_implementation
+-- @expect_error=builtin.aggregate/any_value/derived-v1
 select v1, v3, any_value(v2) over (partition by v3) from ${case_db}.t0;

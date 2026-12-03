@@ -72,6 +72,30 @@ impl JsonWork for TestWork {
     }
 }
 
+#[test]
+fn encodes_sql_number_with_exact_finite_coefficients_and_special_values() {
+    use novarocks_type_contract::Number as SqlNumber;
+
+    let large = "9".repeat(200);
+    for (input, expected) in [
+        ("NaN", r#""NaN""#.to_owned()),
+        ("+Infinity", r#""+Infinity""#.to_owned()),
+        ("-Infinity", r#""-Infinity""#.to_owned()),
+        ("-0.000", "0".to_owned()),
+        ("1.005E+6", "1005000".to_owned()),
+        (&large, large.clone()),
+    ] {
+        let number = input.parse::<SqlNumber>().unwrap();
+        let mut work = TestWork::default();
+        let bytes = encode_sql_number(number.as_number_ref(), &mut work).unwrap();
+        assert!(matches!(
+            Node::from_root(&bytes).unwrap().kind().unwrap(),
+            Kind::Scalar(Scalar::Number(_))
+        ));
+        assert_eq!(format(&bytes, &mut work).unwrap(), expected);
+    }
+}
+
 fn valid(bytes: &[u8]) -> bool {
     Node::from_root(bytes).is_ok_and(|node| node.validate(|| Ok::<_, Infallible>(())).is_ok())
 }

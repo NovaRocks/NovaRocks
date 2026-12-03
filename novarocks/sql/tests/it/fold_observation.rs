@@ -192,6 +192,56 @@ fn sql_fold_dependency_keeps_actual_binary_between_decode_and_encode() {
 }
 
 #[test]
+fn sql_fold_preserves_raw_real_and_integer_word_types() {
+    let probe = Arc::new(FoldProbe::default());
+    compile_table_free(
+        "SELECT to_ieee754_32(from_ieee754_32(X'7FA00001')), from_big_endian_32(X'FFFFFFFE')",
+        session(Default::default(), true),
+        &probe.control(),
+    )
+    .unwrap();
+    let receipts = probe.receipts.lock().unwrap();
+    let result = |name| {
+        receipts
+            .iter()
+            .find(|receipt| receipt.is_call(name))
+            .and_then(|receipt| receipt.result.as_ref())
+            .unwrap()
+    };
+    let decoded = result("builtin.scalar/from_ieee754_32/v1");
+    assert_eq!(decoded.value_type().data_type(), &DataType::Float32);
+    let real = decoded
+        .pool()
+        .array()
+        .as_any()
+        .downcast_ref::<arrow::array::Float32Array>()
+        .unwrap();
+    assert_eq!(
+        real.value(decoded.ordinal() as usize).to_bits(),
+        0x7fa0_0001
+    );
+
+    let encoded = result("builtin.scalar/to_ieee754_32/v1");
+    let bytes = encoded
+        .pool()
+        .array()
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .unwrap();
+    assert_eq!(bytes.value(encoded.ordinal() as usize), [0x7f, 0xa0, 0, 1]);
+
+    let decoded = result("builtin.scalar/from_big_endian_32/v1");
+    assert_eq!(decoded.value_type().data_type(), &DataType::Int32);
+    let integer = decoded
+        .pool()
+        .array()
+        .as_any()
+        .downcast_ref::<arrow::array::Int32Array>()
+        .unwrap();
+    assert_eq!(integer.value(decoded.ordinal() as usize), -2);
+}
+
+#[test]
 fn sql_fold_dependency_two_actual_functions_both_recorded_before_replacement() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile_table_free(

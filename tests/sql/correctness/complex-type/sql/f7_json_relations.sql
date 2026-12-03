@@ -37,3 +37,23 @@ SELECT
     arrays_overlap(ARRAY[JSON 'null'], ARRAY[JSON 'null']) AS overlap_json_null,
     contains(ARRAY[JSON '1'], JSON '1.0') AS array_member,
     array_position(ARRAY[JSON '1'], JSON '1.0') AS position;
+
+SELECT
+    json_format(json_scalar(NUMBER '12345678901234567890123456789012345678901')) AS wide_number,
+    json_format(json_scalar(NUMBER '1.005e+6')) AS scientific_number,
+    json_format(json_scalar(NUMBER 'Infinity')) AS infinity,
+    json_format(json_scalar(NUMBER 'NaN')) AS nan,
+    json_format(json_scalar(CAST(NULL AS NUMBER))) AS sql_null;
+
+SELECT
+    NUMBER 'NaN' = NUMBER 'NaN' AS nan_eq,
+    NUMBER 'NaN' <> NUMBER 'NaN' AS nan_ne,
+    NUMBER 'NaN' IS NOT DISTINCT FROM NUMBER 'NaN' AS nan_identical,
+    NUMBER 'NaN' <= NUMBER 'NaN' AS nan_le,
+    NUMBER '0' < NUMBER 'NaN' AS zero_lt_nan,
+    NUMBER '-10' < NUMBER '-2' AS negative_order,
+    NUMBER '1.00' = BIGINT '1' AS numeric_coercion,
+    ARRAY[NUMBER 'NaN'] = ARRAY[NUMBER 'NaN'] AS array_eq,
+    ROW(NUMBER 'NaN') IS NOT DISTINCT FROM ROW(NUMBER 'NaN') AS row_identical,
+    MAP(ARRAY['n'], ARRAY[NUMBER '1.0']) =
+        MAP(ARRAY['n'], ARRAY[NUMBER '1.00']) AS map_eq;
