@@ -405,10 +405,7 @@ fn validate_published_refresh(
             "MV known-committed refresh facts do not match the reserved publication identity",
         ));
     }
-    if target.catalog() != Some(intent.target_catalog())
-        || target.namespace() != intent.target_namespace()
-        || target.name() != intent.target_name()
-    {
+    if !intent.matches_product_target(target) {
         return Err(MvProductError::new(
             MvProductErrorKind::Corruption,
             "MV known-committed refresh facts do not match the product target",

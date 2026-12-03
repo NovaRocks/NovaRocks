@@ -88,7 +88,7 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 -- query 12
 -- Refresh the exact named publication through the replacement FE at the same
 -- source endpoint. The published data and management remain observable.
--- @mv_rest_document_graph=ns_${uuid0}.orders_total,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.orders_total,publications=1,view=true,slot-changes=0,full-refreshes=1
 -- @expect_update_count=0
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_total;

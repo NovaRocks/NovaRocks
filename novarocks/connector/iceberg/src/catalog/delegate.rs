@@ -49,7 +49,7 @@ pub(crate) fn namespace_ident(
     Ok(NamespaceIdent::new(namespace))
 }
 
-pub(super) fn table_ident(name: &CatalogTableName) -> Result<TableIdent, ConnectorError> {
+pub(crate) fn table_ident(name: &CatalogTableName) -> Result<TableIdent, ConnectorError> {
     let normalize_or_copy = |value: &str| {
         if name.exact_discovery {
             Ok(value.to_owned())

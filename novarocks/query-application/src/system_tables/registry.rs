@@ -90,7 +90,7 @@ impl SystemTableRegistry {
         {
             registry.insert(registration, true)?;
         }
-        for registration in additional {
+        for registration in std::iter::once(mv_storage_orphans_registration()).chain(additional) {
             registry.insert(registration, false)?;
         }
         Ok(registry)
@@ -307,6 +307,25 @@ fn varchar_columns(columns: &[(&str, bool)]) -> Arc<[SystemTableColumn]> {
             value_type: FunctionValueType::new(DataType::Utf8View, *nullable),
         })
         .collect()
+}
+
+fn mv_storage_orphans_registration() -> SystemTableRegistration {
+    SystemTableRegistration {
+        scope: SystemTableScope::System,
+        schema: "runtime".into(),
+        table: "materialized_view_storage_orphans".into(),
+        columns: varchar_columns(&[
+            ("catalog_name", false),
+            ("schema_name", false),
+            ("table_name", false),
+            ("storage_kind", false),
+            ("table_uuid", false),
+            ("owner_storage_uuid", true),
+            ("owner_storage_table", true),
+            ("reason", false),
+        ]),
+        key_columns: Arc::from([0, 1, 2]),
+    }
 }
 
 fn materialized_views_registration() -> SystemTableRegistration {

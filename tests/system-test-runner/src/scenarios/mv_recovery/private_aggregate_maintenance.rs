@@ -311,12 +311,12 @@ pub(super) fn spark_rewrite(
         format!(
             r#"try {{
   import org.apache.iceberg.spark.Spark3Util
-  val qualified = "ice_rest.{namespace}.{table}"
+  val qualified = "ice_rest_mv.{namespace}.{table}"
   val table = Spark3Util.loadIcebergTable(spark, qualified)
   val before = table.currentSnapshot().snapshotId()
   require(before == {before}L, "Spark opened a different initial state head")
   val oldRows = spark.read.format("iceberg").option("snapshot-id", before.toString).load(qualified)
-  val report = spark.sql("CALL ice_rest.system.rewrite_data_files(table => '{namespace}.{table}', options => map('rewrite-all', 'true'))").collect()
+  val report = spark.sql("CALL ice_rest_mv.system.rewrite_data_files(table => '{namespace}.{table}', options => map('rewrite-all', 'true'))").collect()
   require(report.nonEmpty && report.head.getAs[java.lang.Number]("rewritten_data_files_count").longValue() > 0, "Spark did not rewrite any state files")
   table.refresh()
   val after = table.currentSnapshot()

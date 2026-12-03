@@ -25,21 +25,21 @@
 
 -- query 1
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS ice_rest.ivm_${uuid0} CASCADE;
-CREATE SCHEMA ice_rest.ivm_${uuid0};
-CREATE TABLE ice_rest.ivm_${uuid0}.orders_${uuid0} (
+DROP SCHEMA IF EXISTS ice_rest_mv.ivm_${uuid0} CASCADE;
+CREATE SCHEMA ice_rest_mv.ivm_${uuid0};
+CREATE TABLE ice_rest_mv.ivm_${uuid0}.orders_${uuid0} (
   id INT NOT NULL,
   customer VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO ice_rest.ivm_${uuid0}.orders_${uuid0} VALUES
+INSERT INTO ice_rest_mv.ivm_${uuid0}.orders_${uuid0} VALUES
   ROW(1, 'Alice', 100),
   ROW(2, 'Bob', 40);
-USE ice_rest.ivm_${uuid0};
+USE ice_rest_mv.ivm_${uuid0};
 CREATE MATERIALIZED VIEW orders_projection_mv_${uuid0} AS SELECT id, amount
-FROM ice_rest.ivm_${uuid0}.orders_${uuid0};
+FROM ice_rest_mv.ivm_${uuid0}.orders_${uuid0};
 CREATE MATERIALIZED VIEW orders_sum_mv_${uuid0} AS SELECT customer, SUM(amount) AS total_amount
-FROM ice_rest.ivm_${uuid0}.orders_${uuid0}
+FROM ice_rest_mv.ivm_${uuid0}.orders_${uuid0}
 GROUP BY customer;
 
 -- query 2
@@ -63,7 +63,7 @@ shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-ivm-overwrite-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-INSERT OVERWRITE TABLE ice_rest.ivm_${uuid0}.orders_${uuid0}
+INSERT OVERWRITE TABLE ice_rest_mv.ivm_${uuid0}.orders_${uuid0}
 VALUES (1, 'Alice', 80), (2, 'Bob', 40);
 SPARK_SQL
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
@@ -71,7 +71,7 @@ printf 'SPARK_BASE_OVERWRITE_OK\n'
 
 -- query 6
 SELECT id, customer, amount
-FROM ice_rest.ivm_${uuid0}.orders_${uuid0}
+FROM ice_rest_mv.ivm_${uuid0}.orders_${uuid0}
 ORDER BY id;
 
 -- query 7
@@ -95,7 +95,7 @@ shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-ivm-overwrite-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-INSERT OVERWRITE TABLE ice_rest.ivm_${uuid0}.orders_${uuid0}
+INSERT OVERWRITE TABLE ice_rest_mv.ivm_${uuid0}.orders_${uuid0}
 VALUES (2, 'Bob', 40);
 SPARK_SQL
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
@@ -103,7 +103,7 @@ printf 'SPARK_BASE_OVERWRITE_OK\n'
 
 -- query 11
 SELECT id, customer, amount
-FROM ice_rest.ivm_${uuid0}.orders_${uuid0}
+FROM ice_rest_mv.ivm_${uuid0}.orders_${uuid0}
 ORDER BY id;
 
 -- query 12
@@ -124,7 +124,7 @@ ORDER BY customer;
 -- query 15
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest.ivm_${uuid0};
+USE ice_rest_mv.ivm_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ivm_${uuid0}.orders_sum_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ivm_${uuid0}.orders_projection_mv_${uuid0};
-DROP SCHEMA IF EXISTS ice_rest.ivm_${uuid0} CASCADE;
+DROP SCHEMA IF EXISTS ice_rest_mv.ivm_${uuid0} CASCADE;

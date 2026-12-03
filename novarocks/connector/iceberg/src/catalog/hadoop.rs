@@ -405,8 +405,12 @@ impl NovaRocksCatalog for NovaRocksHadoopCatalog {
             }
             CatalogOperation::CreateView
             | CatalogOperation::ReplaceView
+            | CatalogOperation::RenameView
             | CatalogOperation::DropView => Err(CatalogUnsupported::new(
                 "Hadoop Iceberg catalog does not support views",
+            )),
+            CatalogOperation::PurgeTable => Err(CatalogUnsupported::new(
+                "catalog-owned whole-table purge requires an Iceberg REST catalog",
             )),
             CatalogOperation::CreateDocuments
             | CatalogOperation::UpdateDocuments

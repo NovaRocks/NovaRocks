@@ -299,7 +299,7 @@ fn parse_definition_publication_catalog_fault_target(
     let mut parts = Vec::new();
     for part in raw.split(',') {
         let (key, value) = part.trim().split_once('=').context(
-            "publication_catalog_fault_target requires namespace=<namespace>,table=<table>",
+            "publication_catalog_fault_target requires namespace=<namespace> and exactly one of table=<table> or view=<view>",
         )?;
         let value = value.trim();
         // Already quoted identifiers retain their original SQL grammar. Quote
@@ -320,14 +320,19 @@ fn parse_definition_publication_catalog_fault_target(
 
 fn parse_publication_catalog_fault_target(raw: &str) -> Result<PublicationCatalogFaultTarget> {
     let mut namespace = None;
-    let mut table = None;
+    let mut relation = None;
+    let mut view_storage = false;
     for part in raw.split(',') {
         let (key, value) = part.trim().split_once('=').context(
-            "publication_catalog_fault_target requires namespace=<namespace>,table=<table>",
+            "publication_catalog_fault_target requires namespace=<namespace> and exactly one of table=<table> or view=<view>",
         )?;
         let slot = match key.trim() {
             "namespace" => &mut namespace,
-            "table" => &mut table,
+            "table" => &mut relation,
+            "view" => {
+                view_storage = true;
+                &mut relation
+            }
             _ => bail!("unknown publication_catalog_fault_target key"),
         };
         if slot.is_some() || value.trim().is_empty() {
@@ -336,9 +341,9 @@ fn parse_publication_catalog_fault_target(raw: &str) -> Result<PublicationCatalo
         *slot = Some(value.trim());
     }
     let namespace = namespace.context("publication_catalog_fault_target requires namespace")?;
-    let table = table.context("publication_catalog_fault_target requires table")?;
+    let name = relation.context("publication_catalog_fault_target requires table or view")?;
     // Reuse the SQL object-name grammar, never a wildcard or inferred session scope.
-    let command = format!("DROP TABLE {namespace}.{table}");
+    let command = format!("DROP TABLE {namespace}.{name}");
     let statement = novarocks_parser::parser::parse_statement(&command)
         .map_err(|_| anyhow::anyhow!("invalid publication_catalog_fault_target SQL names"))?;
     let novarocks_parser::ast::TrinoStatement::DropTable(drop) = statement else {
@@ -356,9 +361,19 @@ fn parse_publication_catalog_fault_target(raw: &str) -> Result<PublicationCatalo
     {
         bail!("publication_catalog_fault_target must name an exact REST namespace.table");
     }
-    Ok(PublicationCatalogFaultTarget {
-        namespace: namespace.value.clone(),
-        table: table.value.clone(),
+    let namespace = namespace.value.clone();
+    let name = table.value.clone();
+    Ok(if view_storage {
+        PublicationCatalogFaultTarget::MaterializedViewStorage(IcebergViewFixtureTarget {
+            catalog: None,
+            namespace,
+            view: name,
+        })
+    } else {
+        PublicationCatalogFaultTarget::Table {
+            namespace,
+            table: name,
+        }
     })
 }
 
@@ -2223,7 +2238,7 @@ mod opt5_directive_tests {
         .unwrap();
         assert_eq!(
             meta.publication_catalog_fault_target,
-            Some(PublicationCatalogFaultTarget {
+            Some(PublicationCatalogFaultTarget::Table {
                 namespace: "ns".into(),
                 table: "a_mv".into(),
             })
@@ -2232,8 +2247,13 @@ mod opt5_directive_tests {
             let parsed =
                 parse_publication_catalog_fault_target(&format!("namespace=ns,table={raw}"))
                     .unwrap();
-            assert_eq!(parsed.namespace, "ns");
-            assert_eq!(parsed.table, logical);
+            assert_eq!(
+                parsed,
+                PublicationCatalogFaultTarget::Table {
+                    namespace: "ns".into(),
+                    table: logical.into(),
+                }
+            );
         }
         assert_eq!(
             merge_meta(&meta, &QueryMeta::default()).publication_catalog_fault_target,
@@ -2252,6 +2272,9 @@ mod opt5_directive_tests {
             "namespace=ns,table=a_mv;DROP TABLE x.y",
             "namespace=ns,namespace=other,table=a_mv",
             "namespace=ns,table=a_mv,extra=bad",
+            "namespace=ns,table=a_mv,view=b_mv",
+            "namespace=ns,view=a_mv,table=b_mv",
+            "namespace=ns,view=a_mv,view=b_mv",
         ] {
             assert!(
                 parse_meta(
@@ -2287,7 +2310,7 @@ mod opt5_directive_tests {
         .unwrap();
         assert_eq!(
             definition.publication_catalog_fault_target,
-            Some(PublicationCatalogFaultTarget {
+            Some(PublicationCatalogFaultTarget::Table {
                 namespace: "ns_${uuid0}".into(),
                 table: "t_${case_id}".into(),
             })
@@ -2327,10 +2350,13 @@ mod opt5_directive_tests {
         assert!(fault.meta.publication_catalog_fault.is_some());
         assert_eq!(
             fault.meta.publication_catalog_fault_target,
-            Some(PublicationCatalogFaultTarget {
-                namespace: "ns_${uuid0}".into(),
-                table: "a_mv".into(),
-            })
+            Some(PublicationCatalogFaultTarget::MaterializedViewStorage(
+                IcebergViewFixtureTarget {
+                    catalog: None,
+                    namespace: "ns_${uuid0}".into(),
+                    view: "a_mv".into(),
+                },
+            ))
         );
         assert_eq!(fault.meta.publication_catalog_fault_timing, None);
         assert!(!fault.meta.restart_fe_after_step);
@@ -2339,16 +2365,18 @@ mod opt5_directive_tests {
                 .sql
                 .contains("FROM system.runtime.materialized_view_states")
         );
-        let failure = fault.meta.expect_trino_error.as_ref().unwrap();
-        assert_eq!(failure.name, "REMOTE_TASK_ERROR");
-        assert_eq!(failure.error_type, "INTERNAL_ERROR");
+        assert!(fault.meta.expect_trino_error.is_none());
+        assert_eq!(fault.meta.result_rows_count, Some(1));
+        assert_eq!(fault.meta.result_rows_expect.len(), 2);
+        assert!(fault.sql.contains("manageability"));
+        assert!(fault.sql.contains("manageability_reason"));
         assert!(case.steps[0].sql.contains("ice_rest.ns_${uuid0}"));
     }
 
     #[test]
     fn publication_fault_target_uses_the_real_case_namespace_rewrite_before_parsing() {
         let dir = tempfile::tempdir().unwrap();
-        let raw = "-- @sequential=true\n-- query 1\nCREATE SCHEMA c.ns_${uuid0};\n-- query 2\n-- @publication_catalog_fault=table-load,corrupt-package\n-- @publication_catalog_fault_target=namespace=ns_${uuid0},table=a_mv\nSELECT 1;\n";
+        let raw = "-- @sequential=true\n-- query 1\nCREATE SCHEMA c.ns_${uuid0};\n-- query 2\n-- @publication_catalog_fault=table-load,corrupt-package\n-- @publication_catalog_fault_target=namespace=ns_${uuid0},view=a_mv\nSELECT 1;\n";
         let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
         let variables = crate::fixture_context::test_variables(&["left", "right"]);
         let mut targets = Vec::new();
@@ -2363,13 +2391,16 @@ mod opt5_directive_tests {
                 .publication_catalog_fault_target
                 .as_ref()
                 .unwrap();
+            let PublicationCatalogFaultTarget::MaterializedViewStorage(target) = target else {
+                panic!("fault target must remain a public view through namespace binding");
+            };
             let case_vars = case_placeholder_variables(&variables, name).unwrap();
             let old_namespace = format!("ns_{}", case_vars["uuid0"]);
             assert_eq!(
                 Some(&target.namespace),
                 case.namespace_rewrites.get(&old_namespace)
             );
-            assert_eq!(target.table, "a_mv");
+            assert_eq!(target.view, "a_mv");
             assert!(
                 case.steps[0]
                     .sql

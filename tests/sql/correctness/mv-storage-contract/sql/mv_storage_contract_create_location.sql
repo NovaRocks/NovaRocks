@@ -24,31 +24,34 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('seed', 1);
 
 -- query 4
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.explicit_mv,publications=0,slot-changes=0,table-commits=1
+-- @mv_rest_document_graph=ns_${uuid0}.explicit_mv,publications=0,view=true,slot-changes=0,table-commits=1
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW explicit_mv WITH (location = '${iceberg_rest_warehouse}/a18-explicit-${uuid0}') AS SELECT k, v FROM fact;
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.default_mv,publications=0,slot-changes=0,table-commits=1
+-- @mv_rest_document_graph=ns_${uuid0}.default_mv,publications=0,view=true,slot-changes=0,table-commits=1
 CREATE MATERIALIZED VIEW default_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @result_contains=MV_CREATE_FINAL_LOCATIONS_OK
 shell: set -eu
-rest='${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables'
+rest='${iceberg_rest_uri}'
+storage="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py"
 warehouse='${iceberg_rest_warehouse}'
-explicit="$(curl --silent --show-error --fail "$rest/explicit_mv")"
-generated="$(curl --silent --show-error --fail "$rest/default_mv")"
-python3 - "$warehouse" '${uuid0}' "$explicit" "$generated" <<'PYTHON'
+explicit_url="$(python3 "$storage" "$rest" 'ns_${uuid0}' explicit_mv)"
+generated_url="$(python3 "$storage" "$rest" 'ns_${uuid0}' default_mv)"
+explicit="$(curl --silent --show-error --fail "$explicit_url")"
+generated="$(curl --silent --show-error --fail "$generated_url")"
+python3 - "$warehouse" '${uuid0}' "${generated_url##*/}" "$explicit" "$generated" <<'PYTHON'
 import json
 import re
 import sys
 
-warehouse, token = sys.argv[1:3]
-explicit, generated = map(json.loads, sys.argv[3:5])
+warehouse, token, storage_name = sys.argv[1:4]
+explicit, generated = map(json.loads, sys.argv[4:6])
 assert explicit["metadata"]["location"] == f"{warehouse}/a18-explicit-{token}"
-generated_prefix = f"{warehouse}/a18-default-{token}/default_mv-"
+generated_prefix = f"{warehouse}/a18-default-{token}/{storage_name}-"
 assert re.fullmatch(re.escape(generated_prefix) + r"[0-9a-f]{32}", generated["metadata"]["location"])
 for result in explicit, generated:
     metadata = result["metadata"]

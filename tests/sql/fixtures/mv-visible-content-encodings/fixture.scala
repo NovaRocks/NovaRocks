@@ -40,7 +40,7 @@ object MvRefreshCostFixture {
   def advanceSource(namespace: String, name: String): Unit = {
     import DeleteApplicabilityFixture.{emit, obj}
     val t = org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
-      org.apache.spark.sql.SparkSession.active, "ice_rest." + namespace + "." + name)
+      org.apache.spark.sql.SparkSession.active, "ice_rest_mv." + namespace + "." + name)
     val before = t.currentSnapshot().snapshotId()
     t.rewriteManifests().rewriteIf(_ => true).commit()
     t.refresh()
@@ -60,7 +60,7 @@ object VisibleContentEncodingsFixture {
   val Visible = "label,items,attrs,rec"
   def source(namespace: String): Table = {
     require(namespace.matches("[a-z_][a-z0-9_]{0,62}"))
-    val t = Spark3Util.loadIcebergTable(org.apache.spark.sql.SparkSession.active, "ice_rest." + namespace + ".encoded_source")
+    val t = Spark3Util.loadIcebergTable(org.apache.spark.sql.SparkSession.active, "ice_rest_mv." + namespace + ".encoded_source")
     t.refresh()
     require(metadata(t).formatVersion() == 3 && t.properties().get("write.row-lineage") == "true", "Source contract changed")
     t
@@ -143,7 +143,7 @@ object VisibleContentEncodingsFixture {
   }
   def initialize(namespace: String): Unit = {
     val session = org.apache.spark.sql.SparkSession.active
-    session.sql("CREATE TABLE ice_rest." + namespace + ".encoded_source (id BIGINT NOT NULL, label STRING, items ARRAY<BIGINT>, attrs MAP<STRING,BIGINT>, rec STRUCT<code:BIGINT,note:STRING>, " + MvRefreshCostFixture.Column + " BINARY) USING iceberg TBLPROPERTIES ('format-version'='3','write.row-lineage'='true')")
+    session.sql("CREATE TABLE ice_rest_mv." + namespace + ".encoded_source (id BIGINT NOT NULL, label STRING, items ARRAY<BIGINT>, attrs MAP<STRING,BIGINT>, rec STRUCT<code:BIGINT,note:STRING>, " + MvRefreshCostFixture.Column + " BINARY) USING iceberg TBLPROPERTIES ('format-version'='3','write.row-lineage'='true')")
     val t = source(namespace)
     def rows(base: Long) = (0 until 256).map(i => template(t, base + i, "same")) ++
       Seq(template(t,base+256,"reordered"),template(t,base+257,"null"),template(t,base+258,"empty"))
@@ -197,7 +197,7 @@ object VisibleContentEncodingsFixture {
     }.toMap
   }
   def bag(namespace: String, table: String): Map[String,Int] = {
-    val rows = org.apache.spark.sql.SparkSession.active.sql("SELECT to_json(named_struct('label',label,'items',items,'attrs',attrs,'rec',rec),map('ignoreNullFields','false')) AS content FROM ice_rest." + namespace + "." + table).collect().toVector.map(_.getString(0))
+    val rows = org.apache.spark.sql.SparkSession.active.sql("SELECT to_json(named_struct('label',label,'items',items,'attrs',attrs,'rec',rec),map('ignoreNullFields','false')) AS content FROM ice_rest_mv." + namespace + "." + table).collect().toVector.map(_.getString(0))
     rows.groupBy(identity).map { case (content,occurrences) => content -> occurrences.size }
   }
   def observeSource(namespace: String, stage: String): Unit = {
@@ -205,17 +205,17 @@ object VisibleContentEncodingsFixture {
     require(actual == wanted, "Independent source full-content bag differs from the expected endpoint")
     emit(obj("record" -> "visible_content_source_bag", "stage" -> stage, "bag" -> actual.toVector.sortBy(_._1).map { case (content,count) => obj("content" -> content,"count" -> count) }))
   }
-  def observe(namespace: String, stage: String): Unit = {
+  def observe(namespace: String, stage: String, storage: String): Unit = {
     val session = org.apache.spark.sql.SparkSession.active
     val t = source(namespace)
-    val target = Spark3Util.loadIcebergTable(session,"ice_rest." + namespace + ".encoded_mv"); target.refresh()
+    val target = Spark3Util.loadIcebergTable(session,"ice_rest_mv." + namespace + "." + storage); target.refresh()
     val wantedStage = if (stage == "initial") "initial" else "delta"
-    val wanted = expected(wantedStage); val actual = bag(namespace,"encoded_mv"); val sourceBag = bag(namespace,"encoded_source")
+    val wanted = expected(wantedStage); val actual = bag(namespace,storage); val sourceBag = bag(namespace,"encoded_source")
     require(actual == wanted && sourceBag == wanted, "Independent source/MV full-content bags differ")
     val names = target.schema().columns().asScala.map(_.name()).toVector
     require(names == Vector("label","items","attrs","rec"), "Target persisted hidden or unexpected visible columns")
-    require(session.table("ice_rest." + namespace + ".encoded_mv").schema.fields.map(_.dataType).toVector ==
-      session.table("ice_rest." + namespace + ".encoded_source").select("label","items","attrs","rec").schema.fields.map(_.dataType).toVector, "Target visible recursive types changed")
+    require(session.table("ice_rest_mv." + namespace + "." + storage).schema.fields.map(_.dataType).toVector ==
+      session.table("ice_rest_mv." + namespace + ".encoded_source").select("label","items","attrs","rec").schema.fields.map(_.dataType).toVector, "Target visible recursive types changed")
     val tasks = scan(target)
     if (stage == "incremental") require(tasks.exists(_.deletes().asScala.exists(_.format() == FileFormat.PUFFIN)), "Incremental visible retraction did not write a target DV")
     if (stage == "full") require(tasks.forall(_.deletes().isEmpty), "Full rebuild retained target deletes")
@@ -309,14 +309,13 @@ object RecursiveTypeFixture {
   }
   val Visible = "label,payload,ordered"
   val Source = "recursive_source"
-  val Target = "recursive_mv"
   def session = {
     require(IcebergBuild.version()=="1.11.0","The recursive oracle requires Iceberg 1.11.0")
     org.apache.spark.sql.SparkSession.active
   }
   def table(ns: String, name: String): Table = {
-    require(ns.length<=64 && ns.matches("[a-zA-Z0-9_]+") && Set(Source,Target).contains(name))
-    val t = Spark3Util.loadIcebergTable(session,s"ice_rest.$ns.$name"); t.refresh(); t
+    require(ns.length<=64 && ns.matches("[a-zA-Z0-9_]+") && (name == Source || name.matches("__novarocks_mv_storage_[a-f0-9]{32}")))
+    val t = Spark3Util.loadIcebergTable(session,s"ice_rest_mv.$ns.$name"); t.refresh(); t
   }
   // SDK create may assign fresh IDs. Freeze the actual returned schema, never
   // treat requested IDs as provider authority. Source has a preceding id column.
@@ -418,7 +417,7 @@ object RecursiveTypeFixture {
     rows.groupBy(identity).map { case(k,v) => k->v.size }.toMap
   }
   def sparkBag(ns: String,name: String): Map[String,Int] = {
-    val rows=session.sql(s"SELECT to_json(named_struct('label',label,'payload',payload,'ordered',ordered),map('ignoreNullFields','false')) FROM ice_rest.$ns.$name").take(1001)
+    val rows=session.sql(s"SELECT to_json(named_struct('label',label,'payload',payload,'ordered',ordered),map('ignoreNullFields','false')) FROM ice_rest_mv.$ns.$name").take(1001)
     require(rows.length <= 1000,"Spark fixture row budget exceeded")
     rows.toVector.map { r =>
       val content=r.getString(0); require(content!=null && content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=16*1024,"Spark recursive row-content byte budget exceeded"); content
@@ -481,8 +480,8 @@ object RecursiveTypeFixture {
   }
   def initialize(ns: String): Unit = {
     require(ns.length<=64 && ns.matches("[a-zA-Z0-9_]+"))
-    session.sql(s"CREATE NAMESPACE IF NOT EXISTS ice_rest.$ns")
-    val catalog=Spark3Util.loadIcebergCatalog(session,"ice_rest")
+    session.sql(s"CREATE NAMESPACE IF NOT EXISTS ice_rest_mv.$ns")
+    val catalog=Spark3Util.loadIcebergCatalog(session,"ice_rest_mv")
     val t=catalog.createTable(TableIdentifier.of(ns,Source),sourceSchema,PartitionSpec.unpartitioned(),
       Map("format-version"->"3","write.row-lineage"->"true").asJava)
     val before=Option(t.currentSnapshot()).map(_.snapshotId())
@@ -524,13 +523,13 @@ object RecursiveTypeFixture {
     boundedEmit(obj("record"->"recursive_source_changed","source_uuid"->sourceUuid,"schema_id"->schemaId,"from_snapshot"->from,"to_snapshot"->t.currentSnapshot().snapshotId(),"snapshot"->t.currentSnapshot().snapshotId(),"schema_json"->schemaJson(t),"fields"->assertSchema(t,false).map(f=>obj("path"->f.path,"id"->f.id,"required"->f.required,"kind"->f.kind)),"added_files"->actualAdded.map(task=>fileFact(task.file())),"data_files"->tasks.map(task=>fileFact(task.file())),"delete_files"->liveDeletes.map(fileFact),"summary"->summary(t),"bag"->sdkBag(t).toVector.sortBy(_._1).map { case(k,v)=>obj("content"->k,"count"->v) }))
     println("RECURSIVE_SOURCE_CHANGED")
   }
-  def observe(ns: String,stage: String): Unit = {
+  def observe(ns: String,stage: String,storage: String): Unit = {
     require(Set("initial","restored","incremental","full").contains(stage),"Unknown recursive observation stage")
-    val s=table(ns,Source); val t=table(ns,Target); val sourceFields=assertSchema(s,false); val bound=assertSchema(t,true); assertParquetIds(s); assertParquetIds(t)
+    val s=table(ns,Source); val t=table(ns,storage); val sourceFields=assertSchema(s,false); val bound=assertSchema(t,true); assertParquetIds(s); assertParquetIds(t)
     require(metadata(s).uuid()!=metadata(t).uuid(),"Source/target provider identities were aliased")
     val byPath=sourceFields.map(f=>f.path->f.id).toMap
     require(bound.forall(f=>byPath(f.path)!=f.id),"This fixture target copied source field IDs")
-    val sdkSource=sdkBag(s); val sparkSource=sparkBag(ns,Source); val sdkTarget=sdkBag(t); val sparkTarget=sparkBag(ns,Target)
+    val sdkSource=sdkBag(s); val sparkSource=sparkBag(ns,Source); val sdkTarget=sdkBag(t); val sparkTarget=sparkBag(ns,storage)
     val endpoint=if(Set("initial","restored").contains(stage)) "initial" else "delta"
     require(sdkSource==expected(endpoint) && sdkSource==sparkSource && sdkSource==sdkTarget && sdkTarget==sparkTarget,"Independent complete source/target bags differ")
     val tasks=boundedScan(t)

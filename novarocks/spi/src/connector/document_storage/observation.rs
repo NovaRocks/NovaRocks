@@ -178,7 +178,6 @@ pub struct ConnectorDocumentDiscoveryItem {
     object_id: ConnectorTableObjectId,
     metadata_version: ConnectorCommittedVersion,
     binding_root: DocumentIdentity,
-    retired_management_slot: bool,
 }
 
 impl ConnectorDocumentDiscoveryItem {
@@ -187,7 +186,6 @@ impl ConnectorDocumentDiscoveryItem {
         object_id: ConnectorTableObjectId,
         metadata_version: ConnectorCommittedVersion,
         binding_root: DocumentIdentity,
-        retired_management_slot: bool,
     ) -> Result<Self, ConnectorError> {
         validate_table(&target)?;
         metadata_version.validate()?;
@@ -196,7 +194,6 @@ impl ConnectorDocumentDiscoveryItem {
             object_id,
             metadata_version,
             binding_root,
-            retired_management_slot,
         })
     }
 
@@ -214,10 +211,6 @@ impl ConnectorDocumentDiscoveryItem {
 
     pub const fn binding_root(&self) -> DocumentIdentity {
         self.binding_root
-    }
-
-    pub const fn retired_management_slot(&self) -> bool {
-        self.retired_management_slot
     }
 }
 
@@ -404,8 +397,42 @@ impl ConnectorDocumentDiscoveryPage {
 }
 
 pub trait ConnectorDocumentStorageObservation: Send + Sync {
+    fn mv_purge_ownership_property(
+        &self,
+        _condition: super::ConnectorMvTablePurgeCondition,
+    ) -> Result<(Arc<str>, Option<Arc<str>>), ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "Connector has no MV storage purge property author",
+        ))
+    }
+
     fn descriptor(&self) -> &ConnectorInstanceDescriptor;
     fn incarnation(&self) -> ProviderBindingEpoch;
+    fn prepare_mv_storage_reset(
+        &self,
+        _base: &super::ConnectorMvStorageResetBase,
+        _table: &crate::connector::ConnectorTableMetadata,
+        _definition: &super::ConnectorMvStorageResetDefinition,
+        _context: &crate::connector::ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedMvStorageReset, ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability has no MV storage reset preparation",
+        ))
+    }
+    fn prepare_aggregate_state_replacement_layout(
+        &self,
+        _declaration: &super::ConnectorDocumentPublicationDeclaration,
+        _table: &crate::connector::ConnectorTableMetadata,
+        _definition: &super::ConnectorAggregateStateLayoutDefinition,
+        _context: &crate::connector::ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedAggregateStateLayout, ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability has no aggregate state replacement layout preparation",
+        ))
+    }
     fn prepare_aggregate_state_layout(
         &self,
         _declaration: &super::ConnectorDocumentPublicationDeclaration,
@@ -545,6 +572,16 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
             "document observation capability does not decode retirement evidence",
+        ))
+    }
+    fn decode_mv_storage_reset_evidence(
+        &self,
+        _request: super::KeyedDocumentObservationRequest,
+        _evidence: crate::connector::ExternalMutationEvidence,
+    ) -> Result<super::UnknownCommitEvidence, ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability does not decode MV storage reset evidence",
         ))
     }
     fn resolve_keyed_commit(

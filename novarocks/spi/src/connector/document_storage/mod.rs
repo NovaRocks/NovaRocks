@@ -25,6 +25,7 @@ mod document;
 pub mod keyed;
 mod observation;
 mod operation;
+mod result_storage;
 
 pub use aggregate_state::*;
 pub use document::ConnectorDocumentFormat;
@@ -42,3 +43,4 @@ pub use operation::{
     ConnectorDocumentPublicationSlotUpdate, ConnectorDocumentStorage,
     ConnectorDocumentStorageBinding, ConnectorDocumentStorageManagement,
 };
+pub use result_storage::*;

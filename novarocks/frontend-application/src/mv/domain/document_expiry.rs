@@ -12,22 +12,26 @@ use novarocks_mv_application::management::{
     EffectDisposition, EffectIdentity, EffectResponsibility, EffectScope, ManagementRequest,
     ManagementTimestamp,
 };
-use novarocks_mv_application::persistence::keyed_documents::resolve_current_keyed_documents;
+use novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents;
+use novarocks_mv_application::readiness::MvCurrentProjectionRequest;
 use novarocks_parser::ast::LiteralKind;
 use novarocks_query_application::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query_application::sql::PreparedMaintenanceCall;
 use novarocks_spi::connector::{
-    CatalogHandle, ConnectorCatalogMutationOperation, ConnectorControlResolver,
+    ConnectorCatalogMutationOperation, ConnectorControlResolver,
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
     ConnectorInstanceId, ConnectorMutationOperationId, ConnectorRequestContext,
-    ConnectorTableIdentity, ConnectorTableObjectCaptureRequest, ConnectorTableObjectSelector,
-    ConnectorTableResolution, ExternalMutationFinalization, FullKeyedDocumentView,
+    ConnectorViewIdentity, ExternalMutationFinalization, FullKeyedDocumentView,
     KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
     KeyedSnapshotObservation,
 };
 use uuid::Uuid;
 
 use super::iceberg_refresh::IcebergMvCorePorts;
+use super::staged_create::install_configured_current_projection;
+use crate::catalog_application::query_catalog::relation::{
+    NamedViewStorage, observe_public_view, observe_public_view_storage,
+};
 use crate::connector::mutation::{MutationDispatchState, ResolvedCatalogMutation};
 
 pub(crate) const PROCEDURE: &str = "novarocks_mv_document_expiry";
@@ -180,14 +184,7 @@ fn plan_remove_snapshots(
 pub(crate) fn try_execute_document_expiry(
     ports: &IcebergMvCorePorts,
     call: &PreparedMaintenanceCall,
-    _current_database: &str,
     context: &ConnectorRequestContext,
-    on_committed: &dyn Fn(
-        CatalogHandle,
-        novarocks_mv_application::product::MvTarget,
-        Uuid,
-        ConnectorRequestContext,
-    ) -> Result<(), String>,
 ) -> Result<Option<StatementResult>, String> {
     let Some(call) = decode_call(call)? else {
         return Ok(None);
@@ -199,16 +196,11 @@ pub(crate) fn try_execute_document_expiry(
         .test_controls()
         .ok_or("MV document expiry requires an active finite test grant")?
         .claim_document_expiry(&call.catalog, &call.namespace, &call.mv, &call.token)?;
-    let target = novarocks_mv_application::product::MvTarget::from_parts(
-        Some(&call.catalog),
-        &call.namespace,
-        &call.mv,
-    );
     let instance = ConnectorInstanceId::parse(&call.catalog).map_err(|e| e.to_string())?;
-    let table = ConnectorTableIdentity {
+    let public_identity = ConnectorViewIdentity {
         instance_id: instance.clone(),
         namespace: Arc::from(call.namespace.as_str()),
-        table: Arc::from(call.mv.as_str()),
+        view: Arc::from(call.mv.as_str()),
     };
     let control = ConnectorControlResolver::acquire_current(ports.connector_control(), &instance)
         .map_err(|e| format!("acquire MV document expiry catalog: {e}"))?;
@@ -217,36 +209,46 @@ pub(crate) fn try_execute_document_expiry(
         .catalog_handle()
         .map_err(|e| format!("bind MV document expiry catalog: {e}"))?
         .clone();
-    let binding = control
-        .binding()
-        .metadata()
-        .capture_table_object_binding(ConnectorTableObjectCaptureRequest {
-            table: table.clone(),
-            resolution: ConnectorTableResolution::StrictBaseTable,
-            selector: ConnectorTableObjectSelector::Current,
-            context: context.clone(),
-        })
-        .map_err(|e| format!("bind MV document expiry target: {e}"))?;
-    if binding.metadata.identity != table {
-        return Err("MV document expiry provider bound another target".into());
-    }
+    let readiness = ports.readiness();
+    let observe_view = |context| {
+        readiness
+            .block_on_test_observation(observe_public_view(
+                &control,
+                public_identity.clone(),
+                context,
+                None,
+            ))
+            .map_err(|error| format!("observe public MV for document expiry: {error}"))?
+            .ok_or_else(|| "MV document expiry public view does not exist".to_owned())
+    };
+    let public = observe_view(context.clone())?;
+    let NamedViewStorage::Managed {
+        documents: initial_documents,
+        ..
+    } = readiness
+        .block_on_test_observation(observe_public_view_storage(
+            &control,
+            &public,
+            context.clone(),
+            None,
+        ))
+        .map_err(|error| format!("observe MV storage for document expiry: {error}"))?
+    else {
+        return Err("MV document expiry requires a managed public View and storage table".into());
+    };
+    let initial = resolve_current_view_documents(*initial_documents, catalog.clone(), &public)
+        .map_err(|error| format!("decode original MV document expiry Current: {error}"))?;
+    let table = initial.view.table.clone();
+    let storage_target = novarocks_mv_application::product::MvTarget::from_parts(
+        Some(table.instance_id.as_str()),
+        &table.namespace,
+        &table.table,
+    );
+    let object_id = initial.view.object_id.clone();
     let documents = control
         .derive_document_storage_lease()
         .map_err(|e| e.to_string())?;
-    let request = |context: ConnectorRequestContext| KeyedDocumentObservationRequest {
-        owner: documents.owner().clone(),
-        catalog_handle: catalog.clone(),
-        target: table.clone(),
-        object_id: binding.object_id.clone(),
-        context,
-    };
     let entrance = ports.management_entrance()?.as_ref();
-    let initial =
-        super::lake_rebuild::current_from_named_table(&control, &binding.metadata, context.clone())
-            .map_err(|error| format!("observe named MV for document expiry: {error}"))?;
-    if initial.view.object_id != binding.object_id {
-        return Err("MV document expiry did not observe the original target object".into());
-    }
     entrance.bind_named_current(&initial, control.control_runtime_id());
     let dependencies = initial.management_dependencies(control.control_runtime_id());
     let mut management = entrance
@@ -254,7 +256,7 @@ pub(crate) fn try_execute_document_expiry(
             ManagementRequest::try_new(
                 catalog.clone(),
                 table.clone(),
-                Some(binding.object_id.clone()),
+                Some(object_id.clone()),
                 ConnectorDocumentManagementOperation::SingleTargetUpdate,
                 Some(dependencies.clone()),
                 EffectScope::CATALOG_COMMIT,
@@ -263,13 +265,24 @@ pub(crate) fn try_execute_document_expiry(
             || context.is_cancelled() || std::time::Instant::now() >= context.deadline(),
         )
         .map_err(|e| format!("acquire MV document expiry admission: {e:?}"))?;
-    // FIFO admission may outlive another local writer. This exact fresh full
-    // load and sealed token, not the pre-admission observation, become expiry's base.
+    // FIFO admission can outlive another local writer. Use the same public
+    // version and the fresh full storage observation as the frozen expiry base.
     let admitted_context = context.clone().after_external_effect();
-    let full = documents
-        .observe_full_keyed_documents(request(admitted_context.clone()))
+    if observe_view(admitted_context.clone())? != public {
+        return Err("MV document expiry public view changed during admission".into());
+    }
+    let full = readiness
+        .block_on_test_observation(documents.observe_full_keyed_documents_async(
+            KeyedDocumentObservationRequest {
+                owner: documents.owner().clone(),
+                catalog_handle: catalog.clone(),
+                target: table.clone(),
+                object_id: object_id.clone(),
+                context: admitted_context.clone(),
+            },
+        ))
         .map_err(|e| format!("load full MV document expiry observation: {e}"))?;
-    let observed = resolve_current_keyed_documents(full.current.clone(), catalog.clone())
+    let observed = resolve_current_view_documents(full.current.clone(), catalog.clone(), &public)
         .map_err(|e| format!("decode MV document expiry Current: {e}"))?;
     if observed.management_target != initial.management_target
         || observed.management_dependencies(control.control_runtime_id()) != dependencies
@@ -286,7 +299,7 @@ pub(crate) fn try_execute_document_expiry(
                 catalog.clone(),
                 operation_id,
                 table,
-                Some(binding.object_id.clone()),
+                Some(object_id),
                 ConnectorDocumentManagementOperation::SingleTargetUpdate,
                 admitted_context.clone(),
             )
@@ -309,6 +322,9 @@ pub(crate) fn try_execute_document_expiry(
     // The optional external intervention occurs after planning and before
     // mark_dispatched. The exact immutable full observation remains attached.
     claim.after_planning(&admitted_context)?;
+    if observe_view(admitted_context.clone())? != public {
+        return Err("MV document expiry public view changed after planning".into());
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "system clock is before the Unix epoch")?;
@@ -335,11 +351,19 @@ pub(crate) fn try_execute_document_expiry(
         .map_err(|e| format!("record MV document expiry terminal: {e:?}"))?;
     match resolved {
         ResolvedCatalogMutation::KnownCommitted(completed) => {
-            on_committed(
+            let request = MvCurrentProjectionRequest::try_new(
                 catalog,
-                target,
-                operation_uuid,
+                storage_target,
                 context.clone().after_external_effect(),
+            )
+            .map_err(|error| format!("prepare the configured MV Current observation: {error}"))?;
+            install_configured_current_projection(
+                entrance,
+                readiness.as_ref(),
+                ports.connector_control(),
+                request,
+                &public,
+                operation_uuid,
             )?;
             if let ExternalMutationFinalization::Failed(error) = completed.finalization {
                 return Err(format!(

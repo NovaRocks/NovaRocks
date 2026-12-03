@@ -14,10 +14,11 @@ pub fn print_create_view_definition(
 /// Prints the saved materialized view header followed by the original query source.
 pub fn print_create_materialized_view_definition(
     name: &ObjectName,
+    comment: Option<&str>,
     properties: &[StatementProperty],
     source: &str,
 ) -> Result<String, PrintError> {
-    print_saved_definition("MATERIALIZED VIEW ", name, None, properties, source)
+    print_saved_definition("MATERIALIZED VIEW ", name, comment, properties, source)
 }
 
 fn print_saved_definition(

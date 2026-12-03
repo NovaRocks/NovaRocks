@@ -4,12 +4,6 @@ region	c	s
 east	2	30
 west	1	5
 
--- query 7
--- types	varchar	bigint	bigint
-region	c	s
-east	2	30
-west	1	5
-
 -- query 8
 -- types	varchar	bigint	bigint
 region	c	s

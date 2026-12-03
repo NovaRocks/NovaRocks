@@ -80,6 +80,8 @@ pub(crate) fn validate_create_target(
         || interpretation.target.schema_version.as_bytes() != target.schema_version().as_ref()
         || interpretation.target.partition_spec_version.as_bytes()
             != target.partition_spec_version().as_ref()
+        || interpretation.target.sort_order_version.as_bytes()
+            != target.sort_order_version().as_ref()
     {
         return Err(MvDocumentError::Contract(
             "interpretation target does not match the provider-prepared target".to_string(),

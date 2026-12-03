@@ -6,3 +6,4 @@
 //! Query-admission adapters for product-owned materialized-view documents.
 
 pub(crate) mod source_bindings;
+mod source_proof;

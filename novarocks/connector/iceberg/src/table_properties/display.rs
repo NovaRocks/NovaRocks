@@ -5,7 +5,9 @@ use novarocks_spi::connector::{
     DdlPropertyType, DdlPropertyValue,
 };
 
-use crate::iceberg::spec::{DataFileFormat, TableMetadata, TableProperties, Transform};
+use crate::iceberg::spec::{
+    DataFileFormat, NullOrder, SortDirection, TableMetadata, TableProperties, Transform,
+};
 
 use super::projection::raw_key;
 
@@ -52,20 +54,7 @@ pub(crate) fn table_definition_properties(
                 .transpose()?,
         };
         if let Some(value) = value {
-            let payload = match &value {
-                Value::Varchar(text) => text.len(),
-                Value::ArrayVarchar(values) => values
-                    .iter()
-                    .flatten()
-                    .fold(std::mem::size_of_val(values.as_slice()), |bytes, text| {
-                        bytes.saturating_add(text.len())
-                    }),
-                _ => 0,
-            };
-            bytes = bytes
-                .saturating_add(std::mem::size_of::<(String, Value)>())
-                .saturating_add(name.len())
-                .saturating_add(payload);
+            bytes = bytes.saturating_add(property_bytes(name, &value));
             if bytes > context.max_total_payload_bytes() {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::ResourceExhausted,
@@ -78,6 +67,22 @@ pub(crate) fn table_definition_properties(
     visible.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     context.check_active()?;
     Ok(visible)
+}
+
+fn property_bytes(name: &str, value: &DdlPropertyValue) -> usize {
+    let payload = match value {
+        DdlPropertyValue::Varchar(text) => text.len(),
+        DdlPropertyValue::ArrayVarchar(values) => values
+            .iter()
+            .flatten()
+            .fold(std::mem::size_of_val(values.as_slice()), |bytes, text| {
+                bytes.saturating_add(text.len())
+            }),
+        _ => 0,
+    };
+    std::mem::size_of::<(String, DdlPropertyValue)>()
+        .saturating_add(name.len())
+        .saturating_add(payload)
 }
 
 fn raw_value(
@@ -113,7 +118,7 @@ fn raw_value(
     }
 }
 
-fn partitioning(
+pub(crate) fn partitioning(
     metadata: &TableMetadata,
     context: &ConnectorRequestContext,
 ) -> Result<Option<DdlPropertyValue>, ConnectorError> {
@@ -159,6 +164,66 @@ fn partitioning(
         fields.push(Some(declaration));
     }
     Ok(Some(DdlPropertyValue::ArrayVarchar(fields)))
+}
+
+pub(crate) fn mv_storage_definition_properties(
+    metadata: &TableMetadata,
+    context: &ConnectorRequestContext,
+) -> Result<Vec<(String, DdlPropertyValue)>, ConnectorError> {
+    let mut properties = table_definition_properties(metadata, context)?;
+    let order = metadata.default_sort_order();
+    if order.fields.is_empty() {
+        return Ok(properties);
+    }
+    let schema = metadata.current_schema();
+    let mut seen = std::collections::HashSet::new();
+    let mut fields = Vec::with_capacity(order.fields.len());
+    let mut bytes = properties.iter().fold(0_usize, |total, (name, value)| {
+        total.saturating_add(property_bytes(name, value))
+    });
+    bytes = bytes
+        .saturating_add(std::mem::size_of::<(String, DdlPropertyValue)>())
+        .saturating_add("sorted_by".len())
+        .saturating_add(
+            order
+                .fields
+                .len()
+                .saturating_mul(std::mem::size_of::<Option<String>>()),
+        );
+    for field in &order.fields {
+        context.check_active()?;
+        let name = schema
+            .name_by_field_id(field.source_id)
+            .ok_or_else(|| corrupt_property("sorted_by"))?;
+        if field.transform != Transform::Identity
+            || field.direction != SortDirection::Ascending
+            || field.null_order != NullOrder::Last
+            || !schema
+                .as_struct()
+                .fields()
+                .iter()
+                .any(|column| column.id == field.source_id)
+            || !seen.insert(field.source_id)
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                format!(
+                    "Iceberg MV property 'sorted_by' cannot express source '{name}' with transform {}, direction {:?}, and null order {:?}",
+                    field.transform, field.direction, field.null_order,
+                ),
+            ));
+        }
+        bytes = bytes.saturating_add(name.len());
+        if bytes > context.max_total_payload_bytes() {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                "Iceberg MV definition properties exceed the request total payload budget",
+            ));
+        }
+        fields.push(Some(name.to_owned()));
+    }
+    properties.push(("sorted_by".into(), DdlPropertyValue::ArrayVarchar(fields)));
+    Ok(properties)
 }
 
 fn corrupt_property(name: &str) -> ConnectorError {

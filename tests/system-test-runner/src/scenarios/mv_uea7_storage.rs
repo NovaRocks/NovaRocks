@@ -22,7 +22,7 @@ use super::mv_uea7::{
     require_three_backends, select_catalog_and_namespace,
 };
 use super::mv_uea7::{mv_public_error, mv_text_lines};
-use super::mv_uea7_documents::load_metadata;
+use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -169,27 +169,28 @@ impl Scenario for MvStorageContract {
             "create document-managed Iceberg MV without publishing",
             "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
         )?;
-        let created = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let storage = current_mv_storage_name(context, &rest_uri, NAMESPACE, VIEW)?;
+        let created = load_metadata(context, &rest_uri, NAMESPACE, &storage)?;
         let (state_name, state_uuid) = state_binding(&created)?;
         let state = load_metadata(context, &rest_uri, NAMESPACE, &state_name)?;
         ensure!(state["table-uuid"].as_str() == Some(state_uuid.as_str()));
         ensure!(created["snapshots"].as_array().is_some_and(Vec::is_empty));
         ensure!(state["snapshots"].as_array().is_some_and(Vec::is_empty));
 
-        let first_commits_before = self.recorded_table_commits()?;
+        let first_commits_before = self.recorded_table_commits(&storage)?;
         execute(
             context,
             &mut conn,
             "publish the first exact MV output",
             "REFRESH MATERIALIZED VIEW orders_mv",
         )?;
-        let first = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let first = load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
         let state_first = load_metadata(context, &rest_uri, NAMESPACE, &state_name)?;
         let source_first = load_metadata(context, &rest_uri, NAMESPACE, "orders")?;
         assert_aggregate_publication(&first, &state_first, &source_first, &state_uuid)?;
         assert_aggregate_full_result(&created, &first)?;
         ensure!(state_binding(&first)? == (state_name.clone(), state_uuid.clone()));
-        ensure!(self.recorded_table_commits()? == first_commits_before + 1);
+        ensure!(self.recorded_table_commits(&storage)? == first_commits_before + 1);
         assert_rows(
             context,
             &mut conn,
@@ -231,7 +232,7 @@ impl Scenario for MvStorageContract {
             &[(1, 98_000), (2, 100_000)],
             "read the exact last publication on the restarted FE",
         )?;
-        ensure!(first == load_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
+        ensure!(first == load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
         ensure!(state_first == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
         select_catalog_and_namespace(context, &mut conn, CATALOG)?;
         let deprecated = conn.execute(format!(
@@ -244,7 +245,7 @@ impl Scenario for MvStorageContract {
             "insert source changes after process replacement",
             "INSERT INTO orders VALUES (1, 5), (2, 7)",
         )?;
-        let commits_before = self.recorded_table_commits()?;
+        let commits_before = self.recorded_table_commits(&storage)?;
         full_refresh_orders(
             context,
             &mut conn,
@@ -257,12 +258,12 @@ impl Scenario for MvStorageContract {
             &[(1, 98_005), (2, 100_007)],
             "read the second publication directly",
         )?;
-        let second = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let second = load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
         let state_second = load_metadata(context, &rest_uri, NAMESPACE, &state_name)?;
         let source_second = load_metadata(context, &rest_uri, NAMESPACE, "orders")?;
         assert_aggregate_publication(&second, &state_second, &source_second, &state_uuid)?;
         assert_aggregate_full_result(&first, &second)?;
-        ensure!(self.recorded_table_commits()? == commits_before + 1);
+        ensure!(self.recorded_table_commits(&storage)? == commits_before + 1);
         ensure!(state_binding(&second)? == (state_name.clone(), state_uuid));
         ensure!(state_first["current-snapshot-id"] != state_second["current-snapshot-id"]);
         let forbidden = conn
@@ -284,7 +285,7 @@ impl Scenario for MvStorageContract {
             .execute("REFRESH MATERIALIZED VIEW orders_mv")
             .expect_err("normal REFRESH must refuse missing private state");
         let _ = mv_public_error(&missing)?;
-        ensure!(second == load_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
+        ensure!(second == load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
         let state_url = format!(
             "{}/v1/namespaces/{NAMESPACE}/tables/{state_name}",
             rest_uri.trim_end_matches('/')
@@ -320,7 +321,7 @@ impl Scenario for MvStorageContract {
             .execute("REFRESH MATERIALIZED VIEW orders_mv")
             .expect_err("normal REFRESH must refuse a different T at the bound name");
         let _ = mv_public_error(&wrong_object)?;
-        ensure!(second == load_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
+        ensure!(second == load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
         ensure!(foreign == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
         execute(
             context,
@@ -328,7 +329,7 @@ impl Scenario for MvStorageContract {
             "rebuild an aggregate whose private table is gone",
             "ALTER MATERIALIZED VIEW orders_mv EXECUTE rebuild",
         )?;
-        let rebuilt = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let rebuilt = load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
         let (rebuilt_state, rebuilt_uuid) = state_binding(&rebuilt)?;
         ensure!(rebuilt_state != state_name && rebuilt["table-uuid"] == second["table-uuid"]);
         let rebuilt_t = load_metadata(context, &rest_uri, NAMESPACE, &rebuilt_state)?;
@@ -520,7 +521,7 @@ impl MvStorageContract {
         Ok(())
     }
 
-    fn recorded_table_commits(&self) -> Result<usize> {
+    fn recorded_table_commits(&self, storage: &str) -> Result<usize> {
         let fixture = self
             .fixture
             .lock()
@@ -529,7 +530,7 @@ impl MvStorageContract {
             .as_ref()
             .context("managed MV fixture is missing")?
             .recorded_requests()?;
-        let target = format!("/v1/namespaces/{NAMESPACE}/tables/{VIEW}");
+        let target = format!("/v1/namespaces/{NAMESPACE}/tables/{storage}");
         Ok(requests
             .iter()
             .filter(|r| {

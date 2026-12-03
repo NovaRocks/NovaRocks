@@ -761,15 +761,17 @@ fn selected_candidate_marker(
     query: &SpjgDescriptor,
     selection: &crate::compiler::SqlMvRewriteSelectionFacts,
 ) -> Option<MvRewriteSelection> {
-    use crate::planner::table::ScanSource;
+    use crate::planner::table::{ScanSource, SqlMvReadSelection};
 
     let ScanSource::Sql(source) = &query.table.source;
     let query_fqn = format!(
         "{}.{}.{}",
         source.table.catalog, source.table.namespace, source.table.table
     );
-    if selection.publication_inputs().len() != 1
+    if source.mv_read_selection() != SqlMvReadSelection::Current
+        || selection.publication_inputs().len() != 1
         || selection.publication_inputs()[0].relation().table_fqn() != query_fqn
+        || !selection.publication_inputs()[0].matches_original_binding(source.binding)
     {
         return None;
     }
@@ -2033,6 +2035,47 @@ mod tests {
             .is_empty(),
             "predicate not contained -> no alternative"
         );
+    }
+
+    #[test]
+    fn publication_rewrite_requires_the_original_current_scan_binding() {
+        use crate::compiler::SqlMvRewriteSelectionFacts;
+        use crate::planner::table::SqlMvReadSelection;
+
+        let (mut query, _) = spjg_descriptor_for_test(&base_scan(&[col(1, "a")]));
+        let ScanSource::Sql(source) = &query.table.source;
+        let original = source.binding;
+        let publication = SqlMvRewriteSelectionFacts::try_new_for_target(
+            [7; 16],
+            [9; 32],
+            vec!["cat.ns.t".to_string()],
+            "cat.ns.spj_mv".to_string(),
+        )
+        .unwrap();
+        let selection = SqlMvRewriteSelectionFacts::try_new_with_publication(
+            publication.publication_id(),
+            publication.definition_fingerprint(),
+            publication.definition_revision(),
+            publication.interpretation_revision(),
+            std::sync::Arc::from(publication.publication_provenance()),
+            vec![
+                publication.publication_inputs()[0]
+                    .clone()
+                    .with_original_binding(original),
+            ],
+            publication.publication_target().clone(),
+        )
+        .unwrap();
+        assert!(selected_candidate_marker("spj_mv", &query, &selection).is_some());
+
+        let ScanSource::Sql(source) = &mut query.table.source;
+        source.set_mv_read_selection(SqlMvReadSelection::Snapshot);
+        assert!(selected_candidate_marker("spj_mv", &query, &selection).is_none());
+
+        let ScanSource::Sql(source) = &mut query.table.source;
+        source.set_mv_read_selection(SqlMvReadSelection::Current);
+        source.binding = crate::binding::SqlTableBindingId::new_for_test(991);
+        assert!(selected_candidate_marker("spj_mv", &query, &selection).is_none());
     }
 
     #[test]

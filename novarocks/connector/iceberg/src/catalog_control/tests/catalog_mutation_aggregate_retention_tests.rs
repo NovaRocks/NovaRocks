@@ -36,6 +36,254 @@ use std::collections::BTreeSet;
 const NS: &str = "aggregate_retention";
 
 #[test]
+fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication() {
+    use novarocks_spi::connector::{
+        CommitConclusion, CommitProof, ConnectorMvStorageResetBase,
+        ConnectorMvStorageResetDefinition, ConnectorStagedMvStorageProperties, DdlPropertyValue,
+        KeyedCreate, KeyedMutationIntent, KeyedMvStorageReset, MV_RESULT_DOCUMENT_OWNER as OWNER,
+        MV_STORAGE_RESET_RECORD_NAME, mv_storage_table_name,
+    };
+
+    let (_executor, _warehouse, provider) = document_provider();
+    create_namespace(&provider, NS);
+    let document = |name, references, payload| {
+        ConnectorDocumentVersion::try_new(
+            OWNER,
+            name,
+            ConnectorDocumentFormat::try_new(OWNER, name, 4).unwrap(),
+            references,
+            Bytes::from_static(payload),
+        )
+        .unwrap()
+    };
+    let old_mapping = document("storage-mapping", vec![], b"old physical mapping");
+    let old_layout = document("interpretation", vec![], b"old interpretation");
+    let original = document(
+        "binding",
+        vec![
+            ("storage-mapping".into(), old_mapping.identity()),
+            ("interpretation".into(), old_layout.identity()),
+        ],
+        b"original binding",
+    );
+    let next = document(
+        "binding",
+        vec![],
+        b"replacement binding with original reset id",
+    );
+    let documents = |version: &ConnectorDocumentVersion| KeyedCreate {
+        versions: vec![version.clone()],
+        roots: BTreeMap::from([(OWNER.into(), version.identity())]),
+        ..Default::default()
+    };
+    let mut old_documents = documents(&original);
+    old_documents
+        .versions
+        .extend([old_mapping.clone(), old_layout.clone()]);
+    let mut properties = keyed::write::create_properties(&old_documents).unwrap();
+    properties.insert(
+        "write.metadata.delete-after-commit.enabled".into(),
+        "true".into(),
+    );
+    properties.insert(
+        "history.expire.max-snapshot-age-ms".into(),
+        "7200000".into(),
+    );
+    let result = table(
+        &provider,
+        &mv_storage_table_name(ConnectorMutationOperationId::new()),
+        properties,
+    );
+    let old_p = ConnectorSnapshotRecord {
+        owner: OWNER.into(),
+        name: "publication".into(),
+        binding: Some(original.identity()),
+        payload: Bytes::from_static(b"old publication"),
+    };
+    publish_fixture_change(
+        &provider,
+        &result,
+        RequestShape::SnapshotProducing,
+        snapshot_updates(result.metadata(), 836, Operation::Append, Some(&old_p)),
+    );
+
+    let lease = document_storage_lease(&provider);
+    let observed = observation_request(&lease, &result);
+    let table = load(&provider, &observed.target);
+    let operation_id = ConnectorMutationOperationId::new();
+    let resolve = |snapshot, parent, binding| {
+        let record = ConnectorSnapshotRecord {
+            owner: OWNER.into(),
+            name: MV_STORAGE_RESET_RECORD_NAME.into(),
+            binding: Some(binding),
+            payload: Bytes::new(),
+        };
+        let target = IcebergMutationEvidenceTarget::KeyedStorageReset {
+            namespace: observed.target.namespace.to_string(),
+            table: observed.target.table.to_string(),
+            table_uuid: result.metadata().uuid().to_string(),
+            operation_id: operation_id.to_bytes(),
+            asserted_parent: parent,
+            preselected_snapshot: snapshot,
+            record_envelope: keyed::record::encode_record(&record).unwrap(),
+        };
+        let evidence = evidence(&provider, operation_id, "keyed-documents", target).unwrap();
+        let proof = lease
+            .decode_mv_storage_reset_evidence(observed.clone(), evidence)
+            .unwrap();
+        lease.resolve_keyed_commit(observed.clone(), proof).unwrap()
+    };
+    let unobserved = novarocks_spi::connector::DocumentIdentity::from_bytes([7; 32]);
+    assert_eq!(
+        resolve(837, Some(836), unobserved),
+        CommitConclusion::StillUnknown
+    );
+    let admission = lease
+        .admit_management(
+            ConnectorDocumentManagementAdmissionRequest::try_new(
+                observed.owner.clone(),
+                observed.catalog_handle.clone(),
+                operation_id,
+                observed.target.clone(),
+                Some(observed.object_id.clone()),
+                ConnectorDocumentManagementOperation::Publication,
+                context(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let base = ConnectorMvStorageResetBase {
+        admission: admission.clone(),
+        metadata: observation::committed_version(&table).unwrap(),
+        root: original.identity(),
+    };
+    let definition = ConnectorMvStorageResetDefinition {
+        replace_properties: true,
+        columns: vec![ConnectorColumnDefinition {
+            name: "region".into(),
+            data_type: ConnectorDataType::BigInt,
+            nullable: false,
+            default: None,
+        }],
+        storage: Arc::new(ConnectorStagedMvStorageProperties::new(
+            vec!["region".into()],
+            None,
+            vec![
+                ("format".into(), DdlPropertyValue::Varchar("PARQUET".into())),
+                ("format_version".into(), DdlPropertyValue::Integer(3)),
+                (
+                    "partitioning".into(),
+                    DdlPropertyValue::ArrayVarchar(vec![Some("region".into())]),
+                ),
+            ]
+            .into(),
+            Default::default(),
+        )),
+        sort_columns: Some(vec![Some("region".into())]),
+    };
+    let preview = crate::catalog_control::staged_create::prepare_mv_storage_reset(
+        &base,
+        table.metadata(),
+        table.metadata_location(),
+        &definition,
+        &context(),
+    )
+    .unwrap();
+    let spec = preview.partitioning().spec_id();
+    let request = ConnectorCatalogMutationRequest {
+        operation_id,
+        target: observed.owner.clone(),
+        context: context(),
+        operation: ConnectorCatalogMutationOperation::KeyedDocuments {
+            intent: KeyedMutationIntent {
+                admission,
+                expected_metadata: base.metadata,
+                expected_snapshot: Some(836),
+                mutation: KeyedMutation::StorageReset(Box::new(KeyedMvStorageReset {
+                    layout: preview,
+                    documents: documents(&next),
+                    resolved_markers: Default::default(),
+                })),
+            },
+        },
+    };
+    let outcome = provider.execute(request.clone()).unwrap();
+    assert!(
+        matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }),
+        "{outcome:?}"
+    );
+    let after = load(&provider, &observed.target);
+    let metadata = after.metadata();
+    assert_eq!(metadata.uuid(), table.metadata().uuid());
+    assert_eq!(metadata.location(), table.metadata().location());
+    assert_eq!(metadata.default_partition_spec_id(), spec);
+    assert_eq!(
+        metadata.current_schema().as_struct().fields()[0].name,
+        "region"
+    );
+    assert_eq!(metadata.default_sort_order().fields.len(), 1);
+    assert_eq!(
+        metadata.properties()["write.metadata.delete-after-commit.enabled"],
+        "false"
+    );
+    assert_eq!(
+        metadata.properties()["history.expire.max-snapshot-age-ms"],
+        "7200000"
+    );
+    let head = metadata.current_snapshot().unwrap();
+    assert_eq!(head.parent_snapshot_id(), Some(836));
+    let manifest_list = provider
+        .runtime()
+        .resources()
+        .catalog_runtime()
+        .block_on(crate::manifest::load_manifest_list(
+            head,
+            after.file_io(),
+            metadata,
+        ))
+        .unwrap()
+        .unwrap();
+    assert!(manifest_list.entries().is_empty());
+    let full = lease
+        .observe_full_keyed_documents(observed.clone())
+        .unwrap();
+    assert_eq!(full.current.roots[OWNER].identity, next.identity());
+    assert_eq!(full.current.current_records.len(), 1);
+    assert_eq!(
+        full.current.current_records[0].name,
+        MV_STORAGE_RESET_RECORD_NAME
+    );
+    assert_eq!(full.current.versions[&original.identity()], original);
+    assert_eq!(full.current.versions[&old_layout.identity()], old_layout);
+    assert_eq!(full.current.versions[&old_mapping.identity()], old_mapping);
+    assert_eq!(
+        full.snapshots
+            .iter()
+            .find(|s| s.snapshot_id == 836)
+            .unwrap()
+            .records,
+        [old_p]
+    );
+    let stale = provider.execute(request).unwrap();
+    assert!(
+        matches!(stale, ExternalMutationOutcome::KnownUncommitted { .. }),
+        "{stale:?}"
+    );
+    assert_eq!(
+        resolve(head.snapshot_id(), Some(836), next.identity()),
+        CommitConclusion::Committed(CommitProof::Snapshot)
+    );
+    assert_eq!(
+        resolve(837, Some(836), unobserved),
+        CommitConclusion::NotCommitted(CommitProof::NegativeProof)
+    );
+    assert_eq!(
+        resolve(837, Some(835), unobserved),
+        CommitConclusion::InvalidatedUndetermined
+    );
+}
+
+#[test]
 fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_place() {
     let (executor, _warehouse, provider) = document_provider();
     create_namespace(&provider, NS);

@@ -45,7 +45,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- The MV delta deletes one logical row. SHOW and P must report the one
 -- visible row for either legal file layout. Spark checks the actual files below.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=2,slot-changes=0,logical-rows=1,full-refreshes=1,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=2,view=true,slot-changes=0,logical-rows=1,full-refreshes=1,table-commits=4
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 9
@@ -71,7 +71,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- query 13
 -- This refresh accepts one new row, while the complete target contains two.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=3,slot-changes=0,logical-rows=2,full-refreshes=1,table-commits=6
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=3,view=true,slot-changes=0,logical-rows=2,full-refreshes=1,table-commits=6
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 14
@@ -89,7 +89,7 @@ SELECT k, v FROM rows_mv ORDER BY k;
 -- The metadata-only publication accepts zero rows and preserves the complete
 -- target's logical row count and physical files.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=8
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,view=true,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=8
 INSERT INTO fact (k, v) VALUES ROW('ignored', -1);
 DELETE FROM fact WHERE k = 'quiet';
 REFRESH MATERIALIZED VIEW rows_mv;
@@ -115,7 +115,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- query 21
 -- Deleting both remaining rows accepts two changes, but leaves zero target rows.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=5,slot-changes=0,logical-rows=0,full-refreshes=1,table-commits=10
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=5,view=true,slot-changes=0,logical-rows=0,full-refreshes=1,table-commits=10
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 22
@@ -133,7 +133,8 @@ SELECT COUNT() AS row_count FROM rows_mv;
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-result-rows-XXXXXX.scala")"
 trap 'rm -f "$tmp_scala"' EXIT
-cat > "$tmp_scala" <<'SPARK_SCALA'
+s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'rows_mv' --name)"
+sed "s/__NR_PRIVATE_RESULT__/$s_name/" > "$tmp_scala" <<'SPARK_SCALA'
 try {
   import org.apache.iceberg.Snapshot
   import org.apache.iceberg.spark.Spark3Util
@@ -142,7 +143,7 @@ try {
   case class Blob(path: String, offset: Option[Long], size: Option[Long],
                   reference: Option[String], format: String, count: Long)
   case class DataFile(count: Long, deletes: Set[Blob])
-  val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.rows_mv")
+  val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__")
   def parent(snapshot: Snapshot): Snapshot =
     Option(snapshot.parentId()).flatMap(id => Option(table.snapshot(id.longValue())))
       .getOrElse(throw new IllegalStateException("Missing parent MV snapshot"))

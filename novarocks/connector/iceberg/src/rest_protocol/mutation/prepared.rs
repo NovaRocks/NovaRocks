@@ -37,11 +37,24 @@ pub(crate) enum MutationRoute {
     CreateNamespace,
     DropNamespace(NamespaceIdent),
     DropTable(TableIdent),
+    PurgeTable(TableIdent),
     CreateView(NamespaceIdent),
     ReplaceView(TableIdent),
     DropView(TableIdent),
+    RenameView,
 }
 impl MutationRoute {
+    fn view_endpoint(&self) -> Option<&'static str> {
+        use crate::rest_protocol::endpoints;
+        match self {
+            Self::CreateView(_) => Some(endpoints::CREATE_VIEW),
+            Self::ReplaceView(_) => Some(endpoints::COMMIT_VIEW),
+            Self::DropView(_) => Some(endpoints::DROP_VIEW),
+            Self::RenameView => Some(endpoints::RENAME_VIEW),
+            _ => None,
+        }
+    }
+
     fn request(&self, binding: &SessionBinding) -> (Method, String, bool) {
         match self {
             Self::CommitTable(table) => (Method::POST, binding.table_url(table), true),
@@ -51,9 +64,15 @@ impl MutationRoute {
                 (Method::DELETE, binding.namespace_url(namespace), false)
             }
             Self::DropTable(table) => (Method::DELETE, binding.table_url(table), false),
+            Self::PurgeTable(table) => (
+                Method::DELETE,
+                format!("{}?purgeRequested=true", binding.table_url(table)),
+                false,
+            ),
             Self::CreateView(namespace) => (Method::POST, binding.views_url(namespace), true),
             Self::ReplaceView(view) => (Method::POST, binding.view_url(view), true),
             Self::DropView(view) => (Method::DELETE, binding.view_url(view), false),
+            Self::RenameView => (Method::POST, binding.rename_view_url(), true),
         }
     }
 }
@@ -106,6 +125,9 @@ impl PreparedRestMutation {
             _ = preparation.stop().stopped() => return Err(PreparationFailure(novarocks_spi::connector::ConnectorMutationFailure::new(novarocks_spi::connector::ConnectorMutationFailureKind::Cancelled, "REST publication preparation cancelled"))),
             _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_spi::connector::ConnectorMutationFailure::new(novarocks_spi::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
         };
+        if let Some(endpoint) = route.view_endpoint() {
+            endpoints.require_view_endpoint(&session, endpoint)?;
+        }
         let mut headers = session.request_headers(delegation);
         tokio::select! {
             result = endpoints.owner().authorize_in(&mut headers, &request_context) => result.map_err(|failure| match failure.original { Some(original) => PreparationFailure::from(original), None => binding_failure(failure.step) })?,

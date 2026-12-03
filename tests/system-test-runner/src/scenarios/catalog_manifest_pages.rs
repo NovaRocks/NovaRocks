@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_execution_contract::{
-    CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot,
+    CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
 use novarocks_native_trust::NativeEndpointConnector;
 use novarocks_proto_codec::catalog_manifest::{
@@ -100,11 +100,12 @@ impl Scenario for CatalogManifestPages {
             old_root != empty_root,
             "nonempty and empty backends advertised one root"
         );
-        let (page_count, last_page) =
-            original.read(old_process, old_root, CATALOG_COUNT, deadline)?;
+        let expected = (0..CATALOG_COUNT).map(fixture_name).collect::<Vec<_>>();
+        let (page_count, last_page, _) =
+            original.read(old_process, old_root, &expected, deadline)?;
         ensure!(page_count > 1, "the fixture did not cross a page boundary");
         ensure!(
-            empty.read(empty_process, empty_root, 0, deadline)?.0 == 1,
+            empty.read(empty_process, empty_root, &[], deadline)?.0 == 1,
             "empty manifest used multiple pages"
         );
 
@@ -134,10 +135,7 @@ impl Scenario for CatalogManifestPages {
             "restarting an unchanged BE altered the immutable deployment root"
         );
         ensure!(
-            probe
-                .read(replacement, old_root, CATALOG_COUNT, deadline)?
-                .0
-                == page_count,
+            probe.read(replacement, old_root, &expected, deadline)?.0 == page_count,
             "the replacement manifest did not converge to the same page count"
         );
 
@@ -229,11 +227,11 @@ impl ManifestProbe {
         &self,
         process: BackendProcessId,
         root: CatalogManifestRoot,
-        catalog_count: usize,
+        catalog_names: &[String],
         deadline: Instant,
-    ) -> Result<(usize, u64)> {
+    ) -> Result<(usize, u64, VerifiedCatalogManifest)> {
         let mut reader = CatalogManifestReader::new(process, root);
-        for pages in 1..=catalog_count.max(1) {
+        for pages in 1..=catalog_names.len().max(1) {
             let offset = reader.next_offset();
             let request = CatalogManifestPageRequest::new(process, root, offset, page_grant());
             let response = raw_unary_until(
@@ -248,21 +246,36 @@ impl ManifestProbe {
                 CatalogManifestProgress::NeedPage(next) => reader = next,
                 CatalogManifestProgress::Verified(manifest) => {
                     ensure!(
-                        manifest.handles().len() == catalog_count,
-                        "unexpected number of catalog handles"
+                        manifest
+                            .handles()
+                            .iter()
+                            .map(|handle| handle.catalog_name().as_str())
+                            .eq(catalog_names.iter().map(String::as_str)),
+                        "unexpected catalog handles: {:?}",
+                        manifest.handles()
                     );
-                    for (ordinal, handle) in manifest.handles().iter().enumerate() {
-                        ensure!(
-                            handle.catalog_name().as_str() == fixture_name(ordinal),
-                            "unexpected manifest catalog"
-                        );
-                    }
-                    return Ok((pages, offset));
+                    return Ok((pages, offset, manifest));
                 }
             }
         }
         anyhow::bail!("manifest did not finish within the bounded fixture page count")
     }
+}
+
+pub(super) fn read_single_static_catalog(
+    context: &mut ScenarioContext,
+    index: usize,
+    process: BackendProcessId,
+    catalog: &str,
+) -> Result<novarocks_spi::connector::CatalogHandle> {
+    let deadline = context.deadline();
+    let probe = ManifestProbe::new(context, index)?;
+    let committed = probe.commitment(process, deadline)?;
+    let (_, _, manifest) = probe.read(process, committed, &[catalog.to_owned()], deadline)?;
+    let [handle] = manifest.handles() else {
+        anyhow::bail!("expected one verified catalog handle for {catalog}");
+    };
+    Ok(handle.clone())
 }
 
 fn coordinator(context: &ScenarioContext) -> Result<FrontendProcessId> {

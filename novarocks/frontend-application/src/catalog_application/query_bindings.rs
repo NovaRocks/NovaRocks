@@ -685,6 +685,24 @@ pub struct QueryTableBindingStore {
     pub(super) observed_relations:
         tokio::sync::Mutex<super::query_catalog::relation::StatementRelationObservations>,
     catalog_observations_sealed: AtomicBool,
+    pub(crate) mv_view_reads: tokio::sync::Mutex<
+        HashMap<
+            novarocks_types::naming::TableIdentity,
+            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+        >,
+    >,
+    pub(crate) retained_mv_views: tokio::sync::Mutex<
+        HashMap<
+            novarocks_types::naming::TableIdentity,
+            crate::mv::domain::view_read::MvStorageReadCandidate,
+        >,
+    >,
+    pub(crate) nested_mv_view_reads: Mutex<
+        BTreeMap<
+            SqlTableBindingId,
+            crate::mv::domain::persistence::source_bindings::MvNestedViewObservation,
+        >,
+    >,
     local_views: Mutex<
         Option<
             Result<
@@ -710,6 +728,10 @@ pub struct QueryTableBindingStore {
 }
 
 pub(crate) struct FrozenStatementViews {
+    storage: HashMap<
+        novarocks_types::naming::TableIdentity,
+        crate::mv::domain::view_read::MvStorageReadCandidate,
+    >,
     local: novarocks_query_application::view::LocalViewSnapshot,
     external: Vec<(
         QueryTableBindingKey,
@@ -720,6 +742,18 @@ pub(crate) struct FrozenStatementViews {
 impl QueryTableBindingStore {
     /// Allocate one fresh process-local scope.  Scope exhaustion is explicit
     /// rather than silently reusing a token from another query.
+    pub(crate) fn mv_nested_view_reads(
+        &self,
+    ) -> BTreeMap<
+        SqlTableBindingId,
+        crate::mv::domain::persistence::source_bindings::MvNestedViewObservation,
+    > {
+        self.nested_mv_view_reads
+            .lock()
+            .expect("MV nested view reads lock")
+            .clone()
+    }
+
     pub fn try_new() -> Result<Self, String> {
         let allocator = SqlTableBindingAllocator::new_unique()?;
         let exact_binding_receipts = ExactBindingReceiptStore::new(&allocator);
@@ -732,6 +766,9 @@ impl QueryTableBindingStore {
             qualifications: Mutex::new(Default::default()),
             observed_relations: tokio::sync::Mutex::new(Default::default()),
             catalog_observations_sealed: AtomicBool::new(false),
+            mv_view_reads: tokio::sync::Mutex::new(HashMap::new()),
+            retained_mv_views: tokio::sync::Mutex::new(HashMap::new()),
+            nested_mv_view_reads: Mutex::new(BTreeMap::new()),
             local_views: Mutex::new(None),
             #[cfg(test)]
             sealed_for_topology_replan: AtomicBool::new(false),
@@ -911,26 +948,6 @@ impl QueryTableBindingStore {
             .map(|entry| entry.as_ref().map(|stored| stored.id).map_err(Clone::clone))
     }
 
-    pub(crate) async fn rewrite_view_definitions(
-        &self,
-        requested: &[novarocks_types::naming::TableIdentity],
-    ) -> Vec<Arc<novarocks_sql::planning::catalog::SqlViewDefinition>> {
-        let mut entries = self.observed_relations.lock().await.view_definitions();
-        if let Some(Ok(local)) = self
-            .local_views
-            .lock()
-            .expect("original local view snapshot")
-            .as_ref()
-        {
-            entries.extend(
-                requested
-                    .iter()
-                    .filter_map(|relation| local.get(relation).cloned()),
-            );
-        }
-        entries
-    }
-
     pub(crate) async fn freeze_statement_views(&self) -> Result<FrozenStatementViews, String> {
         let local = self
             .local_views
@@ -941,7 +958,19 @@ impl QueryTableBindingStore {
             .as_ref()
             .map_err(ToString::to_string)?
             .clone();
+        let storage = self
+            .mv_view_reads
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(name, storage)| {
+                storage
+                    .as_ref()
+                    .map(|storage| (name.clone(), storage.retained_candidate()))
+            })
+            .collect();
         Ok(FrozenStatementViews {
+            storage,
             local,
             external: self.observed_relations.lock().await.frozen_views(),
         })
@@ -956,6 +985,10 @@ impl QueryTableBindingStore {
             .lock()
             .await
             .retain_frozen_views(&views.external);
+        self.retained_mv_views
+            .lock()
+            .await
+            .extend(views.storage.clone());
     }
 
     /// Reuse a completed binding or a typed object outcome.

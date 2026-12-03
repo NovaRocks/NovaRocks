@@ -52,6 +52,17 @@ pub(super) fn reconcile_async<'a>(
         let request = &original.request;
         let evidence = &request.evidence;
         let target = validated_reconciliation_target(provider, evidence)?;
+        if matches!(
+            &target,
+            IcebergMutationEvidenceTarget::Unattributable { .. }
+        ) {
+            return match recover_reconciliation(evidence, &request.context)? {
+                RecoveredReconciliation::Ready(outcome) => Ok(outcome),
+                RecoveredReconciliation::Pending { journal, entry, .. } => {
+                    Ok(journal.catalog_entry_outcome(entry))
+                }
+            };
+        }
         if evidence.operation_kind() == "keyed-documents" {
             match &target {
                 IcebergMutationEvidenceTarget::KeyedSlotChange { .. } => {

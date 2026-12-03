@@ -24,21 +24,21 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_rest.ns_${uuid0};
-CREATE TABLE ice_rest.ns_${uuid0}.orders (
+CREATE SCHEMA ice_rest_mv.ns_${uuid0};
+CREATE TABLE ice_rest_mv.ns_${uuid0}.orders (
   k1 INT,
   v2 BIGINT,
   unused_payload VARCHAR
 ) WITH (format_version = 3);
-INSERT INTO ice_rest.ns_${uuid0}.orders
+INSERT INTO ice_rest_mv.ns_${uuid0}.orders
 SELECT -id, 0, to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))
 FROM TABLE(sequence(1, 4096)) AS cold(id);
-INSERT INTO ice_rest.ns_${uuid0}.orders (k1, v2) VALUES
+INSERT INTO ice_rest_mv.ns_${uuid0}.orders (k1, v2) VALUES
   ROW(1, 10),
   ROW(1, 20),
   ROW(2, 40),
   ROW(3, 5);
-USE ice_rest.ns_${uuid0};
+USE ice_rest_mv.ns_${uuid0};
 CREATE MATERIALIZED VIEW pir8_pf_mv_${uuid0} AS SELECT k1, v2 FROM orders WHERE v2 > 0;
 
 -- query 2
@@ -49,8 +49,8 @@ REFRESH MATERIALIZED VIEW pir8_pf_mv_${uuid0};
 -- query 3
 -- Create both delete and insert deltas before inspecting refresh-time shape.
 -- @skip_result_check=true
-DELETE FROM ice_rest.ns_${uuid0}.orders WHERE k1 = 2;
-INSERT INTO ice_rest.ns_${uuid0}.orders (k1, v2) VALUES ROW(4, 7);
+DELETE FROM ice_rest_mv.ns_${uuid0}.orders WHERE k1 = 2;
+INSERT INTO ice_rest_mv.ns_${uuid0}.orders (k1, v2) VALUES ROW(4, 7);
 
 -- query 4
 -- @skip_result_check=true
@@ -72,7 +72,7 @@ SELECT 'pir8_mv_refresh_shape_ok' AS status;
 -- query 6
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest.ns_${uuid0};
+USE ice_rest_mv.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.pir8_pf_mv_${uuid0};
-DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
-DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
+DROP TABLE IF EXISTS ice_rest_mv.ns_${uuid0}.orders ;
+DROP SCHEMA IF EXISTS ice_rest_mv.ns_${uuid0};

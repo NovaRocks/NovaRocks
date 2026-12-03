@@ -14,10 +14,13 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod binding_v4;
+
 pub(super) const PREFIX: &str = "novarocks.doc.";
 const V2: &str = "novarocks.doc.v2.";
 pub(super) const RETIREMENT_KEY: &str = "novarocks.doc.v2.record.novarocks.mv~retirement";
 pub(super) const PUBLICATION_KEY: &str = "novarocks.doc.v2.record.novarocks.mv~publication";
+pub(super) const STORAGE_RESET_KEY: &str = "novarocks.doc.v2.record.novarocks.mv~storage-reset";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -504,6 +507,8 @@ pub(super) enum PublicationLayout {
 }
 
 pub(super) struct Binding<'a> {
+    format_version: u32,
+    pub view: Option<binding_v4::ViewBinding<'a>>,
     pub formats: Vec<DataVersionFormat>,
     pub occurrences: Vec<Occurrence<'a>>,
     pub outputs: Vec<BoundOutput<'a>>,
@@ -512,7 +517,46 @@ pub(super) struct Binding<'a> {
 
 impl Binding<'_> {
     pub fn format_version(&self) -> u32 {
-        if self.aggregate_state.is_some() { 3 } else { 2 }
+        self.format_version
+    }
+
+    pub fn view_sources(&self) -> Result<String> {
+        let view = self.view.as_ref().context("B format is not v4")?;
+        let sources = self
+            .occurrences
+            .iter()
+            .map(|occurrence| {
+                let paths = occurrence
+                    .read_paths
+                    .iter()
+                    .map(|path| {
+                        let ids = path
+                            .fields
+                            .iter()
+                            .map(|id| hex(id))
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        format!("{ids}={}", hex(&Sha256::digest(path.declaration)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mapping = occurrence
+                    .name_mapping
+                    .map(|mapping| hex(&Sha256::digest(mapping)));
+                format!(
+                    "{}:{}.{} visibility={:?} name-mapping={mapping:?} read-paths=[{paths}]",
+                    occurrence.id, occurrence.namespace, occurrence.table, occurrence.visibility,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        Ok(format!(
+            "B4 definition={} reset={:?} sources=[{sources}] uses={:?} tree={:?}",
+            hex(&view.definition_digest),
+            view.reset_operation_id.map(|value| hex(&value)),
+            view.uses,
+            view.source_nodes,
+        ))
     }
 
     pub fn publication_layout(&self) -> PublicationLayout {
@@ -531,6 +575,10 @@ pub(super) struct AggregateBinding {
 }
 
 pub(super) struct Occurrence<'a> {
+    id: u32,
+    read_paths: Vec<binding_v4::ReadPath<'a>>,
+    visibility: Option<binding_v4::UnprovenAtPublicationEndpoint>,
+    name_mapping: Option<&'a [u8]>,
     pub namespace: &'a str,
     pub table: &'a str,
     pub object: &'a [u8],
@@ -563,24 +611,38 @@ fn required<'a>(fields: &[(u32, Field<'a>)], number: u32) -> Result<&'a [u8]> {
 pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     let fields = proto(
         raw,
-        &[(1, 0), (3, 2), (4, 2), (5, 2), (6, 2), (7, 2)],
+        &[(1, 0), (3, 2), (4, 2), (5, 2), (6, 2), (7, 2), (8, 2)],
         &[3, 4, 5],
     )?;
-    let aggregate_state = match fields.first() {
-        Some((1, Field::Int(2))) => {
+    let format_version = match fields.first() {
+        Some((1, Field::Int(number @ 2..=4))) => *number as u32,
+        _ => bail!("unknown binding document format"),
+    };
+    let is_v4 = format_version == 4;
+    let raw_view = binding_v4::optional_bytes(&fields, 8)?;
+    ensure!(
+        raw_view.is_some() == is_v4,
+        "binding has missing or incompatible view facts"
+    );
+    let aggregate_state = match format_version {
+        2 => {
             ensure!(
                 !fields.iter().any(|(tag, _)| *tag == 7),
                 "B2 cannot bind a private aggregate state table"
             );
             None
         }
-        Some((1, Field::Int(3))) => Some(aggregate_binding(required(&fields, 7)?)?),
-        _ => bail!("unknown binding document format"),
+        3 => Some(aggregate_binding(required(&fields, 7)?)?),
+        _ => binding_v4::optional_bytes(&fields, 7)?
+            .map(aggregate_binding)
+            .transpose()?,
     };
     let mut formats = Vec::new();
     let mut occurrence_ids = BTreeSet::new();
     let mut occurrences = Vec::new();
     let mut outputs = Vec::new();
+    let mut resolution =
+        binding_v4::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
     for (number, value) in &fields[1..] {
         match number {
             3 => {
@@ -601,6 +663,8 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         (12, 2),
                         (13, 2),
                         (14, 2),
+                        (15, 2),
+                        (16, 2),
                     ],
                     &[13],
                 )?;
@@ -632,8 +696,41 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         .any(|(n, value)| *n == 7 && value.int().ok() == Some(1)),
                     "binding occurrence must be a current read"
                 );
+                let name_mapping = binding_v4::optional_bytes(&occurrence, 15)?;
+                let visibility = binding_v4::optional_bytes(&occurrence, 16)?
+                    .map(binding_v4::visibility)
+                    .transpose()?;
+                ensure!(
+                    visibility.is_some() == is_v4
+                        && name_mapping.is_none_or(|facts| is_v4 && !facts.is_empty()),
+                    "binding has missing or incompatible Provider occurrence evidence"
+                );
+                let mut read_paths = Vec::new();
+                if is_v4 {
+                    read_paths = occurrence
+                        .iter()
+                        .filter(|(tag, _)| *tag == 13)
+                        .map(|(_, field)| binding_v4::read_path(field.bytes()?))
+                        .collect::<Result<Vec<_>>>()?;
+                }
+                if is_v4 {
+                    ensure!(
+                        read_paths.windows(2).all(|p| p[0].fields < p[1].fields),
+                        "B4 paths are repeated or not ordered by Provider field ID"
+                    );
+                    let facts = [14, 9, 10, 11].map(|tag| required(&occurrence, tag));
+                    let [occurrence_fact, object_fact, path_fact, type_fact] = facts;
+                    resolution.occurrence(
+                        [occurrence_fact?, object_fact?, path_fact?, type_fact?],
+                        &read_paths,
+                    );
+                }
                 formats.push(data_version_format(required(&occurrence, 8)?)?);
                 occurrences.push(Occurrence {
+                    id: u32::try_from(id)?,
+                    read_paths,
+                    name_mapping,
+                    visibility,
                     namespace: std::str::from_utf8(required(&occurrence, 3)?)?,
                     table: std::str::from_utf8(required(&occurrence, 4)?)?,
                     object: required(&occurrence, 6)?,
@@ -668,7 +765,12 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         "invalid occurrence count"
     );
     ensure!(!outputs.is_empty(), "binding lacks outputs");
+    let view = raw_view
+        .map(|raw| binding_v4::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
+        .transpose()?;
     Ok(Binding {
+        format_version,
+        view,
         formats,
         occurrences,
         outputs,
@@ -897,6 +999,7 @@ pub(super) fn mapping<'a>(
 pub(super) fn interpretation_definition(
     raw: &[u8],
     state: Option<&AggregateBinding>,
+    is_view: bool,
 ) -> Result<String> {
     let fields = proto(
         raw,
@@ -909,19 +1012,16 @@ pub(super) fn interpretation_definition(
             (7, 2),
             (8, 2),
             (9, 2),
+            (10, 2),
         ],
         &[4, 5, 7, 8],
     )?;
-    version(&fields, 3, "interpretation")?;
-    let revision = fields
-        .iter()
-        .find(|(n, _)| *n == 2)
-        .context("interpretation lacks definition revision")?
-        .1
-        .bytes()?;
+    let (expected, required_tag, forbidden_tag) = if is_view { (4, 10, 2) } else { (3, 2, 10) };
+    version(&fields, expected, "interpretation")?;
+    let revision = required(&fields, required_tag)?;
     ensure!(
-        revision.len() == 32,
-        "interpretation definition revision is not identity"
+        revision.len() == 32 && !fields.iter().any(|(tag, _)| *tag == forbidden_tag),
+        "interpretation has invalid or mixed definition identity"
     );
     if let Some(state) = state {
         ensure!(
@@ -930,9 +1030,20 @@ pub(super) fn interpretation_definition(
         );
         let target = proto(
             required(&fields, 9)?,
-            &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2)],
+            &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (6, 2)],
             &[4, 5],
         )?;
+        if is_view {
+            let sort_order = i64::from_le_bytes(
+                required(&target, 6)?
+                    .try_into()
+                    .context("view interpretation Iceberg sort order is not an i64")?,
+            );
+            ensure!(
+                sort_order >= 0,
+                "view interpretation has a negative Iceberg sort order"
+            );
+        }
         ensure!(
             required(&target, 1)? == state.storage_uuid.as_bytes(),
             "B3 interpretation names a different S object"

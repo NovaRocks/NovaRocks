@@ -27,14 +27,14 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 -- query 5
 -- @tags=mv,iceberg,rest,minio,storage-contract,document-retention
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=0,slot-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=0,view=true,slot-changes=0
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW mv_graph AS SELECT k, v FROM fact;
 
 -- query 6
 -- @tags=mv,iceberg,rest,minio,storage-contract,document-retention
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=1,view=true,slot-changes=0,full-refreshes=1
 REFRESH MATERIALIZED VIEW mv_graph;
 
 -- query 7
@@ -50,7 +50,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW mv_graph;
 REFRESH MATERIALIZED VIEW mv_graph;
 
 -- query 10
--- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=2,view=true,slot-changes=0,full-refreshes=2,full-refresh-last=true
 -- @skip_result_check=true
 -- @result_contains=east
 -- @result_contains=10

@@ -17,8 +17,8 @@
 
 //! Test-only server half of the IMV statelessness harness.
 //!
-//! `novarocks_imv_stateless_rebuild` observes the current D/L/P/C document
-//! set directly from the lake and reports its exact document revisions.
+//! `novarocks_imv_stateless_rebuild` observes the public V and its exact
+//! managed storage documents directly from the lake and reports its exact document revisions.
 //!
 //! Because this "bypass the runtime caches and rebuild from the lake" surface
 //! must never exist on a production path, the procedure is guarded behind the
@@ -27,7 +27,7 @@
 //! sql-test runner's `@imv_stateless_rebuild` directive.
 //!
 //! The historical `package` and `provenance` level names remain in the
-//! test-only procedure vocabulary. They now mean readable D/L/C and an exact
+//! test-only procedure vocabulary. They now mean readable V/B/L/C and an exact
 //! published P respectively. An MV created but never refreshed has no P and
 //! reports `package`.
 //!
@@ -59,7 +59,8 @@ use novarocks_query_application::api::{
 use novarocks_query_application::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query_application::sql::PreparedMaintenanceCall;
 use novarocks_spi::connector::{
-    ConnectorControlResolver, ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity,
+    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError, ConnectorErrorKind,
+    ConnectorInstanceId, ConnectorRequestContext, ConnectorViewIdentity,
 };
 use novarocks_types::naming::normalize_identifier;
 
@@ -220,19 +221,6 @@ fn execute_request_with_context(
         .map_err(|error| format!("parse stateless rebuild catalog identity: {error}"))?;
     let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &instance_id)
         .map_err(|error| format!("acquire stateless rebuild catalog generation: {error}"))?;
-    let table = ConnectorTableIdentity {
-        instance_id,
-        namespace: Arc::from(req.namespace.as_str()),
-        table: Arc::from(req.mv.as_str()),
-    };
-    let loaded_table = crate::connector::metadata_load_connector_table_with_planning_pin(
-        &exact_lease,
-        connector_context.clone(),
-        &table.namespace,
-        &table.table,
-        novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
-    )
-    .map_err(|error| format!("load stateless rebuild table metadata: {error}"))?;
     // `wipe` is deliberately not a rebuild level. It proves the exact MV exists
     // in the lake, clears only the closed current Accelerator family, and
     // returns with admission permanently stopped. The runner must then kill/restart
@@ -240,13 +228,13 @@ fn execute_request_with_context(
     //
     // The existence proof reads the same exact document set used by the
     // non-destructive levels below.
-    let documents = observe_current_documents(
-        readiness,
-        &exact_lease,
-        &loaded_table,
-        connector_context,
-        req,
-    )?;
+    let identity = ConnectorViewIdentity {
+        instance_id,
+        namespace: Arc::from(req.namespace.as_str()),
+        view: Arc::from(req.mv.as_str()),
+    };
+    let documents =
+        observe_current_documents(readiness, &exact_lease, identity, connector_context)?;
     if req.required_level == StatelessLevel::Wipe {
         readiness.wipe_accelerator_for_test(product, uuid::Uuid::now_v7(), &mut claim)?;
         return Ok(StatementResult::Query(build_rebuild_result(
@@ -289,45 +277,39 @@ fn available_level(has_publication: bool) -> StatelessLevel {
 /// Read the view's own documents straight from the lake, so a level that
 /// clears the cache cannot clear the cache of an MV that is not there.
 fn observe_current_documents(
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
-    exact_lease: &novarocks_spi::connector::ConnectorControlPlanningPin,
-    loaded_table: &novarocks_spi::connector::ConnectorTableMetadata,
+    readiness: &MvReadinessPort,
+    planning: &ConnectorControlPlanningPin,
+    identity: ConnectorViewIdentity,
     context: ConnectorRequestContext,
-    req: &ImvStatelessRebuildRequest,
 ) -> Result<
     novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     String,
 > {
-    let binding = exact_lease
-        .binding()
-        .metadata()
-        .capture_table_object_binding(
-            novarocks_spi::connector::ConnectorTableObjectCaptureRequest {
-                table: loaded_table.identity.clone(),
-                resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
-                selector: novarocks_spi::connector::ConnectorTableObjectSelector::Current,
-                context: context.clone(),
-            },
-        )
-        .map_err(|error| format!("bind stateless rebuild target object: {error}"))?;
-    let document_storage_binding = exact_lease
-        .derive_document_storage_lease()
-        .map_err(|error| format!("derive stateless rebuild document lease: {error}"))?;
-    let request = crate::mv::domain::staged_create::keyed_request(
-        &document_storage_binding,
-        loaded_table.identity.clone(),
-        binding.object_id.clone(),
-        context,
-    );
+    use crate::catalog_application::query_catalog::relation::{
+        NamedViewStorage, observe_public_view, observe_public_view_storage,
+    };
+    use novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents;
+
     readiness
-        .candidate_reader()
-        .observe_current(&document_storage_binding, request)
-        .map_err(|e| {
-            format!(
-                "MV '{}.{}' has no readable keyed lake documents in catalog '{}': {e}",
-                req.namespace, req.mv, req.catalog
-            )
+        .block_on_test_observation(async {
+            let view = observe_public_view(planning, identity, context.clone(), None)
+                .await?
+                .ok_or_else(|| {
+                    ConnectorError::new(ConnectorErrorKind::NotFound, "public view does not exist")
+                })?;
+            let NamedViewStorage::Managed { documents, .. } =
+                observe_public_view_storage(planning, &view, context, None).await?
+            else {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "public view does not resolve to managed materialized view storage",
+                )
+                .into());
+            };
+            let catalog = planning.binding().catalog_handle()?.clone();
+            resolve_current_view_documents(*documents, catalog, &view)
         })
+        .map_err(|error| format!("observe stateless rebuild lake documents: {error}"))
 }
 
 fn build_rebuild_result(

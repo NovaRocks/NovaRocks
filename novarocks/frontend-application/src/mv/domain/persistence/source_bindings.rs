@@ -22,6 +22,8 @@
 //! module joins those two facts only after the provider projects opaque field
 //! identities from that same metadata generation.
 
+pub(crate) use super::source_proof::MvViewBindingTarget;
+use super::source_proof::{ObservedFieldPaths, bind_field_uses};
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::mv::domain::storage_observation as storage;
@@ -30,17 +32,20 @@ use novarocks_mv_application::persistence::{
     aggregate_bindings::{MvCreateRelationObservation, MvCreateSourceFieldObservation},
     codec::{
         BindingDependency, BindingDocument, BindingOccurrence, BoundSourceNode, BoundSourcePath,
-        QueryDialect, ReadSelection, SourceBindingFacts, SourceNodeKind, keyed::DataVersionFormat,
+        QueryDialect, ReadSelection, SourceBindingFacts, SourceEndpointVisibility, SourceNodeKind,
+        keyed::DataVersionFormat,
     },
     create_documents::build_binding_outputs,
     exact_revision::persist_exact_connector_revision,
     identity::{FieldIdentity, ObjectIdentity},
 };
 use novarocks_spi::connector::{
-    ConnectorExactSemanticRevision, ConnectorReadSelector, ConnectorRequestContext,
-    MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind,
-    MvSourceSchemaObservation, MvStorageObservationPort,
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorIcebergViewVersion,
+    ConnectorReadSelector, ConnectorRequestContext, ConnectorTableObjectId,
+    MvSourceEndpointVisibility, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath,
+    MvSourceObjectKind, MvSourceSchemaObservation, MvStorageObservationPort,
 };
+use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
     SqlMvCreatePersistenceFacts, SqlMvPersistenceRelationOccurrenceFacts, SqlMvReadSelection,
 };
@@ -84,12 +89,41 @@ pub(crate) fn view_binding_dependency(
     }
 }
 
-pub(crate) fn observe_mv_binding(
+/// The public version selected for the exact storage binding in this statement.
+#[derive(Clone)]
+pub(crate) struct MvNestedViewObservation {
+    pub(crate) public_identity: novarocks_types::naming::TableIdentity,
+    pub(crate) version: ConnectorIcebergViewVersion,
+    pub(crate) storage_object: ConnectorTableObjectId,
+    pub(crate) snapshot: Option<i64>,
+    pub(crate) publication_snapshot: Option<i64>,
+    pub(crate) original_metadata: novarocks_spi::connector::ConnectorTableMetadata,
+}
+
+impl MvNestedViewObservation {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.public_identity == other.public_identity
+            && self.version == other.version
+            && self.storage_object == other.storage_object
+            && self.snapshot == other.snapshot
+            && self.publication_snapshot == other.publication_snapshot
+            && self.original_metadata.identity == other.original_metadata.identity
+            && self.original_metadata.table == other.original_metadata.table
+    }
+}
+
+pub(crate) struct MvViewBindingInput<'a> {
+    pub(crate) target: MvViewBindingTarget,
+    pub(crate) nested: &'a BTreeMap<SqlTableBindingId, MvNestedViewObservation>,
+}
+
+pub(crate) fn observe_mv_view_binding(
     observer: &dyn MvStorageObservationPort,
     sql_facts: &SqlMvCreatePersistenceFacts,
     bindings: &QueryTableBindingStore,
     require_current_nested_publication: bool,
     context: ConnectorRequestContext,
+    view_input: MvViewBindingInput<'_>,
 ) -> Result<MvObservedBinding, MvApplicationError> {
     let mut dependencies = sql_facts
         .view_dependencies()
@@ -100,6 +134,7 @@ pub(crate) fn observe_mv_binding(
     let mut occurrences = Vec::new();
     let mut revisions = BTreeMap::new();
     let mut schemas = BTreeMap::new();
+    let mut observed_paths = ObservedFieldPaths::new();
     for relation in sql_facts.relation_occurrences() {
         let occurrence_id = relation.occurrence_id().get();
         if relation.read_selection() != SqlMvReadSelection::Current {
@@ -119,8 +154,11 @@ pub(crate) fn observe_mv_binding(
             ))
         })?;
         let lease = binding.admission.exact_planning_pin().map_err(invalid)?;
-        let request = relation
-            .field_paths()
+        let mut requested_paths = relation.field_paths().iter().collect::<Vec<_>>();
+        requested_paths.extend(relation.proof_paths());
+        requested_paths.sort_unstable();
+        requested_paths.dedup();
+        let request = requested_paths
             .iter()
             .map(|path| MvSourceFieldPath {
                 fields: path
@@ -155,6 +193,17 @@ pub(crate) fn observe_mv_binding(
                 "MV source facts differ from the original query binding",
             ));
         }
+        let observed_snapshot = match fact.endpoint_visibility {
+            MvSourceEndpointVisibility::NoSnapshot => None,
+            MvSourceEndpointVisibility::Unproven { snapshot_id } => Some(snapshot_id),
+        };
+        if revision.canonical_read_point()
+            != Some(ConnectorCanonicalReadPoint::Snapshot(observed_snapshot))
+        {
+            return Err(invalid(
+                "MV provider row visibility does not describe the original source snapshot",
+            ));
+        }
         let format =
             DataVersionFormat::from_issued_fact(revision.data_version()).map_err(codec_failure)?;
         let (object_id, _) = persist_exact_connector_revision(&revision)
@@ -168,38 +217,32 @@ pub(crate) fn observe_mv_binding(
             .map_err(invalid)?,
         );
         if fact.object_kind == MvSourceObjectKind::MaterializedView {
-            let current = super::super::lake_rebuild::current_from_named_table(
-                &lease,
-                metadata,
-                context.clone(),
-            )
-            .map_err(
-                crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error,
-            )?;
-            if current.view.object_id != fact.object_id
-                || current.view.current_snapshot != schema.selected_snapshot_id()
+            let qualified = format!(
+                "{}.{}.{}",
+                metadata.identity.instance_id.as_str(),
+                metadata.identity.namespace,
+                metadata.identity.table,
+            );
+            let upstream = view_input
+                .nested
+                .get(&relation.binding())
+                .ok_or_else(|| upstream_unavailable(&qualified))?;
+            if upstream.storage_object != fact.object_id
+                || upstream.snapshot != schema.selected_snapshot_id()
                 || (require_current_nested_publication
-                    && (current.servable_publication().is_none()
-                        || current.publication_snapshot != schema.selected_snapshot_id()))
+                    && (upstream.publication_snapshot.is_none()
+                        || upstream.publication_snapshot != upstream.snapshot))
             {
-                return Err(upstream_unavailable(&format!(
-                    "{}.{}.{}",
-                    metadata.identity.instance_id.as_str(),
-                    metadata.identity.namespace,
-                    metadata.identity.table,
-                )));
+                return Err(upstream_unavailable(&qualified));
             }
-            dependencies.push(nested_dependency(
-                &fact,
-                &object_id,
-                current.versions.definition_revision(),
-            ));
+            dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
         }
         let mut paths = fact
             .paths
             .into_iter()
             .zip(request)
-            .map(|(path, sql_path)| {
+            .zip(requested_paths)
+            .map(|((path, sql_path), requested)| {
                 if path.fields.len() != sql_path.fields.len() {
                     return Err(invalid(
                         "MV provider paths do not cover the analyzed field coordinates",
@@ -223,11 +266,14 @@ pub(crate) fn observe_mv_binding(
                             },
                         })
                     })
-                    .collect::<Result<_, MvApplicationError>>()?;
+                    .collect::<Result<Vec<_>, MvApplicationError>>()?;
+                let ids = nodes.iter().map(|node| node.field_id.clone()).collect();
+                observed_paths.insert((occurrence_id, requested.clone()), ids);
                 Ok(BoundSourcePath {
                     nodes,
                     leaf_type: path.leaf_type,
                     whole_subtree: path.whole_subtree,
+                    read_declaration: Some(path.read_declaration.canonical_bytes().clone()),
                 })
             })
             .collect::<Result<Vec<_>, MvApplicationError>>()?;
@@ -254,6 +300,11 @@ pub(crate) fn observe_mv_binding(
                 read_declarations: fact.read_declarations_fact.canonical_bytes().clone(),
             },
             paths,
+            complete_name_mapping: fact
+                .complete_name_mapping
+                .as_ref()
+                .map(|mapping| mapping.canonical_bytes().clone()),
+            endpoint_visibility: Some(SourceEndpointVisibility::Unproven),
         });
         let identity = format!(
             "{}.{}.{}",
@@ -314,6 +365,12 @@ pub(crate) fn observe_mv_binding(
                 .collect::<Result<_, _>>()
         })
         .transpose()?;
+    let view = bind_field_uses(
+        view_input.target,
+        sql_facts.field_uses(),
+        &observed_paths,
+        &context,
+    )?;
     Ok(MvObservedBinding {
         relations,
         document: BindingDocument {
@@ -321,6 +378,7 @@ pub(crate) fn observe_mv_binding(
             outputs,
             dependencies,
             aggregate_state: None,
+            view: Some(view),
         },
         revisions,
         direct_output_sources,
@@ -337,6 +395,24 @@ pub(crate) fn validate_saved_nested_sources(
     use novarocks_mv_application::persistence::exact_revision::restore_persisted_object;
 
     let captured = bindings.captured_bindings();
+    let nested_views = bindings.mv_nested_view_reads();
+    for dependency in &saved.dependencies {
+        let BindingDependency::NestedMvView {
+            object_id,
+            view_uuid,
+            ..
+        } = dependency
+        else {
+            continue;
+        };
+        let storage = restore_persisted_object(object_id)
+            .map_err(|error| provider(error, "decode saved nested MV identity"))?;
+        if !nested_views.values().any(|upstream| {
+            upstream.version.uuid == *view_uuid && upstream.storage_object == storage
+        }) {
+            return Err(upstream_unavailable(&hex::encode(view_uuid)));
+        }
+    }
     for occurrence in &saved.occurrences {
         if !saved.dependencies.iter().any(|dependency| matches!(
             dependency, BindingDependency::NestedMv { object_id, .. } if object_id == &occurrence.object_id
@@ -396,19 +472,21 @@ fn upstream_unavailable(target: &impl std::fmt::Display) -> MvApplicationError {
     )
 }
 
-fn nested_dependency(
+fn nested_view_dependency(
     fact: &novarocks_spi::connector::MvSourceBindingObservation,
     object_id: &ObjectIdentity,
-    definition_revision: novarocks_mv_application::persistence::identity::DocumentRevision,
+    version: ConnectorIcebergViewVersion,
 ) -> BindingDependency {
-    let mut canonical = CanonicalFactWriter::new("novarocks.mv.nested-mv-binding", 1);
+    let mut canonical = CanonicalFactWriter::new("novarocks.mv.nested-mv-binding", 2);
     canonical.text(fact.catalog_instance.as_str());
     canonical.bytes(object_id.as_bytes());
-    canonical.bytes(definition_revision.as_bytes());
+    canonical.bytes(&version.uuid);
+    canonical.i32(version.version_id);
     canonical.text("trino");
-    BindingDependency::NestedMv {
+    BindingDependency::NestedMvView {
         object_id: object_id.clone(),
-        definition_revision,
+        view_uuid: version.uuid,
+        version_id: version.version_id,
         dialect: QueryDialect::Trino,
         canonical: canonical.finish().into(),
     }

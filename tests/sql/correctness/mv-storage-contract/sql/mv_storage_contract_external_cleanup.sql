@@ -42,14 +42,15 @@ ALTER MATERIALIZED VIEW cleanup_mv SET PROPERTIES partitioning = ARRAY['truncate
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-cleanup-XXXXXX.scala")"
 trap 'rm -f "$tmp_scala"' EXIT
-cat > "$tmp_scala" <<'SPARK_SCALA'
+s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'cleanup_mv' --name)"
+sed "s/__NR_PRIVATE_RESULT__/$s_name/" > "$tmp_scala" <<'SPARK_SCALA'
 try {
 import org.apache.iceberg.spark.Spark3Util
 import org.apache.iceberg.spark.actions.SparkActions
 import java.sql.Timestamp
 import scala.collection.JavaConverters._
 import spark.implicits._
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.cleanup_mv")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__")
 spark.sparkContext.hadoopConfiguration.set("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
 val snapshots = table.snapshots().asScala.toVector
 val publicationKey = "novarocks.doc.v2.record.novarocks.mv~publication"
@@ -85,7 +86,7 @@ printf '%s\n' "$spark_out" | grep -F MV_EXTERNAL_CLEANUP_OK
 -- The retained P's old dependencies are still in current properties; no old
 -- metadata log or document sidecar is needed. Counts remain cumulative at REST.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,slot-changes=0,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=4
 -- @result_rows_where=name=cleanup_mv
 -- @result_rows_count=1
 -- @result_rows_expect=manageability=MANAGEABLE
@@ -94,7 +95,7 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,slot-changes=0,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=4
 REFRESH MATERIALIZED VIEW cleanup_mv;
 
 -- query 9
@@ -116,12 +117,13 @@ RESET SESSION "ice_rest".incremental_refresh_enabled;
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-rewrite-XXXXXX.scala")"
 trap 'rm -f "$tmp_scala"' EXIT
-cat > "$tmp_scala" <<'SPARK_SCALA'
+s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'rewrite_mv' --name)"
+sed "s/__NR_PRIVATE_RESULT__/$s_name/" > "$tmp_scala" <<'SPARK_SCALA'
 try {
 import org.apache.iceberg.spark.Spark3Util
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.rewrite_mv")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__")
 val before = table.currentSnapshot().snapshotId()
-val report = spark.sql("CALL ice_rest.system.rewrite_data_files(table => 'ns_${uuid0}.rewrite_mv', options => map('rewrite-all', 'true'))").collect()
+val report = spark.sql("CALL ice_rest.system.rewrite_data_files(table => 'ns_${uuid0}.__NR_PRIVATE_RESULT__', options => map('rewrite-all', 'true'))").collect()
 require(report.nonEmpty && report.head.getAs[java.lang.Number]("rewritten_data_files_count").longValue() > 0, "external rewrite did not rewrite files")
 table.refresh()
 require(table.currentSnapshot().snapshotId() != before, "external rewrite did not advance main")
@@ -141,7 +143,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rewrite_mv;
 
 -- query 13
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rewrite_mv,publications=3,slot-changes=0,external-replaces=1,full-refreshes=3,full-refresh-last=true,logical-rows=3,total-records=3,source=fact
+-- @mv_rest_document_graph=ns_${uuid0}.rewrite_mv,publications=3,view=true,slot-changes=0,external-replaces=1,full-refreshes=3,full-refresh-last=true,logical-rows=3,total-records=3,source=fact
 REFRESH MATERIALIZED VIEW rewrite_mv;
 
 -- query 14

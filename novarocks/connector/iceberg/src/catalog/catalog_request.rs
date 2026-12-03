@@ -60,12 +60,21 @@ pub(crate) enum CatalogPublicationRequest {
         purge: bool,
         capture: Option<super::CatalogDropTableReceipt>,
     },
+    PurgeTable {
+        table: CatalogTableName,
+        uuid: uuid::Uuid,
+    },
     CreateView {
         namespace: CatalogNamespaceName,
         creation: super::view_request::ViewCreate,
     },
     ReplaceView(super::view_request::ValidatedViewReplace),
+    CommitMaterializedView(crate::rest_protocol::mutation::CommitViewRequest),
     DropView(CatalogTableName),
+    RenameView {
+        source: CatalogTableName,
+        destination: CatalogTableName,
+    },
 }
 
 /// Response data only. The journal remains the sole owner of the conclusion.
@@ -121,11 +130,13 @@ pub(crate) struct FrozenCatalogPublication {
     pub(super) target: CatalogAdmissionTarget,
     payload: FrozenCatalogPayload,
     pub(super) stage_create: bool,
+    pub(super) keep_document: bool,
     namespace_no_op: Option<bool>,
     pub(super) namespace_has_properties: bool,
     table_create_no_op: Option<bool>,
     table_drop_policy: Option<(bool, bool)>,
     table_drop_capture: Option<super::CatalogDropTableReceipt>,
+    purge_table_uuid: Option<uuid::Uuid>,
     attribution: AttributionPlan,
 }
 impl FrozenCatalogPublication {
@@ -176,6 +187,9 @@ impl FrozenCatalogPublication {
                 "uuid": capture.table_uuid.as_deref(), "location": capture.table_location.as_deref(),
                 "metadata-location": capture.metadata_location.as_deref(), "last-updated-ms": capture.last_updated_ms,
             })).unwrap_or(serde_json::Value::Null);
+        }
+        if let Some(uuid) = self.purge_table_uuid {
+            scope["purge-table-uuid"] = uuid.to_string().into();
         }
         vec![scope.to_string()]
     }
@@ -236,11 +250,13 @@ impl FrozenCatalogPublication {
             target: target.into(),
             payload: FrozenCatalogPayload::HadoopCreate(Box::new(attempt)),
             stage_create: false,
+            keep_document: false,
             namespace_no_op: None,
             namespace_has_properties: false,
             table_create_no_op: Some(no_op_if_exists),
             table_drop_policy: None,
             table_drop_capture: None,
+            purge_table_uuid: None,
             attribution,
         })
     }
@@ -320,13 +336,17 @@ impl FrozenCatalogPublication {
 
 impl CatalogPublicationRequest {
     pub(crate) fn freeze(self, operation_id: [u8; 16]) -> Result<FrozenCatalogPublication> {
-        use crate::rest_protocol::mutation::{CommitViewRequest, CreateViewRequest};
+        use crate::rest_protocol::mutation::{
+            CommitViewRequest, CreateViewRequest, RenameViewRequest,
+        };
         use crate::rest_protocol::wire::{CreateNamespaceRequest, CreateTableRequest};
         let mut attribution = AttributionPlan::ObserveOnly;
         let mut stage_create = false;
+        let mut keep_document = false;
         let mut table_create_no_op = None;
         let mut table_drop_policy = None;
         let mut table_drop_capture = None;
+        let mut purge_table_uuid = None;
         let mut namespace_no_op = None;
         let mut namespace_has_properties = false;
         let (operation, target, route, expectation, request) = match self {
@@ -433,12 +453,24 @@ impl CatalogPublicationRequest {
                     Vec::new(),
                 )
             }
+            Self::PurgeTable { table, uuid } => {
+                purge_table_uuid = Some(uuid);
+                let ident = super::delegate::table_ident(&table).map_err(invalid_target)?;
+                (
+                    CatalogOperation::PurgeTable,
+                    table.into(),
+                    MutationRoute::PurgeTable(ident),
+                    AttributionExpectation::drop_table(),
+                    Vec::new(),
+                )
+            }
             Self::CreateView {
                 namespace,
                 creation,
             } => {
                 let ident = super::delegate::namespace_ident(&namespace).map_err(invalid_target)?;
                 let target = CatalogTableName::new(namespace.namespace, creation.name());
+                keep_document = creation.is_materialized();
                 (
                     CatalogOperation::CreateView,
                     target.into(),
@@ -471,6 +503,17 @@ impl CatalogPublicationRequest {
                     encode(&CommitViewRequest::encode(&replace))?,
                 )
             }
+            Self::CommitMaterializedView(commit) => {
+                keep_document = true;
+                let target = CatalogTableName::from_identifier(commit.ident());
+                (
+                    CatalogOperation::ReplaceView,
+                    target.into(),
+                    MutationRoute::ReplaceView(commit.ident().clone()),
+                    AttributionExpectation::replace_view(commit.uuid()),
+                    encode(&commit)?,
+                )
+            }
             Self::DropView(view) => {
                 let ident = super::delegate::table_ident(&view).map_err(invalid_target)?;
                 (
@@ -479,6 +522,23 @@ impl CatalogPublicationRequest {
                     MutationRoute::DropView(ident),
                     AttributionExpectation::drop_view(),
                     Vec::new(),
+                )
+            }
+            Self::RenameView {
+                source,
+                destination,
+            } => {
+                let body = RenameViewRequest {
+                    source: super::delegate::table_ident(&source).map_err(invalid_target)?,
+                    destination: super::delegate::table_ident(&destination)
+                        .map_err(invalid_target)?,
+                };
+                (
+                    CatalogOperation::RenameView,
+                    source.into(),
+                    MutationRoute::RenameView,
+                    AttributionExpectation::rename_view(),
+                    encode(&body)?,
                 )
             }
         };
@@ -495,11 +555,13 @@ impl CatalogPublicationRequest {
                 request,
             },
             stage_create,
+            keep_document: stage_create || keep_document,
             namespace_no_op,
             namespace_has_properties,
             table_create_no_op,
             table_drop_policy,
             table_drop_capture,
+            purge_table_uuid,
             attribution,
         })
     }

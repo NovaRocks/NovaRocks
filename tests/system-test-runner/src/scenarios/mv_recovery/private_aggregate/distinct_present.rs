@@ -122,7 +122,8 @@ pub(super) fn verify(
         "publish the original state and visible result",
         &refresh,
     )?;
-    let s_before = load_metadata(context, rest, "ns", RESULT)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+    let s_before = load_metadata(context, rest, "ns", &storage)?;
     let s0 = window_snapshot(&s_before)?;
     let (state, state_uuid) = state_binding(&s_before)?;
     let t_before = load_metadata(context, rest, "ns", &state)?;
@@ -186,7 +187,7 @@ pub(super) fn verify(
     let before_log = context.handle().fe_server_info_log()?;
     let object_start = objects.events().len();
     let t_start = proxy.mutation_counts("ns", &state);
-    let s_start = proxy.mutation_counts("ns", RESULT);
+    let s_start = proxy.mutation_counts("ns", &storage);
     let outcome = query(
         context,
         &mut sql,
@@ -250,9 +251,9 @@ pub(super) fn verify(
     );
 
     require_content_commit_count(t_start, proxy.mutation_counts("ns", &state), 1)?;
-    require_content_commit_count(s_start, proxy.mutation_counts("ns", RESULT), 1)?;
+    require_content_commit_count(s_start, proxy.mutation_counts("ns", &storage), 1)?;
     let t_after = load_metadata(context, rest, "ns", &state)?;
-    let s_after = load_metadata(context, rest, "ns", RESULT)?;
+    let s_after = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let t = window_snapshot(&t_after)?;
     let s = window_snapshot(&s_after)?;
     require_parent(&t_after, t, h)?;
@@ -287,6 +288,7 @@ pub(super) fn verify(
     )?;
     ensure!(visible.rows == bag && full.rows == bag);
     let publication = Publication {
+        storage: &storage,
         source_uuid: uuid(&source_to)?,
         state: &state,
         state_uuid: &state_uuid,

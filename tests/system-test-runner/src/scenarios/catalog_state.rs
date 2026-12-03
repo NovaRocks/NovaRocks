@@ -1,13 +1,17 @@
 use super::connector::connector_control_plan::{self, Owner, READER, Spec};
 use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
-use super::mv_uea7::{assert_rows, mv_public_error};
+use super::mv_recovery::control_plan::with_cleanup;
+use super::mv_uea7::{assert_rows, install_role_local_catalogs, mv_public_error};
+use super::mv_uea7_documents::{current_mv_storage_name, load_metadata};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
+use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -210,11 +214,11 @@ impl Scenario for CatalogDropBlockedByMv {
         let mut declaration =
             super::declarations::for_module("catalog_state", self.name(), true, false);
         declaration.basis = Some(
-            "Fresh native 1FE+3BE with a private stock REST catalog and one shared absolute local warehouse. The development catalog survives its original MV reference rejection, then drops after SQL cleanup. The isolated fixture owns provider shutdown.",
+            "Two native 1FE+3BE deployments use the same private rest-mv catalog and absolute local warehouse. A static peer creates the MV. The development catalog refreshes it, survives the MV reference rejection, and drops after SQL cleanup.",
         );
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
-            detail: "requires an isolated local-warehouse Iceberg REST fixture and native 1FE+3BE",
+            detail: "requires private local-warehouse rest-mv and two native 1FE+3BE deployments",
         });
         declaration
     }
@@ -224,7 +228,7 @@ impl Scenario for CatalogDropBlockedByMv {
         root: &Path,
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = LocalWarehouseRestFixture::start(root, budget)?;
+        let fixture = LocalWarehouseRestFixture::start_mv(root, budget)?;
         let mut slot = self
             .fixture
             .lock()
@@ -236,7 +240,7 @@ impl Scenario for CatalogDropBlockedByMv {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create_catalog, rest_uri) = {
+        let (create_catalog, rest_uri, warehouse) = {
             let slot = self
                 .fixture
                 .lock()
@@ -245,12 +249,14 @@ impl Scenario for CatalogDropBlockedByMv {
                 .as_ref()
                 .context("W6 fixture is missing after launch")?;
             let rest_uri = fixture.uri().to_owned();
-            let warehouse = fixture.warehouse_uri().replace('\'', "''");
+            let warehouse = fixture.warehouse_uri().to_owned();
+            let quoted_warehouse = warehouse.replace('\'', "''");
             (
                 format!(
-                    "CREATE CATALOG {W6_CATALOG} USING iceberg WITH (\"iceberg.catalog.type\"='rest', \"iceberg.rest-catalog.uri\"='{rest_uri}', \"iceberg.rest-catalog.warehouse\"='{warehouse}')"
+                    "CREATE CATALOG {W6_CATALOG} USING iceberg WITH (\"iceberg.catalog.type\"='rest', \"iceberg.rest-catalog.uri\"='{rest_uri}', \"iceberg.rest-catalog.warehouse\"='{quoted_warehouse}')"
                 ),
                 rest_uri,
+                warehouse,
             )
         };
         let mut connection =
@@ -267,10 +273,16 @@ impl Scenario for CatalogDropBlockedByMv {
             &connection.execute("INSERT INTO base_orders VALUES ROW(1, 10), ROW(2, 20)")?,
             2,
         )?;
-        connection.execute(
-            "CREATE MATERIALIZED VIEW target_mv AS SELECT order_id, amount FROM base_orders",
-        )?;
+        let (storage, before) = seed_w6_materialized_view(context, &rest_uri, &warehouse)?;
         connection.execute("REFRESH MATERIALIZED VIEW target_mv")?;
+        let published = load_metadata(context, &rest_uri, "ns", &storage)?;
+        ensure!(
+            published["table-uuid"] == before["table-uuid"]
+                && published["current-snapshot-id"]
+                    .as_i64()
+                    .is_some_and(|id| id > 0),
+            "dynamic refresh did not publish the original private storage table"
+        );
 
         let drop_catalog = format!("DROP CATALOG {W6_CATALOG}");
         let rejected = connection
@@ -302,6 +314,21 @@ impl Scenario for CatalogDropBlockedByMv {
         )?;
 
         connection.execute("DROP MATERIALIZED VIEW target_mv")?;
+        let missing_view = current_mv_storage_name(context, &rest_uri, "ns", "target_mv")
+            .err()
+            .context("dropped W6 View is still present")?;
+        let missing_table = load_metadata(context, &rest_uri, "ns", &storage)
+            .err()
+            .context("dropped W6 storage table is still present")?;
+        for error in [missing_view, missing_table] {
+            ensure!(
+                error
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    == Some(reqwest::StatusCode::NOT_FOUND),
+                "W6 could not prove exact REST absence: {error:#}"
+            );
+        }
         connection.execute("DROP TABLE base_orders")?;
         connection.execute(format!("DROP SCHEMA {W6_CATALOG}.ns"))?;
         connection
@@ -337,6 +364,12 @@ impl Scenario for CatalogDropBlockedByMv {
             context.scenario_root().join("w6-drop-reference.json"),
             serde_json::to_vec_pretty(&json!({
                 "catalog": W6_CATALOG,
+                "storage": {
+                    "name": storage,
+                    "uuid": published["table-uuid"],
+                    "first_snapshot": published["current-snapshot-id"],
+                    "view_and_storage_absence_status": 404,
+                },
                 "rejection": {"code": error.error_code, "name": error.error_name, "type": error.error_type, "message": error.message},
                 "retained_rows": retained_rows,
                 "second_drop": "succeeded",
@@ -358,6 +391,66 @@ impl Scenario for CatalogDropBlockedByMv {
         }
         Ok(())
     }
+}
+
+fn seed_w6_materialized_view(
+    context: &ScenarioContext,
+    rest: &str,
+    warehouse: &str,
+) -> Result<(String, Value)> {
+    let catalog_root = context.scenario_root().join("w6-static-peer-catalog");
+    std::fs::create_dir(&catalog_root)?;
+    let mut launch = ScenarioLaunchConfig::default();
+    install_role_local_catalogs(
+        &catalog_root,
+        &mut launch,
+        &[RoleCatalogFixture {
+            name: W6_CATALOG.into(),
+            properties: BTreeMap::from([
+                ("connector.name".into(), "iceberg".into()),
+                ("iceberg.catalog.type".into(), "REST".into()),
+                ("iceberg.rest-catalog.uri".into(), rest.into()),
+                ("iceberg.rest-catalog.warehouse".into(), warehouse.into()),
+            ]),
+            extension: Some(BTreeMap::from([(
+                "iceberg.rest.view-storage-table.enabled".into(),
+                "true".into(),
+            )])),
+            trino_compatible: true,
+        }],
+    )?;
+    let mut peer = context.launch_peer_cluster("w6-static-peer", launch)?;
+    peer.retain_runtime_artifacts();
+    let seeded = (|| {
+        let mut sql = sql::SqlSession::new(
+            peer.sql_user(),
+            peer.runtime().fe_trino_port,
+            context.deadline(),
+        )?;
+        sql.execute(format!("USE {W6_CATALOG}.ns"))?;
+        sql.execute(
+            "CREATE MATERIALIZED VIEW target_mv AS SELECT order_id, amount FROM base_orders",
+        )?;
+        let storage = current_mv_storage_name(context, rest, "ns", "target_mv")?;
+        let metadata = load_metadata(context, rest, "ns", &storage)?;
+        ensure!(
+            metadata["table-uuid"].as_str().is_some()
+                && metadata["current-snapshot-id"]
+                    .as_i64()
+                    .is_none_or(|id| id == -1)
+                && metadata["snapshots"].as_array().is_none_or(Vec::is_empty),
+            "the static peer did not leave a snapshotless current-model S"
+        );
+        Ok((storage, metadata))
+    })();
+    let exit = peer.shutdown().and_then(|()| {
+        ensure!(
+            peer.writer_exit_observed(),
+            "W6 static peer has no writer exit proof"
+        );
+        Ok(())
+    });
+    with_cleanup(seeded, exit)
 }
 
 fn require_catalog_absent(context: &mut ScenarioContext, catalog: &str) -> Result<()> {

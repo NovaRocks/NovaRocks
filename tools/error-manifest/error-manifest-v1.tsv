@@ -50,6 +50,8 @@ sql.admit.kill_query_target_not_found	Execution
 sql.admit.kill_query_target_not_running	Execution
 sql.admit.materialized_view_target	Admit
 sql.admit.merge_unsupported_form	Admit
+sql.admit.mv_rename_missing_catalog	Admit
+sql.admit.mv_rename_missing_schema	Admit
 sql.admit.not_in_transaction	Admit
 sql.admit.persisted_definition_semantics_unsupported	Admit
 sql.admit.prepared_statement_not_found	Admit

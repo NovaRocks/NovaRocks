@@ -19,9 +19,9 @@ try {
   import org.apache.iceberg.spark.Spark3Util
   import org.apache.iceberg.types.Type.TypeID
 
-  val sourceName = "ice_rest.ns.aggregate_sketch_source"
-  val stateName = "ice_rest.ns.__STATE__"
-  val resultName = "ice_rest.ns.aggregate_sketch_mv"
+  val sourceName = "ice_rest_mv.ns.aggregate_sketch_source"
+  val stateName = "ice_rest_mv.ns.__STATE__"
+  val resultName = "ice_rest_mv.ns.__RESULT_NAME__"
   val source = Spark3Util.loadIcebergTable(spark, sourceName)
   val state = Spark3Util.loadIcebergTable(spark, stateName)
   val result = Spark3Util.loadIcebergTable(spark, resultName)

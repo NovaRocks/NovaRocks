@@ -36,12 +36,16 @@ use crate::commit::staging::{PreparedChange, Preparer, StagedView, StagingBase};
 use crate::document_storage::{keyed, observation};
 use novarocks_spi::connector::{
     ConnectorProviderBindingKey, DocumentIdentity, KeyedDocumentObservationRequest,
-    KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent, KeyedRetirement, KeyedSlotChange,
+    KeyedMarkerWrite, KeyedMutation, KeyedMutationIntent, KeyedMvStorageReset, KeyedRetirement,
+    KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER,
 };
 use sha2::{Digest, Sha256};
 
 pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOperation {
-    if matches!(documents.mutation, KeyedMutation::Retirement(_)) {
+    if matches!(
+        documents.mutation,
+        KeyedMutation::Retirement(_) | KeyedMutation::StorageReset(_)
+    ) {
         CatalogOperation::PublishDocuments
     } else {
         CatalogOperation::UpdateDocuments
@@ -108,13 +112,25 @@ fn fenced_marker_base_changed() -> crate::iceberg::Error {
     )
 }
 
-fn prepare_slot_storage_prefix(
+fn prepare_storage_prefix(
     provider: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     documents: &KeyedMutationIntent,
     metadata: &crate::iceberg::spec::TableMetadata,
     original_prefix: PreparedChange,
 ) -> Result<(PreparedChange, Option<[u8; 32]>), ConnectorError> {
+    if let KeyedMutation::StorageReset(reset) = &documents.mutation {
+        let payload = reset.layout.payload();
+        payload.validate_owner(documents.admission.owner())?;
+        let change =
+            payload.value::<PreparedChange>(documents.admission.owner().instance_id.as_str())?;
+        for requirement in &change.requirements {
+            requirement.check(Some(metadata)).map_err(|error| {
+                invalid(format!("Iceberg MV storage reset base changed: {error}"))
+            })?;
+        }
+        return Ok((change.as_ref().clone(), None));
+    }
     let KeyedMutation::SlotChangeWithTableProperties { properties, .. } = &documents.mutation
     else {
         return Ok((original_prefix, None));
@@ -141,6 +157,59 @@ fn prepare_slot_storage_prefix(
     let digest = hasher.finalize().into();
     request.context.check_active()?;
     Ok((prefix, Some(digest)))
+}
+
+fn storage_reset_evidence_target(
+    frozen: &FrozenRequest,
+    reset: &KeyedMvStorageReset,
+    uuid: uuid::Uuid,
+    parent: Option<i64>,
+) -> crate::iceberg::Result<IcebergMutationEvidenceTarget> {
+    let base = reset.layout.base();
+    let location = observation::metadata_location(&base.metadata).map_err(document_error)?;
+    if parent != base.metadata.snapshot_id()
+        || !matches!(frozen.base(), BaseIdentity::Existing { metadata_location, .. } if metadata_location == &location)
+    {
+        return Err(crate::iceberg::Error::new(
+            crate::iceberg::ErrorKind::CatalogCommitConflicts,
+            "MV storage reset lost its exact observed base before dispatch",
+        ));
+    }
+    let target = base.admission.target();
+    let selected = frozen
+        .ref_snapshot_after("main")
+        .ok_or_else(|| document_error(internal("MV storage reset has no selected snapshot")))?;
+    let record = reset.record().map_err(document_error)?;
+    let key = keyed::keys::record_key(&record.owner, &record.name);
+    let envelope = keyed::record::encode_record(&record).map_err(document_error)?;
+    let root = record
+        .binding
+        .ok_or_else(|| document_error(internal("MV storage reset has no replacement root")))?
+        .to_hex();
+    let matches = frozen.updates().iter().any(|update| {
+        matches!(update, TableUpdate::AddSnapshot { snapshot }
+        if snapshot.snapshot_id() == selected
+            && snapshot.parent_snapshot_id() == parent
+            && snapshot.summary().operation == crate::iceberg::spec::Operation::Delete
+            && snapshot.summary().additional_properties.get(&key) == Some(&envelope))
+    });
+    if !matches
+        || frozen.final_property_update(&keyed::keys::root_key(MV_RESULT_DOCUMENT_OWNER))
+            != Some(root.as_str())
+    {
+        return Err(document_error(internal(
+            "MV storage reset lost its selected snapshot or binding",
+        )));
+    }
+    Ok(IcebergMutationEvidenceTarget::KeyedStorageReset {
+        namespace: target.namespace.to_string(),
+        table: target.table.to_string(),
+        table_uuid: uuid.to_string(),
+        operation_id: base.admission.operation_id().to_bytes(),
+        asserted_parent: parent,
+        preselected_snapshot: selected,
+        record_envelope: envelope,
+    })
 }
 
 fn slot_change_evidence_target(
@@ -324,6 +393,19 @@ fn mutation_intent(
                 },
             },
         ),
+        KeyedMutation::StorageReset(reset) => (
+            RequestShape::SnapshotProducing,
+            Vec::new(),
+            CommitProtocol::MvStorageReset {
+                admitted: MvRefreshDependencies {
+                    roots: std::collections::BTreeMap::from([(
+                        MV_RESULT_DOCUMENT_OWNER.to_owned(),
+                        Some(reset.layout.base().root),
+                    )]),
+                    slots: Default::default(),
+                },
+            },
+        ),
         KeyedMutation::Expiry(_) => (
             RequestShape::DocumentExpiry,
             vec![Dependency::NoRead],
@@ -418,7 +500,7 @@ pub(super) fn execute(
         return Ok(conflict);
     }
     let (prefix, storage_effect) =
-        match prepare_slot_storage_prefix(provider, request, documents, &metadata, prefix) {
+        match prepare_storage_prefix(provider, request, documents, &metadata, prefix) {
             Ok(prepared) => prepared,
             Err(error) => return Ok(known_uncommitted(error)),
         };
@@ -498,6 +580,9 @@ pub(super) fn execute(
                 KeyedMutation::Retirement(retirement) => {
                     retirement_evidence_target(frozen, retirement, target, *uuid, *parent)?
                 }
+                KeyedMutation::StorageReset(reset) => {
+                    storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
+                }
                 KeyedMutation::Expiry(_) => IcebergMutationEvidenceTarget::KeyedExpiry {
                     namespace: target.namespace.to_string(),
                     table: target.table.to_string(),
@@ -563,6 +648,9 @@ pub(super) fn execute(
                 retirement: retirement.as_ref().clone(),
             }))
         }
+        KeyedMutation::StorageReset(reset) => Some(Box::new(
+            crate::commit::storage_reset::StorageResetPreparer(reset.as_ref().clone()),
+        )),
         KeyedMutation::Expiry(_) => None,
     };
     let run_operation = operation.clone();
@@ -782,7 +870,7 @@ pub(super) async fn execute_async(
         return Ok(conflict);
     }
     let (prefix, storage_effect) =
-        match prepare_slot_storage_prefix(provider, request, documents, &metadata, prefix) {
+        match prepare_storage_prefix(provider, request, documents, &metadata, prefix) {
             Ok(prepared) => prepared,
             Err(error) => return Ok(known_uncommitted(error)),
         };
@@ -862,6 +950,9 @@ pub(super) async fn execute_async(
                 KeyedMutation::Retirement(retirement) => {
                     retirement_evidence_target(frozen, retirement, target, *uuid, *parent)?
                 }
+                KeyedMutation::StorageReset(reset) => {
+                    storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
+                }
                 KeyedMutation::Expiry(_) => IcebergMutationEvidenceTarget::KeyedExpiry {
                     namespace: target.namespace.to_string(),
                     table: target.table.to_string(),
@@ -926,6 +1017,9 @@ pub(super) async fn execute_async(
                 retirement: retirement.as_ref().clone(),
             }))
         }
+        KeyedMutation::StorageReset(reset) => Some(Box::new(
+            crate::commit::storage_reset::StorageResetPreparer(reset.as_ref().clone()),
+        )),
         KeyedMutation::Expiry(_) => None,
     };
     let preparers: Vec<&dyn Preparer> = preparer

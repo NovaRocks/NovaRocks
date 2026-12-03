@@ -112,7 +112,9 @@ pub(crate) fn tagged_mv_document_demands(
     sql: &str,
 ) -> Result<Vec<MvDocumentDemand>> {
     validate_test_capability_tags(tags)?;
-    if !tags.iter().any(|tag| tag == MV_DOCUMENT_OBSERVATION_TAG) {
+    if crate::shell::is_shell_step(sql)
+        || !tags.iter().any(|tag| tag == MV_DOCUMENT_OBSERVATION_TAG)
+    {
         return Ok(vec![]);
     }
     let mut demands = Vec::new();

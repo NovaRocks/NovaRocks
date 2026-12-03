@@ -123,7 +123,8 @@ pub(super) fn verify(
         "publish the first exact AVG state and result",
         &refresh,
     )?;
-    let s_before = load_metadata(context, rest, "ns", RESULT)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+    let s_before = load_metadata(context, rest, "ns", &storage)?;
     let s0 = window_snapshot(&s_before)?;
     let (state, state_uuid) = state_binding(&s_before)?;
     let t_before = load_metadata(context, rest, "ns", &state)?;
@@ -167,7 +168,7 @@ pub(super) fn verify(
     let log_start = context.handle().fe_server_info_log()?;
     let refresh_start = objects.events().len();
     let tc = proxy.mutation_counts("ns", &state);
-    let sc = proxy.mutation_counts("ns", RESULT);
+    let sc = proxy.mutation_counts("ns", &storage);
     let outcome = query(
         context,
         &mut sql,
@@ -189,9 +190,9 @@ pub(super) fn verify(
     );
     let plan = observed_plan(context, &log_start, s0, h)?;
     require_content_commit_count(tc, proxy.mutation_counts("ns", &state), 1)?;
-    require_content_commit_count(sc, proxy.mutation_counts("ns", RESULT), 1)?;
+    require_content_commit_count(sc, proxy.mutation_counts("ns", &storage), 1)?;
     let t_after = load_metadata(context, rest, "ns", &state)?;
-    let s_after = load_metadata(context, rest, "ns", RESULT)?;
+    let s_after = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let t = window_snapshot(&t_after)?;
     let s = window_snapshot(&s_after)?;
     require_parent(&t_after, t, h)?;
@@ -215,6 +216,7 @@ pub(super) fn verify(
     )?)?;
     ensure!(visible == ordinary && visible == expected_bits(0.0_f64.to_bits()));
     let publication = Publication {
+        storage: &storage,
         source_uuid: uuid(&source_to)?,
         state: &state,
         state_uuid: &state_uuid,
@@ -284,7 +286,7 @@ pub(super) fn verify(
     require_parent(&refused_source, refused_to, to)?;
     let before_refusal = context.handle().fe_server_info_log()?;
     let tc = proxy.mutation_counts("ns", &state);
-    let sc = proxy.mutation_counts("ns", RESULT);
+    let sc = proxy.mutation_counts("ns", &storage);
     let failure = match query(
         context,
         &mut sql,
@@ -305,7 +307,7 @@ pub(super) fn verify(
     );
     let refused_plan = observed_plan(context, &before_refusal, s, t)?;
     let t_unchanged = load_metadata(context, rest, "ns", &state)?;
-    let s_unchanged = load_metadata(context, rest, "ns", RESULT)?;
+    let s_unchanged = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     ensure!(
         window_snapshot(&t_unchanged)? == t
             && window_snapshot(&s_unchanged)? == s
@@ -313,7 +315,7 @@ pub(super) fn verify(
             && visible_bits(context, &mut sql)? == visible
     );
     require_content_commit_count(tc, proxy.mutation_counts("ns", &state), 0)?;
-    require_content_commit_count(sc, proxy.mutation_counts("ns", RESULT), 0)?;
+    require_content_commit_count(sc, proxy.mutation_counts("ns", &storage), 0)?;
     fs::write(
         artifact.join("refusal.json"),
         serde_json::to_vec_pretty(&json!({

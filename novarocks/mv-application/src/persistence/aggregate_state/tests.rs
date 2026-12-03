@@ -26,11 +26,13 @@ use crate::persistence::{
     },
     identity::{ObjectIdentity, PublicationIdentity},
     keyed_documents::{
-        MV_DOCUMENT_OWNER, build_private_aggregate_keyed_versions, keyed_publication_document_set,
-        keyed_view_fixture, named_drop_identity, resolve_current_keyed_documents,
-        resolve_historical_keyed_publication,
+        MV_DOCUMENT_OWNER, build_view_keyed_versions, keyed_publication_document_set,
+        keyed_view_fixture, resolve_current_view_documents, resolve_historical_keyed_publication,
     },
-    test_support::{MvDocumentFixture, aggregate_contract, fixture_type},
+    test_support::{
+        MvDocumentFixture, aggregate_contract, fixture_public_view, fixture_type,
+        prepare_fixture_view_binding,
+    },
 };
 
 fn layout(row_count_field: i32) -> AggregateStateLayout {
@@ -244,6 +246,7 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
     let mut binding = MvDocumentFixture::new().binding;
     binding.aggregate_state = Some(state_binding(&latest_layout, 2, Uuid::from_bytes([3; 16])));
     let record = AggregateStateRecord {
+        generation: AggregateStateGeneration::DefinitionDocument,
         operation: ConnectorMutationOperationId::from_bytes([5; 16]),
         update: AggregateStateUpdate::Complete,
         binding: DocumentIdentity::from_bytes([6; 32]),
@@ -317,11 +320,28 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
         assert!(decode_aggregate_state_payload(&original[..end]).is_err());
     }
     let mut unknown = original.to_vec();
-    unknown[1] = 2;
+    unknown[1] = 3;
     assert!(matches!(
         decode_aggregate_state_payload(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 2, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 3, .. })
     ));
+    for reset_operation_id in [None, Some([12; 16])] {
+        let view_record = AggregateStateRecord {
+            generation: AggregateStateGeneration::PublicView { reset_operation_id },
+            ..latest_record.clone()
+        };
+        let encoded = encode_aggregate_state_payload(&view_record).unwrap();
+        assert_eq!(&encoded.as_bytes()[..2], &[0x08, 2]);
+        assert_eq!(
+            decode_aggregate_state_payload(encoded.as_bytes()).unwrap(),
+            view_record
+        );
+        assert!(
+            view_record
+                .validate_against_binding(view_record.binding, &binding)
+                .is_err()
+        );
+    }
     let mut incremental_record = AggregateStateRecord {
         update: AggregateStateUpdate::Incremental,
         ..latest_record
@@ -369,16 +389,17 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
             PhysicalFieldLogicalIdentity::Output(_)
         )
     });
+    let public = fixture_public_view(&view.table, &fixture.definition);
     let make = |layout, state| {
         let version = build_aggregate_state_layout_version(&layout).unwrap();
         let mut binding = fixture.binding.clone();
         binding.aggregate_state = Some(state_binding(&version, state, storage_uuid));
-        build_private_aggregate_keyed_versions(
-            &fixture.definition,
+        prepare_fixture_view_binding(&mut binding, &public).unwrap();
+        build_view_keyed_versions(
             &fixture.interpretation,
             binding,
             fixture.mapping.clone(),
-            version,
+            Some(version),
         )
         .unwrap()
     };
@@ -424,7 +445,7 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
         .into_iter()
         .map(|v| (v.identity(), v))
         .collect();
-    let cold = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let cold = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     assert!(cold.is_never_published());
     assert_eq!(
         cold.root_aggregate_state_binding().unwrap(),
@@ -495,16 +516,16 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
     let binding_bytes = encode_binding(&old_versions.binding_document)
         .unwrap()
         .into_bytes();
-    assert_eq!(&binding_bytes[..2], &[8, 3]);
+    assert_eq!(&binding_bytes[..2], &[8, 4]);
     assert_eq!(
         decode_binding(&binding_bytes).unwrap(),
         old_versions.binding_document
     );
     let mut unknown = binding_bytes;
-    unknown[1] = 4;
+    unknown[1] = 5;
     assert!(matches!(
         decode_binding(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 4, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 5, .. })
     ));
 
     view.roots = mv_root(new_versions.binding.identity());
@@ -523,7 +544,7 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
     };
     view.metadata_version =
         ConnectorCommittedVersion::try_new(Bytes::from_static(b"metadata-18"), Some(18)).unwrap();
-    let cold = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let cold = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     assert_eq!(
         cold.servable_publication().unwrap().state_snapshot,
         Some(26)
@@ -538,7 +559,7 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
     let root = dangling.roots.get_mut(MV_DOCUMENT_OWNER).unwrap();
     root.identity = DocumentIdentity::from_bytes([42; 32]);
     root.dangling = true;
-    let observed = resolve_current_keyed_documents(dangling, catalog.clone()).unwrap();
+    let observed = resolve_current_view_documents(dangling, catalog.clone(), &public).unwrap();
     assert_eq!(
         observed.servable_publication().unwrap().state_snapshot,
         Some(26)
@@ -548,10 +569,6 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
         Err(MvDocumentError::Contract(_))
     ));
 
-    assert_eq!(
-        named_drop_identity(&view, catalog).unwrap().aggregate_state,
-        Some(new_binding.clone())
-    );
     let token = FullObservationToken::try_new(
         view.owner.clone(),
         view.table.clone(),

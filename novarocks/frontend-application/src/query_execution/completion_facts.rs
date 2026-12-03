@@ -31,6 +31,7 @@
 mod planning_cpu;
 mod provider_source;
 mod system_source;
+mod view_storage;
 pub(crate) use planning_cpu::{
     CompletedReadCpuInput, FrontendPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose,
@@ -103,11 +104,21 @@ pub(crate) struct CompletionFactOwners {
     mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
+    view_read_functions: Option<view_storage::ViewReadFunctions>,
     blocking: ConnectorBlockingIoSupervisor,
     required_constants: Arc<crate::RequiredConstantInterpreter>,
 }
 
 impl CompletionFactOwners {
+    pub(crate) fn with_mv_view_functions(
+        mut self,
+        catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
+        policy: novarocks_functions::ConstantValidation,
+    ) -> Self {
+        self.view_read_functions = Some(view_storage::ViewReadFunctions { catalog, policy });
+        self
+    }
+
     fn materialized_view_management(
         &self,
     ) -> Arc<novarocks_mv_application::management::ManagementEntrance> {
@@ -164,6 +175,7 @@ impl CompletionFactOwners {
             state_store: None,
             required_constants,
             mv_storage_observation,
+            view_read_functions: None,
             blocking,
         }
     }
@@ -368,6 +380,28 @@ impl FrontendCatalogFacts {
             resolving: tokio::sync::Mutex::const_new(()),
         }
     }
+
+    fn materializer(
+        &self,
+    ) -> Result<
+        crate::catalog_application::query_materializer::CatalogServiceMaterializer<'_>,
+        SqlCompileError,
+    > {
+        let loader = iceberg_table_binding_loader(
+            self.owners.connector_control.as_ref(),
+            self.scope.connector_context.clone(),
+        );
+        Ok(CatalogServiceMaterializer::new_with_query_local_overlays(
+            self.scope.current_catalog.as_deref(),
+            self.owners.catalog_service.as_ref(),
+            Arc::clone(&self.scope.bindings),
+            loader,
+            self.scope.query_local_overlays.clone(),
+        )
+        .with_catalog_application(self.owners.catalog_application.as_deref())
+        .with_local_views(self.local_views.clone()?)
+        .with_system_relations(self.owners.system_relations().clone()))
+    }
 }
 
 #[async_trait]
@@ -392,20 +426,8 @@ impl CatalogFactPort for FrontendCatalogFacts {
             ));
         }
 
-        let loader = iceberg_table_binding_loader(
-            self.owners.connector_control.as_ref(),
-            self.scope.connector_context.clone(),
-        );
-        let materializer = CatalogServiceMaterializer::new_with_query_local_overlays(
-            self.scope.current_catalog.as_deref(),
-            self.owners.catalog_service.as_ref(),
-            Arc::clone(&self.scope.bindings),
-            loader,
-            self.scope.query_local_overlays.clone(),
-        )
-        .with_catalog_application(self.owners.catalog_application.as_deref())
-        .with_local_views(self.local_views.clone()?)
-        .with_system_relations(self.owners.system_relations().clone());
+        let materializer = self.materializer()?;
+        let mut visiting = std::collections::HashSet::new();
         let historical_names: std::collections::HashSet<_> = needs
             .iter()
             .filter(|need| need.version().is_some())
@@ -419,12 +441,14 @@ impl CatalogFactPort for FrontendCatalogFacts {
                 continue;
             }
             facts.push(
-                materializer
-                    .resolve_relation_fact_with_coverage(
-                        need,
-                        historical_names.contains(need.relation()),
-                    )
-                    .await?,
+                self.resolve_view_storage(
+                    &materializer,
+                    need,
+                    historical_names.contains(need.relation()),
+                    need.allows_fresh_mv_storage(),
+                    &mut visiting,
+                )
+                .await?,
             );
         }
         Ok(facts)

@@ -120,7 +120,7 @@ pub(crate) fn column_field(
     column_field_with_output(id, column, format_version, next_id, None, false)
 }
 
-fn column_field_with_output(
+pub(super) fn column_field_with_output(
     id: i32,
     column: &ConnectorColumnDefinition,
     format_version: FormatVersion,

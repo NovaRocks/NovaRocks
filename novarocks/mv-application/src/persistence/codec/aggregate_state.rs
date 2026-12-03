@@ -22,7 +22,7 @@ use crate::persistence::{
     aggregate_state::{
         AGGREGATE_GROUP_HASH_SEED, AggregateStateBinding, AggregateStateCall,
         AggregateStateComponent, AggregateStateEncoding, AggregateStateField,
-        AggregateStateGroupKey, AggregateStateHash, AggregateStateLayout,
+        AggregateStateGeneration, AggregateStateGroupKey, AggregateStateHash, AggregateStateLayout,
         AggregateStateLayoutReference, AggregateStateRecord, AggregateStateRelation,
         AggregateStateUpdate, LAYOUT_FORMAT_VERSION,
     },
@@ -31,6 +31,7 @@ use crate::persistence::{
 };
 
 const STATE_RECORD_FORMAT_VERSION: u32 = 1;
+const VIEW_STATE_RECORD_FORMAT_VERSION: u32 = 2;
 
 pub(super) fn encode_binding(value: &AggregateStateBinding) -> proto::AggregateStateBinding {
     proto::AggregateStateBinding {
@@ -420,8 +421,15 @@ pub fn encode_aggregate_state_payload(
     value: &AggregateStateRecord,
 ) -> Result<EncodedDocument, PersistenceCodecError> {
     validate_record(value)?;
+    let (format_version, reset_operation_id) = match value.generation {
+        AggregateStateGeneration::DefinitionDocument => (STATE_RECORD_FORMAT_VERSION, None),
+        AggregateStateGeneration::PublicView { reset_operation_id } => (
+            VIEW_STATE_RECORD_FORMAT_VERSION,
+            reset_operation_id.map(|operation| operation.to_vec()),
+        ),
+    };
     encode_message(proto::AggregateStateRecord {
-        format_version: Some(STATE_RECORD_FORMAT_VERSION),
+        format_version: Some(format_version),
         operation: Some(value.operation.to_bytes().to_vec()),
         update: Some(match value.update {
             AggregateStateUpdate::Incremental => 1,
@@ -431,6 +439,7 @@ pub fn encode_aggregate_state_payload(
         layout: Some(encode_reference(value.layout)),
         from: value.from.as_deref().map(encode_endpoints),
         to: Some(encode_endpoints(&value.to)),
+        reset_operation_id,
     })
 }
 
@@ -440,17 +449,31 @@ pub fn decode_aggregate_state_payload(
     wire::preflight(bytes, wire::Schema::AggregateStateRecord)?;
     let dto = proto::AggregateStateRecord::decode(bytes)
         .map_err(PersistenceCodecError::ProtobufDecode)?;
-    require_format(
-        dto.format_version,
-        STATE_RECORD_FORMAT_VERSION,
-        "aggregate state record",
-    )?;
+    let version = required(dto.format_version, "aggregate_state.format_version")?;
+    let generation = match (version, dto.reset_operation_id) {
+        (STATE_RECORD_FORMAT_VERSION, None) => AggregateStateGeneration::DefinitionDocument,
+        (STATE_RECORD_FORMAT_VERSION, Some(_)) => {
+            return malformed("a retired state record cannot carry a reset operation");
+        }
+        (VIEW_STATE_RECORD_FORMAT_VERSION, value) => AggregateStateGeneration::PublicView {
+            reset_operation_id: value
+                .map(|value| fixed(Some(value), "aggregate_state.reset_operation_id"))
+                .transpose()?,
+        },
+        (version, _) => {
+            return Err(PersistenceCodecError::UnknownFormatVersion {
+                document: "aggregate state record",
+                version,
+            });
+        }
+    };
     let update = match required(dto.update, "aggregate_state.update")? {
         1 => AggregateStateUpdate::Incremental,
         2 => AggregateStateUpdate::Complete,
         _ => return malformed("unknown aggregate state update"),
     };
     let record = AggregateStateRecord {
+        generation,
         operation: ConnectorMutationOperationId::from_bytes(fixed(
             dto.operation,
             "aggregate_state.operation",

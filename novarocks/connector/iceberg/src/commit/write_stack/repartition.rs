@@ -283,7 +283,7 @@ pub(crate) fn prepare_managed_repartition(
     Ok(prepared)
 }
 
-fn committed_partitioning(
+pub(crate) fn committed_partitioning(
     metadata: &TableMetadata,
 ) -> Result<ConnectorCommittedPartitioning, ConnectorError> {
     let committed_fields = metadata

@@ -79,69 +79,6 @@ use super::{
     RemoteEffectPolicy, StartupIsolationEvidence, SystemManagementClock, UnsettledEffect,
 };
 
-/// Fresh deletion-only preparation for an already installed exact target.
-/// It cannot authorize a data projection, publication, or readmission.
-#[derive(Debug)]
-pub struct MvDropManagementObservation {
-    target: ManagedMvTarget,
-    dependencies: ManagementDependencySet,
-    root_binding: novarocks_spi::connector::DocumentIdentity,
-    slots: Option<DropSlotFence>,
-    retired: bool,
-    metadata_version: ConnectorCommittedVersion,
-    aggregate_state: Option<crate::persistence::aggregate_state::AggregateStateBinding>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DropSlotFence {
-    management: novarocks_spi::connector::DocumentIdentity,
-    configuration: novarocks_spi::connector::DocumentIdentity,
-}
-
-impl MvDropManagementObservation {
-    pub fn target(&self) -> &ManagedMvTarget {
-        &self.target
-    }
-
-    pub fn is_retired(&self) -> bool {
-        self.retired
-    }
-
-    pub fn metadata_version(&self) -> &ConnectorCommittedVersion {
-        &self.metadata_version
-    }
-
-    pub fn aggregate_state(
-        &self,
-    ) -> Option<&crate::persistence::aggregate_state::AggregateStateBinding> {
-        self.aggregate_state.as_ref()
-    }
-
-    pub fn request(&self) -> ManagementRequest {
-        ManagementRequest {
-            catalog: self.target.catalog().clone(),
-            table: self.target.table().clone(),
-            expected_object_id: Some(self.target.object_id().clone()),
-            operation: ConnectorDocumentManagementOperation::Drop,
-            expected_dependencies: Some(self.dependencies.clone()),
-            effect_scope: EffectScope::CATALOG_AND_OBJECT_DELETION,
-            frozen_effect_identity: None,
-            create_intent: None,
-        }
-    }
-
-    /// Recheck the preparation after taking the same target's activity lease.
-    pub fn matches(&self, other: &Self) -> bool {
-        self.target == other.target
-            && self.dependencies == other.dependencies
-            && self.root_binding == other.root_binding
-            && self.slots == other.slots
-            && self.retired == other.retired
-            && self.metadata_version == other.metadata_version
-            && self.aggregate_state == other.aggregate_state
-    }
-}
-
 /// Exact MV-domain dependencies frozen before a long computation. Reacquiring
 /// the entrance with an older set fails rather than publishing old output.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -368,7 +305,6 @@ struct TargetAdmissionState {
     pending_continuation: Option<ManagementContinuation>,
     pending_observation: Option<ManagementObservationAuthorization>,
     installed_observation: Option<ManagementObservationLiveness>,
-    retired_drop_slots: Option<DropSlotFence>,
     ready: bool,
     incarnation_mismatch: bool,
     owner_mismatch: bool,
@@ -386,7 +322,6 @@ impl TargetAdmissionState {
                 None | Some(ManagementContinuation::SameOwner { .. })
             )
             && self.pending_observation.is_none()
-            && self.retired_drop_slots.is_none()
             && !self.incarnation_mismatch
             && !self.owner_mismatch
     }
@@ -447,6 +382,21 @@ impl ManagementEntrance {
         lock(&self.inner.names).finish_discovery(catalogs_available);
     }
 
+    pub async fn acquire_public_mv_mutation(
+        &self,
+        keys: impl IntoIterator<Item = super::PublicMvMutationKey>,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<super::PublicMvMutationObligation, ManagementAdmissionError> {
+        let author = self
+            .inner
+            .names
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .public_mv_mutations
+            .clone();
+        author.acquire(keys, cancelled).await
+    }
+
     pub fn accept_name_startup_declaration(&self, evidence: &StartupIsolationEvidence) {
         lock(&self.inner.names).accept_declaration(evidence, self.owner(), self.incarnation());
     }
@@ -459,7 +409,7 @@ impl ManagementEntrance {
         lock(&self.inner.names).take_transition(self.incarnation())
     }
 
-    /// The DROP owner calls this before capturing even an absent table.
+    /// Check isolation before a public name can be observed for management.
     pub fn check_name_startup_grace(&self) -> Result<(), ManagementAdmissionError> {
         check_name_startup_grace(&self.inner)
     }
@@ -517,17 +467,6 @@ impl ManagementEntrance {
             retired.unsettled.remove(&observed_effect);
             retain_retired_target(&self.inner, retired);
         }
-    }
-
-    /// A new UUID releases the old target's local name occupation while the
-    /// original DROP effect remains attributed to the old exact object.
-    pub fn observe_named_replacement(
-        &self,
-        catalog: &CatalogHandle,
-        table: &ConnectorTableIdentity,
-        object: &ConnectorTableObjectId,
-    ) {
-        lock(&self.inner.names).release_displaced_drop_name(catalog, table, object);
     }
 
     pub fn pending_slot_changes(&self, table: &ConnectorTableIdentity) -> usize {
@@ -667,528 +606,6 @@ impl ManagementEntrance {
         Ok(result)
     }
 
-    /// Revoke from the exact actual Current management slot independently of
-    /// publication or root decoding. The caller supplies the actual view from
-    /// its exact document lease; this negative observation grants no capability.
-    pub fn revoke_foreign_current_management(
-        &self,
-        view: &novarocks_spi::connector::KeyedDocumentView,
-        catalog: &CatalogHandle,
-    ) -> Result<bool, crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::keyed_documents::{decode_management_slot, management_slot_name};
-        let Some(slot) = view.slots.get(&management_slot_name()?) else {
-            return Ok(false);
-        };
-        let (owner, incarnation) = decode_management_slot(&slot.value)?;
-        let mut states = lock(&self.inner.state);
-        if let Some(current) = states.get_mut(&view.table)
-            && current.target.catalog() == catalog
-            && current.target.object_id() == &view.object_id
-            && (owner != self.inner.owner || incarnation != self.inner.incarnation)
-        {
-            current.ready = false;
-            current.owner_mismatch = owner != self.inner.owner;
-            current.incarnation_mismatch = incarnation != self.inner.incarnation;
-            if let Some(installed) = &current.installed_observation {
-                installed.close();
-            }
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// Bind an exact named target for deletion after independently verifying its
-    /// definition and interpretation. No cached projection grants this authority.
-    pub async fn observe_named_drop(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        install: bool,
-    ) -> Result<MvDropManagementObservation, crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::keyed_documents::named_drop_identity;
-
-        let view = lease.observe_keyed_documents_async(request.clone()).await?;
-        let observed = named_drop_identity(&view, request.catalog_handle)?;
-        let target = observed.target;
-        let dependencies = ManagementDependencySet::new(
-            *observed.definition_revision.as_bytes(),
-            *observed.interpretation_revision.as_bytes(),
-            None,
-            lease.control_runtime_id(),
-        );
-        if install {
-            self.install_named_target(target.clone(), dependencies.clone(), false);
-        }
-        Ok(MvDropManagementObservation {
-            target,
-            dependencies,
-            root_binding: observed.root_binding,
-            slots: None,
-            retired: view.retired_mv_management_slot,
-            metadata_version: view.metadata_version,
-            aggregate_state: observed.aggregate_state,
-        })
-    }
-
-    /// Observe only the strict current management/root facts needed to delete
-    /// an already installed target. Missing current P never becomes an absent
-    /// publication in a usable projection or a new readmission capability.
-    pub fn observe_keyed_drop(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<
-        (MvDropManagementObservation, SlotChangeConvergence),
-        crate::persistence::documents::MvDocumentError,
-    > {
-        use crate::persistence::{
-            documents::MvDocumentError, keyed_documents::decode_keyed_drop_documents,
-        };
-        let error = |message: &str| MvDocumentError::Contract(message.into());
-        self.validate_keyed_drop_before_observation(lease, &request)?;
-        let mut view = lease
-            .observe_keyed_documents(request.clone())
-            .map_err(MvDocumentError::KeyedStorage)?;
-        // Revoke foreign exact-target authority before C/root decoding and
-        // before consuming any pending slot evidence.
-        if self.revoke_foreign_current_management(&view, &request.catalog_handle)? {
-            return Err(error(
-                "MV DROP Current management slot names another owner or incarnation",
-            ));
-        }
-        let mut documents = decode_keyed_drop_documents(&view, request.catalog_handle.clone())?;
-        let convergence = self.resolve_pending_slot_changes(lease, request.clone())?;
-        if convergence.reinstall_current_projection {
-            view = lease
-                .observe_keyed_documents(request.clone())
-                .map_err(MvDocumentError::KeyedStorage)?;
-            if self.revoke_foreign_current_management(&view, &request.catalog_handle)? {
-                return Err(error(
-                    "MV DROP Current management slot names another owner or incarnation",
-                ));
-            }
-            documents = decode_keyed_drop_documents(&view, request.catalog_handle.clone())?;
-        }
-        self.finish_keyed_drop_observation(lease, &request, documents, convergence)
-    }
-
-    /// Observe the same exact deletion facts using the original async leaves.
-    /// The outer Source retains this future across borrowed waiter cancellation.
-    pub async fn observe_keyed_drop_async(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<
-        (MvDropManagementObservation, SlotChangeConvergence),
-        crate::persistence::documents::MvDocumentError,
-    > {
-        use crate::persistence::{
-            documents::MvDocumentError, keyed_documents::decode_keyed_drop_documents,
-        };
-        let error = |message: &str| MvDocumentError::Contract(message.into());
-        self.validate_keyed_drop_before_observation(lease, &request)?;
-        let mut view = lease
-            .observe_keyed_documents_async(request.clone())
-            .await
-            .map_err(MvDocumentError::KeyedStorage)?;
-        // Revoke foreign exact-target authority before C/root decoding and
-        // before consuming any pending slot evidence.
-        if self.revoke_foreign_current_management(&view, &request.catalog_handle)? {
-            return Err(error(
-                "MV DROP Current management slot names another owner or incarnation",
-            ));
-        }
-        let mut documents = decode_keyed_drop_documents(&view, request.catalog_handle.clone())?;
-        let convergence = self
-            .resolve_pending_slot_changes_async(lease, request.clone())
-            .await?;
-        if convergence.reinstall_current_projection {
-            view = lease
-                .observe_keyed_documents_async(request.clone())
-                .await
-                .map_err(MvDocumentError::KeyedStorage)?;
-            if self.revoke_foreign_current_management(&view, &request.catalog_handle)? {
-                return Err(error(
-                    "MV DROP Current management slot names another owner or incarnation",
-                ));
-            }
-            documents = decode_keyed_drop_documents(&view, request.catalog_handle.clone())?;
-        }
-        self.finish_keyed_drop_observation(lease, &request, documents, convergence)
-    }
-
-    /// A retired envelope may be dropped without a Ready projection. It leaves
-    /// the management entrance closed to all operations other than exact DROP.
-    pub async fn observe_retired_keyed_drop_async(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<MvDropManagementObservation, crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::{
-            documents::MvDocumentError,
-            keyed_documents::{MV_DOCUMENT_OWNER, decode_keyed_drop_documents},
-        };
-        let error = |message: &str| MvDocumentError::Contract(message.into());
-        self.check_name_startup_grace()
-            .map_err(|error| MvDocumentError::Contract(error.to_string()))?;
-        let view = lease.observe_keyed_documents_async(request.clone()).await?;
-        let documents = decode_keyed_drop_documents(&view, request.catalog_handle.clone())?;
-        if !documents.retired || documents.owner != self.inner.owner {
-            return Err(error(
-                "MV DROP requires an exact retired binding of this deployment",
-            ));
-        }
-        if view
-            .markers
-            .keys()
-            .any(|key| key.owner == MV_DOCUMENT_OWNER)
-        {
-            return Err(error(
-                "MV DROP retired binding has unresolved document markers",
-            ));
-        }
-        let unbound = lock(&self.inner.unbound_create);
-        if unbound.contains_key(&view.table) {
-            return Err(error("MV DROP target has an unsettled CREATE"));
-        }
-        let mut state = lock(&self.inner.state);
-        let slots = DropSlotFence {
-            management: documents.management_slot_digest,
-            configuration: documents.configuration_slot_digest,
-        };
-        let dependencies = ManagementDependencySet::new(
-            *documents.definition_revision.as_bytes(),
-            *documents.interpretation_revision.as_bytes(),
-            None,
-            lease.control_runtime_id(),
-        );
-        let current = state
-            .entry(view.table.clone())
-            .or_insert_with(|| TargetAdmissionState {
-                observed_by_name: false,
-                is_aggregate: true,
-                target: documents.target.clone(),
-                dependencies: dependencies.clone(),
-                unsettled: HashMap::new(),
-                pending_slot_changes: HashMap::new(),
-                latest_slot_change_conclusion: None,
-                pending_committed_effect: None,
-                pending_continuation: None,
-                pending_observation: None,
-                installed_observation: Some(ManagementObservationLiveness::new()),
-                retired_drop_slots: Some(slots.clone()),
-                ready: true,
-                incarnation_mismatch: false,
-                owner_mismatch: false,
-            });
-        self.validate_keyed_drop_state(current, lease, &request)?;
-        if current.retired_drop_slots.as_ref() != Some(&slots)
-            || current.dependencies != dependencies
-            || !current.pending_slot_changes.is_empty()
-            || current.pending_continuation.is_some()
-        {
-            return Err(error(
-                "MV DROP retired target observation or retained obligations changed",
-            ));
-        }
-        Ok(MvDropManagementObservation {
-            target: documents.target,
-            dependencies,
-            root_binding: documents.root_binding,
-            slots: Some(slots),
-            retired: true,
-            metadata_version: documents.metadata_version,
-            aggregate_state: None,
-        })
-    }
-
-    fn validate_keyed_drop_state(
-        &self,
-        current: &TargetAdmissionState,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: &novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<(), crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::documents::MvDocumentError;
-        let error = |message: &str| MvDocumentError::Contract(message.into());
-        if current.target.catalog() != &request.catalog_handle
-            || current.target.table() != &request.target
-            || current.target.object_id() != &request.object_id
-            || current.dependencies.control_runtime_id != lease.control_runtime_id()
-        {
-            return Err(error(
-                "MV DROP exact installed target or control runtime changed",
-            ));
-        }
-        if !current.ready
-            || current.owner_mismatch
-            || current.incarnation_mismatch
-            || !current.unsettled.is_empty()
-            || current.pending_committed_effect.is_some()
-            || current.pending_observation.is_some()
-            || !current
-                .installed_observation
-                .as_ref()
-                .is_some_and(ManagementObservationLiveness::is_open)
-        {
-            return Err(error(
-                "MV DROP installed management admission is closed or unsettled",
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_keyed_drop_before_observation(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: &novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<(), crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::documents::MvDocumentError;
-        self.check_name_startup_grace()
-            .map_err(|error| MvDocumentError::Contract(error.to_string()))?;
-        let states = lock(&self.inner.state);
-        let current = states.get(&request.target).ok_or_else(|| {
-            MvDocumentError::Contract("MV DROP target has not been admitted".into())
-        })?;
-        self.validate_keyed_drop_state(current, lease, request)
-    }
-
-    fn finish_keyed_drop_observation(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: &novarocks_spi::connector::KeyedDocumentObservationRequest,
-        documents: crate::persistence::keyed_documents::MvKeyedDropDocuments,
-        convergence: SlotChangeConvergence,
-    ) -> Result<
-        (MvDropManagementObservation, SlotChangeConvergence),
-        crate::persistence::documents::MvDocumentError,
-    > {
-        use crate::persistence::documents::MvDocumentError;
-        let error = |message: &str| MvDocumentError::Contract(message.into());
-        let mut states = lock(&self.inner.state);
-        let current = states
-            .get_mut(&request.target)
-            .ok_or_else(|| error("MV DROP target admission disappeared"))?;
-        self.validate_keyed_drop_state(current, lease, request)?;
-        if current.target != documents.target {
-            return Err(error("MV DROP target changed during observation"));
-        }
-        if documents.owner != self.inner.owner || documents.incarnation != self.inner.incarnation {
-            current.ready = false;
-            current.owner_mismatch = documents.owner != self.inner.owner;
-            current.incarnation_mismatch = documents.incarnation != self.inner.incarnation;
-            if let Some(liveness) = &current.installed_observation {
-                liveness.close();
-            }
-            return Err(error(
-                "MV DROP Current management slot names another owner or incarnation",
-            ));
-        }
-        if current.dependencies.definition_revision != *documents.definition_revision.as_bytes()
-            || current.dependencies.interpretation_revision
-                != *documents.interpretation_revision.as_bytes()
-        {
-            return Err(error(
-                "MV DROP current root definition or interpretation changed",
-            ));
-        }
-        // The publication component is the installed admission's revision gate,
-        // not a claim that this externally modified current snapshot has P.
-        // Do not update admission or publish a replacement projection here.
-        Ok((
-            MvDropManagementObservation {
-                target: documents.target,
-                dependencies: current.dependencies.clone(),
-                root_binding: documents.root_binding,
-                slots: Some(DropSlotFence {
-                    management: documents.management_slot_digest,
-                    configuration: documents.configuration_slot_digest,
-                }),
-                retired: documents.retired,
-                metadata_version: documents.metadata_version,
-                aggregate_state: None,
-            },
-            convergence,
-        ))
-    }
-
-    /// Refresh the capability of an already admitted target from a real,
-    /// retained-lease observation. Pending slot evidence is reconciled here;
-    /// no raw view supplied by a caller can mint this capability.
-    pub fn observe_keyed_admission(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<
-        (
-            crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            MvCurrentManagementAdmission,
-            SlotChangeConvergence,
-        ),
-        crate::persistence::documents::MvDocumentError,
-    > {
-        use crate::persistence::{
-            documents::MvDocumentError,
-            keyed_documents::{
-                observe_current_keyed_view_with_management, resolve_current_keyed_documents,
-            },
-        };
-        let control = lease.control_runtime_id();
-        let catalog = request.catalog_handle.clone();
-        let (view, convergence) = observe_current_keyed_view_with_management(lease, request, self)?;
-        if self.revoke_foreign_current_management(&view, &catalog)? {
-            return Err(MvDocumentError::Contract(
-                "keyed observation Current management names another owner or incarnation".into(),
-            ));
-        }
-        let documents = resolve_current_keyed_documents(view, catalog)?;
-        let mut states = lock(&self.inner.state);
-        let current = states.get_mut(&documents.view.table).ok_or_else(|| {
-            MvDocumentError::Contract("keyed observation target has not been admitted".into())
-        })?;
-        if current.target != documents.management_target {
-            return Err(MvDocumentError::Contract(
-                "keyed observation cannot renew another target admission".into(),
-            ));
-        }
-        if !current.ready
-            || !current.unsettled.is_empty()
-            || current.pending_committed_effect.is_some()
-            || current.pending_observation.is_some()
-        {
-            return Err(MvDocumentError::Contract(
-                "keyed observation cannot renew this target admission".into(),
-            ));
-        }
-        let liveness = current
-            .installed_observation
-            .as_ref()
-            .filter(|live| live.is_open())
-            .cloned()
-            .ok_or_else(|| {
-                MvDocumentError::Contract("keyed observation target admission is closed".into())
-            })?;
-        current.dependencies = documents.management_dependencies(control);
-        let admission = MvCurrentManagementAdmission {
-            target: documents.management_target.clone(),
-            metadata_version: documents.view.metadata_version.clone(),
-            liveness,
-        };
-        Ok((documents, admission, convergence))
-    }
-
-    pub async fn observe_keyed_admission_async(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<
-        (
-            crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            MvCurrentManagementAdmission,
-            SlotChangeConvergence,
-        ),
-        crate::persistence::documents::MvDocumentError,
-    > {
-        self.observe_keyed_admission_async_inner(lease, request, None)
-            .await
-    }
-
-    /// Renew an already admitted target only from the expected provider Current
-    /// while the entrance still holds the caller's previously admitted dependencies.
-    pub async fn observe_exact_keyed_admission_async(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        expected: &novarocks_spi::connector::KeyedDocumentView,
-        previous: &ManagementDependencySet,
-    ) -> Result<
-        (
-            crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            MvCurrentManagementAdmission,
-            SlotChangeConvergence,
-        ),
-        crate::persistence::documents::MvDocumentError,
-    > {
-        self.observe_keyed_admission_async_inner(lease, request, Some((expected, previous)))
-            .await
-    }
-
-    async fn observe_keyed_admission_async_inner(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-        exact: Option<(
-            &novarocks_spi::connector::KeyedDocumentView,
-            &ManagementDependencySet,
-        )>,
-    ) -> Result<
-        (
-            crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            MvCurrentManagementAdmission,
-            SlotChangeConvergence,
-        ),
-        crate::persistence::documents::MvDocumentError,
-    > {
-        use crate::persistence::{
-            documents::MvDocumentError,
-            keyed_documents::{
-                observe_current_keyed_view_with_management_async, resolve_current_keyed_documents,
-            },
-        };
-        let control = lease.control_runtime_id();
-        let catalog = request.catalog_handle.clone();
-        let (view, convergence) =
-            observe_current_keyed_view_with_management_async(lease, request, self).await?;
-        if self.revoke_foreign_current_management(&view, &catalog)? {
-            return Err(MvDocumentError::Contract(
-                "keyed observation Current management names another owner or incarnation".into(),
-            ));
-        }
-        if exact.is_some_and(|(expected, _)| expected != &view) {
-            return Err(MvDocumentError::Contract(
-                "keyed observation Current differs from the expected view".into(),
-            ));
-        }
-        let documents = resolve_current_keyed_documents(view, catalog)?;
-        let mut states = lock(&self.inner.state);
-        let current = states.get_mut(&documents.view.table).ok_or_else(|| {
-            MvDocumentError::Contract("keyed observation target has not been admitted".into())
-        })?;
-        if current.target != documents.management_target {
-            return Err(MvDocumentError::Contract(
-                "keyed observation cannot renew another target admission".into(),
-            ));
-        }
-        if !current.ready
-            || !current.unsettled.is_empty()
-            || current.pending_committed_effect.is_some()
-            || current.pending_observation.is_some()
-        {
-            return Err(MvDocumentError::Contract(
-                "keyed observation cannot renew this target admission".into(),
-            ));
-        }
-        let liveness = current
-            .installed_observation
-            .as_ref()
-            .filter(|live| live.is_open())
-            .cloned()
-            .ok_or_else(|| {
-                MvDocumentError::Contract("keyed observation target admission is closed".into())
-            })?;
-        if exact.is_some_and(|(_, previous)| previous != &current.dependencies) {
-            return Err(MvDocumentError::Contract(
-                "keyed observation previously admitted dependencies changed".into(),
-            ));
-        }
-        current.dependencies = documents.management_dependencies(control);
-        let admission = MvCurrentManagementAdmission {
-            target: documents.management_target.clone(),
-            metadata_version: documents.view.metadata_version.clone(),
-            liveness,
-        };
-        Ok((documents, admission, convergence))
-    }
-
     pub fn owner(&self) -> &DeploymentOwner {
         &self.inner.owner
     }
@@ -1280,7 +697,6 @@ impl ManagementEntrance {
                 pending_continuation: None,
                 pending_observation: None,
                 installed_observation: Some(observation.liveness().clone()),
-                retired_drop_slots: None,
                 ready: true,
                 incarnation_mismatch: false,
                 owner_mismatch: false,
@@ -1329,7 +745,6 @@ impl ManagementEntrance {
                 pending_continuation: None,
                 pending_observation: None,
                 installed_observation: Some(liveness.clone()),
-                retired_drop_slots: None,
                 ready: true,
                 incarnation_mismatch: false,
                 owner_mismatch: false,
@@ -1498,7 +913,6 @@ impl ManagementEntrance {
                 }),
                 pending_observation: None,
                 installed_observation: None,
-                retired_drop_slots: None,
                 ready: false,
                 incarnation_mismatch: false,
                 owner_mismatch: false,
@@ -1589,7 +1003,6 @@ impl ManagementEntrance {
                 pending_continuation: Some(continuation.clone()),
                 pending_observation: Some(authorization.clone()),
                 installed_observation: None,
-                retired_drop_slots: None,
                 ready: false,
                 incarnation_mismatch: false,
                 owner_mismatch: false,
@@ -1824,143 +1237,10 @@ impl ManagementEntrance {
         if !current.ready {
             return MvManagementPhase::AwaitingObservation;
         }
-        if current.retired_drop_slots.is_some() {
-            return MvManagementPhase::NotObserved;
-        }
         if activity.active {
             return MvManagementPhase::Managing;
         }
         MvManagementPhase::Manageable
-    }
-
-    /// Freeze the dependencies of an existing entrance before observing
-    /// provider Current. The later exact renewal still checks liveness and
-    /// compares this value under the management lock.
-    pub fn dependencies_for_current_renewal(
-        &self,
-        table: &ConnectorTableIdentity,
-    ) -> Option<ManagementDependencySet> {
-        lock(&self.inner.state)
-            .get(table)
-            .map(|current| current.dependencies.clone())
-    }
-
-    /// Close this process's admission when a provider Current observation of
-    /// the exact installed target names another owner or incarnation. An already
-    /// dispatched effect is not revoked; this only stops future admissions.
-    /// Historical observations must never be passed to this method.
-    pub fn close_on_keyed_current_management_mismatch(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<bool, crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::{
-            documents::MvDocumentError,
-            keyed_documents::{decode_management_slot, management_slot_name},
-        };
-        let catalog = request.catalog_handle.clone();
-        let mut view = lease
-            .observe_keyed_documents(request.clone())
-            .map_err(MvDocumentError::KeyedStorage)?;
-        // A foreign target observation cannot reconcile this target's pending
-        // evidence. The exact target is checked again after provider I/O.
-        {
-            let states = lock(&self.inner.state);
-            let Some(current) = states.get(&view.table) else {
-                return Ok(false);
-            };
-            if current.target.catalog() != &catalog || current.target.object_id() != &view.object_id
-            {
-                return Ok(false);
-            }
-        }
-        let convergence = self.resolve_pending_slot_changes(lease, request.clone())?;
-        if convergence.reinstall_current_projection {
-            view = lease
-                .observe_keyed_documents(request)
-                .map_err(MvDocumentError::KeyedStorage)?;
-        }
-        let slot = view
-            .slots
-            .get(&management_slot_name()?)
-            .ok_or_else(|| MvDocumentError::Contract("missing MV management slot".into()))?;
-        let (owner, incarnation) = decode_management_slot(&slot.value)?;
-        let mut states = lock(&self.inner.state);
-        let Some(current) = states.get_mut(&view.table) else {
-            return Ok(false);
-        };
-        if current.target.catalog() != &catalog
-            || current.target.object_id() != &view.object_id
-            || (owner == self.inner.owner && incarnation == self.inner.incarnation)
-        {
-            return Ok(false);
-        }
-        current.ready = false;
-        current.owner_mismatch = owner != self.inner.owner;
-        current.incarnation_mismatch = incarnation != self.inner.incarnation;
-        if let Some(installed) = &current.installed_observation {
-            installed.close();
-        }
-        Ok(true)
-    }
-
-    pub async fn close_on_keyed_current_management_mismatch_async(
-        &self,
-        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
-    ) -> Result<bool, crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::{
-            documents::MvDocumentError,
-            keyed_documents::{decode_management_slot, management_slot_name},
-        };
-        let catalog = request.catalog_handle.clone();
-        let mut view = lease
-            .observe_keyed_documents_async(request.clone())
-            .await
-            .map_err(MvDocumentError::KeyedStorage)?;
-        // A foreign target observation cannot reconcile this target's pending
-        // evidence. The exact target is checked again after provider I/O.
-        {
-            let states = lock(&self.inner.state);
-            let Some(current) = states.get(&view.table) else {
-                return Ok(false);
-            };
-            if current.target.catalog() != &catalog || current.target.object_id() != &view.object_id
-            {
-                return Ok(false);
-            }
-        }
-        let convergence = self
-            .resolve_pending_slot_changes_async(lease, request.clone())
-            .await?;
-        if convergence.reinstall_current_projection {
-            view = lease
-                .observe_keyed_documents_async(request)
-                .await
-                .map_err(MvDocumentError::KeyedStorage)?;
-        }
-        let slot = view
-            .slots
-            .get(&management_slot_name()?)
-            .ok_or_else(|| MvDocumentError::Contract("missing MV management slot".into()))?;
-        let (owner, incarnation) = decode_management_slot(&slot.value)?;
-        let mut states = lock(&self.inner.state);
-        let Some(current) = states.get_mut(&view.table) else {
-            return Ok(false);
-        };
-        if current.target.catalog() != &catalog
-            || current.target.object_id() != &view.object_id
-            || (owner == self.inner.owner && incarnation == self.inner.incarnation)
-        {
-            return Ok(false);
-        }
-        current.ready = false;
-        current.owner_mismatch = owner != self.inner.owner;
-        current.incarnation_mismatch = incarnation != self.inner.incarnation;
-        if let Some(installed) = &current.installed_observation {
-            installed.close();
-        }
-        Ok(true)
     }
 
     /// Where one target stands in this process's activity gate. Diagnostic
@@ -2337,8 +1617,6 @@ impl ManagementEntranceObligation {
                     current.installed_observation = None;
                 }
                 if !current.ready
-                    || (current.retired_drop_slots.is_some()
-                        && self.request.operation != ConnectorDocumentManagementOperation::Drop)
                     || !current.unsettled.is_empty()
                     || current.pending_committed_effect.is_some()
                     || current.pending_observation.is_some()
@@ -2788,7 +2066,6 @@ fn record_committed(
         pending_continuation: None,
         pending_observation: None,
         installed_observation: None,
-        retired_drop_slots: None,
         ready: false,
         incarnation_mismatch: false,
         owner_mismatch: false,
@@ -3072,11 +2349,6 @@ fn validate_request_against_state(
                     ManagementAdmissionError::EffectUnsettled
                 });
             }
-            if current.retired_drop_slots.is_some()
-                && request.operation != ConnectorDocumentManagementOperation::Drop
-            {
-                return Err(ManagementAdmissionError::ReadmissionIncomplete);
-            }
             if current.target.catalog() != &request.catalog
                 || request.expected_object_id.as_ref() != Some(current.target.object_id())
             {
@@ -3136,7 +2408,6 @@ fn record_unknown_effect_with_evidence(
         pending_continuation: None,
         pending_observation: None,
         installed_observation: None,
-        retired_drop_slots: None,
         ready: false,
         incarnation_mismatch: false,
         owner_mismatch: false,

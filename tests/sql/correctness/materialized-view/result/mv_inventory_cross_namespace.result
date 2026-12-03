@@ -1,0 +1,50 @@
+-- query 2
+-- types	varchar
+Table
+inventory_base
+inventory_mv
+inventory_view
+
+-- query 3
+-- types	varchar	varchar
+table_name	table_type
+inventory_base	BASE TABLE
+inventory_mv	BASE TABLE
+inventory_view	VIEW
+
+-- query 4
+-- types	varchar
+table_name
+inventory_view
+
+-- query 7
+-- types	varchar	boolean	boolean	varchar
+name	catalog_matches	schema_matches	storage_table
+inventory_mv	true	true	__novarocks_mv_storage_orphan_probe
+
+-- query 8
+-- types	varchar	varchar	varchar
+name	manageability	data_eligibility
+inventory_mv	MANAGEABLE	SERVABLE
+
+-- query 10
+-- types	varchar	varchar	boolean	varchar
+table_name	storage_kind	has_uuid	reason
+__novarocks_mv_storage_orphan_probe	RESULT	true	NO_LOCAL_VIEW_REFERENCE
+
+-- query 11
+-- types	bigint
+id
+1
+2
+
+-- query 15
+-- types	bigint
+remaining_namespaces
+0
+
+-- query 17
+-- types	bigint
+id
+1
+2

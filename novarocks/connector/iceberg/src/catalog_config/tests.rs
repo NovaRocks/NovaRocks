@@ -23,6 +23,41 @@ use crate::commit::write_stack::control::freeze_writer_output;
 use novarocks_spi::connector::ConnectorErrorKind;
 
 #[test]
+fn rest_view_capability_properties_use_strict_boolean_parsing() {
+    let base = [
+        ("iceberg.catalog.type".to_owned(), "rest".to_owned()),
+        ("uri".to_owned(), "http://rest:8181".to_owned()),
+    ];
+    for (key, default) in [
+        (REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, true),
+        (REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, false),
+    ] {
+        let parsed = parse_catalog_configuration("views", &base).unwrap();
+        assert_eq!(
+            rest_view_boolean(&normalized_properties(&parsed.properties), key, default).unwrap(),
+            default
+        );
+        for (value, expected) in [("TrUe", true), ("FALSE", false)] {
+            let mut properties = base.to_vec();
+            properties.push((key.to_owned(), value.to_owned()));
+            let parsed = parse_catalog_configuration("views", &properties).unwrap();
+            assert_eq!(
+                rest_view_boolean(&normalized_properties(&parsed.properties), key, default)
+                    .unwrap(),
+                expected
+            );
+        }
+        for value in ["yes", "1", "invalid-value"] {
+            let mut properties = base.to_vec();
+            properties.push((key.to_owned(), value.to_owned()));
+            let error = parse_catalog_configuration("views", &properties).unwrap_err();
+            assert!(error.contains(key));
+            assert!(!error.contains(value));
+        }
+    }
+}
+
+#[test]
 fn catalog_writer_defaults_and_byte_sizes_materialize() {
     let base = [
         ("iceberg.catalog.type".to_owned(), "rest".to_owned()),

@@ -62,7 +62,7 @@ pub(crate) struct MvCatalogCaptureOutput {
     pub(crate) bindings: Arc<QueryTableBindingStore>,
 }
 pub(crate) enum MvRefreshPreparationOutput {
-    Create(Arc<crate::mv::domain::iceberg_refresh::IcebergMvCreatePlan>),
+    Create(super::super::create_preparation::PreparedNamedCreate),
     Explain(Vec<String>),
     Refresh(Box<super::pure_reader::MvRefreshPrepared>),
     AggregateResult(Box<super::super::refresh_handoff::PreparedMvRefreshWork>),
@@ -462,7 +462,8 @@ pub(super) async fn capture_catalog_with_source_history(
         input.ports.catalog_application(),
     )
     .with_local_views(local_views)
-    .with_system_relations(input.ports.system_relations().clone());
+    .with_system_relations(input.ports.system_relations().clone())
+    .with_mv_storage_for_definition(input.ports.storage_observation_port());
     while !preparation.needs().is_empty() {
         let mut facts = Vec::with_capacity(preparation.needs().len());
         for need in preparation.needs() {

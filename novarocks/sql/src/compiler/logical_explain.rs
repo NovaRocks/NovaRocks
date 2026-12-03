@@ -31,6 +31,7 @@ pub struct SqlLogicalExplainCatalog {
     session: SqlSessionContext,
     control: SqlCompileControl,
     root_session_admitted: bool,
+    allow_fresh_mv_storage: bool,
 }
 
 impl SqlLogicalExplainCatalog {
@@ -76,7 +77,15 @@ impl SqlLogicalExplainCatalog {
                 ));
             }
         };
-        let catalog = CatalogCompletionState::try_new_with_qualifications(
+        let effective;
+        let semantics = if root_session_admitted {
+            &session.sql_semantics
+        } else {
+            effective = crate::sql_mode::query_sql_semantics(&session.sql_semantics, &query)?;
+            &effective
+        };
+        let allow_fresh_mv_storage = semantics.has_default_computation_semantics();
+        let mut catalog = CatalogCompletionState::try_new_with_qualifications(
             query,
             &[],
             &[],
@@ -88,11 +97,15 @@ impl SqlLogicalExplainCatalog {
             qualifications,
         )?
         .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;
+        if allow_fresh_mv_storage {
+            catalog.allow_fresh_mv_storage();
+        }
         Ok(Self {
             catalog,
             session,
             control,
             root_session_admitted,
+            allow_fresh_mv_storage,
         })
     }
 
@@ -101,6 +114,9 @@ impl SqlLogicalExplainCatalog {
         facts: Box<[CatalogRelationFact]>,
     ) -> Result<Self, SqlCompileError> {
         self.catalog.accept_facts(facts, &self.control)?;
+        if self.allow_fresh_mv_storage {
+            self.catalog.allow_fresh_mv_storage();
+        }
         Ok(self)
     }
 

@@ -287,6 +287,7 @@ mod tests {
                         .partition_spec_version
                         .as_bytes(),
                 ),
+                Bytes::copy_from_slice(facts.interpretation().target.sort_order_version.as_bytes()),
                 true,
                 fields,
                 vec![],

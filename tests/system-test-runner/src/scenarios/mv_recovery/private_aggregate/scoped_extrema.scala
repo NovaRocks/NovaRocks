@@ -22,9 +22,9 @@ try {
   import scala.collection.JavaConverters._
 
   val operation = "__FUNCTION__"
-  val sourceName = "ice_rest.ns.aggregate_extrema_source"
-  val stateName = "ice_rest.ns.__STATE__"
-  val resultName = "ice_rest.ns.__RESULT_NAME__"
+  val sourceName = "ice_rest_mv.ns.aggregate_extrema_source"
+  val stateName = "ice_rest_mv.ns.__STATE__"
+  val resultName = "ice_rest_mv.ns.__RESULT_NAME__"
   val source = Spark3Util.loadIcebergTable(spark, sourceName)
   val state = Spark3Util.loadIcebergTable(spark, stateName)
   val result = Spark3Util.loadIcebergTable(spark, resultName)

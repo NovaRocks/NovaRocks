@@ -169,7 +169,6 @@ pub(crate) fn discover(
                 super::observation::table_object_id(table.metadata())?,
                 super::observation::committed_version(&table)?,
                 binding_root,
-                super::keyed::view::has_retired_mv_management_slot(table.metadata()),
             )?);
         }
         let next = match page_action(items.len(), page.next_page_token)? {

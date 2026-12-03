@@ -735,3 +735,255 @@ fn graph_links_private_binding_to_the_exact_layout_and_its_own_publication() {
             .contains("different aggregate layout document identity")
     );
 }
+
+const B4_HEX: &str = concat!(
+    "08041ad101080712086963655f726573741a07746573745f6e732206736f757263652a05696e707574320e69",
+    "6365626572673a736f75726365380142240a07696365626572671215636f6e6e6563746f722d736e61707368",
+    "6f742d6964180120094a0e696365626572673a736f757263655201615a06626967696e746204726561646a35",
+    "0a110a01611000180122087175616e746974791206626967696e741800221670726f76696465722d72656164",
+    "3a636f6c756d6e2d61720a6f6363757272656e63657a0a613d7175616e7469747982010218012211080012",
+    "05746f74616c1a06626967696e7432660a20505eb93ae3d3e7d417305adbe4619809245fd2212b9d30aa65d1",
+    "349e1960f660122065656565656565656565656565656565656565656565656565656565656565651a206f6f",
+    "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f42770a2064646464646464646464",
+    "646464646464646464646464646464646464646464641210767676767676767676767676767676761a107272",
+    "72727272727272727272727272722206100118002803220a0a0408061000100228002a0208012a0712050807",
+    "1201612a061a040a0201012a06220408001002",
+);
+
+#[test]
+fn manual_b4_preserves_ordered_uses_and_rejects_damaged_source_facts() {
+    let raw = bytes(B4_HEX);
+    let b = wire::binding(&raw).unwrap();
+    let v = b.view.as_ref().unwrap();
+    assert_eq!(b.format_version(), 4);
+    assert_eq!(v.definition_digest, [b'd'; 32]);
+    assert_eq!(v.view_uuid, Some([b'v'; 16]));
+    assert_eq!(v.reset_operation_id, Some([b'r'; 16]));
+    assert_eq!(v.uses.len(), 2);
+    let source = b.view_sources().unwrap();
+    assert!(source.contains("UnprovenAtPublicationEndpoint"));
+    let visibility = [0x82, 0x01, 0x02, 0x18, 0x01];
+    let offset = raw
+        .windows(visibility.len())
+        .position(|v| v == visibility)
+        .unwrap();
+    for invalid in [[0x08, 1], [0x10, 2], [0x18, 0], [0x18, 2]] {
+        let mut damaged = raw.clone();
+        damaged[offset + 3..offset + 5].copy_from_slice(&invalid);
+        assert!(
+            wire::binding(&damaged).is_err(),
+            "accepted B4 visibility {invalid:?}"
+        );
+    }
+    assert!(source.contains("Arguments([1, 1]), UnionAll([0, 2])"));
+    assert!(source.contains("query_path: [(6, Some(0))], location: (2, None, None)"));
+    for (field, index, error) in [
+        ("12050807120161", 3, "another occurrence"),
+        ("12050807120161", 6, "exact Provider field path"),
+        ("1a040a020101", 4, "later or recursive edge"),
+        (
+            "70726f76696465722d726561643a636f6c756d6e2d61",
+            4,
+            "resolution digest",
+        ),
+    ] {
+        let field = bytes(field);
+        let mut damaged = raw.clone();
+        let start = raw
+            .windows(field.len())
+            .position(|slice| slice == field)
+            .unwrap();
+        damaged[start + index] ^= if index == 4 && field.len() == 6 { 3 } else { 1 };
+        assert!(
+            wire::binding(&damaged)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(error),
+            "damage to {field:?} must be attributed to {error}"
+        );
+    }
+    let mut changed_v = raw.clone();
+    let root = raw
+        .windows(32)
+        .position(|slice| slice == [b'd'; 32])
+        .unwrap();
+    changed_v[root] = b'z';
+    assert_eq!(
+        wire::binding(&changed_v)
+            .unwrap()
+            .view
+            .unwrap()
+            .definition_digest[0],
+        b'z',
+        "the independent resolution digest does not include the V identity"
+    );
+}
+
+#[test]
+fn view_definition_reads_only_the_current_version_and_canonical_fields() {
+    let mut response = json!({
+        "metadata": {
+            "view-uuid": "76767676-7676-7676-7676-767676767676",
+            "current-version-id": 5,
+            "schemas": [
+                {"schema-id": 3, "type": "struct", "fields": [
+                    {"id": 1, "name": "quantity", "required": true, "type": "long"},
+                    {"id": 2, "name": "price", "required": false, "type":
+                        {"type": "list", "element-id": 3, "element-required": false, "element": "decimal(9,2)"}}
+                ]}
+            ],
+            "versions": [
+                {"version-id": 2, "schema-id": 90},
+                {"version-id": 5, "schema-id": 3, "default-catalog": "ice_rest",
+                 "default-namespace": ["test_ns"], "representations": [
+                    {"type": "sql", "dialect": "spark", "sql": "retained original syntax"},
+                    {"type": "sql", "dialect": "trino", "sql": "SELECT quantity, price FROM example"}
+                 ],
+                 "storage-table": {"namespace": ["test_ns"],
+                    "name": "__novarocks_mv_storage_010203040506770809000a0b0c0d0e0f"}}
+            ]
+        }
+    });
+    let v = view::read(&response).unwrap();
+    let digest = v.digest;
+    assert_eq!(v.version, 5);
+    assert_eq!(v.uuid, [b'v'; 16]);
+    assert_eq!(v.storage_namespace, ["test_ns"]);
+    assert_eq!(
+        wire::hex(&digest),
+        "0d67566bb78fc003ee2ccf48b0c31bbac6d308c71cfaee15ba695c71c2008b5a"
+    );
+    response["metadata"]["schemas"][0]["fields"][0]["doc"] = json!("new annotation");
+    response["metadata"]["versions"][1]["representations"][0]["sql"] =
+        json!("changed Spark syntax");
+    response["metadata"]["versions"][1]["summary"] = json!({"novarocks.operation-id": "write"});
+    assert_eq!(view::read(&response).unwrap().digest, digest);
+    response["metadata"]["versions"][1]["storage-table"]["catalog"] = Value::Null;
+    assert_ne!(view::read(&response).unwrap().digest, digest);
+    response["metadata"]["versions"][1]["storage-table"]["catalog"] = json!("other");
+    assert!(view::read(&response).is_err());
+}
+
+#[test]
+fn retained_publications_use_their_own_b4_and_l4_after_view_replacement() {
+    let mut lake = response(vec![
+        snapshot(1, None, "append", None),
+        snapshot(2, Some(1), "append", None),
+    ]);
+    let mut original = fixture();
+    let mut properties = original["properties"].take();
+    properties
+        .as_object_mut()
+        .unwrap()
+        .retain(|k, _| !k.starts_with("novarocks.doc.v2.rev."));
+    let mut column = vec![8, 0];
+    for (tag, fact) in [
+        (2, b"target".as_slice()),
+        (3, b"bigint"),
+        (4, b"storage"),
+        (5, b"encode"),
+        (6, b"decode"),
+        (7, b"content"),
+    ] {
+        proto_bytes(&mut column, tag, fact);
+    }
+    column.extend([64, 1, 72, 0]);
+    proto_bytes(&mut column, 10, b"declaration");
+    column.extend([88, 3]);
+    let mut m = vec![8, 1];
+    proto_bytes(&mut m, 2, &column);
+    let mapping = insert_version(
+        &mut properties,
+        "novarocks.mv",
+        "mapping",
+        1,
+        &BTreeMap::new(),
+        &m,
+    );
+    let mut ids = Vec::new();
+    let raw = bytes(B4_HEX);
+    let digest_offset = raw
+        .windows(32)
+        .position(|slice| slice == [b'd'; 32])
+        .unwrap();
+    for digest in *b"cd" {
+        let mut l = vec![8, 4];
+        proto_bytes(&mut l, 10, &[digest; 32]);
+        let l = insert_version(
+            &mut properties,
+            "novarocks.mv",
+            "interpretation",
+            4,
+            &BTreeMap::new(),
+            &l,
+        );
+        let mut raw = raw.clone();
+        raw[digest_offset..digest_offset + 32].fill(digest);
+        ids.push(insert_version(
+            &mut properties,
+            "novarocks.mv",
+            "binding",
+            4,
+            &BTreeMap::from([
+                ("interpretation", l.as_str()),
+                ("mapping", mapping.as_str()),
+            ]),
+            &raw,
+        ));
+    }
+    properties["novarocks.doc.v2.root.novarocks.mv"] = json!(&ids[1]);
+    lake["metadata"]["properties"] = properties;
+    for (index, b) in ids.iter().enumerate() {
+        let mut payload = bytes(P_HEX);
+        payload.truncate(payload.len() - 11);
+        payload[1..17].fill(index as u8 + 1);
+        payload[35] = 1; // One occurrence and its existing nine-byte watermark.
+        lake["metadata"]["snapshots"][index]["summary"][wire::PUBLICATION_KEY] =
+            json!(format!("2.{b}.{}", wire::base64url(&payload)));
+    }
+    let expectation = parse_expectation(
+        "ns.mv,publications=2,view=true,interpretation-changes=true,binding-changes=1",
+    )
+    .unwrap();
+    let mut v = view::View {
+        uuid: [b'v'; 16],
+        version: 5,
+        digest: [b'd'; 32],
+        storage_namespace: vec!["ns"],
+        storage_table: "__novarocks_mv_storage_example",
+    };
+    assert!(verify_graph_bound_to_view(&lake, &expectation, Some(&v)).is_ok());
+    v.digest = [b'c'; 32];
+    assert!(
+        verify_graph_bound_to_view(&lake, &expectation, Some(&v))
+            .unwrap_err()
+            .to_string()
+            .contains("current B4 disagrees")
+    );
+}
+
+#[test]
+fn independent_reader_decodes_the_emitted_b4_producer_vector() {
+    // The P4 codec's exported 1,243 bytes are read here without its codec.
+    let raw = bytes(
+        &include_str!("binding-v4-producer.hex")
+            .lines()
+            .collect::<String>(),
+    );
+    assert_eq!(raw.len(), 1243);
+    assert_eq!(
+        crate::results_record::digest(&raw),
+        "aaa716338b410b79120ed08128899aca1609fc29bead1544b49380a36a6c728d"
+    );
+    let b = wire::binding(&raw).unwrap();
+    let view = b.view.as_ref().unwrap();
+    assert_eq!(view.definition_digest, [7; 32]);
+    assert_eq!(view.view_uuid, Some([9; 16]));
+    assert_eq!(view.reset_operation_id, Some([11; 16]));
+    assert_eq!(b.occurrences.len(), 2);
+    assert_ne!(b.occurrences[0].object, b.occurrences[1].object);
+    let sources = b.view_sources().unwrap();
+    assert!(sources.contains("Arguments([0, 1, 0])"));
+    assert!(sources.contains("UnionAll([0, 1])"));
+}

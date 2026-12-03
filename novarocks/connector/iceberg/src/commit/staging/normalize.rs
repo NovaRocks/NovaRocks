@@ -26,6 +26,22 @@ pub(super) struct Selections {
     order: Option<i64>,
 }
 
+pub(super) fn is_frozen_layout(updates: &[TableUpdate]) -> bool {
+    updates
+        .iter()
+        .any(|update| matches!(update, TableUpdate::SetCurrentSchema { .. }))
+        && updates.iter().all(|update| match update {
+            TableUpdate::AddSchema { schema } => schema.schema_id() >= 0,
+            TableUpdate::SetCurrentSchema { schema_id } => *schema_id >= 0,
+            TableUpdate::AddSpec { spec } => spec.spec_id().is_some_and(|id| id >= 0),
+            TableUpdate::SetDefaultSpec { spec_id } => *spec_id >= 0,
+            TableUpdate::AddSortOrder { sort_order } => sort_order.order_id >= 0,
+            TableUpdate::SetDefaultSortOrder { sort_order_id } => *sort_order_id >= 0,
+            TableUpdate::SetProperties { .. } | TableUpdate::RemoveProperties { .. } => true,
+            _ => false,
+        })
+}
+
 /// Replay once from M: builder-local last-added state spans the entire prefix.
 /// The builder keeps the column high-water mark at the larger of its prior
 /// value and the highest field ID of an added schema, as a REST server does.

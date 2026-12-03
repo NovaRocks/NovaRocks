@@ -48,7 +48,7 @@ id
 -- query 18
 -- types	varchar	varchar
 table_name	table_type
-mv	VIEW
+mv	BASE TABLE
 mv_base	BASE TABLE
 mv_storage	BASE TABLE
 

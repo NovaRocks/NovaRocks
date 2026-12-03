@@ -369,7 +369,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             generation,
             &preparation,
             expectation,
-            request.stage_create,
+            request.keep_document,
             request
                 .stage_create
                 .then_some(crate::rest_protocol::endpoints::VENDED_CREDENTIALS),
@@ -1031,6 +1031,10 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     async fn view_exists(&self, view: CatalogTableName) -> Result<bool, ConnectorError> {
         let ident = super::delegate::table_ident(&view)?;
         self.endpoints.view_exists(&ident).await
+    }
+
+    fn rest_view_endpoints(&self) -> Option<&RestEndpoints> {
+        Some(&self.endpoints)
     }
 
     async fn list_views(

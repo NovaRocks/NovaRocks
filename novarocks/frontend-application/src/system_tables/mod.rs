@@ -33,7 +33,8 @@ pub(crate) use provider::{FrontendSystemTableProvider, materialized_view_states_
 pub(crate) use runtime::FrontendRuntimeMetadata;
 pub(crate) use source::{
     MaterializedViewFacts, MaterializedViewInventory, MaterializedViewStateFacts, MetadataNames,
-    RuntimeMetadataObservation, StatementSystemTableSource, SystemValueRef,
+    MvStorageOrphanFacts, MvStorageOrphanInventory, RuntimeMetadataObservation,
+    StatementSystemTableSource, SystemValueRef,
 };
 #[cfg(test)]
 mod tests;

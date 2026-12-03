@@ -21,21 +21,21 @@
 //! compiler receives the resulting immutable definition index and owns all
 //! candidate parse/analyze/statistics/selection work.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use crate::catalog_application::query_bindings::{QueryTableBindingKey, QueryTableBindingStore};
 use crate::catalog_application::query_catalog::CatalogResolutionError;
 use crate::mv::domain::readiness::MvCandidateReader;
-use crate::mv::domain::refresh::definition::{read_stored_mv_query, stored_mv_identity};
+use crate::mv::domain::refresh::definition::read_stored_mv_query;
+use crate::query_execution::completion_facts::FrontendCatalogFacts;
 use novarocks_failure_contract::{FailureClass, FailureProjection};
 use novarocks_mv_application::persistence::{
-    codec::BindingDependency,
-    documents::MvDocumentError,
-    exact_revision::{persist_exact_connector_revision, restore_exact_query_revision},
-    keyed_documents::StoredKeyedMvProjection,
-    keyed_documents::{MvKeyedObservedCurrentDocuments, resolve_current_keyed_documents},
+    documents::MvDocumentError, exact_revision::restore_exact_query_revision,
+    keyed_documents::MvKeyedObservedCurrentDocuments, keyed_documents::StoredKeyedMvProjection,
 };
-use novarocks_query_application::preparation::CatalogFactPort;
 use novarocks_sql::compiler::{
     MaterializedViewFact, MaterializedViewNeed, SqlCompileError, SqlMvDefinitionResolutionContext,
     SqlMvRelationOccurrenceId, SqlMvRewriteBaseTableFacts, SqlMvRewriteDefinitionFacts,
@@ -57,9 +57,9 @@ use novarocks_types::naming::TableIdentity;
 pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
     need: &MaterializedViewNeed,
     candidate_reader: &MvCandidateReader,
-    connector_control: &novarocks_catalog_application::ConnectorControlHost,
+    _connector_control: &novarocks_catalog_application::ConnectorControlHost,
     bindings: &QueryTableBindingStore,
-    catalog_facts: Option<&dyn CatalogFactPort>,
+    catalog_facts: Option<&FrontendCatalogFacts>,
     context: &novarocks_spi::connector::ConnectorRequestContext,
 ) -> Result<MaterializedViewFact, SqlCompileError> {
     check_rewrite_request(context)?;
@@ -90,29 +90,31 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
         .iter()
         .map(novarocks_types::naming::TableIdentity::fqn)
         .collect::<HashSet<_>>();
+    let mut requested_physical = requested_relations.clone();
+    {
+        let observed = bindings.mv_view_reads.lock().await;
+        for relation in need.referenced_relations() {
+            if let Some(Some(read)) = observed.get(relation) {
+                let physical = &read.current.view.table;
+                requested_physical.insert(format!(
+                    "{}.{}.{}",
+                    physical.instance_id.as_str(),
+                    physical.namespace,
+                    physical.table
+                ));
+            }
+        }
+    }
     let relevant = definitions.into_iter().filter(|definition| {
-        candidate_base_tables_are_requested(
-            &definition_base_names(definition),
-            &requested_relations,
-        )
+        candidate_base_tables_are_requested(&definition_base_names(definition), &requested_physical)
     });
     let mut accepted = Vec::new();
-    let views = bindings
-        .rewrite_view_definitions(need.referenced_relations())
-        .await;
     for definition in relevant {
         let identity = definition.mv_id.to_string();
         if let Some(facts) = accept_mv_rewrite_candidate(
             &identity,
-            freeze_mv_rewrite_definition_async(
-                connector_control,
-                bindings,
-                &views,
-                catalog_facts,
-                definition,
-                context,
-            )
-            .await,
+            freeze_mv_rewrite_definition_async(catalog_facts, definition, &requested_relations)
+                .await,
         )? {
             accepted.push(facts);
         }
@@ -155,6 +157,9 @@ pub(crate) fn is_statement_control_failure(error: &SqlCompileError) -> bool {
         SqlCompileError::Cancelled
             | SqlCompileError::DeadlineExceeded
             | SqlCompileError::ResourceExhausted
+    ) || matches!(
+        error,
+        SqlCompileError::Analyze(cause) if cause.control_error().is_some()
     ) || matches!(
         error,
         SqlCompileError::CompilationSource(cause)
@@ -256,120 +261,82 @@ fn occurrence_table(
 }
 
 async fn freeze_mv_rewrite_definition_async(
-    connector_control: &novarocks_catalog_application::ConnectorControlHost,
-    bindings: &QueryTableBindingStore,
-    views: &[Arc<novarocks_sql::planning::catalog::SqlViewDefinition>],
-    catalog_facts: Option<&dyn CatalogFactPort>,
+    catalog: Option<&FrontendCatalogFacts>,
     projection: StoredKeyedMvProjection,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    original_requests: &HashSet<String>,
 ) -> Result<SqlMvRewriteDefinitionFacts, MvRewriteDefinitionError> {
-    use novarocks_spi::connector::{
-        ConnectorReadSelector, ConnectorTableIdentity, ConnectorTableRequest,
-        ConnectorTableResolution,
-    };
-    let target = projection.facts.target();
-    let target_catalog = target.catalog().ok_or("MV rewrite target has no catalog")?;
-    let planning = crate::connector::metadata_binding_typed(connector_control, target_catalog)?;
-    let read = connector_control.typed_read_for_planning_pin(&planning)?;
-    if read.request_factory().is_none() {
-        return Err("MV rewrite target provider has no original read request factory".into());
-    }
-    let context = crate::connector::context_for_planning_pin_typed(&planning, context.clone())?;
-    let identity = ConnectorTableIdentity {
-        instance_id: planning.binding().descriptor().instance_id.clone(),
-        namespace: Arc::from(target.namespace()),
-        table: Arc::from(target.name()),
-    };
-    let provider = planning.binding().metadata();
-    let metadata = crate::connector::schema_creation::load_frontend_source_table_async(
-        provider.as_ref(),
-        ConnectorTableRequest {
-            table: identity,
-            resolution: ConnectorTableResolution::StrictBaseTable,
-            context: context.clone(),
-        },
-    )
-    .await?;
-    let frozen =
-        super::lake_rebuild::current_from_named_table(&planning, &metadata, context.clone())?;
-    let publication = frozen
-        .servable_publication()
-        .ok_or("The current materialized-view publication is ineligible for rewrite")?;
-    let expected = projection.facts.source_revision();
-    if frozen.view.object_id != expected.target_object_id
-        || frozen.versions.definition_revision() != expected.definition_revision
+    let indexed = projection
+        .facts
+        .public_view()
+        .ok_or("MV inventory has no public view identity")?;
+    let catalog = catalog.ok_or("MV rewrite has no original catalog fact owner")?;
+    let read = catalog
+        .qualify_indexed_view_storage(indexed)
+        .await?
+        .ok_or("MV publication is ineligible for this read")?;
+    let frozen = &read.current;
+    let public = frozen
+        .public_view
+        .as_ref()
+        .ok_or("MV candidate has no current public observation")?;
+    if frozen.view.object_id != projection.facts.source_revision().target_object_id
+        || public.version.uuid != indexed.version.uuid
+        || public.definition_digest != indexed.definition_digest
     {
-        return Err(
-            "MV rewrite discovery object or definition changed before its publication read".into(),
-        );
+        return Err("MV rewrite inventory and current public object differ".into());
     }
-    let snapshot = frozen
-        .publication_snapshot
-        .ok_or("MV rewrite output provider did not expose an exact snapshot selector")?;
-    // The provider interprets its own typed output selector against the retained
-    // object handle. Never decode output-version payloads or manufacture a fact.
-    let target_revision = provider
-        .exact_semantic_revision(&metadata.table, ConnectorReadSelector::SnapshotId(snapshot))?;
-    if target_revision.object_identity().value() != frozen.view.object_id.as_bytes()
-        || frozen.view.current_snapshot != Some(snapshot)
-    {
-        return Err("MV rewrite publication and original table observation differ".into());
-    }
-    let binding = &frozen.versions.binding_document;
-    let mut nested = Vec::new();
-    let mut sources = Vec::with_capacity(binding.occurrences.len());
-    for (occurrence, input) in binding.occurrences.iter().zip(&publication.inputs) {
-        if occurrence.occurrence_id != input.relation_occurrence_id {
-            return Err("MV rewrite D/P occurrence order differs".into());
-        }
-        let table = occurrence_table(occurrence);
-        let state = freeze_base_table_state(bindings, &table, &context, &mut nested)?;
-        sources.push(SqlMvRewriteSourceOccurrenceFacts::try_new(
-            SqlMvRelationOccurrenceId::new(occurrence.occurrence_id),
-            table,
-            occurrence.qualifier_at_binding.clone(),
-            Some(
-                restore_exact_query_revision(&input.object_id, &input.native_data_version)
-                    .map_err(|error| format!("restore MV rewrite publication input: {error}"))?,
-            ),
-            state,
-        )?);
-    }
-    let definition = &frozen.definition;
-    let query = read_stored_mv_query(
-        &definition.query.effective_sql,
-        &stored_mv_identity(&projection),
-    )
-    .map_err(MvRewriteDefinitionError::StoredDefinition)?;
-    let replayed_views;
-    let views = if binding
-        .dependencies
+    let published = &frozen.versions.binding_document;
+    let mut requested_relations = Vec::new();
+    let sources = published
+        .occurrences
         .iter()
-        .any(|dep| matches!(dep, BindingDependency::View { .. }))
+        .map(|occurrence| {
+            let revision = read
+                .sources
+                .get(&occurrence.occurrence_id)
+                .ok_or("MV rewrite source has no exact statement observation")?;
+            let physical = occurrence_table(occurrence);
+            requested_relations.push(
+                revision
+                    .public_alias
+                    .clone()
+                    .unwrap_or_else(|| physical.clone()),
+            );
+            let state = if revision.current == revision.from {
+                SqlMvRewriteBaseTableFacts::resolved(revision.current.clone())
+            } else {
+                SqlMvRewriteBaseTableFacts::resolved_replace_only(
+                    revision.current.clone(),
+                    revision.from.clone(),
+                )?
+            };
+            SqlMvRewriteSourceOccurrenceFacts::try_new(
+                SqlMvRelationOccurrenceId::new(occurrence.occurrence_id),
+                physical,
+                occurrence.qualifier_at_binding.clone(),
+                Some(revision.from.clone()),
+                state,
+            )
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let definition = &frozen.definition;
+    if requested_relations
+        .iter()
+        .any(|relation| !original_requests.contains(&relation.fqn()))
     {
-        let original =
-            catalog_facts.ok_or("MV view dependency has no original catalog fact source")?;
-        let resolution = &definition.query.resolution;
-        let mut capture = novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new(
-            query.clone(),
-            Some(&resolution.default_catalog),
-            &resolution.default_namespace,
-            crate::query_execution::planning::sql_compile_control_from_connector_request(&context),
-        )?;
-        let mut requested = Vec::new();
-        while !capture.needs().is_empty() {
-            requested.extend(capture.needs().iter().map(|need| need.relation().clone()));
-            let facts = original.resolve_relations(capture.needs()).await?;
-            capture = capture.continue_catalog(facts.into_boxed_slice())?;
-        }
-        replayed_views = bindings.rewrite_view_definitions(&requested).await;
-        &replayed_views
-    } else {
-        views
-    };
-    verify_rewrite_publication(&frozen, views, &nested)?;
+        return Err("MV definition sources do not belong to the original catalog needs".into());
+    }
+    let identity = TableIdentity::new(
+        public.identity.instance_id.as_str(),
+        &public.identity.namespace,
+        &public.identity.view,
+    );
+    let query = read_stored_mv_query(&definition.query.effective_sql, &identity)
+        .map_err(MvRewriteDefinitionError::StoredDefinition)?;
     novarocks_mv_application::persistence::aggregate_bindings::validate_published_aggregate_contracts(&frozen.interpretation)?;
-    let selection = freeze_mv_rewrite_selection(&frozen, target_revision.clone())?;
+    let selection =
+        freeze_mv_rewrite_selection(frozen, read.revision.clone(), Some(&read.sources))?;
+    let target = &frozen.view.table;
     let definition_facts = SqlMvRewriteDefinitionFacts::try_new(
         projection.mv_id,
         *frozen.versions.definition_revision().as_bytes(),
@@ -378,33 +345,30 @@ async fn freeze_mv_rewrite_definition_async(
             definition.query.resolution.default_catalog.clone(),
             definition.query.resolution.default_namespace.clone(),
         )?,
-        planning
-            .binding()
-            .descriptor()
-            .provider_id
+        read.revision
+            .object_identity()
+            .provider()
             .as_str()
             .to_string(),
-        Some(TableIdentity {
-            catalog: target_catalog.to_string(),
-            namespace: target.namespace().to_string(),
-            table: target.name().to_string(),
-        }),
+        Some(TableIdentity::new(
+            target.instance_id.as_str(),
+            &target.namespace,
+            &target.table,
+        )),
         sources,
     )?
-    .with_selection_facts(selection)?;
-    let resolved = bind_rewrite_snapshot(
-        bindings,
-        &planning,
-        &metadata,
-        &frozen.view,
-        snapshot,
-        &target_revision,
-        &context,
+    .with_selection_facts(selection)?
+    .with_frozen_target(read.storage_table.clone(), &read.revision)?
+    .with_publication_output_mapping(
+        identity.table,
+        &read.storage_names,
+        read.definition_relations.clone(),
+        requested_relations,
     )?;
-    Ok(definition_facts.with_frozen_target(resolved, &target_revision)?)
+    Ok(definition_facts)
 }
 
-fn bind_rewrite_snapshot(
+pub(crate) fn bind_publication_snapshot(
     bindings: &QueryTableBindingStore,
     planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
     original: &novarocks_spi::connector::ConnectorTableMetadata,
@@ -412,24 +376,36 @@ fn bind_rewrite_snapshot(
     snapshot: i64,
     revision: &novarocks_spi::connector::ConnectorExactSemanticRevision,
     context: &novarocks_spi::connector::ConnectorRequestContext,
-) -> Result<novarocks_sql::planning::catalog::ResolvedAnalyzerTable, MvRewriteDefinitionError> {
+) -> Result<novarocks_sql::planning::catalog::ResolvedAnalyzerTable, SqlCompileError> {
     use crate::catalog_application::query_bindings::QueryTableBindingAdmission;
     use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
     use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
     use crate::connector::schema_creation;
+    use crate::mv::domain::view_read::provider_error;
     use novarocks_spi::connector::ConnectorReadSelector;
 
     let provider = planning.binding().metadata();
     let projected = schema_creation::with_schema_creation(context, |creation| {
         provider.create_observed_snapshot(original, snapshot, context, creation)
     })
-    .map_err(schema_creation::connector_schema_error)?;
-    let selector = provider.read_selector_from_exact_revision(&projected.table, revision)?;
+    .map_err(|error| provider_error(schema_creation::connector_schema_error(error)))?;
+    let selector = provider
+        .read_selector_from_exact_revision(&projected.table, revision)
+        .map_err(provider_error)?;
     if projected.identity != original.identity
         || projected.source_read_facts().is_none()
         || selector != ConnectorReadSelector::SnapshotId(snapshot)
+        || &provider
+            .exact_semantic_revision(&original.table, ConnectorReadSelector::Current)
+            .map_err(provider_error)?
+            != revision
+        || projected.version != original.version
+        || projected.schema() != original.schema()
+        || projected.execution_schema().bindings() != original.execution_schema().bindings()
     {
-        return Err("MV rewrite snapshot projection changed the exact original read".into());
+        return Err(SqlCompileError::Compilation(
+            "MV snapshot projection changed the exact original read".into(),
+        ));
     }
     let table = &projected.identity;
     let key = QueryTableBindingKey::mv_rewrite_snapshot(
@@ -443,26 +419,34 @@ fn bind_rewrite_snapshot(
     let namespace = table.namespace.clone();
     let name = table.table.clone();
     let mut materialization =
-        connector_table_materialization_from_metadata(projected, planning.clone())?;
+        connector_table_materialization_from_metadata(projected, planning.clone())
+            .map_err(SqlCompileError::Compilation)?;
     materialization.read_selector = selector;
-    let id = bindings.resolve_or_insert_with_id(key, |id| {
-        let mut binding = connector_query_binding_from_materialization(
-            materialization,
-            catalog.as_str(),
-            &namespace,
-            &name,
-            id,
-        )?;
-        binding.admission =
-            QueryTableBindingAdmission::MvRewriteSnapshot(planning.clone(), revision.clone());
-        Ok(binding)
-    })?;
-    Ok(bindings.binding(id)?.resolved.clone())
+    let id = bindings
+        .resolve_or_insert_with_id(key, |id| {
+            let mut binding = connector_query_binding_from_materialization(
+                materialization,
+                catalog.as_str(),
+                &namespace,
+                &name,
+                id,
+            )?;
+            binding.admission =
+                QueryTableBindingAdmission::MvRewriteSnapshot(planning.clone(), revision.clone());
+            Ok(binding)
+        })
+        .map_err(SqlCompileError::Compilation)?;
+    Ok(bindings
+        .binding(id)
+        .map_err(SqlCompileError::Compilation)?
+        .resolved
+        .clone())
 }
 
 fn freeze_mv_rewrite_selection(
     frozen: &MvKeyedObservedCurrentDocuments,
     target_revision: novarocks_spi::connector::ConnectorExactSemanticRevision,
+    sources: Option<&BTreeMap<u32, super::view_read::MvReadSource>>,
 ) -> Result<SqlMvRewriteSelectionFacts, String> {
     let publication = frozen
         .publication
@@ -483,14 +467,21 @@ fn freeze_mv_rewrite_selection(
             if occurrence.occurrence_id != input.relation_occurrence_id {
                 return Err("MV rewrite D/P occurrence order differs".into());
             }
-            SqlMvRewritePublicationInput::try_new(
+            let mut selected = SqlMvRewritePublicationInput::try_new(
                 SqlMvRelationOccurrenceId::new(occurrence.occurrence_id),
                 SqlMvRewritePublicationRelation::new(
                     occurrence_table(occurrence).fqn(),
                     restore_exact_query_revision(&input.object_id, &input.native_data_version)
                         .map_err(|error| format!("restore MV rewrite input: {error}"))?,
                 )?,
-            )
+            )?;
+            if let Some(sources) = sources {
+                let source = sources
+                    .get(&occurrence.occurrence_id)
+                    .ok_or("MV rewrite publication input has no original read binding")?;
+                selected = selected.with_original_binding(source.binding);
+            }
+            Ok(selected)
         })
         .collect::<Result<Vec<_>, String>>()?;
     let target = &frozen.view.table;
@@ -523,112 +514,6 @@ fn freeze_mv_rewrite_selection(
     )
 }
 
-fn freeze_base_table_state(
-    bindings: &QueryTableBindingStore,
-    table: &TableIdentity,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
-    nested: &mut Vec<(
-        novarocks_mv_application::persistence::identity::ObjectIdentity,
-        novarocks_mv_application::persistence::identity::DocumentRevision,
-    )>,
-) -> Result<SqlMvRewriteBaseTableFacts, MvRewriteDefinitionError> {
-    let id = bindings
-        .resolved_lookup(&QueryTableBindingKey::strict_base(
-            &table.catalog,
-            &table.namespace,
-            &table.table,
-        ))
-        .ok_or_else(|| {
-            format!(
-                "MV rewrite source {} has no original Current binding",
-                table.fqn()
-            )
-        })??;
-    let binding = bindings.binding(id)?;
-    let metadata = binding
-        .source_metadata
-        .as_ref()
-        .ok_or("MV rewrite source metadata is absent")?;
-    let lease = binding.admission.exact_planning_pin()?;
-    let context = crate::connector::context_for_planning_pin_typed(&lease, context.clone())?;
-    let provider = lease.binding().metadata();
-    let revision = provider.exact_semantic_revision(
-        &metadata.table,
-        novarocks_spi::connector::ConnectorReadSelector::Current,
-    )?;
-    if let Some(view) = provider.project_current_keyed_documents(metadata, &lease, &context)? {
-        let catalog = lease.binding().catalog_handle()?.clone();
-        let observed = resolve_current_keyed_documents(view, catalog)?;
-        observed
-            .servable_publication()
-            .ok_or("MV rewrite upstream has no eligible publication")?;
-        let (object, _) = persist_exact_connector_revision(&revision)?;
-        nested.push((object, observed.versions.definition_revision()));
-    }
-    Ok(SqlMvRewriteBaseTableFacts::resolved(revision))
-}
-
-fn verify_rewrite_publication(
-    frozen: &MvKeyedObservedCurrentDocuments,
-    views: &[Arc<novarocks_sql::planning::catalog::SqlViewDefinition>],
-    nested: &[(
-        novarocks_mv_application::persistence::identity::ObjectIdentity,
-        novarocks_mv_application::persistence::identity::DocumentRevision,
-    )],
-) -> Result<(), String> {
-    verify_rewrite_dependencies(
-        &frozen.versions.binding_document.dependencies,
-        views,
-        nested,
-    )?;
-    frozen
-        .servable_publication()
-        .ok_or("The current materialized-view publication is ineligible for rewrite")?;
-    Ok(())
-}
-
-fn verify_rewrite_dependencies(
-    dependencies: &[BindingDependency],
-    views: &[Arc<novarocks_sql::planning::catalog::SqlViewDefinition>],
-    nested: &[(
-        novarocks_mv_application::persistence::identity::ObjectIdentity,
-        novarocks_mv_application::persistence::identity::DocumentRevision,
-    )],
-) -> Result<(), String> {
-    use crate::mv::domain::persistence::source_bindings::view_binding_dependency;
-    use novarocks_sql::planning::catalog::SqlMvViewDependency;
-
-    for dependency in dependencies {
-        let proven = match dependency {
-            BindingDependency::View { depth, .. } => views.iter().any(|view| {
-                SqlMvViewDependency::try_from_definition(view, *depth)
-                    .ok()
-                    .is_some_and(|fact| view_binding_dependency(&fact) == *dependency)
-            }),
-            BindingDependency::NestedMv {
-                object_id,
-                definition_revision,
-                ..
-            } => nested
-                .iter()
-                .any(|(object, revision)| object == object_id && revision == definition_revision),
-        };
-        if !proven {
-            return Err("MV rewrite dependency lacks matching original statement evidence".into());
-        }
-    }
-    if nested.iter().any(|(object, _)| {
-        !dependencies.iter().any(|dependency| {
-            matches!(
-                dependency, BindingDependency::NestedMv { object_id, .. } if object_id == object
-            )
-        })
-    }) {
-        return Err("MV rewrite source acquired a materialized-view dependency".into());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -642,11 +527,13 @@ mod tests {
 
     #[test]
     fn rewrite_requires_the_exact_original_view_declaration() {
-        use super::{
-            freeze_mv_rewrite_selection, resolve_current_keyed_documents,
-            verify_rewrite_publication,
-        };
+        use super::freeze_mv_rewrite_selection;
         use crate::mv::domain::persistence::source_bindings::view_binding_dependency;
+        use novarocks_mv_application::freshness::mv_read_binding_matches;
+        use novarocks_mv_application::persistence::codec::{
+            SourceEndpointVisibility, ViewBindingFacts,
+        };
+        use novarocks_mv_application::persistence::keyed_documents::resolve_current_keyed_documents;
         use novarocks_mv_application::{
             persistence::{
                 codec::{InvalidDefinitionKind, Marker, MarkerScope},
@@ -691,15 +578,28 @@ mod tests {
             CatalogVersion::from_bytes([1; 32]),
         );
         let frozen = observed_current_keyed(&projection, catalog.clone());
-        assert!(verify_rewrite_publication(&frozen, &[Arc::new(stored.clone())], &[]).is_ok());
+        let mut published = frozen.versions.binding_document.clone();
+        published.view = Some(ViewBindingFacts {
+            view_uuid: Some([1; 16]),
+            definition_digest: [2; 32],
+            reset_operation_id: None,
+            uses: Vec::new(),
+            source_nodes: Vec::new(),
+        });
+        for occurrence in &mut published.occurrences {
+            occurrence.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
+        }
+        assert!(mv_read_binding_matches(&published, &published));
         let output = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
             ConnectorProviderId::parse("iceberg").unwrap(),
             &frozen.view.object_id,
             frozen.publication_snapshot,
         )
         .unwrap();
-        assert!(freeze_mv_rewrite_selection(&frozen, output).is_ok());
-        assert!(verify_rewrite_publication(&frozen, &[], &[]).is_err());
+        assert!(freeze_mv_rewrite_selection(&frozen, output, None).is_ok());
+        let mut absent = published.clone();
+        absent.dependencies.clear();
+        assert!(!mv_read_binding_matches(&published, &absent));
 
         let changed_declaration = SqlViewDefinition {
             version: "exact-replacement-declaration".into(),
@@ -714,7 +614,11 @@ mod tests {
             ..stored.clone()
         };
         for current in [changed_declaration, changed_version] {
-            assert!(verify_rewrite_publication(&frozen, &[Arc::new(current)], &[]).is_err());
+            let mut observed = published.clone();
+            observed.dependencies = vec![view_binding_dependency(
+                &SqlMvViewDependency::try_from_definition(&current, 1).unwrap(),
+            )];
+            assert!(!mv_read_binding_matches(&published, &observed));
         }
         let (key, marker) = Marker::InvalidDefinition {
             scope: MarkerScope::Publication(
@@ -728,7 +632,7 @@ mod tests {
         let mut marked_view = frozen.view;
         marked_view.markers.insert(key, marker);
         let marked = resolve_current_keyed_documents(marked_view, catalog).unwrap();
-        assert!(verify_rewrite_publication(&marked, &[Arc::new(stored)], &[]).is_err());
+        assert!(marked.servable_publication().is_none());
     }
 
     struct CapturedEvent {

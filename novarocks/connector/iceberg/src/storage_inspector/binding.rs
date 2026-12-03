@@ -24,8 +24,9 @@ use bytes::Bytes;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
     ConnectorOperationControl, ConnectorProviderBindingKey, ConnectorRequestContext,
-    ConnectorTableMetadata, MvSourceBindingFact, MvSourceBindingObservation, MvSourceFieldBinding,
-    MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind, MvSourcePathBinding,
+    ConnectorTableMetadata, MvSourceBindingFact, MvSourceBindingObservation,
+    MvSourceEndpointVisibility, MvSourceFieldBinding, MvSourceFieldKind, MvSourceFieldPath,
+    MvSourceObjectKind, MvSourcePathBinding,
 };
 use novarocks_type_contract::CanonicalFactWriter;
 
@@ -40,6 +41,7 @@ use crate::scalar_integer_domain::ScalarIntegerDomain;
 use crate::schema_mapping::nominal_declaration::{
     NominalSourceDomain, TableNominalDocument, is_retired_read_field,
 };
+use crate::schema_mapping::{ReadNameMapping, encode_name_mapping, parse_name_mapping};
 use crate::source_type::project_source_type;
 
 use super::{
@@ -95,7 +97,12 @@ impl IcebergStorageInspector {
             ));
         }
 
-        project_source_binding(owner.instance_id, table, &schema, paths, &context)
+        let snapshot = match original.projection {
+            TableMetadataProjection::Current => table.current_snapshot_id(),
+            TableMetadataProjection::SnapshotTo(snapshot)
+            | TableMetadataProjection::CurrentSnapshotTo(snapshot) => Some(snapshot),
+        };
+        project_source_binding(owner.instance_id, table, &schema, snapshot, paths, &context)
     }
 }
 
@@ -114,6 +121,7 @@ fn project_source_binding(
     catalog_instance: ConnectorInstanceId,
     table: &TableMetadata,
     schema: &Schema,
+    snapshot: Option<i64>,
     paths: &[MvSourceFieldPath],
     context: &ConnectorRequestContext,
 ) -> Result<MvSourceBindingObservation, ConnectorError> {
@@ -137,6 +145,29 @@ fn project_source_binding(
         MvSourceObjectKind::MaterializedView => 2,
     });
 
+    let mapping = table
+        .properties()
+        .get(TableProperties::PROPERTY_DEFAULT_NAME_MAPPING)
+        .map(|raw| {
+            control.check_active()?;
+            reserve_bytes(context, &mut budget, raw.len())?;
+            parse_name_mapping(raw).map_err(corrupt)
+        })
+        .transpose()?;
+    let canonical_mapping = mapping
+        .as_ref()
+        .map(encode_name_mapping)
+        .transpose()
+        .map_err(corrupt)?;
+    let read_mapping = ReadNameMapping::new(mapping.as_ref(), schema, &mut |bytes| {
+        control.check_active()?;
+        reserve_bytes(context, &mut budget, bytes)
+    })?;
+    let nominal = if paths.is_empty() {
+        TableNominalDocument::default()
+    } else {
+        TableNominalDocument::from_metadata_checked(table, &|_| control.check_active())?
+    };
     let mut resolved = Vec::new();
     let mut bindings = Vec::new();
     let mut by_ids = BTreeMap::new();
@@ -161,12 +192,39 @@ fn project_source_binding(
                 kind: field_kind(&field.field_type),
             })
             .collect();
+        let read_declaration = if let Some(index) = by_ids.get(&selected.ids) {
+            let original: &MvSourcePathBinding = &bindings[*index];
+            original.read_declaration.clone()
+        } else {
+            let (mut fact, consumed) = read_declarations(
+                writer("novarocks.iceberg.mv-source-path-read"),
+                &nominal,
+                std::iter::once(&selected),
+                &control,
+                context,
+                &mut budget,
+            )?;
+            write_ids(&mut fact, &selected.ids);
+            fact.boolean(leaf_kind != MvSourceFieldKind::Scalar);
+            read_mapping.write_for_fields(
+                &mut fact,
+                selected.ids.iter().copied().chain(consumed.keys().copied()),
+                &mut |bytes| {
+                    control.check_active()?;
+                    reserve_bytes(context, &mut budget, bytes)
+                },
+            )?;
+            let bytes = fact.finish();
+            reserve_bytes(context, &mut budget, bytes.len())?;
+            MvSourceBindingFact::from_canonical_bytes(bytes)
+        };
         by_ids.insert(selected.ids.clone(), resolved.len());
         resolved.push(selected);
         bindings.push(MvSourcePathBinding {
             fields,
             leaf_type,
             whole_subtree: leaf_kind != MvSourceFieldKind::Scalar,
+            read_declaration,
         });
     }
 
@@ -195,8 +253,14 @@ fn project_source_binding(
         source_types.bytes(&bytes);
     }
 
-    let declarations = read_declarations(
-        table,
+    let mut declarations = writer("novarocks.iceberg.mv-source-read-declarations");
+    declarations.boolean(canonical_mapping.is_some());
+    if let Some(canonical) = &canonical_mapping {
+        declarations.text(canonical);
+    }
+    let (declarations, _) = read_declarations(
+        declarations,
+        &nominal,
         by_ids.values().map(|index| &resolved[*index]),
         &control,
         context,
@@ -217,6 +281,17 @@ fn project_source_binding(
         path_fact: finish(field_paths)?,
         type_fact: finish(source_types)?,
         read_declarations_fact: finish(declarations)?,
+        complete_name_mapping: canonical_mapping
+            .map(|mapping| {
+                let mut fact = writer("novarocks.iceberg.mv-source-complete-name-mapping");
+                fact.text(&mapping);
+                finish(fact)
+            })
+            .transpose()?,
+        endpoint_visibility: snapshot
+            .map_or(MvSourceEndpointVisibility::NoSnapshot, |snapshot_id| {
+                MvSourceEndpointVisibility::Unproven { snapshot_id }
+            }),
     })
 }
 
@@ -287,34 +362,18 @@ fn write_ids(writer: &mut CanonicalFactWriter, ids: &[i32]) {
 }
 
 fn read_declarations<'a>(
-    table: &TableMetadata,
+    mut fact: CanonicalFactWriter,
+    declarations: &TableNominalDocument,
     paths: impl Iterator<Item = &'a ResolvedPath<'a>> + Clone,
     control: &dyn ConnectorOperationControl,
     context: &ConnectorRequestContext,
     budget: &mut usize,
-) -> Result<CanonicalFactWriter, ConnectorError> {
+) -> Result<(CanonicalFactWriter, BTreeMap<i32, &'a NestedField>), ConnectorError> {
     let mut consumed = BTreeMap::new();
     for path in paths.clone() {
         add_consumed_subtree(path.leaf(), &mut consumed, control, context, budget)?;
     }
 
-    let mut fact = writer("novarocks.iceberg.mv-source-read-declarations");
-    let name_mapping = table
-        .properties()
-        .get(TableProperties::PROPERTY_DEFAULT_NAME_MAPPING);
-    fact.boolean(name_mapping.is_some());
-    if let Some(name_mapping) = name_mapping {
-        control.check_active()?;
-        reserve_bytes(context, budget, name_mapping.len())?;
-        let canonical =
-            crate::schema_mapping::canonical_name_mapping(name_mapping).map_err(corrupt)?;
-        fact.text(&canonical);
-    }
-    let declarations = if consumed.is_empty() {
-        TableNominalDocument::default()
-    } else {
-        TableNominalDocument::from_metadata_checked(table, &|_| control.check_active())?
-    };
     let fields = consumed.iter().filter(|(id, field)| {
         declarations.nominals.contains_key(*id)
             || declarations.integers.contains_key(*id)
@@ -363,7 +422,7 @@ fn read_declarations<'a>(
         let literal = project_ancestor_default(field, &path.fields[index + 1..], control)?;
         write_typed_default(&mut fact, &path.leaf().field_type, literal, context, budget)?;
     }
-    Ok(fact)
+    Ok((fact, consumed))
 }
 
 fn add_consumed_subtree<'a>(

@@ -102,6 +102,75 @@ fn aggregate_state_load_error(error: ConnectorError) -> ConnectorError {
 }
 
 impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStorage {
+    fn mv_purge_ownership_property(
+        &self,
+        condition: novarocks_spi::connector::ConnectorMvTablePurgeCondition,
+    ) -> Result<(std::sync::Arc<str>, Option<std::sync::Arc<str>>), ConnectorError> {
+        use super::keyed::{envelope, keys};
+        use novarocks_spi::connector::{
+            AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT,
+            ConnectorMvTablePurgeCondition, ConnectorSlotName, MV_RESULT_DOCUMENT_OWNER,
+            aggregate_state_storage_owner,
+        };
+        match condition {
+            ConnectorMvTablePurgeCondition::ManagedResult(root) => Ok((
+                keys::root_key(MV_RESULT_DOCUMENT_OWNER).into(),
+                Some(root.to_hex().into()),
+            )),
+            ConnectorMvTablePurgeCondition::ForeignResult => {
+                Ok((keys::root_key(MV_RESULT_DOCUMENT_OWNER).into(), None))
+            }
+            ConnectorMvTablePurgeCondition::ManagedAggregateOwner(owner) => {
+                let slot = ConnectorSlotName::try_new(
+                    AGGREGATE_STATE_DOCUMENT_OWNER,
+                    AGGREGATE_STATE_OWNER_SLOT,
+                )?;
+                aggregate_state_storage_owner(&std::collections::BTreeMap::from([(
+                    slot.clone(),
+                    owner.clone(),
+                )]))?;
+                Ok((
+                    keys::slot_key(&slot).into(),
+                    Some(envelope::encode_slot(&slot, &owner.value, owner.writer)?.into()),
+                ))
+            }
+        }
+    }
+
+    fn prepare_mv_storage_reset(
+        &self,
+        base: &novarocks_spi::connector::ConnectorMvStorageResetBase,
+        table: &novarocks_spi::connector::ConnectorTableMetadata,
+        definition: &novarocks_spi::connector::ConnectorMvStorageResetDefinition,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_spi::connector::ConnectorPreparedMvStorageReset, ConnectorError> {
+        let observed = original_layout_observation(self, &base.admission, table, context)?;
+        crate::catalog_control::staged_create::prepare_mv_storage_reset(
+            base,
+            observed.access.metadata(),
+            observed.access.metadata_location(),
+            definition,
+            context,
+        )
+    }
+
+    fn prepare_aggregate_state_replacement_layout(
+        &self,
+        declaration: &novarocks_spi::connector::ConnectorDocumentPublicationDeclaration,
+        table: &novarocks_spi::connector::ConnectorTableMetadata,
+        definition: &novarocks_spi::connector::ConnectorAggregateStateLayoutDefinition,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_spi::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
+    {
+        let observed = original_layout_observation(self, declaration.admission(), table, context)?;
+        crate::commit::write_stack::aggregate_state_layout::prepare_replacement(
+            declaration,
+            observed.access.metadata(),
+            definition,
+            context,
+        )
+    }
+
     fn prepare_aggregate_state_layout(
         &self,
         declaration: &novarocks_spi::connector::ConnectorDocumentPublicationDeclaration,
@@ -111,31 +180,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         context: &novarocks_spi::connector::ConnectorRequestContext,
     ) -> Result<novarocks_spi::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
     {
-        use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
-
-        let admission = declaration.admission();
-        if admission.owner().instance_id != self.descriptor().instance_id
-            || admission.owner().incarnation != self.incarnation()
-            || admission.target() != &table.identity
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Iceberg aggregate layout preparation differs from its admitted table or generation",
-            ));
-        }
-        super::context::check_context(context)?;
-        let source = table.source_read_facts().ok_or_else(|| {
-            ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Iceberg aggregate layout preparation requires the original table observation",
-            )
-        })?;
-        let observed = IcebergObservedSourceReadFacts::current(
-            source,
-            admission.owner(),
-            &table.identity.namespace,
-            &table.identity.table,
-        )?;
+        let observed = original_layout_observation(self, declaration.admission(), table, context)?;
         crate::commit::write_stack::aggregate_state_layout::prepare(
             declaration,
             observed.access.metadata(),
@@ -451,6 +496,80 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         })
     }
 
+    fn decode_mv_storage_reset_evidence(
+        &self,
+        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        evidence: novarocks_spi::connector::ExternalMutationEvidence,
+    ) -> Result<novarocks_spi::connector::UnknownCommitEvidence, ConnectorError> {
+        use crate::reconcile_payload::{IcebergMutationEvidenceTarget, decode_mutation_evidence};
+        use novarocks_spi::connector::{
+            KeyedDispatchRecord, KeyedSnapshotDispatch, MV_RESULT_DOCUMENT_OWNER,
+            MV_STORAGE_RESET_RECORD_NAME, UnknownCommitEvidence, UnknownCommitIdentity,
+        };
+        request.validate()?;
+        let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
+        if evidence.descriptor() != self.descriptor()
+            || evidence.incarnation() != self.incarnation()
+            || request.owner.instance_id != self.descriptor().instance_id
+            || request.owner.incarnation != self.incarnation()
+            || evidence.schema_version()
+                != crate::reconcile_payload::ICEBERG_MUTATION_EVIDENCE_VERSION
+            || evidence.operation_kind() != "keyed-documents"
+        {
+            return Err(invalid(
+                "MV storage reset evidence belongs to another provider or operation",
+            ));
+        }
+        let payload = decode_mutation_evidence(evidence.provider_payload())
+            .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
+        let IcebergMutationEvidenceTarget::KeyedStorageReset {
+            namespace,
+            table,
+            table_uuid,
+            operation_id,
+            asserted_parent,
+            preselected_snapshot,
+            record_envelope,
+        } = payload.target
+        else {
+            return Err(invalid("evidence does not describe an MV storage reset"));
+        };
+        if namespace != request.target.namespace.as_ref()
+            || table != request.target.table.as_ref()
+            || table_uuid.as_bytes() != request.object_id.as_bytes().as_ref()
+            || operation_id != evidence.operation_id().to_bytes()
+            || asserted_parent.is_some_and(|parent| parent <= 0 || parent == preselected_snapshot)
+            || preselected_snapshot <= 0
+        {
+            return Err(invalid(
+                "MV storage reset evidence does not match its exact object and operation",
+            ));
+        }
+        let key =
+            super::keyed::keys::record_key(MV_RESULT_DOCUMENT_OWNER, MV_STORAGE_RESET_RECORD_NAME);
+        let record = super::keyed::record::decode_record(&key, &record_envelope)?;
+        if record.binding.is_none() || !record.payload.is_empty() {
+            return Err(invalid(
+                "MV storage reset evidence has no exact replacement binding",
+            ));
+        }
+        Ok(UnknownCommitEvidence {
+            asserted_parent,
+            preselected_snapshot,
+            identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(KeyedSnapshotDispatch {
+                target: request.object_id,
+                operation_id: evidence.operation_id(),
+                delete_stage: None,
+                records: vec![KeyedDispatchRecord {
+                    owner: record.owner,
+                    name: record.name,
+                    envelope: Bytes::from(record_envelope),
+                }],
+                repartition_effect: None,
+            })),
+        })
+    }
+
     fn resolve_keyed_commit(
         &self,
         request: novarocks_spi::connector::KeyedDocumentObservationRequest,
@@ -528,6 +647,38 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     ) -> Result<ConnectorDocumentDiscoveryPage, ConnectorError> {
         super::discovery::discover(self, &request)
     }
+}
+
+fn original_layout_observation<'a>(
+    storage: &super::create::IcebergDocumentStorage,
+    admission: &novarocks_spi::connector::ConnectorDocumentManagementAdmission,
+    table: &'a novarocks_spi::connector::ConnectorTableMetadata,
+    context: &novarocks_spi::connector::ConnectorRequestContext,
+) -> Result<&'a crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts, ConnectorError>{
+    use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+
+    if admission.owner().instance_id != storage.descriptor().instance_id
+        || admission.owner().incarnation != storage.incarnation()
+        || admission.target() != &table.identity
+    {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "Iceberg layout preparation differs from its admitted table or generation",
+        ));
+    }
+    super::context::check_context(context)?;
+    let source = table.source_read_facts().ok_or_else(|| {
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "Iceberg layout preparation requires the original table observation",
+        )
+    })?;
+    IcebergObservedSourceReadFacts::current(
+        source,
+        admission.owner(),
+        &table.identity.namespace,
+        &table.identity.table,
+    )
 }
 
 fn decode_keyed_slot_evidence(

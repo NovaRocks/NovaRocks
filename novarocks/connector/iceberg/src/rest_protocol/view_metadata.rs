@@ -21,7 +21,8 @@ use std::collections::{HashMap, HashSet};
 
 use novarocks_failure_contract::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorObjectKind, ConnectorStorageTableIdentifier,
+    ConnectorError, ConnectorErrorKind, ConnectorIcebergViewVersion, ConnectorObjectKind,
+    ConnectorStorageTableIdentifier,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -63,6 +64,12 @@ pub(crate) enum ViewObjectKind {
     MaterializedView {
         storage_table: StorageTableIdentifier,
     },
+}
+
+pub(crate) struct ObservedViewIdentity {
+    pub(crate) version: ConnectorIcebergViewVersion,
+    pub(crate) kind: ViewObjectKind,
+    pub(crate) storage_catalog_present: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -130,9 +137,12 @@ pub(crate) struct ViewVersion {
     timestamp_ms: i64,
     summary: HashMap<String, String>,
     representations: Vec<ViewRepresentation>,
+    raw_representations: Vec<Box<RawValue>>,
     default_catalog: Option<String>,
     default_namespace: NamespaceIdent,
     storage_table: Option<StorageTableIdentifier>,
+    raw_storage_table: Option<Box<RawValue>>,
+    storage_catalog_present: bool,
 }
 
 impl ViewVersion {
@@ -156,6 +166,10 @@ impl ViewVersion {
         &self.representations
     }
 
+    pub(crate) fn raw_representations(&self) -> &[Box<RawValue>] {
+        &self.raw_representations
+    }
+
     pub(crate) fn default_catalog(&self) -> Option<&String> {
         self.default_catalog.as_ref()
     }
@@ -166,6 +180,14 @@ impl ViewVersion {
 
     pub(crate) fn storage_table(&self) -> Option<&StorageTableIdentifier> {
         self.storage_table.as_ref()
+    }
+
+    pub(crate) fn storage_catalog_present(&self) -> bool {
+        self.storage_catalog_present
+    }
+
+    pub(crate) fn raw_storage_table(&self) -> Option<&RawValue> {
+        self.raw_storage_table.as_deref()
     }
 }
 
@@ -415,7 +437,33 @@ pub(crate) fn classify_view_metadata(
 ) -> Result<ViewObjectKind, ConnectorError> {
     let metadata = response_metadata(bytes, view)?;
     supported_format_version(metadata, view)?;
+    let (_, storage) = selected_storage(metadata, view)?;
+    classify_storage(storage, view)
+}
 
+pub(crate) fn identify_view_metadata(
+    bytes: &[u8],
+    view: &TableIdent,
+) -> Result<ObservedViewIdentity, ConnectorError> {
+    let metadata = response_metadata(bytes, view)?;
+    supported_format_version(metadata, view)?;
+    let fields: MetadataFields<'_> = object(metadata, view, "metadata")?;
+    let uuid: Uuid = required(fields.view_uuid, view, "view-uuid")?;
+    let (version_id, storage) = selected_storage(metadata, view)?;
+    Ok(ObservedViewIdentity {
+        version: ConnectorIcebergViewVersion {
+            uuid: *uuid.as_bytes(),
+            version_id,
+        },
+        kind: classify_storage(storage, view)?,
+        storage_catalog_present: storage_catalog_present(storage, view)?,
+    })
+}
+
+fn selected_storage<'a>(
+    metadata: &'a RawValue,
+    view: &TableIdent,
+) -> Result<(i32, Option<&'a RawValue>), ConnectorError> {
     let fields: VersionSelectionFields<'_> = object(metadata, view, "metadata")?;
     let current_id: i32 = required(fields.current_version_id, view, "current-version-id")?;
     let versions: Vec<&RawValue> = required(fields.versions, view, "versions")?;
@@ -435,7 +483,14 @@ pub(crate) fn classify_view_metadata(
     let current =
         current.ok_or_else(|| corrupt(view, "`current-version-id` is absent from `versions`"))?;
     let field: StorageTableField<'_> = object(current, view, "versions[].storage-table")?;
-    match storage_table(field.storage_table, view)? {
+    Ok((current_id, field.storage_table))
+}
+
+fn classify_storage(
+    storage: Option<&RawValue>,
+    view: &TableIdent,
+) -> Result<ViewObjectKind, ConnectorError> {
+    match storage_table(storage, view)? {
         Some(storage_table) => Ok(ViewObjectKind::MaterializedView { storage_table }),
         None => Ok(ViewObjectKind::View),
     }
@@ -483,24 +538,43 @@ fn decode_version(raw: &RawValue, view: &TableIdent) -> Result<ViewVersion, Conn
     let fields: VersionFields<'_> = object(raw, view, "versions")?;
     let representations: Vec<&RawValue> =
         required(fields.representations, view, "versions[].representations")?;
-    let representations = representations
-        .into_iter()
+    let decoded_representations = representations
+        .iter()
         .map(|raw| decode_representation(raw, view))
         .collect::<Result<Vec<_>, _>>()?;
+    let storage_table = storage_table(fields.storage_table, view)?;
+    let storage_catalog_present = storage_catalog_present(fields.storage_table, view)?;
     Ok(ViewVersion {
         version_id: required(fields.version_id, view, "versions[].version-id")?,
         schema_id: required(fields.schema_id, view, "versions[].schema-id")?,
         timestamp_ms: required(fields.timestamp_ms, view, "versions[].timestamp-ms")?,
         summary: required(fields.summary, view, "versions[].summary")?,
-        representations,
+        representations: decoded_representations,
+        raw_representations: representations.into_iter().map(ToOwned::to_owned).collect(),
         default_catalog: optional(fields.default_catalog, view, "versions[].default-catalog")?,
         default_namespace: required(
             fields.default_namespace,
             view,
             "versions[].default-namespace",
         )?,
-        storage_table: storage_table(fields.storage_table, view)?,
+        storage_table,
+        raw_storage_table: fields.storage_table.map(ToOwned::to_owned),
+        storage_catalog_present,
     })
+}
+
+fn storage_catalog_present(
+    raw: Option<&RawValue>,
+    view: &TableIdent,
+) -> Result<bool, ConnectorError> {
+    match raw {
+        Some(raw) => {
+            let pointer: HashMap<String, &RawValue> =
+                object(raw, view, "versions[].storage-table")?;
+            Ok(pointer.contains_key("catalog"))
+        }
+        None => Ok(false),
+    }
 }
 
 fn decode_representation(

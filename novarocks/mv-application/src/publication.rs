@@ -16,6 +16,7 @@
 
 //! Immutable MV publication facts owned by the product.
 
+use crate::persistence::keyed_documents::MvPublicViewObservation;
 use std::collections::BTreeSet;
 
 use novarocks_spi::connector::document_storage::{
@@ -111,6 +112,7 @@ pub struct MvRefreshPublicationIntent {
     target_catalog: String,
     target_namespace: String,
     target_name: String,
+    public_target: Option<MvPublicViewObservation>,
     partition_spec_replacement: Option<ConnectorManagedPartitionSpecReplacement>,
     expected_committed_partitioning: Option<ConnectorCommittedPartitioning>,
     storage_projection_digest: Option<[u8; 32]>,
@@ -170,6 +172,7 @@ impl MvRefreshPublicationIntent {
             target_catalog,
             target_namespace,
             target_name,
+            public_target: None,
             partition_spec_replacement: None,
             expected_committed_partitioning: None,
             storage_projection_digest: None,
@@ -207,6 +210,32 @@ impl MvRefreshPublicationIntent {
     }
     pub fn target_name(&self) -> &str {
         &self.target_name
+    }
+
+    pub fn with_public_target(mut self, public: &MvPublicViewObservation) -> Result<Self, String> {
+        if public.identity.instance_id.as_str() != self.target_catalog {
+            return Err("MV publication storage is outside its public view catalog".into());
+        }
+        self.public_target = Some(public.clone());
+        Ok(self)
+    }
+
+    pub fn matches_product_target(&self, target: &crate::product::MvTarget) -> bool {
+        if let Some(public) = &self.public_target {
+            return target.catalog() == Some(public.identity.instance_id.as_str())
+                && target.namespace() == public.identity.namespace.as_ref()
+                && target.name() == public.identity.view.as_ref();
+        }
+        #[cfg(test)]
+        {
+            target.catalog() == Some(self.target_catalog())
+                && target.namespace() == self.target_namespace()
+                && target.name() == self.target_name()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
 
     pub fn staging_branch(&self) -> String {

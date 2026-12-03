@@ -31,8 +31,21 @@ pub struct PublicationFixture {
 impl PublicationFixture {
     pub fn start(root: &Path) -> Result<Self> {
         let (rest, uri) = IsolatedIcebergRestFixture::start_with_publication_hook(root)?;
+        Self::start_proxy(rest, uri)
+    }
+
+    pub fn start_mv(root: &Path) -> Result<Self> {
+        let (rest, uri) = IsolatedIcebergRestFixture::start_with_mv_publication_hook(root, None)?;
+        Self::start_proxy(rest, uri)
+    }
+
+    fn start_proxy(rest: IsolatedIcebergRestFixture, uri: String) -> Result<Self> {
         let service = Control::new(uri)?;
-        let proxy = PublicationCatalogFixture::start(rest.endpoints().rest_uri.clone())?;
+        let downstream = match rest.publication_hook_service() {
+            Some("rest-mv") => &rest.endpoints().rest_mv_uri,
+            _ => &rest.endpoints().rest_uri,
+        };
+        let proxy = PublicationCatalogFixture::start(downstream.clone())?;
         Ok(Self {
             rest,
             proxy,

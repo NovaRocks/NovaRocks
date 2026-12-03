@@ -12,20 +12,22 @@
 use novarocks_mv_application::activity::CanonicalMvTarget;
 use novarocks_mv_application::readiness::{
     MvCurrentProjectionRequest, MvKeyedCandidateReader as ProductCandidateReader,
-    MvKeyedCurrentProjectionSource, MvKeyedDropReadiness, MvKeyedProjectionDeleteGuard,
-    MvKeyedProjectionInstallOutcome, MvKeyedReadinessExecution as ProductReadinessExecution,
-    MvKeyedReadinessService, MvProjectionError,
+    MvKeyedCurrentProjectionSource, MvKeyedProjectionInstallOutcome,
+    MvKeyedReadinessExecution as ProductReadinessExecution, MvKeyedReadinessService,
+    MvProjectionError,
 };
 #[cfg(novarocks_dev_controls)]
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[cfg(test)]
 use crate::mv::activity::canonical_mv_target;
 use novarocks_mv_application::dependency::MvDependencyObjectIdentity;
 use novarocks_mv_application::persistence::dependency::StoredMvDependency;
 use novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv_application::repository::MvRepositoryError;
 use novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection;
+#[cfg(test)]
 use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 
 /// Role-local readiness facade over the same product service.
@@ -53,9 +55,12 @@ pub(crate) struct MvCandidateReader {
     reader: ProductCandidateReader,
     service: MvKeyedReadinessService,
     management: std::sync::Arc<novarocks_mv_application::management::ManagementEntrance>,
+    #[cfg(test)]
     handle: tokio::runtime::Handle,
+    #[cfg(test)]
     execution: CandidateExecution,
 }
+#[cfg(test)]
 #[derive(Clone)]
 enum CandidateExecution {
     Legacy,
@@ -63,33 +68,19 @@ enum CandidateExecution {
 }
 
 /// Borrower only: the caller keeps the same Source/Root in stable custody.
-pub(crate) struct MvReadinessExecution<'a> {
-    port: &'a MvReadinessPort,
-    execution: std::sync::Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>,
+pub(crate) struct MvReadinessExecution {
+    #[cfg(test)]
+    candidate_reader: MvCandidateReader,
     service: ProductReadinessExecution,
 }
 
 impl MvReadinessPort {
-    pub(crate) fn is_retired_mv(&self, target: &MvTarget) -> bool {
-        self.service.is_retired_mv(&canonical_mv_target(target))
-    }
     pub(crate) fn management(
         &self,
     ) -> &std::sync::Arc<novarocks_mv_application::management::ManagementEntrance> {
         &self.management
     }
 
-    /// A mutation guard already holds the exact Provider observation. Revoke
-    /// foreign local management without reading or refreshing an Accelerator.
-    pub(crate) fn revoke_foreign_current_management(
-        &self,
-        view: &novarocks_spi::connector::KeyedDocumentView,
-        catalog: &novarocks_spi::connector::CatalogHandle,
-    ) -> Result<bool, novarocks_query_application::session_error::QueryServiceError> {
-        self.management
-            .revoke_foreign_current_management(view, catalog)
-            .map_err(document_application_error)
-    }
     /// Construct the role-local synchronous adapter from the already-owned
     /// product readiness service. This adapter cannot create an independent
     /// repository/runtime state pair.
@@ -129,20 +120,22 @@ impl MvReadinessPort {
     }
 
     #[cfg(test)]
-    pub(crate) fn in_execution<'a>(
-        &'a self,
-        execution: &'a novarocks_state_store_api::StateStoreExecutionContext,
-    ) -> MvReadinessExecution<'a> {
+    pub(crate) fn in_execution(
+        &self,
+        execution: &novarocks_state_store_api::StateStoreExecutionContext,
+    ) -> MvReadinessExecution {
         self.in_requests(std::sync::Arc::new(execution.clone()))
     }
     pub(crate) fn in_requests(
         &self,
         execution: std::sync::Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>,
-    ) -> MvReadinessExecution<'_> {
+    ) -> MvReadinessExecution {
         MvReadinessExecution {
-            port: self,
-            service: self.service.in_requests(std::sync::Arc::clone(&execution)),
-            execution,
+            #[cfg(test)]
+            candidate_reader: self
+                .candidate_reader()
+                .in_requests(std::sync::Arc::clone(&execution)),
+            service: self.service.in_requests(execution),
         }
     }
 
@@ -154,7 +147,9 @@ impl MvReadinessPort {
             reader: self.service.candidate_reader(),
             service: self.service.clone(),
             management: self.management.clone(),
+            #[cfg(test)]
             handle: self.handle.clone(),
+            #[cfg(test)]
             execution: CandidateExecution::Legacy,
         }
     }
@@ -166,6 +161,14 @@ impl MvReadinessPort {
             Ok(_) => tokio::task::block_in_place(|| self.handle.block_on(future)),
             Err(_) => self.handle.block_on(future),
         }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn block_on_test_observation<T>(
+        &self,
+        future: impl std::future::Future<Output = T>,
+    ) -> T {
+        self.block_on(future)
     }
 
     pub(crate) fn observe_current_and_install(
@@ -249,7 +252,7 @@ impl MvReadinessPort {
     }
 }
 
-impl MvReadinessExecution<'_> {
+impl MvReadinessExecution {
     pub(crate) async fn observe_named_current_and_install(
         &self,
         observed: super::lake_rebuild::NamedCurrent,
@@ -283,10 +286,9 @@ impl MvReadinessExecution<'_> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn candidate_reader(&self) -> MvCandidateReader {
-        self.port
-            .candidate_reader()
-            .in_requests(std::sync::Arc::clone(&self.execution))
+        self.candidate_reader.clone()
     }
     pub(crate) async fn observe_current_and_install(
         &self,
@@ -307,6 +309,7 @@ impl MvReadinessExecution<'_> {
             .query_admission(&canonical_mv_target(target))
             .await
     }
+    #[cfg(test)]
     pub(crate) async fn load_ready(
         &self,
         target: &MvTarget,
@@ -324,22 +327,15 @@ impl MvReadinessExecution<'_> {
     {
         self.service.projection_inventory().await
     }
-    pub(crate) async fn prepare_named_drop(
-        &self,
-        target: &MvTarget,
-        observation: &novarocks_mv_application::management::MvDropManagementObservation,
-    ) -> Result<MvKeyedDropReadiness, MvProjectionError> {
-        self.service
-            .prepare_named_drop(&canonical_mv_target(target), observation)
-            .await
-    }
-    pub(crate) async fn delete_after_provider_drop(
+    pub(crate) async fn retire_storage_projection(
         &self,
         operation: Uuid,
-        guard: MvKeyedProjectionDeleteGuard,
-    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
+        storage: &novarocks_spi::connector::ConnectorTableIdentity,
+        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        public_view_uuid: Option<[u8; 16]>,
+    ) -> Result<(), MvProjectionError> {
         self.service
-            .delete_after_provider_drop(operation, guard)
+            .retire_storage_projection(operation, &storage.instance_id, object, public_view_uuid)
             .await
     }
 }
@@ -364,10 +360,13 @@ impl MvCandidateReader {
                 .candidate_reader(),
             service: self.service.clone(),
             management: self.management.clone(),
+            #[cfg(test)]
             handle: self.handle.clone(),
+            #[cfg(test)]
             execution: CandidateExecution::Original,
         }
     }
+    #[cfg(test)]
     fn require_legacy_sync(&self) -> Result<(), MvRepositoryError> {
         match &self.execution {
             CandidateExecution::Legacy => Ok(()),
@@ -377,6 +376,7 @@ impl MvCandidateReader {
             )),
         }
     }
+    #[cfg(test)]
     fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         let handle = &self.handle;
         match tokio::runtime::Handle::try_current() {
@@ -396,51 +396,6 @@ impl MvCandidateReader {
         &self,
     ) -> Result<Vec<StoredKeyedMvProjection>, MvRepositoryError> {
         self.reader.list_candidate_definitions().await
-    }
-    pub(crate) fn observe_current(
-        &self,
-        lease: &novarocks_spi::connector::document_storage::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::document_storage::KeyedDocumentObservationRequest,
-    ) -> Result<
-        novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        String,
-    > {
-        self.require_legacy_sync()
-            .map_err(|error| error.to_string())?;
-        self.block_on(self.observe_current_async(lease, request))
-    }
-
-    /// Legacy MV preparation still renders at its pre-Action String boundary.
-    pub(crate) async fn observe_current_async(
-        &self,
-        lease: &novarocks_spi::connector::document_storage::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::document_storage::KeyedDocumentObservationRequest,
-    ) -> Result<
-        novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        String,
-    > {
-        self.observe_current_application_async(lease, request)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    pub(crate) async fn observe_current_application_async(
-        &self,
-        lease: &novarocks_spi::connector::document_storage::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::document_storage::KeyedDocumentObservationRequest,
-    ) -> Result<
-        novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        novarocks_query_application::session_error::QueryServiceError,
-    > {
-        let catalog = request.catalog_handle.clone();
-        let view = lease
-            .observe_keyed_documents_async(request)
-            .await
-            .map_err(|error| document_application_error(error.into()))?;
-        novarocks_mv_application::persistence::keyed_documents::resolve_current_keyed_documents(
-            view, catalog,
-        )
-        .map_err(document_application_error)
     }
 }
 

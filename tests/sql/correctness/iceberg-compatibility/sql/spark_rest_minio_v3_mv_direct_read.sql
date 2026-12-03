@@ -17,14 +17,14 @@
 
 -- @order_sensitive=true
 -- @sequential=true
--- Validate Spark can read a NovaRocks-created Iceberg MV table directly after W6 single-table conversion.
+-- Read the Iceberg result table pointed to by the public MV directly in Spark.
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
-USE ice_rest_add_files.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
+USE ice_rest_mv.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS mv_direct_read_${uuid0};
-DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.mv_direct_base_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.mv_direct_base_${uuid0} ;
 CREATE TABLE mv_direct_base_${uuid0} (
   id BIGINT,
   metric INT
@@ -41,17 +41,19 @@ REFRESH MATERIALIZED VIEW mv_direct_read_${uuid0};
 -- query 2
 -- @result_contains=SPARK_SQL_OK
 shell: set -eu
+workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'mv_direct_read_${uuid0}' --name)"
 describe_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-direct-read-describe-XXXXXX.sql")"
 select_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-direct-read-select-XXXXXX.sql")"
 trap 'rm -f "$describe_sql" "$select_sql"' EXIT
 
-cat > "$describe_sql" <<'SPARK_SQL'
-DESCRIBE TABLE ice_rest.${case_db}.mv_direct_read_${uuid0};
+cat > "$describe_sql" <<SPARK_SQL
+DESCRIBE TABLE ice_rest_mv.${case_db}.$storage;
 SPARK_SQL
 
-cat > "$select_sql" <<'SPARK_SQL'
+cat > "$select_sql" <<SPARK_SQL
 SELECT id, metric
-FROM ice_rest.${case_db}.mv_direct_read_${uuid0}
+FROM ice_rest_mv.${case_db}.$storage
 ORDER BY id;
 SPARK_SQL
 
@@ -92,6 +94,6 @@ printf 'SPARK_SQL_OK\n'
 -- query 3
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.mv_direct_read_${uuid0};
-DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.mv_direct_base_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.mv_direct_base_${uuid0} ;

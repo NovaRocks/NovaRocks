@@ -53,8 +53,13 @@ use crate::iceberg::{
     spec::{FormatVersion, Schema, SortOrder, UnboundPartitionSpec},
 };
 
+mod existing_layout;
 #[path = "staged_create/publication.rs"]
 mod publication;
+pub(crate) use existing_layout::{
+    layout_requirements, prepare_mv_storage_reset, prepare_state_replacement_layout,
+    validate_mv_storage_properties,
+};
 #[path = "staged_create/scoped_publication.rs"]
 mod scoped_publication;
 use crate::loaded_table::IcebergRestVendedS3LeaseRefresher;
@@ -228,19 +233,21 @@ fn prepare_mv_staged_table(
     let control = &request.context;
     let aggregate_state =
         novarocks_spi::connector::is_aggregate_state_table_name(&request.table.table);
+    let private_storage = novarocks_spi::connector::is_private_mv_table_name(&request.table.table);
     let mut private_properties = Vec::new();
     let mut sort = None;
-    let properties = if aggregate_state {
+    let properties = if private_storage {
         for (name, value) in storage.properties() {
             control.check_active()?;
             if name.as_ref() == "sorted_by" {
+                if matches!(value, DdlPropertyValue::Null) {
+                    continue;
+                }
                 let DdlPropertyValue::ArrayVarchar(fields) = value else {
-                    return Err(invalid(
-                        "Aggregate state sort requires an array of field names",
-                    ));
+                    return Err(invalid("Iceberg MV sort requires an array of field names"));
                 };
                 if sort.replace(fields.as_slice()).is_some() {
-                    return Err(invalid("Aggregate state sort was declared twice"));
+                    return Err(invalid("Iceberg MV sort was declared twice"));
                 }
             } else {
                 private_properties.push((name.clone(), value.clone()));
@@ -298,6 +305,9 @@ fn prepare_mv_staged_table(
             .raw_properties
             .insert(WRITE_METADATA_PATH.to_string(), path.as_str().to_string());
     }
+    if private_storage {
+        existing_layout::retain_metadata_history(&mut storage_facts.raw_properties);
+    }
     let mut visible_sources = HashSet::new();
     for name in storage.visible_partition_sources() {
         for _ in name.as_bytes().chunks(256) {
@@ -315,12 +325,12 @@ fn prepare_mv_staged_table(
         aggregate_state,
     )?;
     if let Some(sort) = sort {
-        prepared.sort_order = Some(bind_aggregate_state_sort(&prepared.schema, sort, control)?);
+        prepared.sort_order = Some(bind_identity_sort(&prepared.schema, sort, control)?);
     }
     Ok(prepared)
 }
 
-fn bind_aggregate_state_sort(
+fn bind_identity_sort(
     schema: &Schema,
     names: &[Option<String>],
     control: &dyn ConnectorOperationControl,
@@ -332,21 +342,15 @@ fn bind_aggregate_state_sort(
         control.check_active()?;
         let name = name
             .as_deref()
-            .ok_or_else(|| invalid("Aggregate state sort field is NULL"))?;
+            .ok_or_else(|| invalid("Iceberg MV sort field is NULL"))?;
         let source = schema
             .as_struct()
             .fields()
             .iter()
             .find(|field| field.name == name)
-            .ok_or_else(|| {
-                invalid(format!(
-                    "Aggregate state sort field '{name}' does not exist"
-                ))
-            })?;
+            .ok_or_else(|| invalid(format!("Iceberg MV sort field '{name}' does not exist")))?;
         if !seen.insert(source.id) {
-            return Err(invalid(format!(
-                "Aggregate state sort field '{name}' repeats"
-            )));
+            return Err(invalid(format!("Iceberg MV sort field '{name}' repeats")));
         }
         builder.with_sort_field(SortField {
             source_id: source.id,
@@ -357,7 +361,7 @@ fn bind_aggregate_state_sort(
     }
     builder
         .build(schema)
-        .map_err(|error| invalid(format!("Bind aggregate state sort: {error}")))
+        .map_err(|error| invalid(format!("Bind Iceberg MV sort: {error}")))
 }
 
 fn bind_typed_staged_table(
@@ -1601,6 +1605,9 @@ impl IcebergStagedCreateAdapter {
                             crate::storage_inspector::exact_partition_spec_version(
                                 staged.table.metadata().default_partition_spec_id(),
                             ),
+                            crate::storage_inspector::exact_sort_order_version(
+                                staged.table.metadata().default_sort_order_id(),
+                            ),
                             fields,
                             crate::storage_inspector::prepared_create_partition_fields(
                                 staged.table.metadata(),
@@ -2351,6 +2358,9 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                             ),
                             crate::storage_inspector::exact_partition_spec_version(
                                 staged.table.metadata().default_partition_spec_id(),
+                            ),
+                            crate::storage_inspector::exact_sort_order_version(
+                                staged.table.metadata().default_sort_order_id(),
                             ),
                             fields,
                             crate::storage_inspector::prepared_create_partition_fields(

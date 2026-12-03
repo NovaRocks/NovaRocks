@@ -22,7 +22,7 @@ use super::codec::{
 };
 use super::identity::{
     AggregateIdentity, BranchIdentity, FieldIdentity, OutputIdentity, PartitionSpecVersion,
-    SchemaVersion, StateSlotIdentity,
+    SchemaVersion, SortOrderVersion, StateSlotIdentity,
 };
 use novarocks_spi::connector::{
     ConnectorCommittedVersion, ConnectorTableObjectId, ProviderSourceType,
@@ -35,6 +35,7 @@ pub struct MvExactTargetSchemaFacts {
     pub metadata_version: ConnectorCommittedVersion,
     pub schema_version: SchemaVersion,
     pub partition_spec_version: PartitionSpecVersion,
+    pub sort_order_version: SortOrderVersion,
     pub fields: Vec<MvPhysicalFieldFacts>,
     /// Same-generation provider order and opaque identities.
     pub partition_fields: Vec<TargetPartitionFieldBinding>,
@@ -263,6 +264,7 @@ mod tests {
             metadata_version: facts.metadata_version().clone(),
             schema_version: facts.interpretation().target.schema_version.clone(),
             partition_spec_version: facts.interpretation().target.partition_spec_version.clone(),
+            sort_order_version: facts.interpretation().target.sort_order_version.clone(),
             fields,
             partition_fields: facts.interpretation().target.partition_fields.clone(),
         }

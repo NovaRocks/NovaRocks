@@ -27,24 +27,24 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_rest.ns_${uuid0};
-CREATE TABLE ice_rest.ns_${uuid0}.fact (
+CREATE SCHEMA ice_rest_mv.ns_${uuid0};
+CREATE TABLE ice_rest_mv.ns_${uuid0}.fact (
   id BIGINT NOT NULL,
   dim_id BIGINT,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_rest.ns_${uuid0}.dim (
+CREATE TABLE ice_rest_mv.ns_${uuid0}.dim (
   id BIGINT NOT NULL,
   region VARCHAR
 ) WITH (format_version = 3);
-INSERT INTO ice_rest.ns_${uuid0}.dim VALUES
+INSERT INTO ice_rest_mv.ns_${uuid0}.dim VALUES
   ROW(10, 'east'),
   ROW(20, 'west');
-INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
+INSERT INTO ice_rest_mv.ns_${uuid0}.fact VALUES
   ROW(1, 10, 100),
   ROW(2, 10, 200),
   ROW(3, 20, 50);
-USE ice_rest.ns_${uuid0};
+USE ice_rest_mv.ns_${uuid0};
 CREATE MATERIALIZED VIEW join_agg_mv_${uuid0} AS SELECT d.region, SUM(f.amount) AS s
 FROM fact AS f
 JOIN dim AS d ON f.dim_id = d.id
@@ -59,7 +59,7 @@ REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 -- Append fact rows so join aggregate refresh needs the IMV join-delta rewrite
 -- over delta and pinned version scans.
 -- @skip_result_check=true
-INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
+INSERT INTO ice_rest_mv.ns_${uuid0}.fact VALUES
   ROW(4, 20, 80),
   ROW(5, 10, 25);
 
@@ -72,8 +72,8 @@ EXPLAIN REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 -- query 5
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest.ns_${uuid0};
+USE ice_rest_mv.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.join_agg_mv_${uuid0};
-DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.fact ;
-DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.dim ;
-DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
+DROP TABLE IF EXISTS ice_rest_mv.ns_${uuid0}.fact ;
+DROP TABLE IF EXISTS ice_rest_mv.ns_${uuid0}.dim ;
+DROP SCHEMA IF EXISTS ice_rest_mv.ns_${uuid0};

@@ -35,8 +35,7 @@ pub use admission::{
     AutomaticMaintenanceEffect, ManagementAdmissionError, ManagementCreateAdmission,
     ManagementCreateNameObservationObligation, ManagementDependencySet, ManagementEntrance,
     ManagementEntranceObligation, ManagementEntranceTicket, ManagementRequest,
-    MvCurrentManagementAdmission, MvDropManagementObservation, MvManagementPhase,
-    SlotChangeConvergence,
+    MvCurrentManagementAdmission, MvManagementPhase, SlotChangeConvergence,
 };
 pub use audit::{
     MAX_MANAGEMENT_AUDIT_FIELD_BYTES, ManagementAuditAction, ManagementAuditOutcome,
@@ -51,7 +50,10 @@ pub use effects::{
     EffectResponsibility, EffectScope, EffectTerminalFact, PublicationRecoveryEvidence,
     UnsettledEffect,
 };
-pub use name_lifecycle::{NameStartupGrace, NameStartupGraceEnd, NameStartupGraceObservation};
+pub use name_lifecycle::{
+    NameStartupGrace, NameStartupGraceEnd, NameStartupGraceObservation, PublicMvMutationKey,
+    PublicMvMutationObligation,
+};
 pub use observation::{
     FreshCreateIntentObservation, FreshManagementObservation, ManagementContinuation,
     ManagementObservationError, ManagementObservationFailure, ManagementObservationPhase,

@@ -26,7 +26,8 @@ use novarocks_connector_iceberg::catalog_config::{
     IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
     IcebergEcsStorageScopes, IcebergRestCredentialOrigins, IcebergSensitiveTemplateSegment,
     PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
-    REST_SERVER_ROUTING_HEADERS_PROPERTY, static_iceberg_catalog_version,
+    REST_SERVER_ROUTING_HEADERS_PROPERTY, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, static_iceberg_catalog_version,
 };
 
 use super::catalog_files::CatalogFiles;
@@ -253,6 +254,7 @@ fn extension_key(key: &str) -> Option<bool> {
         | ICEBERG_DATA_SCOPE_FILE
         | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
         | REST_SERVER_ROUTING_HEADERS_PROPERTY
+        | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY
         | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY => Some(false),
         _ => None,
     }
@@ -410,6 +412,13 @@ fn definition_value<'a>(
             .map_err(|_| anyhow::anyhow!("unsupported Trino Iceberg catalog type"))?,
         REST_SECURITY => parse_enum(text, &["NONE", "OAUTH2"]).unwrap_or(text),
         REST_SESSION => parse_enum(text, &["NONE"]).unwrap_or(text),
+        REST_VIEW_ENDPOINTS_ENABLED_PROPERTY | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY => {
+            match parse_boolean(text) {
+                Ok(true) => "true",
+                Ok(false) => "false",
+                Err(_) => bail!("requires true or false"),
+            }
+        }
         S3_ENABLED
         | REST_VENDING
         | OAUTH_REFRESH
@@ -455,6 +464,87 @@ mod tests {
                 extension,
             },
         )
+    }
+
+    #[test]
+    fn rest_view_capability_files_bind_roles_and_freeze_each_declaration() {
+        let root = tempfile::tempdir().unwrap();
+        let base = "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=https://catalog.invalid\n";
+        let public = |value| format!("{base}{REST_VIEW_ENDPOINTS_ENABLED_PROPERTY}={value}\n");
+        let local = |value| format!("{REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY}={value}\n");
+        let read = |name, views, storage| {
+            prepare(root.path(), name, &public(views), Some(&local(storage))).unwrap()
+        };
+        let declaration = read("first", "TRUE", "true");
+        assert_eq!(
+            declaration.handle(),
+            read("replica", "true", "TRUE").handle()
+        );
+        assert_ne!(
+            declaration.handle(),
+            read("endpoints", "false", "true").handle()
+        );
+        assert_ne!(
+            declaration.handle(),
+            read("storage", "true", "false").handle()
+        );
+        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        for role in [ClusterRole::Fe, ClusterRole::Be] {
+            let inputs = declaration
+                .resolve_role_inputs(&registry, role, None, |_| None)
+                .unwrap();
+            assert_eq!(inputs.handle(), declaration.handle());
+            let catalog = inputs.prepare_rest().unwrap().unwrap().catalog;
+            for key in [
+                REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+                REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+            ] {
+                let value = catalog
+                    .properties
+                    .iter()
+                    .find(|(property, _)| property == key)
+                    .unwrap();
+                assert_eq!(parse_boolean(&value.1), Ok(true));
+            }
+        }
+        let misplaced = format!("{base}{}", local("true"));
+        assert!(
+            format!(
+                "{:#}",
+                prepare(root.path(), "wrong-public", &misplaced, None)
+                    .err()
+                    .unwrap()
+            )
+            .contains("belongs in a NovaRocks catalog extension")
+        );
+        let public_extension = format!("{REST_VIEW_ENDPOINTS_ENABLED_PROPERTY}=true\n");
+        assert!(
+            prepare(
+                root.path(),
+                "wrong-extension",
+                base,
+                Some(&public_extension)
+            )
+            .is_err()
+        );
+        for (public, extension, key) in [
+            (
+                public("yes"),
+                local("true"),
+                REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+            ),
+            (
+                public("true"),
+                local("1"),
+                REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+            ),
+        ] {
+            let error = prepare(root.path(), "malformed", &public, Some(&extension))
+                .err()
+                .unwrap();
+            assert!(format!("{error:#}").contains(key));
+            assert!(format!("{error:#}").contains("requires true or false"));
+        }
     }
 
     #[test]

@@ -119,6 +119,7 @@ fn healthy_hold(root: &Path) -> PathBuf {
 struct PreparedCase {
     case: Case,
     artifact: PathBuf,
+    storage: String,
     state: String,
     state_uuid: String,
     old_s: Value,
@@ -207,7 +208,8 @@ fn prepare_case(
         "publish the west-only starting state",
         &case.refresh(),
     )?;
-    let baseline_s = load_metadata(context, rest, NS, case.target())?;
+    let storage = current_mv_storage_name(context, rest, NS, case.target())?;
+    let baseline_s = load_metadata(context, rest, NS, &storage)?;
     let (state, state_uuid) = state_binding(&baseline_s)?;
     let original_t = load_metadata(context, rest, NS, &state)?;
     let before_source = window_snapshot(&load_metadata(context, rest, NS, case.source())?)?;
@@ -224,7 +226,7 @@ fn prepare_case(
     )?;
     let old_source = window_snapshot(&load_metadata(context, rest, NS, case.source())?)?;
     let baseline_offset = proxy.request_observations()?.len();
-    let s_before_update = proxy.mutation_counts(NS, case.target());
+    let s_before_update = proxy.mutation_counts(NS, &storage);
     let t_before_update = proxy.mutation_counts(NS, &state);
     let inject_missing = fault.is_some();
     let (terminal, hits) = if let Some(selected) = fault {
@@ -241,7 +243,7 @@ fn prepare_case(
             None,
         )
     };
-    let old_s = load_metadata(context, rest, NS, case.target())?;
+    let old_s = load_metadata(context, rest, NS, &storage)?;
     let old_t = load_metadata(context, rest, NS, &state)?;
     let s8 = window_snapshot(&old_s)?;
     let t5 = window_snapshot(&old_t)?;
@@ -257,7 +259,7 @@ fn prepare_case(
         }),
     )?;
     require_content_commit_count(t_before_update, proxy.mutation_counts(NS, &state), 1)?;
-    require_content_commit_count(s_before_update, proxy.mutation_counts(NS, case.target()), 1)?;
+    require_content_commit_count(s_before_update, proxy.mutation_counts(NS, &storage), 1)?;
     ensure!(
         s8 != window_snapshot(&baseline_s)?
             && publication_points(summary(&old_s, s8)?)? == (t5, old_source)
@@ -274,6 +276,7 @@ fn prepare_case(
     Ok(PreparedCase {
         case,
         artifact,
+        storage,
         state,
         state_uuid,
         old_s,
@@ -349,10 +352,11 @@ pub(super) fn verify(
     mut conn: SqlSession,
     rest: &str,
     proxy: &FixtureControl,
+    row_reader: &StorageRowOracle,
     cases: PreparedCases,
 ) -> Result<()> {
     for prepared in cases.missing {
-        conn = verify_missing(context, conn, rest, proxy, prepared)?;
+        conn = verify_missing(context, conn, rest, proxy, row_reader, prepared)?;
     }
     verify_healthy(context, conn, rest, proxy, cases.healthy)
 }
@@ -362,6 +366,7 @@ fn verify_missing(
     mut conn: SqlSession,
     rest: &str,
     proxy: &FixtureControl,
+    row_reader: &StorageRowOracle,
     prepared: PreparedCase,
 ) -> Result<SqlSession> {
     let case = prepared.case;
@@ -378,7 +383,7 @@ fn verify_missing(
         "02-a-withdrawal-failure.json",
         &json!({
             "client_receipts":original_pages, "source_endpoint":w9,
-            "confirmed_state":ahead, "result":load_metadata(context, rest, NS, case.target())?,
+            "confirmed_state":ahead, "result":load_metadata(context, rest, NS, &prepared.storage)?,
             "mutations_before":a_before.receipt(),"mutations_after":a_after.receipt(),
             "requests":&a_requests[a_before.requests..],
         }),
@@ -388,7 +393,7 @@ fn verify_missing(
     require_no_markers(&a_requests[a_before.requests..], &prepared)?;
     require_incremental_child(&ahead, prepared.t5)?;
     ensure!(
-        prepared.old_s == load_metadata(context, rest, NS, case.target())?
+        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
             && ahead["table-uuid"].as_str() == Some(prepared.state_uuid.as_str())
     );
 
@@ -413,7 +418,7 @@ fn verify_missing(
             "prefix_diagnostic":prefix.as_ref().err().map(ToString::to_string),
             "from":w9,"to":to,"requests":&b_requests[b_before.requests..],
             "mutations_before":b_before.receipt(),"mutations_after":b_after.receipt(),
-            "result":load_metadata(context, rest, NS, case.target())?,
+            "result":load_metadata(context, rest, NS, &prepared.storage)?,
             "state":load_metadata(context, rest, NS, &prepared.state)?,
         }),
     )?;
@@ -422,10 +427,34 @@ fn verify_missing(
     b_before.require(b_after, 0, 0)?;
     require_no_markers(&b_requests[b_before.requests..], &prepared)?;
     ensure!(
-        prepared.old_s == load_metadata(context, rest, NS, case.target())?
+        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
             && ahead == load_metadata(context, rest, NS, &prepared.state)?
     );
-    compare_visible(context, &mut successor, case, to, None, Some(east_at_to))?;
+    ensure!(
+        to != prepared.old_source,
+        "the published source endpoint must be stale"
+    );
+    let storage = CapturedStorage::capture(context, rest, case.target())?;
+    ensure!(
+        storage.name == prepared.storage,
+        "the public view no longer points to the original S"
+    );
+    storage.assert_aggregate_rows(
+        context,
+        row_reader,
+        &prepared.old_s,
+        "orders",
+        &[("west", HISTORY_ROWS, history_total())],
+        case.label(),
+    )?;
+    compare_visible(
+        context,
+        &mut successor,
+        case,
+        to,
+        Some(east_at_to),
+        Some(east_at_to),
+    )?;
     if cancellation {
         verify_full_successor(
             context,
@@ -601,7 +630,7 @@ fn verify_full_replay(
         false,
     );
     let requests = proxy.request_observations()?;
-    let result = load_metadata(context, rest, NS, case.target())?;
+    let result = load_metadata(context, rest, NS, &prepared.storage)?;
     let state = load_metadata(context, rest, NS, &prepared.state)?;
     write_json(
         &prepared.artifact,
@@ -667,7 +696,7 @@ fn verify_healthy(
     let ahead = load_metadata(context, rest, NS, &prepared.state)?;
     require_incremental_child(&ahead, prepared.t5)?;
     let t6 = window_snapshot(&ahead)?;
-    ensure!(prepared.old_s == load_metadata(context, rest, NS, case.target())?);
+    ensure!(prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?);
     let a_after = observation(proxy, &prepared)?;
     a_before.require(a_after, 1, 0)?;
     let to = cancel_window(context, &mut conn, rest, case, w9)?;
@@ -688,7 +717,7 @@ fn verify_healthy(
     )?;
     let b_after = observation(proxy, &prepared)?;
     let state = load_metadata(context, rest, NS, &prepared.state)?;
-    let result = load_metadata(context, rest, NS, case.target())?;
+    let result = load_metadata(context, rest, NS, &prepared.storage)?;
     let prefix = read_prefix(context, &info, prepared.s8, prepared.t5, t6, true)?;
     let requests = proxy.request_observations()?;
     write_json(
@@ -752,14 +781,14 @@ impl Observation {
 
 fn observation(proxy: &FixtureControl, prepared: &PreparedCase) -> Result<Observation> {
     Ok(Observation {
-        result: proxy.mutation_counts(NS, prepared.case.target()),
+        result: proxy.mutation_counts(NS, &prepared.storage),
         state: proxy.mutation_counts(NS, &prepared.state),
         requests: proxy.request_observations()?.len(),
     })
 }
 
 fn require_no_markers(trace: &[CatalogRequestObservation], prepared: &PreparedCase) -> Result<()> {
-    let result_path = format!("/namespaces/{NS}/tables/{}", prepared.case.target());
+    let result_path = format!("/namespaces/{NS}/tables/{}", prepared.storage);
     let state_path = format!("/namespaces/{NS}/tables/{}", prepared.state);
     for request in trace {
         if let CatalogRequestEvent::Received {
@@ -790,7 +819,7 @@ fn append_window(
 ) -> Result<i64> {
     let case = prepared.case;
     ensure!(
-        prepared.old_s == load_metadata(context, rest, NS, case.target())?
+        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
             && prepared.old_t == load_metadata(context, rest, NS, &prepared.state)?
             && window_snapshot(&load_metadata(context, rest, NS, case.source())?)?
                 == prepared.old_source
@@ -983,12 +1012,12 @@ fn expected_bag(east: Option<(i64, i64)>) -> Vec<Vec<TrinoValue>> {
     if let Some((count, sum)) = east {
         rows.push(row("east", count, sum));
     }
-    rows.push(row(
-        "west",
-        HISTORY_ROWS,
-        (1..=HISTORY_ROWS).map(|n| n % 8191).sum(),
-    ));
+    rows.push(row("west", HISTORY_ROWS, history_total()));
     rows
+}
+
+fn history_total() -> i64 {
+    (1..=HISTORY_ROWS).map(|n| n % 8191).sum()
 }
 
 fn clean_case(
@@ -1016,7 +1045,11 @@ fn clean_case(
         .build()?;
     let mut statuses = Vec::new();
     let mut present = Vec::new();
-    for table in [case.target(), prepared.state.as_str(), case.source()] {
+    for table in [
+        prepared.storage.as_str(),
+        prepared.state.as_str(),
+        case.source(),
+    ] {
         let response = client
             .get(format!(
                 "{}/v1/namespaces/{NS}/tables/{table}",

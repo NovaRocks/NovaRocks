@@ -283,9 +283,10 @@ pub(crate) async fn plan_private_aggregate_refresh(
         input.force_full = true;
         input.ordinary_refresh = false;
     }
+    let first_view_publication = input.observed_current.is_before_first_view_publication();
     let target = if let Some(publication) = publication {
         AggregateRefreshTarget::Published(publication)
-    } else if input.observed_current.is_never_published() {
+    } else if first_view_publication {
         AggregateRefreshTarget::FirstRefresh
     } else {
         AggregateRefreshTarget::Replace
@@ -399,6 +400,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
                 io.write_binding_marker(
                     source,
                     input.target_binding.planning_pin(),
+                    input.target_binding.require_public_view()?,
                     current,
                     &input.mv_definition.facts,
                     marker,
@@ -414,6 +416,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             "Aggregate MV definition no longer binds to its exact result storage",
         ));
     };
+    let mut replace_state_layout = false;
     if let Some(state) = exact_state.as_ref() {
         let schema = crate::mv::domain::storage_observation::observe_schema_validation(
             source.storage_observation(),
@@ -428,21 +431,50 @@ pub(crate) async fn plan_private_aggregate_refresh(
         let version = crate::mv::domain::staged_create::create_original::private_aggregate_create::bind_observed_state_layout(
             sql_layout, schema.exact_schema(),
         );
-        match version.and_then(|version| {
+        let observed_layout = version.and_then(|version| {
             let reference =
                 AggregateStateLayoutReference::from_version(&version).map_err(document_error)?;
+            Ok((version, reference))
+        });
+        let original_layout = observation.as_ref().and_then(|observation| {
+            observation
+                .current
+                .roots
+                .get(novarocks_spi::connector::AGGREGATE_STATE_DOCUMENT_OWNER)
+                .filter(|root| !root.dangling)
+                .map(|root| root.identity)
+        });
+        let planned_layout = candidate
+            .versions
+            .aggregate_layout
+            .as_ref()
+            .map(|layout| layout.identity());
+        let reset = first_view_publication
+            && candidate
+                .versions
+                .binding_document
+                .view
+                .as_ref()
+                .is_some_and(|view| view.reset_operation_id.is_some());
+        replace_state_layout = reset
+            && (original_layout.is_some() && original_layout != planned_layout
+                || !observed_layout
+                    .as_ref()
+                    .is_ok_and(|(_, reference)| *reference == input.binding.layout));
+        let authorized_layout = observed_layout.and_then(|(version, reference)| {
             authorize_state_layout(&input.binding, &baseline, reference)?;
             Ok((version, reference))
-        }) {
+        });
+        match authorized_layout {
+            _ if replace_state_layout => {}
             Ok((version, reference)) if reference != input.binding.layout => {
                 input.binding.layout = reference;
                 candidate.observed.document.aggregate_state = Some(input.binding.clone());
-                candidate.versions = novarocks_mv_application::persistence::keyed_documents::build_private_aggregate_keyed_versions(
-                    input.mv_definition.facts.definition(),
+                candidate.versions = novarocks_mv_application::persistence::keyed_documents::build_view_keyed_versions(
                     &candidate.interpretation,
                     candidate.observed.document.clone(),
                     candidate.versions.mapping_document.clone(),
-                    version,
+                    Some(version),
                 ).map_err(document_error)?;
             }
             Ok(_) => {}
@@ -454,6 +486,14 @@ pub(crate) async fn plan_private_aggregate_refresh(
             Err(error) => return Err(error.into()),
         }
     }
+    baseline.require_view_generation(
+        candidate.versions.binding.identity(),
+        &candidate.versions.binding_document,
+        first_view_publication,
+    );
+    input.force_full |= replace_state_layout
+        || (!first_view_publication
+            && !super::refresh_row_visibility_proven(&input.observed_current, &candidate.observed));
     let binding = &candidate.observed.document;
     let layout = candidate
         .aggregate_sql_layout
@@ -517,7 +557,10 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut incremental_source_bytes = None;
     let mut write = if input.explicit_rebuild {
         AggregateStateWrite::ExplicitRebuild
-    } else if input.force_full || baseline.from.is_none() {
+    } else if input.force_full
+        || baseline.from.is_none()
+        || (first_view_publication && !same_source_endpoints)
+    {
         AggregateStateWrite::Complete
     } else if same_source_endpoints && input.ordinary_refresh {
         AggregateStateWrite::None
@@ -841,11 +884,13 @@ pub(crate) async fn plan_private_aggregate_refresh(
         },
         canonical_query: candidate.query.clone(),
         target_binding: input.target_binding_key,
+        storage_target: input.target_binding.clone(),
         full_overwrite: effects.publication == AggregateResultPublication::Replace,
         explicit_recovery: None,
         can_incrementally_refresh: write == AggregateStateWrite::Incremental,
         replay: None,
         original_current: input.observed_current,
+        nonaggregate_definition: None,
         rebuild: None,
         aggregate_state: Some(PlannedPrivateAggregateRefresh {
             result: input.mv_definition,
@@ -856,6 +901,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             binding: input.binding,
             observation,
             baseline,
+            replace_state_layout,
             candidate: *candidate,
             inputs,
             source_baseline,

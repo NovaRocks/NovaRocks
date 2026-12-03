@@ -25,7 +25,7 @@ use crate::mv::domain::{
     refresh::target_binding::MvTargetBinding,
     staged_create::{
         AdmittedMvDataPublication, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
-        PublishedOutput,
+        CurrentProjectionServices, PublishedOutput,
         create_original::private_aggregate_create::{
             PrivateAggregateCreate, PrivateAggregateCreateInput, PrivateAggregateCreateReceiving,
         },
@@ -269,7 +269,7 @@ impl StepSource {
             wake: wake.clone(),
             requests: requests.clone(),
         };
-        let gate = MvRefreshPreparationIo::new(services, original);
+        let gate = MvRefreshPreparationIo::new(services, original).with_public_mv_mutation();
         #[cfg(novarocks_dev_controls)]
         let gate =
             gate.with_source_window_control(input.services.controls.clone(), target.clone())?;
@@ -822,7 +822,8 @@ impl StepSource {
             }
             _ => None,
         };
-        super::super::fold_effect(self.state_create.effect(), retired)
+        let state = super::super::fold_effect(self.state_create.effect(), retired);
+        super::super::fold_effect(state, self.io.reset_effect())
     }
     fn retain_health(&self, health: StatementNativeHealthFailure) {
         let mut slot = self.health.lock().unwrap_or_else(|p| p.into_inner());
@@ -831,7 +832,10 @@ impl StepSource {
         }
     }
     pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
-        if self.poisoned.load(Ordering::Acquire) || self.state_create.foreign_exit_unproven() {
+        if self.poisoned.load(Ordering::Acquire)
+            || self.state_create.foreign_exit_unproven()
+            || self.io.reset_foreign_exit_unproven()
+        {
             return Some(self.exit_unproven.clone());
         }
         let health = self
@@ -1130,6 +1134,7 @@ impl Body {
             .as_ref()
             .unwrap()
             .begin(
+                &private.plan,
                 &self.input.services.connector_control,
                 context.clone(),
                 &source.state_begin,
@@ -1557,7 +1562,7 @@ impl Body {
                 self.write = Some(self.input.activation.prepare_write_source(
                     OriginalMvWritePreparationRequest {
                         prepared: self.data.take().unwrap(),
-                        target: self.target.take().unwrap(),
+                        target: self.target.as_ref().unwrap().clone(),
                         planning: planning.clone(),
                         execution: self.execution.clone(),
                         context: self.context.clone(),
@@ -1619,10 +1624,7 @@ impl Body {
         source: &StepSource,
         counts: novarocks_result_contract::DeleteVerificationCounts,
     ) -> Result<(), MvPhaseFailure> {
-        use novarocks_mv_application::persistence::{
-            codec::{Marker, RetirementRecord},
-            keyed_documents::observe_current_keyed_documents_with_management_async,
-        };
+        use novarocks_mv_application::persistence::codec::{Marker, RetirementRecord};
         use novarocks_spi::connector::{
             ConnectorCatalogMutationOperation, ConnectorMutationOperationId,
             ExternalMutationEffect, KeyedMutation, KeyedMutationIntent, KeyedRetirement,
@@ -1650,8 +1652,14 @@ impl Body {
             self.context.clone(),
         );
         let entrance = self.input.ports.management_entrance().map_err(service)?;
-        let (observed, _) =
-            observe_current_keyed_documents_with_management_async(&documents, request, entrance)
+        let target = self
+            .target
+            .as_ref()
+            .ok_or_else(|| phase_service("MV retirement lost the original storage binding"))?;
+        let public = target.require_public_view().map_err(connector_error)?;
+        let physical = target.identity();
+        let observed =
+            crate::mv::domain::lake_rebuild::reread_view_storage(&documents, request, public)
                 .await
                 .map_err(|error| phase_service(error.to_string()))?;
         fence.verify(&observed).map_err(service)?;
@@ -1754,16 +1762,23 @@ impl Body {
                     self.wake.clone(),
                 );
                 install_published_current_projection_async_in(
-                    entrance,
-                    &readiness,
-                    self.input.ports.connector_control(),
+                    CurrentProjectionServices {
+                        entrance,
+                        readiness: &readiness,
+                        connector_control: self.input.ports.connector_control(),
+                        metadata_cpu: &factory,
+                        registration: &source.project_registration,
+                    },
                     catalog,
-                    self.product_target.as_ref().unwrap().clone(),
+                    ProductMvTarget::from_parts(
+                        Some(physical.instance_id.as_str()),
+                        &physical.namespace,
+                        &physical.table,
+                    ),
                     *self.attempt.publication_id.as_uuid(),
                     None,
                     context,
-                    &factory,
-                    &source.project_registration,
+                    public,
                 )
                 .await
                 .map_err(|error| {
@@ -1837,6 +1852,11 @@ impl Body {
             .ok_or_else(|| phase_service("MV precommit lost its original admission"))?
             .recheck_current_dependencies_async(
                 self.planning.as_ref().unwrap(),
+                self.target
+                    .as_ref()
+                    .ok_or_else(|| phase_service("MV precommit lost its storage binding"))?
+                    .require_public_view()
+                    .map_err(connector_error)?,
                 &self.context,
                 &factory,
                 &source.precommit_registration,
@@ -1973,17 +1993,30 @@ impl Body {
             self.wake.clone(),
         );
         let entrance = self.input.ports.management_entrance().map_err(service)?;
+        let target = self
+            .target
+            .as_ref()
+            .ok_or_else(|| phase_service("MV publication lost the original storage binding"))?;
+        let public = target.require_public_view().map_err(connector_error)?;
+        let physical = target.identity();
         install_published_current_projection_async_in(
-            entrance,
-            &readiness,
-            self.input.ports.connector_control(),
+            CurrentProjectionServices {
+                entrance,
+                readiness: &readiness,
+                connector_control: self.input.ports.connector_control(),
+                metadata_cpu: &factory,
+                registration: &source.project_registration,
+            },
             catalog,
-            self.product_target.as_ref().unwrap().clone(),
+            ProductMvTarget::from_parts(
+                Some(physical.instance_id.as_str()),
+                &physical.namespace,
+                &physical.table,
+            ),
             *self.attempt.publication_id.as_uuid(),
             original_carrier,
             project.context.clone(),
-            &factory,
-            &source.project_registration,
+            public,
         )
         .await
         .map_err(|error| {

@@ -3296,6 +3296,7 @@ dependencies = [
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",
  "novarocks-cluster-harness",
+ "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-connector-iceberg-functions",
  "novarocks-failpoint",
@@ -4409,6 +4410,7 @@ dependencies = [
  "tokio",
  "toml",
  "tonic",
+ "uuid",
 ]
 
 [[package]]

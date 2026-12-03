@@ -68,7 +68,7 @@ pub(crate) fn projection_facts(
     for source in &mut fixture.publication.as_mut().unwrap().inputs {
         source.object_id = upstream.clone();
     }
-    fixture.build().unwrap()
+    fixture.build_view_backed().unwrap()
 }
 
 #[tokio::test]

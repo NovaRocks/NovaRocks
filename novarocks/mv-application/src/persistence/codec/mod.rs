@@ -21,6 +21,7 @@
 mod aggregate_state;
 mod binding_codec;
 pub(crate) mod binding_model;
+mod binding_v4;
 pub mod keyed;
 pub(crate) mod mapping_codec;
 mod markers;
@@ -53,7 +54,7 @@ use crate::persistence::generated as proto;
 use crate::persistence::identity::{
     AggregateIdentity, ApplyKeyIdentity, BranchIdentity, DocumentRevision, FieldIdentity,
     IdentityError, ObjectIdentity, OutputIdentity, PartitionSpecVersion, SchemaVersion,
-    StateSlotIdentity,
+    SortOrderVersion, StateSlotIdentity,
 };
 use crate::persistence::validation::{
     ValidationError, validate_configuration, validate_definition, validate_interpretation,
@@ -207,109 +208,6 @@ pub use keyed::{
     encode_keyed_interpretation as encode_interpretation,
 };
 
-#[derive(Clone, PartialEq, Message)]
-struct RetiredDropDefinition {
-    #[prost(uint32, optional, tag = "1")]
-    format_version: Option<u32>,
-    #[prost(message, optional, tag = "2")]
-    query: Option<proto::QuerySource>,
-    #[prost(bytes, repeated, tag = "3")]
-    occurrences: Vec<Vec<u8>>,
-    #[prost(bytes, repeated, tag = "4")]
-    outputs: Vec<Vec<u8>>,
-    #[prost(bytes, optional, tag = "5")]
-    computation_identity: Option<Vec<u8>>,
-    #[prost(uint64, optional, tag = "6")]
-    created_at_ms: Option<u64>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct RetiredDropInterpretation {
-    #[prost(uint32, optional, tag = "1")]
-    format_version: Option<u32>,
-    #[prost(bytes, optional, tag = "2")]
-    definition_revision: Option<Vec<u8>>,
-    #[prost(bytes, optional, tag = "3")]
-    computation_identity: Option<Vec<u8>>,
-    #[prost(message, repeated, tag = "4")]
-    outputs: Vec<proto::OutputBinding>,
-    #[prost(bytes, repeated, tag = "5")]
-    state_slots: Vec<Vec<u8>>,
-    #[prost(bytes, repeated, tag = "7")]
-    aggregates: Vec<Vec<u8>>,
-    #[prost(message, optional, tag = "9")]
-    target: Option<proto::TargetBinding>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct RetiredDropBinding {
-    #[prost(uint32, optional, tag = "1")]
-    format_version: Option<u32>,
-    #[prost(message, repeated, tag = "2")]
-    data_versions: Vec<proto::DataVersionFormat>,
-}
-
-/// A retired D1/L2/B1 graph can identify an ordinary MV for deletion. It
-/// supplies neither a readable publication nor a reusable interpretation.
-pub(crate) fn prove_retired_nonaggregate_drop(
-    d: &[u8],
-    l: &[u8],
-    b: &[u8],
-    definition_revision: DocumentRevision,
-    object_id: &novarocks_spi::connector::ConnectorTableObjectId,
-) -> Result<(), crate::persistence::documents::MvDocumentError> {
-    use crate::persistence::documents::MvDocumentError;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-
-    wire::preflight(d, wire::Schema::RetiredDropDefinition)?;
-    wire::preflight(l, wire::Schema::RetiredDropInterpretation)?;
-    wire::preflight(b, wire::Schema::RetiredDropBinding)?;
-    let d = RetiredDropDefinition::decode(d).map_err(PersistenceCodecError::ProtobufDecode)?;
-    let l = RetiredDropInterpretation::decode(l).map_err(PersistenceCodecError::ProtobufDecode)?;
-    let b = RetiredDropBinding::decode(b).map_err(PersistenceCodecError::ProtobufDecode)?;
-    if !l.aggregates.is_empty() || !l.state_slots.is_empty() {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "MV DROP cannot manage an aggregate materialized view",
-        )
-        .into());
-    }
-    let target = required(l.target, "retired interpretation.target")?;
-    if d.format_version != Some(1)
-        || l.format_version != Some(2)
-        || b.format_version != Some(1)
-        || d.computation_identity.as_ref().is_none_or(Vec::is_empty)
-        || d.computation_identity != l.computation_identity
-        || l.definition_revision.as_deref() != Some(definition_revision.as_bytes())
-        || target.object_id.as_deref() != Some(object_id.as_bytes().as_ref())
-        || target.schema_version.as_ref().is_none_or(Vec::is_empty)
-        || target
-            .partition_spec_version
-            .as_ref()
-            .is_none_or(Vec::is_empty)
-        || d.outputs.is_empty()
-        || d.outputs.len() != l.outputs.len()
-        || d.occurrences.len() != b.data_versions.len()
-        || l.outputs.iter().any(|output| {
-            output.output_id.as_ref().is_none_or(Vec::is_empty)
-                || output.target_field_id.as_ref().is_none_or(Vec::is_empty)
-                || output.source_type.as_ref().is_none_or(Vec::is_empty)
-                || output.nullable.is_none()
-        })
-    {
-        return Err(MvDocumentError::Contract(
-            "Retired MV definition and interpretation cannot establish exact non-aggregate identity".into(),
-        ));
-    }
-    let definition = definition_from_proto(proto::DefinitionDocument {
-        format_version: d.format_version,
-        query: d.query,
-        created_at_ms: d.created_at_ms,
-    })?;
-    validate_definition(&definition)?;
-    Ok(())
-}
-
 pub const CONFIGURATION_FORMAT_VERSION: u32 = 2;
 
 pub fn encode_configuration(
@@ -446,6 +344,7 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
     proto::InterpretationDocument {
         format_version: Some(keyed::KEYED_INTERPRETATION_FORMAT_VERSION),
         definition_revision: Some(document.definition_revision.as_bytes().to_vec()),
+        view_definition_digest: None,
         outputs: document
             .outputs
             .iter()
@@ -536,6 +435,7 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
             partition_spec_version: Some(
                 document.target.partition_spec_version.as_bytes().to_vec(),
             ),
+            sort_order_version: Some(document.target.sort_order_version.as_bytes().to_vec()),
             fields: document
                 .target
                 .fields
@@ -584,13 +484,11 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
 
 fn interpretation_from_proto(
     dto: proto::InterpretationDocument,
+    definition_revision: DocumentRevision,
 ) -> Result<InterpretationDocument, PersistenceCodecError> {
     let target = required(dto.target, "interpretation.target")?;
     Ok(InterpretationDocument {
-        definition_revision: DocumentRevision::try_from_bytes(&required(
-            dto.definition_revision,
-            "interpretation.definition_revision",
-        )?)?,
+        definition_revision,
         outputs: dto
             .outputs
             .into_iter()
@@ -751,6 +649,10 @@ fn interpretation_from_proto(
             partition_spec_version: PartitionSpecVersion::try_new(required(
                 target.partition_spec_version,
                 "interpretation.target.partition_spec_version",
+            )?)?,
+            sort_order_version: SortOrderVersion::try_new(required(
+                target.sort_order_version,
+                "interpretation.target.sort_order_version",
             )?)?,
             fields: target
                 .fields

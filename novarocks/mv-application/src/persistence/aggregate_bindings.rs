@@ -694,6 +694,7 @@ mod tests {
                 .expect("object identity"),
             Bytes::from_static(b"schema-v1"),
             Bytes::from_static(b"spec-v1"),
+            Bytes::from_static(b"sort-v1"),
             field_ids
                 .iter()
                 .enumerate()
@@ -1002,6 +1003,10 @@ mod tests {
                 schema_version: SchemaVersion::try_new(vec![25]).expect("target schema"),
                 partition_spec_version: PartitionSpecVersion::try_new(vec![26])
                     .expect("target spec"),
+                sort_order_version: crate::persistence::identity::SortOrderVersion::try_new(vec![
+                    0,
+                ])
+                .expect("target sort order"),
                 fields: target_fields,
                 partition_fields: Vec::new(),
             },

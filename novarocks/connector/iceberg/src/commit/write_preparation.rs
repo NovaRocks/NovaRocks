@@ -102,8 +102,8 @@ pub(crate) fn prepare_write(
         }
     };
     if matches!(request.purpose, ConnectorWriteAdmissionPurpose::OrdinaryDml)
-        && (binding.is_some()
-            || crate::document_storage::keyed::view::has_retired_mv_management_slot(&metadata)
+        && (novarocks_spi::connector::is_private_mv_table_name(&table.table)
+            || binding.is_some()
             || metadata
                 .properties()
                 .contains_key(MV_DESCRIPTOR_PACKAGE_ID_PROP))
@@ -1734,63 +1734,6 @@ mod tests {
                 &owner,
             )
             .expect("managed MV refresh outcome"),
-        );
-    }
-
-    #[test]
-    fn keyed_management_slot_denies_ordinary_dml_but_allows_refresh() {
-        let owner = owner();
-        let slot =
-            novarocks_spi::connector::ConnectorSlotName::try_new("novarocks.storage", "management")
-                .unwrap();
-        let mut content = Vec::new();
-        for value in ["materialized-view", "deployment", "writer"] {
-            content.extend_from_slice(&(value.len() as u32).to_be_bytes());
-            content.extend_from_slice(value.as_bytes());
-        }
-        let documents = novarocks_spi::connector::KeyedCreate {
-            slots: std::collections::BTreeMap::from([(
-                slot,
-                novarocks_spi::connector::ConnectorSlotValue {
-                    format: novarocks_spi::connector::ConnectorDocumentFormat::try_new(
-                        "novarocks.mv",
-                        "management",
-                        1,
-                    )
-                    .unwrap(),
-                    content: bytes::Bytes::from(content),
-                },
-            )]),
-            ..Default::default()
-        };
-        let metadata = metadata_with_properties(
-            crate::document_storage::keyed::write::create_properties(&documents).unwrap(),
-        );
-        let payload = table_payload(Some(table_info(&metadata)));
-
-        let denied = expect_denied(
-            prepare_write(
-                data_request(
-                    &owner,
-                    &payload,
-                    ConnectorWriteAdmissionPurpose::OrdinaryDml,
-                ),
-                &owner,
-            )
-            .expect("application-managed MV outcome"),
-        );
-        assert_eq!(denied.kind(), ConnectorErrorKind::InvalidRequest);
-
-        expect_prepared(
-            prepare_write(
-                data_request(
-                    &owner,
-                    &payload,
-                    ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
-                ),
-                &owner,
-            )
-            .expect("application-managed MV refresh outcome"),
         );
     }
 

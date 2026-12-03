@@ -61,6 +61,7 @@ pub(super) struct NameLifecycle {
     discovery_complete: bool,
     keep_startup_name_barrier: bool,
     effects: HashMap<ConnectorTableIdentity, NameEffect>,
+    pub(super) public_mv_mutations: Arc<PublicMvMutations>,
 }
 
 struct NameEffect {
@@ -95,6 +96,7 @@ impl NameLifecycle {
             discovery_complete: true,
             keep_startup_name_barrier: started_at.is_some(),
             effects: HashMap::new(),
+            public_mv_mutations: Arc::default(),
         }
     }
 
@@ -275,20 +277,6 @@ impl NameLifecycle {
         }
     }
 
-    pub(super) fn release_displaced_drop_name(
-        &mut self,
-        catalog: &CatalogHandle,
-        table: &ConnectorTableIdentity,
-        observed_object: &ConnectorTableObjectId,
-    ) {
-        if self
-            .unresolved_drop(catalog, table)
-            .is_some_and(|(_, original)| original != observed_object)
-        {
-            self.effects.remove(table);
-        }
-    }
-
     pub(super) fn unresolved_drop(
         &self,
         catalog: &CatalogHandle,
@@ -303,4 +291,112 @@ impl NameLifecycle {
         }
         Some((effect.identity, effect.object_id.as_ref()?))
     }
+}
+
+/// One FE coordinates a public name and an observed view UUID only while a
+/// modifying operation owns them. No record survives the original operation.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum PublicMvMutationKey {
+    Name(novarocks_spi::connector::ConnectorViewIdentity),
+    View {
+        catalog: CatalogHandle,
+        uuid: [u8; 16],
+    },
+}
+
+#[derive(Default)]
+pub(super) struct PublicMvMutations {
+    active: std::sync::Mutex<std::collections::HashSet<PublicMvMutationKey>>,
+    changed: tokio::sync::Notify,
+}
+
+/// Retained by the Action until its original Provider work has actually exited.
+pub struct PublicMvMutationObligation {
+    owner: Arc<PublicMvMutations>,
+    keys: Vec<PublicMvMutationKey>,
+}
+
+impl PublicMvMutations {
+    pub(super) async fn acquire(
+        self: &Arc<Self>,
+        keys: impl IntoIterator<Item = PublicMvMutationKey>,
+        cancelled: impl std::future::Future<Output = ()>,
+    ) -> Result<PublicMvMutationObligation, super::ManagementAdmissionError> {
+        let keys = keys.into_iter().collect::<std::collections::HashSet<_>>();
+        let keys = keys.into_iter().collect::<Vec<_>>();
+        if keys.is_empty() {
+            return Err(super::ManagementAdmissionError::InvalidRequest);
+        }
+        let available = async {
+            loop {
+                let changed = self.changed.notified();
+                {
+                    let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+                    if keys.iter().all(|key| !active.contains(key)) {
+                        active.extend(keys.iter().cloned());
+                        return PublicMvMutationObligation {
+                            owner: self.clone(),
+                            keys,
+                        };
+                    }
+                }
+                changed.await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = cancelled => Err(super::ManagementAdmissionError::Cancelled),
+            ownership = available => Ok(ownership),
+        }
+    }
+}
+
+impl Drop for PublicMvMutationObligation {
+    fn drop(&mut self) {
+        let mut active = self.owner.active.lock().unwrap_or_else(|p| p.into_inner());
+        for key in &self.keys {
+            debug_assert!(active.contains(key));
+            active.remove(key);
+        }
+        drop(active);
+        self.owner.changed.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn overlapping_public_name_turns_wait_and_a_cancelled_wait_does_not_own_the_name() {
+    use novarocks_spi::connector::{ConnectorInstanceId, ConnectorViewIdentity};
+    use std::future::pending;
+
+    let owner = Arc::new(PublicMvMutations::default());
+    let key = |name| {
+        PublicMvMutationKey::Name(ConnectorViewIdentity {
+            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            namespace: Arc::from("db"),
+            view: Arc::from(name),
+        })
+    };
+    let source = key("old_name");
+    let target = key("new_name");
+    let active = owner
+        .acquire([source.clone(), target.clone()], pending())
+        .await
+        .unwrap();
+    let cancelled = owner.acquire([target.clone()], async {}).await;
+    assert!(matches!(
+        cancelled,
+        Err(super::ManagementAdmissionError::Cancelled)
+    ));
+    let successor = owner.acquire([source], pending());
+    tokio::pin!(successor);
+    std::future::poll_fn(|cx| {
+        use std::{future::Future, task::Poll};
+        assert!(successor.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(active);
+    let _source = successor.await.unwrap();
+    let _target = owner.acquire([target], pending()).await.unwrap();
 }

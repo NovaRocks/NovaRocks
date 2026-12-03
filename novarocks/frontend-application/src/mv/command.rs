@@ -214,6 +214,79 @@ impl MvCommandExecutor {
         )
     }
 
+    pub(crate) fn prepare_trino_mv_rename(
+        &self,
+        rename: novarocks_parser::ast::TrinoRenameMaterializedView,
+        context: &RequestContext,
+        command_context: &CommandContext,
+    ) -> Result<
+        Box<dyn novarocks_query_application::session_control::GovernedStatementAction>,
+        CommandError,
+    > {
+        use crate::query::mv_action::{MvCommandRequest, MvControlRequest, PublicMvDdl};
+        let (_, source) = trino::resolve_trino_target(
+            &rename.source,
+            context.session().current_catalog(),
+            context.session().current_database(),
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        let (_, destination) =
+            trino::resolve_trino_target(&rename.target, Some(&source.catalog), &source.namespace)
+                .map_err(crate::query::procedure_command_error)?;
+        self.prepare_command_request(
+            MvCommandRequest::Control(MvControlRequest::PublicView {
+                target: sql_mv_target(source),
+                action: PublicMvDdl::Rename {
+                    destination: sql_mv_target(destination),
+                    if_exists: rename.exists,
+                },
+            }),
+            context,
+            command_context,
+        )
+    }
+
+    pub(crate) fn prepare_trino_mv_comment(
+        &self,
+        mut comment: novarocks_parser::ast::TrinoComment,
+        context: &RequestContext,
+        command_context: &CommandContext,
+    ) -> Result<
+        Box<dyn novarocks_query_application::session_control::GovernedStatementAction>,
+        CommandError,
+    > {
+        use crate::query::mv_action::{MvCommandRequest, MvControlRequest, PublicMvDdl};
+        let value = comment.comment.map(Arc::from);
+        let action = if comment.kind == novarocks_parser::ast::CommentKind::Column {
+            if comment.name.parts.len() < 2 {
+                return Err(CommandError::from(
+                    "COMMENT ON COLUMN requires a table and a column".to_owned(),
+                ));
+            }
+            let column = comment.name.parts.pop().expect("validated column name");
+            PublicMvDdl::CommentColumn {
+                column: Arc::from(column.value),
+                value,
+            }
+        } else {
+            PublicMvDdl::Comment { value }
+        };
+        let (_, target) = trino::resolve_trino_target(
+            &comment.name,
+            context.session().current_catalog(),
+            context.session().current_database(),
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        self.prepare_command_request(
+            MvCommandRequest::Control(MvControlRequest::PublicView {
+                target: sql_mv_target(target),
+                action,
+            }),
+            context,
+            command_context,
+        )
+    }
+
     pub(crate) fn prepare_trino_drop(
         &self,
         drop: novarocks_parser::ast::TrinoDropMaterializedView,
@@ -388,19 +461,7 @@ impl MvCommandExecutor {
         if let Some(result) = crate::mv::domain::document_expiry::try_execute_document_expiry(
             &self.ports,
             statement,
-            current_database,
             connector_context,
-            &|catalog, target, operation_id, context| {
-                crate::mv::domain::staged_create::install_configured_current_projection(
-                    self.ports.management_entrance()?.as_ref(),
-                    self.ports.readiness().as_ref(),
-                    self.ports.connector_control(),
-                    catalog,
-                    target,
-                    operation_id,
-                    context,
-                )
-            },
         )? {
             return Ok(Some(result));
         }
@@ -856,5 +917,15 @@ mod original_publication_effect_tests {
             assert_eq!(command.external_effect_disposition(), Some(effect));
             assert_eq!(command.failure_cause(), None);
         }
+    }
+}
+
+fn sql_mv_target(
+    target: crate::mv::domain::refresh::target::IcebergMvTarget,
+) -> novarocks_sql::planning::mv::SqlMvTarget {
+    novarocks_sql::planning::mv::SqlMvTarget {
+        catalog: Some(target.catalog),
+        database: target.namespace,
+        name: target.table,
     }
 }

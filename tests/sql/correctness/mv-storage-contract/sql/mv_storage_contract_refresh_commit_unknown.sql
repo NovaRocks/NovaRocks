@@ -27,13 +27,13 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('east', 10), R
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,slot-changes=0,table-commits=1
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,view=true,slot-changes=0,table-commits=1
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,slot-changes=0,table-commits=2,full-refreshes=1,full-refresh-last=true,logical-rows=3,total-records=3
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,slot-changes=0,table-commits=2,full-refreshes=1,full-refresh-last=true,logical-rows=3,total-records=3
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 7
@@ -44,7 +44,7 @@ SET SESSION "ice_rest".incremental_refresh_enabled = false;
 -- query 8
 -- @retry_count=1
 -- @publication_catalog_fault=table-commit,after-commit-before-response-hide-table-load
--- @publication_catalog_fault_target=namespace=ns_${uuid0},table=target_mv
+-- @publication_catalog_fault_target=namespace=ns_${uuid0},view=target_mv
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit the transaction during refresh materialized view: [CommitUnknown]
 REFRESH MATERIALIZED VIEW target_mv;
@@ -53,7 +53,7 @@ REFRESH MATERIALIZED VIEW target_mv;
 -- The proxy guard verifies the lost-response query made no second dispatch.
 -- Once the fault clears, independently read the exact second P and stages.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5,source=fact
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5,source=fact
 SELECT 1;
 
 -- query 10
@@ -71,7 +71,7 @@ REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 12
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5,source=fact
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5,source=fact
 -- @result_rows_where=name=target_mv
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE

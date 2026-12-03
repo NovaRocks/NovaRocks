@@ -17,7 +17,7 @@
 
 //! Provider-owned Parquet field-identity and Iceberg name-mapping helpers.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 type ListFieldWrapper = Box<dyn FnOnce(Arc<Field>) -> DataType>;
@@ -26,6 +26,8 @@ pub(crate) mod nominal_declaration;
 pub(crate) mod typed_value;
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use novarocks_spi::connector::ConnectorError;
+use novarocks_type_contract::CanonicalFactWriter;
 pub use novarocks_types::value::variant::is_variant_struct_data_type;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
@@ -677,4 +679,113 @@ pub(crate) fn mapped_path_segments<'a>(
         entry = mapped_field_for_name(parent.fields().iter().map(Arc::as_ref), segment)?;
     }
     Ok(entry.and_then(MappedField::field_id))
+}
+
+/// An index of the physical aliases the no-ID file reader can reach. An
+/// unmapped ancestor hides every descendant, just as in NameMappingResolver.
+pub(crate) struct ReadNameMapping<'a> {
+    by_id: BTreeMap<i32, ReadMappingEntry<'a>>,
+}
+
+struct ReadMappingEntry<'a> {
+    parent: Option<i32>,
+    aliases: Vec<&'a str>,
+}
+
+impl<'a> ReadNameMapping<'a> {
+    pub(crate) fn new(
+        mapping: Option<&'a NameMapping>,
+        schema: &crate::iceberg::spec::Schema,
+        reserve: &mut impl FnMut(usize) -> Result<(), ConnectorError>,
+    ) -> Result<Self, ConnectorError> {
+        let mut by_id = BTreeMap::new();
+        if let Some(mapping) = mapping {
+            Self::index(mapping.fields().iter(), None, schema, &mut by_id, reserve)?;
+        }
+        Ok(Self { by_id })
+    }
+
+    fn index(
+        fields: impl Iterator<Item = &'a MappedField>,
+        parent: Option<i32>,
+        schema: &crate::iceberg::spec::Schema,
+        by_id: &mut BTreeMap<i32, ReadMappingEntry<'a>>,
+        reserve: &mut impl FnMut(usize) -> Result<(), ConnectorError>,
+    ) -> Result<(), ConnectorError> {
+        use crate::iceberg::spec::Type;
+
+        let parent_type = parent
+            .and_then(|id| schema.field_by_id(id))
+            .map(|field| field.field_type.as_ref());
+        for field in fields {
+            reserve(0)?;
+            let Some(id) = field.field_id() else {
+                continue;
+            };
+            let mut aliases = Vec::new();
+            for name in field.names().iter().map(String::as_str) {
+                let reachable = match parent_type {
+                    Some(Type::List(_)) => name == "element",
+                    Some(Type::Map(_)) => name == "key" || name == "value",
+                    Some(Type::Primitive(_) | Type::Variant(_)) => false,
+                    Some(Type::Struct(_)) | None => true,
+                };
+                if reachable {
+                    reserve(std::mem::size_of::<&str>())?;
+                    aliases.push(name);
+                }
+            }
+            if aliases.is_empty() {
+                continue;
+            }
+            reserve(std::mem::size_of::<(i32, ReadMappingEntry<'_>)>())?;
+            aliases.sort_unstable();
+            by_id.insert(id, ReadMappingEntry { parent, aliases });
+            Self::index(
+                field.fields().iter().map(Arc::as_ref),
+                Some(id),
+                schema,
+                by_id,
+                reserve,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_for_fields(
+        &self,
+        fact: &mut CanonicalFactWriter,
+        fields: impl Iterator<Item = i32>,
+        reserve: &mut impl FnMut(usize) -> Result<(), ConnectorError>,
+    ) -> Result<(), ConnectorError> {
+        let mut reached = BTreeSet::new();
+        for id in fields {
+            let mut current = Some(id);
+            while let Some(id) = current {
+                let Some(entry) = self.by_id.get(&id) else {
+                    break;
+                };
+                if !reached.insert(id) {
+                    break;
+                }
+                reserve(std::mem::size_of::<i32>())?;
+                current = entry.parent;
+            }
+        }
+        fact.sequence(reached.len());
+        for id in reached {
+            let entry = &self.by_id[&id];
+            fact.i32(id);
+            fact.boolean(entry.parent.is_some());
+            if let Some(parent) = entry.parent {
+                fact.i32(parent);
+            }
+            fact.sequence(entry.aliases.len());
+            for alias in &entry.aliases {
+                reserve(alias.len())?;
+                fact.text(alias);
+            }
+        }
+        Ok(())
+    }
 }

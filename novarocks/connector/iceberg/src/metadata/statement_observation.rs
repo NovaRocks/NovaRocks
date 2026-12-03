@@ -34,7 +34,7 @@ use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::Iceb
 use crate::loaded_table::IcebergAttemptTableAccess;
 
 impl IcebergMetadata {
-    fn statement_observation<'a>(
+    pub(super) fn statement_observation<'a>(
         &self,
         original: &'a ConnectorTableMetadata,
         context: &ConnectorRequestContext,

@@ -71,18 +71,20 @@ object DeleteApplicabilityFixture {
       "size" -> content.length, "sha256" -> digest,
       "base64" -> java.util.Base64.getEncoder.encodeToString(content)))
   }
-  def initialize(session: org.apache.spark.sql.SparkSession, ns: String, namePrefix: String): Unit = {
+  def initialize(session: org.apache.spark.sql.SparkSession, ns: String, namePrefix: String,
+      catalog: String = "ice_rest"): Unit = {
     require(ns.matches("[a-zA-Z0-9_]+") && namePrefix.matches("[a-zA-Z0-9_]+"))
+    require(Set("ice_rest", "ice_rest_mv").contains(catalog))
     spark = session; namespace = ns; prefix = namePrefix
     require(IcebergBuild.version() == "1.11.0", "The oracle requires Iceberg 1.11.0")
     val scope = spark.conf.getOption("spark.novarocks.fixture.scopeRoot")
     val run = spark.conf.getOption("spark.novarocks.fixture.runId")
     require(run.forall(id => ns.startsWith(id + "_") && ns.length <= 63 && ns.substring(id.length + 1).matches("[a-z][a-z0-9]*")), "namespace is outside the original scratch run")
-    spark.sql(s"CREATE NAMESPACE IF NOT EXISTS ice_rest.$namespace")
+    spark.sql(s"CREATE NAMESPACE IF NOT EXISTS $catalog.$namespace")
     emit(obj("record" -> "runtime", "iceberg" -> IcebergBuild.fullVersion(),
       "iceberg_class_source" -> classOf[Table].getProtectionDomain.getCodeSource.getLocation.toString,
       "spark" -> spark.version, "java" -> System.getProperty("java.version"),
-      "requested_warehouse" -> spark.conf.get("spark.sql.catalog.ice_rest.warehouse", ""),
+      "requested_warehouse" -> spark.conf.get(s"spark.sql.catalog.$catalog.warehouse", ""),
       "namespace" -> namespace, "prefix" -> prefix))
   }
   def ownedLocation(location: String): Boolean = spark.conf.getOption("spark.novarocks.fixture.storage").forall { raw =>

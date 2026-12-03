@@ -1,0 +1,146 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements. See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership. The ASF licenses this file to you
+# under the Apache License, Version 2.0 (the "License"); you may not use
+# this file except in compliance with the License. You may obtain
+# a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Inspect a public Iceberg view and its exact storage publication over REST."""
+
+import json
+from pathlib import Path
+import sys
+from urllib.parse import quote
+from urllib.request import urlopen
+from uuid import UUID
+
+
+VIEWS = ("receipt_rows", "receipt_count")
+PUBLICATION = "novarocks.doc.v2.record.novarocks.mv~publication"
+
+
+def member(entries, key, value):
+    [entry] = [entry for entry in entries if entry[key] == value]
+    return entry
+
+
+def read_json(base, *path):
+    url = "/".join((base.rstrip("/"), *(quote(part, safe="") for part in path)))
+    with urlopen(url, timeout=15) as response:
+        return json.load(response)
+
+
+def current_view(base, namespace, name):
+    view = read_json(base, "v1", "namespaces", namespace, "views", name)["metadata"]
+    return view, member(view["versions"], "version-id", view["current-version-id"])
+
+
+def trino_sql(version):
+    [representation] = [
+        entry
+        for entry in version["representations"]
+        if entry["type"] == "sql" and entry["dialect"] == "trino"
+    ]
+    assert representation["sql"], representation
+    return representation["sql"]
+
+
+def capture(base, namespace, name):
+    view, version = current_view(base, namespace, name)
+    schema = member(view["schemas"], "schema-id", version["schema-id"])
+    storage = version["storage-table"]
+    assert storage.get("catalog") is None, storage
+    assert storage["namespace"] == [namespace], storage
+    assert storage["name"].startswith("__novarocks_mv_storage_"), storage
+
+    table_response = read_json(base, "v1", "namespaces", namespace, "tables", storage["name"])
+    table = table_response["metadata"]
+    assert view["view-uuid"] != table["table-uuid"], (view["view-uuid"], table["table-uuid"])
+    snapshot = table["current-snapshot-id"]
+    assert isinstance(snapshot, int) and snapshot != -1, snapshot
+    assert snapshot == table["refs"]["main"]["snapshot-id"], table["refs"]
+    record = member(table["snapshots"], "snapshot-id", snapshot)["summary"][PUBLICATION]
+    assert isinstance(record, str) and record, record
+    return {
+        "view_uuid": str(UUID(view["view-uuid"])),
+        "version": version["version-id"],
+        "fields": schema["fields"],
+        "sql": trino_sql(version),
+        "default_catalog": version.get("default-catalog"),
+        "default_namespace": version["default-namespace"],
+        "storage_pointer": storage,
+        "storage_uuid": str(UUID(table["table-uuid"])),
+        "storage_metadata_location": table_response["metadata-location"],
+        "storage_snapshot": snapshot,
+        "publication_record": record,
+    }
+
+
+def capture_input(base, namespace):
+    table_response = read_json(base, "v1", "namespaces", namespace, "tables", "receipt_base")
+    source, version = current_view(base, namespace, "receipt_source")
+    return {
+        "base_uuid": table_response["metadata"]["table-uuid"],
+        "base_metadata_location": table_response["metadata-location"],
+        "base_snapshot": table_response["metadata"]["current-snapshot-id"],
+        "view_uuid": source["view-uuid"],
+        "version": version["version-id"],
+        "sql": trino_sql(version),
+    }
+
+
+def verify_annotation(before, after):
+    assert after["version"] > before["version"], (before["version"], after["version"])
+    (previous_column,) = before["fields"]
+    (annotated_column,) = after["fields"]
+    assert previous_column["name"] == "entries", previous_column
+    assert previous_column.get("doc") is None, previous_column
+    assert annotated_column == {**previous_column, "doc": "publication receipt"}
+    unchanged = before.keys() - {"version", "fields"}
+    for name in sorted(unchanged):
+        assert before[name] == after[name], f"annotation changed {name}"
+
+
+def main():
+    stage, uri, namespace = sys.argv[1:]
+    evidence_dir = (
+        Path(__file__).resolve().parents[4]
+        / "logs" / "experiments" / "uea-7b5" / "p7-read-receipts" / namespace
+    )
+    receipts = {view: capture(uri, namespace, view) for view in VIEWS}
+    assert receipts["receipt_rows"]["storage_uuid"] != receipts["receipt_count"]["storage_uuid"]
+    receipts["input"] = capture_input(uri, namespace)
+    if stage == "baseline":
+        assert receipts["input"]["sql"].endswith("WHERE id = 1"), receipts["input"]
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+    elif stage == "annotated":
+        baseline = json.loads((evidence_dir / "baseline.json").read_text())
+        assert baseline["input"] == receipts["input"], "source changed during annotation"
+        assert baseline["receipt_rows"] == receipts["receipt_rows"], "unrelated V/S changed"
+        verify_annotation(baseline["receipt_count"], receipts["receipt_count"])
+    elif stage == "stale":
+        annotated = json.loads((evidence_dir / "annotated.json").read_text())
+        for view in VIEWS:
+            assert annotated[view] == receipts[view], f"base fallback changed {view}'s publication"
+        before, after = annotated["input"], receipts["input"]
+        for name in ("base_uuid", "base_metadata_location", "base_snapshot", "view_uuid"):
+            assert before[name] == after[name], f"changing the view predicate changed {name}"
+        assert after["version"] > before["version"], (before["version"], after["version"])
+        assert after["sql"].endswith("WHERE id = 2"), after
+    else:
+        raise ValueError(f"unknown receipt stage {stage}")
+    (evidence_dir / f"{stage}.json").write_text(json.dumps(receipts, indent=2) + "\n")
+    print(f"MV_READ_RECEIPTS_{stage.upper()}")
+
+
+if __name__ == "__main__":
+    main()

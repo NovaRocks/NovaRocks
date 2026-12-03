@@ -54,9 +54,9 @@ pub(crate) async fn validate_with_removed_data(
     }
     let protocol = intent.protocol();
     let (roots, slots) = match protocol {
-        CommitProtocol::MvRefresh { admitted, .. } | CommitProtocol::MvRetirement { admitted } => {
-            (Some(&admitted.roots), &admitted.slots)
-        }
+        CommitProtocol::MvRefresh { admitted, .. }
+        | CommitProtocol::MvRetirement { admitted }
+        | CommitProtocol::MvStorageReset { admitted } => (Some(&admitted.roots), &admitted.slots),
         CommitProtocol::MvAlterProperties { slots } => (None, slots),
         _ => {
             return match protocol.window() {
@@ -93,7 +93,10 @@ pub(crate) async fn validate_with_removed_data(
     })?;
     if roots.is_some_and(|roots| {
         roots.iter().any(|(name, expected)| {
-            properties.roots.get(name).map(|root| root.identity) != *expected
+            let observed = properties.roots.get(name);
+            observed.map(|root| root.identity) != *expected
+                || (matches!(protocol, CommitProtocol::MvStorageReset { .. })
+                    && observed.is_some_and(|root| root.dangling))
         })
     }) {
         return reject("Materialized view root changed since admission");
