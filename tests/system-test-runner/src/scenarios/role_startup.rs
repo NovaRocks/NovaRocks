@@ -41,6 +41,8 @@ use serde_json::{Value, json};
 
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration};
 
+const STARTUP_SQL_USER: &str = "role-startup-test";
+
 #[derive(Default)]
 pub(super) struct RoleStartupSigterm;
 
@@ -137,7 +139,7 @@ fn info(client: &reqwest::blocking::Client, port: u16) -> Result<Value> {
 fn frontend_starting_refusal(client: &reqwest::blocking::Client, local_port: u16) -> Result<Value> {
     let response: Value = client
         .post(format!("http://127.0.0.1:{local_port}/v1/statement"))
-        .header("X-Trino-User", "role-startup-test")
+        .header("X-Trino-User", STARTUP_SQL_USER)
         .body("SELECT 1")
         .send()?
         .error_for_status()?
@@ -206,8 +208,7 @@ fn exercise_role(
     let mut session = RunnerSession::start(declaration)?;
     let sidecar = if fe {
         format!(
-            "novarocks.local-client.port={}
-",
+            "novarocks.local-client.port={}\nnovarocks.local-client.user={STARTUP_SQL_USER}\n",
             secondary.port()
         )
     } else {

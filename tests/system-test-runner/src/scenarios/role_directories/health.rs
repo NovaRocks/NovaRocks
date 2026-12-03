@@ -395,7 +395,15 @@ fn run_probe(
     probe: &[&str],
 ) -> Result<String> {
     let purpose = format!("{instance}{network}");
-    let name = prepared.budget.identity().resource_name(&purpose)?;
+    let network_suffix = match network {
+        "host" => "h",
+        "bridge" => "b",
+        _ => bail!("unexpected Trino probe network {network}"),
+    };
+    let name = prepared
+        .budget
+        .identity()
+        .resource_name(&format!("{instance}{network_suffix}"))?;
     let label = format!("{RUN_LABEL}={name}");
     let root = prepared.root.join(&purpose);
     fs::create_dir(&root)?;

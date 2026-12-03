@@ -20,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_contract::{AdmissionEpochCapability, TaskOperationId};
 use novarocks_failpoint::observation_marker::{
     ObservationAction, WORKER_DRAIN_ACQUIRE_REFUSED, WORKER_DRAIN_ESTABLISH_DELIVERY,
 };
@@ -192,6 +192,8 @@ impl Scenario for WorkerDrainShutdown {
             .admission_epoch_capability
             .clone()
             .context("initial heartbeat omitted epoch")?;
+        let initial_epoch =
+            AdmissionEpochCapability::try_from_bytes(epoch.value.as_slice().try_into()?)?;
         ensure!(
             original
                 .native_compatibility_id
@@ -299,13 +301,26 @@ impl Scenario for WorkerDrainShutdown {
                 heartbeat_request,
                 deadline,
             )?;
+            retain_heartbeat(context, "after", &draining)?;
             ensure!(
-                draining.descriptor == initial_heartbeat.descriptor
-                    && draining.admission_epoch_capability.as_ref() == Some(&epoch)
-                    && draining.reported_state == proto::BackendReportedState::Draining as i32,
+                draining.descriptor == initial_heartbeat.descriptor,
+                "the still-connected Native Control endpoint changed its exact descriptor"
+            );
+            ensure!(
+                draining.reported_state == proto::BackendReportedState::Draining as i32,
                 "the still-connected exact Native Control endpoint did not attest the same Worker drain"
             );
-            retain_heartbeat(context, "after", &draining)?;
+            let draining_epoch = draining
+                .admission_epoch_capability
+                .context("draining heartbeat omitted epoch")?;
+            let observed_epoch = AdmissionEpochCapability::try_from_bytes(
+                draining_epoch.value.as_slice().try_into()?,
+            )?;
+            ensure!(
+                observed_epoch.issuer() == initial_epoch.issuer()
+                    && observed_epoch.stamp() > initial_epoch.stamp(),
+                "the draining epoch did not include progress by the original Worker's admission ledger"
+            );
 
             let mut fresh_participation = probe;
             fresh_participation
@@ -315,7 +330,7 @@ impl Scenario for WorkerDrainShutdown {
                 .context("original raw probe omitted query identity")?
                 .lo += 1;
             let fresh_acquire =
-                raw_acquire_admission_ticket(fresh_participation, compatibility, epoch);
+                raw_acquire_admission_ticket(fresh_participation, compatibility, draining_epoch);
             let fresh_id = fresh_acquire
                 .envelope
                 .as_ref()
