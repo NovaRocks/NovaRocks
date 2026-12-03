@@ -208,14 +208,12 @@ impl SqlIntentOwner {
         spec: StatementSpec,
         backend: usize,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         self.freeze_internal(
             vec![spec],
             &[backend],
             cluster_size,
-            binary,
             deadline,
             Some(StatementRefinement::WorkerDrain(backend)),
         )

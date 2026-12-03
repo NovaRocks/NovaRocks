@@ -11,7 +11,7 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLa
 use crate::scenarios::native_creation::receipt_verdict;
 use crate::scenarios::native_rpc::{
     HEARTBEAT_PATH, authorization_header, only_successful_receipt, raw_acquire_admission_ticket,
-    raw_apply_task_operations, raw_participation, raw_unary,
+    raw_apply_task_operations_until, raw_participation, raw_unary,
 };
 use crate::scenarios::native_sql_controls::SqlIntentOwner;
 use crate::scenarios::role_startup::RoleRendezvous;
@@ -90,14 +90,12 @@ impl Scenario for WorkerDrainShutdown {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze_worker_drain(
             membership_statement(SELECT),
             BACKEND,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -197,7 +195,7 @@ impl Scenario for WorkerDrainShutdown {
         let probe = raw_participation(backend);
         let initial_acquire = raw_acquire_admission_ticket(probe.clone(), epoch.clone());
         let initial_receipt = only_successful_receipt(
-            raw_apply_task_operations(
+            raw_apply_task_operations_until(
                 &connector,
                 &authorization,
                 vec![initial_acquire.clone()],
@@ -331,7 +329,7 @@ impl Scenario for WorkerDrainShutdown {
                 "drain witness reused an old Acquire"
             );
             let fresh_id = TaskOperationId::try_from_bytes(fresh_id.value.as_slice().try_into()?)?;
-            let refused = raw_apply_task_operations(
+            let refused = raw_apply_task_operations_until(
                 &connector,
                 &authorization,
                 vec![fresh_acquire.clone()],

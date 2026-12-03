@@ -2227,7 +2227,6 @@ mod tests {
                     TaskOperationId::new_v7(),
                     participation,
                     LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-                    host.worker_node.compatibility(),
                     worker.admission_epoch_capability(),
                 );
                 let ticket =
