@@ -369,13 +369,8 @@ init_from_run_dir() {
 init_run_dir() {
   local stamp
   stamp="$(date +"%Y%m%d-%H%M%S")"
-  CI_RUN_DIR="$REPO_ROOT/logs/ci-full/$stamp"
-  if [ -e "$CI_RUN_DIR" ]; then
-    CI_RUN_DIR="$REPO_ROOT/logs/ci-full/${stamp}-$$"
-  fi
-
   mkdir -p "$REPO_ROOT/logs/ci-full" || return $?
-  mkdir "$CI_RUN_DIR" || return $?
+  CI_RUN_DIR="$(mktemp -d "$REPO_ROOT/logs/ci-full/$stamp-XXXXXXXX")" || return $?
   mkdir "$CI_RUN_DIR/sql" || return $?
   export NOVA_VERIFY_RUN_ID="${CI_RUN_DIR##*/}" NOVA_VERIFY_ATTEMPT_ID="${CI_RUN_DIR##*/}"
   export NOVA_VERIFY_SOURCE_START="$CI_RUN_DIR/source-start.json"

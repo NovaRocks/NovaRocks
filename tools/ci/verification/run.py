@@ -63,15 +63,30 @@ def prepare(repo, root, *, inputs=None, source_path=None, profile=None, formal=F
     return inputs
 
 
+def prepared_inventory(repo, inputs):
+    inputs = Path(inputs).resolve()
+    return {
+        'metadata': json.loads((inputs / 'cargo-metadata.json').read_text()),
+        'receipt': read_programs(inputs / 'artifacts.json'),
+        'inputs': str(inputs),
+        'repo': str(Path(repo).resolve()),
+    }
+
+
+def runner_declarations(repo, receipt, program):
+    return json_command([receipt[program]['path'], '--list-declarations'], repo)
+
+
+def stage_declarations(repo):
+    return json_command(['bash', str(Path(repo) / 'tools/ci/local-full-ci.sh'), '--list-stages'], repo)
+
+
 def inventory(repo, inputs):
-    inputs = Path(inputs)
-    receipt = read_programs(inputs / 'artifacts.json')
-    metadata = json.loads((inputs / 'cargo-metadata.json').read_text())
-    sql = json_command([receipt['novarocks-sql-test']['path'], '--list-declarations'], repo)
-    system = json_command([receipt['novarocks-system-tests']['path'], '--list-declarations'], repo)
-    stages = json_command(['bash', str(Path(repo) / 'tools/ci/local-full-ci.sh'), '--list-stages'], repo)
-    return {'metadata':metadata,'sql':sql,'system':system,'stages':stages,'receipt':receipt,'inputs':str(inputs),
-            'repo':str(Path(repo).resolve())}
+    native = prepared_inventory(repo, inputs)
+    return dict(native,
+        sql=runner_declarations(repo, native['receipt'], 'novarocks-sql-test'),
+        system=runner_declarations(repo, native['receipt'], 'novarocks-system-tests'),
+        stages=stage_declarations(repo))
 
 
 def selection(repo, base, native):
@@ -156,6 +171,13 @@ def rust_environment(repo, native):
 # Design: ADR-0186 (docs/adr/ADR-0186-layered-verification-and-read-only-evidence-composition.md)
 def scopes(repo, native, chosen):
     """Build obligations from native declarations before reading any attempt."""
+    return (rust_scopes(native, chosen)
+            + sql_scopes(native['sql'], {item['name'] for item in chosen['sql_suites']})
+            + system_scopes(native['system'], {item['name'] for item in chosen['system_scenarios']})
+            + stage_scopes(native['stages'], {item['name'] for item in chosen['stages']}))
+
+
+def rust_scopes(native, chosen):
     inputs = Path(native['inputs'])
     listing = native_list(inputs, ignored='all')
     ignored = ignored_inventory(native, listing)
@@ -179,8 +201,12 @@ def scopes(repo, native, chosen):
                                       for scope in result if scope.tier == 'heavy']
     result.append(Scope('rust-doctest:workspace', (UnitKey('rust-doctest','workspace'),),
                         initial_state='isolated', selected=chosen['doctest']))
-    selected_sql = {value['name'] for value in chosen['sql_suites']}
-    for suite in native['sql']['suites']:
+    return result
+
+
+def sql_scopes(declarations, selected):
+    result = []
+    for suite in declarations['suites']:
         reuse = suite.get('reuse', {})
         units = tuple(UnitKey('sql-case',suite['name']+'/'+case['case']) for case in suite['cases'])
         if not units:
@@ -188,21 +214,29 @@ def scopes(repo, native, chosen):
         for group in ([unit] for unit in units) if reuse.get('scope') == 'case' and reuse.get('initial_state') else [units]:
             key = str(group[0]) if len(group)==1 and reuse.get('scope')=='case' else 'sql-suite:'+suite['name']
             result.append(Scope(key, tuple(group), initial_state=reuse.get('initial_state'),
-                selected=suite['name'] in selected_sql, tier='heavy' if suite.get('explicit_only') else 'regular',
+                selected=suite['name'] in selected, tier='heavy' if suite.get('explicit_only') else 'regular',
                 suspended=bool(suite.get('disabled_reason'))))
-    selected_system={value['name'] for value in chosen['system_scenarios']}
-    for item in native['system']['scenarios']:
+    return result
+
+
+def system_scopes(declarations, selected):
+    result = []
+    for item in declarations['scenarios']:
         unit=UnitKey('system-scenario',item['name']);declaration=item['declaration']
         result.append(Scope(str(unit), (unit,), initial_state=declaration.get('initial_state'),
-            selected=item['name'] in selected_system, tier='regular' if item.get('default') else 'heavy',
+            selected=item['name'] in selected, tier='regular' if item.get('default') else 'heavy',
             suspended=bool(item.get('paused'))))
-    selected_stages={value['name'] for value in chosen['stages']}
-    for item in native['stages']['stages']:
+    return result
+
+
+def stage_scopes(declarations, selected):
+    result = []
+    for item in declarations['stages']:
         mode = native_stage_mode(item)
         unit=UnitKey('stage',item['name'],mode)
         deferred = dict(RUST_AGGREGATE_DEFERRED) if item['name'] == RUST_AGGREGATE else None
         result.append(Scope(str(unit), (unit,), initial_state='immutable',
-            selected=item['name'] in selected_stages and deferred is None,
+            selected=item['name'] in selected and deferred is None,
             tier='heavy' if item['tier']=='full' else 'regular', deferred=deferred,
             executor='independent' if mode != 'default' else 'prepared'))
     return result

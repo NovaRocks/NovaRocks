@@ -22,7 +22,6 @@ import re
 import subprocess
 
 from .model import Scope, UnitKey
-from .declarations import native_stage_mode
 from .record import write_record
 
 KINDS = {"stage", "rust-test", "rust-doctest", "sql-suite", "system-scenario"}
@@ -139,29 +138,34 @@ def record_membership(repo, attempt, inputs):
     path = Path(attempt)
     members = {"schema": 1, "run_id": path.name, "declarations": [],
                "errors": [], "unavailable": []}
+    executable_kinds = ("rust-test", "rust-doctest", "sql-suite", "system-scenario")
+    def enumerate_members(kinds, produce):
+        try:
+            declarations = produce()
+            members["declarations"].extend(run.scope_dict(scope) for scope in declarations)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            members["unavailable"].extend(kinds)
+            members["errors"].append("{}: {}".format(", ".join(kinds), error))
+
+    enumerate_members(("stage",), lambda: run.stage_scopes(run.stage_declarations(repo), set()))
     try:
         preparation = verified_preparation(repo, inputs)
         members["preparation_id"] = preparation["preparation_id"]
-        native = run.inventory(repo, inputs)
-        chosen = {"rust_filterset": None, "doctest": True, "sql_suites": [],
-                  "system_scenarios": [], "stages": []}
-        members["declarations"] = [run.scope_dict(scope) for scope in run.scopes(repo, native, chosen)]
-        if not any(scope["key"].startswith("rust-test:") for scope in members["declarations"]):
-            raise ValueError("native Rust member enumeration is empty")
+        native = run.prepared_inventory(repo, inputs)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        members["errors"].append(str(error))
-        members["unavailable"] = ["rust-test", "rust-doctest", "sql-suite", "system-scenario"]
-        members["declarations"] = []
-        try:
-            stages = run.json_command(["bash", str(Path(repo) / "tools/ci/local-full-ci.sh"),
-                                       "--list-stages"], repo)["stages"]
-            for item in stages:
-                unit = UnitKey("stage", item["name"], native_stage_mode(item))
-                members["declarations"].append(run.scope_dict(Scope(
-                    str(unit), (unit,), tier="heavy" if item["tier"] == "full" else "regular")))
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as stage_error:
-            members["errors"].append(str(stage_error))
-            members["unavailable"].append("stage")
+        members["unavailable"].extend(executable_kinds)
+        members["errors"].append("preparation: " + str(error))
+    else:
+        def rust():
+            declarations = run.rust_scopes(native, {"rust_filterset": None, "doctest": True})
+            if not any(scope.units[0].kind == "rust-test" for scope in declarations):
+                raise ValueError("native Rust member enumeration is empty")
+            return declarations
+        enumerate_members(("rust-test", "rust-doctest"), rust)
+        enumerate_members(("sql-suite",), lambda: run.sql_scopes(
+            run.runner_declarations(repo, native["receipt"], "novarocks-sql-test"), set()))
+        enumerate_members(("system-scenario",), lambda: run.system_scopes(
+            run.runner_declarations(repo, native["receipt"], "novarocks-system-tests"), set()))
     write_record(path / "admission-members.json", members)
 
 

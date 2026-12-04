@@ -271,24 +271,36 @@ class Admission(unittest.TestCase):
             put(root / "tools/ci/baselines/dispositions.json", {"schema": 1, "known_failures": [], "quarantine": []})
             key = "stage:guard"
             attempt = Attempt("current", RUN, [observation(key)], current=True, source=SOURCE)
-            for step in ("prepare", "inventory", "scopes"):
+            for step in ("prepare", "inventory", "scopes", "sql"):
                 location = root / step
                 path = location / "attempt"
                 with mock.patch('verification.run_store.verified_preparation',
                                 return_value={"preparation_id": "prep"}) as preparation, \
-                     mock.patch.object(run, "inventory", return_value={}) as inventory, \
-                     mock.patch.object(run, "scopes", return_value=[]) as scopes, \
-                     mock.patch.object(run, "json_command", return_value={"stages": [
+                     mock.patch.object(run, "prepared_inventory", return_value={"receipt": {}}) as inventory, \
+                     mock.patch.object(run, "rust_scopes", return_value=[scope("rust-test:p::a")]) as scopes, \
+                     mock.patch.object(run, "runner_declarations", side_effect=[
+                         {"suites": []}, {"scenarios": []}]) as runner, \
+                     mock.patch.object(run, "stage_declarations", return_value={"stages": [
                          {"name": "guard", "tier": "admission"}]}):
-                    {"prepare": preparation, "inventory": inventory, "scopes": scopes}[step].side_effect = (
-                        subprocess.CalledProcessError(1, [step]))
+                    error = subprocess.CalledProcessError(1, [step])
+                    if step == "sql":
+                        runner.side_effect = [error, {"scenarios": []}]
+                    else:
+                        {"prepare": preparation, "inventory": inventory, "scopes": scopes}[step].side_effect = error
                     record_membership(root, path, path / "rust/inputs")
                 with mock.patch.object(run, "inventory", side_effect=AssertionError("no re-enumeration")), \
                      mock.patch.object(run, "owned_attempt", return_value=copy.deepcopy(attempt)):
                     value = compose_attempt(root, path, root / "missing", {}, location / "output")
                 self.assertFalse(value["layer_ok"])
-                self.assertEqual(len(value["admission_gaps"]["unenumerated"]), 4)
-                self.assertEqual(value["scopes"][0]["observations"][0]["result"], "pass")
+                unavailable = {row["kind"] for row in value["admission_gaps"]["unenumerated"]}
+                expected = {"rust-test", "rust-doctest", "sql-suite", "system-scenario"}
+                if step == "scopes":
+                    expected = {"rust-test", "rust-doctest"}
+                elif step == "sql":
+                    expected = {"sql-suite"}
+                self.assertEqual(unavailable, expected)
+                guard = next(scope for scope in value["scopes"] if scope["key"] == "stage:guard")
+                self.assertEqual(guard["observations"][0]["result"], "pass")
                 self.assertTrue((location / "output/composition.json").is_file())
 
 
