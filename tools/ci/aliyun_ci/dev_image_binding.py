@@ -15,11 +15,13 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Bind a captured system and its data snapshots to one operator-selected numeric template."""
+"""Bind captured tools and the worker's disks to one operator-selected numeric template."""
 import hashlib
 import json
 import re
 from urllib.parse import urlsplit
+
+SYSTEM_TOOLS = 'system-tools'
 
 
 def image_root(config, image):
@@ -36,7 +38,43 @@ def digest(value):
     return hashlib.sha256((json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode()).hexdigest()
 
 
+def system_tools(candidate):
+    if 'storage_layout' not in candidate:
+        return False
+    if candidate['storage_layout'] != SYSTEM_TOOLS:
+        raise ValueError('unknown development image storage layout')
+    if len(candidate['disks']) != 1 or candidate['disks'][0].get('Type') != 'system':
+        raise ValueError('a system-tools image must contain exactly one system snapshot')
+    return True
+
+
+def work_disk(template_disks, size_gib=None):
+    if len(template_disks) != 1:
+        raise ValueError('system-tools requires exactly one blank disposable work disk in the target template')
+    disk = template_disks[0]
+    if (disk.get('DeleteWithInstance') is not True or not disk.get('Category')
+            or any(disk.get(key) not in (None, '') for key in ('SnapshotId', 'SourceSnapshotId', 'SourceDiskId', 'ImageId'))):
+        raise ValueError('the work disk must be blank and deleted with its instance')
+    size = disk.get('Size') if size_gib is None else size_gib
+    if type(size) is not int or size <= 0:
+        raise ValueError('data disk size must be a positive integer in GiB')
+    return {**{k: v for k, v in disk.items() if v not in (None, '')}, 'Size': size}
+
+
+def verify_work_disk(requested, disks):
+    actual = [d for d in disks if d['Type'] == 'data']
+    if len(actual) != 1:
+        raise ValueError('original instance must own exactly one working data disk')
+    disk = actual[0]
+    if (not disk.get('DiskId') or not disk.get('Device') or disk.get('DeleteWithInstance') is not True
+            or any(disk.get(k) not in (None, '') for k in ('SourceSnapshotId', 'SourceDiskId', 'ImageId'))
+            or any(disk.get(k) != requested[k] for k in ('Size', 'Category', 'Device', 'PerformanceLevel') if k in requested)):
+        raise ValueError('actual work disk differs from the original blank disposable disk request')
+    return disk
+
+
 def captured_image(ecs, region, candidate):
+    system_tools(candidate)
     rows = ecs.call('DescribeImages', RegionId=region, ImageId=candidate['image_id'],
                     ImageOwnerAlias='self')['Images']['Image']
     if (len(rows) != 1 or tuple(rows[0].get(k) for k in ('ImageId', 'ImageOwnerAlias', 'Architecture', 'Status'))
@@ -57,14 +95,7 @@ def captured_image(ecs, region, candidate):
     return mappings
 
 
-def make_binding(launch, candidate, selected):
-    system = next(d for d in candidate['disks'] if d['Type'] == 'system')
-    size = launch.get('SystemDisk.Size') or (launch.get('SystemDisk') or {}).get('Size')
-    category = launch.get('SystemDisk.Category') or (launch.get('SystemDisk') or {}).get('Category')
-    if not launch.get('InstanceType') or not size or int(size) < system['Size'] or not category:
-        raise ValueError('target instance type and system disk must accommodate the captured image')
-    expected = (launch.get('DataDisks') or {}).get('DataDisk', [])
-    captured = [disk for disk in candidate['disks'] if disk['Type'] == 'data']
+def restored_data_disks(expected, captured):
     if len(expected) != len(captured):
         raise ValueError('target template has a different number of captured data disks')
     attached = []
@@ -77,21 +108,41 @@ def make_binding(launch, candidate, selected):
         disk = matches[0]
         attached.append({**requested, 'Device': disk['Device'], 'SnapshotId': disk['SnapshotId']})
         captured.remove(disk)
-    return {'schema': 1, 'region': candidate['region'], 'image_id': candidate['image_id'],
+    return attached
+
+
+def make_binding(launch, candidate, selected):
+    separate = system_tools(candidate)
+    system = next(d for d in candidate['disks'] if d['Type'] == 'system')
+    size = launch.get('SystemDisk.Size') or (launch.get('SystemDisk') or {}).get('Size')
+    category = launch.get('SystemDisk.Category') or (launch.get('SystemDisk') or {}).get('Category')
+    if not launch.get('InstanceType') or not size or int(size) < system['Size'] or not category:
+        raise ValueError('target instance type and system disk must accommodate the captured image')
+    expected = (launch.get('DataDisks') or {}).get('DataDisk', [])
+    if separate:
+        attached = [work_disk(expected)]
+    else:
+        attached = restored_data_disks(expected, [disk for disk in candidate['disks'] if disk['Type'] == 'data'])
+    bound = {'schema': 1, 'region': candidate['region'], 'image_id': candidate['image_id'],
             'base_image_id': candidate.get('base_image_id'), 'preparation_sha': candidate['preparation_sha'],
             'candidate_sha256': digest(candidate), 'template_id': selected['id'], 'template_version': selected['version'],
             'template_image_id': launch.get('ImageId') or None, 'instance_type': launch['InstanceType'],
             'system_disk': {'Device': system['Device'], 'SnapshotId': system['SnapshotId'],
                             'Size': int(size), 'Category': category}, 'data_disks': attached}
+    if separate:
+        bound['storage_layout'] = SYSTEM_TOOLS
+    return bound
 
 
-def verify_attached(bound, disks):
+def verify_attached(bound, disks, *, selected_work_disk=None):
     system = [d for d in disks if d['Type'] == 'system']
     expected = bound['system_disk']
     if (len(system) != 1 or any(system[0].get(k) != expected[k] for k in ('Device', 'Size', 'Category'))
             or system[0].get('ImageId') not in (None, '', bound['image_id'])
             or system[0].get('SourceSnapshotId') not in (None, '', expected['SnapshotId'])):
         raise ValueError('actual system disk differs from the verified image mapping and target template')
+    if bound.get('storage_layout') == SYSTEM_TOOLS:
+        return verify_work_disk(selected_work_disk or work_disk(bound['data_disks']), disks)
     data = [d for d in disks if d['Type'] == 'data']
     if len(data) != len(bound['data_disks']):
         raise ValueError('actual data disk count differs from the numeric target binding')

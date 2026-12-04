@@ -24,20 +24,27 @@ from pathlib import Path
 import shlex
 import subprocess
 
+from . import dev_image_binding as binding
 
-def original_disks(config, ecs, instance_id):
+
+def original_disks(config, ecs, instance_id, *, work_disk=False):
     reply = ecs.call('DescribeDisks', RegionId=config['region'], InstanceId=instance_id, PageSize=100)
     rows = reply['Disks']['Disk']
     if len(rows) != int(reply['TotalCount']) or any(d.get('InstanceId') != instance_id for d in rows):
         raise ValueError('ECS disk inventory is incomplete or belongs to another instance')
     if len([d for d in rows if d['Type'] == 'system']) != 1:
         raise ValueError('cannot identify the original system disk')
-    return sorted(({k: d.get(k) for k in ('DiskId', 'Type', 'Device', 'Size', 'Category', 'PerformanceLevel',
-                   'DeleteWithInstance', 'SourceSnapshotId', 'ImageId')} for d in rows), key=lambda disk: disk['Device'])
+    fields = ('DiskId', 'Type', 'Device', 'Size', 'Category', 'PerformanceLevel', 'DeleteWithInstance', 'SourceSnapshotId', 'ImageId')
+    if work_disk:
+        fields += ('SourceDiskId',)
+    return sorted(({k: d.get(k) for k in fields} for d in rows), key=lambda disk: disk['Device'])
 
 
 def prepare_guest(config, ecs, opening, instance_id, execute_command):
-    disks = original_disks(config, ecs, instance_id)
+    disks = original_disks(config, ecs, instance_id, work_disk='work_disk' in opening)
+    standard = opening.get('storage_layout') == binding.SYSTEM_TOOLS
+    if standard and opening.get('purpose') == 'image-builder':
+        return {'disks': disks, 'layout': 'builder-system-only'}
     template = opening['template']
     reply = ecs.call('DescribeLaunchTemplateVersions', RegionId=config['region'], LaunchTemplateId=template['id'],
                      LaunchTemplateVersion=[str(template['version'])])
@@ -45,13 +52,37 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command):
     if len(versions) != 1 or versions[0]['LaunchTemplateId'] != template['id'] or int(versions[0]['VersionNumber']) != template['version']:
         raise ValueError('data disk configuration belongs to another launch template')
     expected = (versions[0]['LaunchTemplateData'].get('DataDisks') or {}).get('DataDisk', [])
-    if bound := opening.get('image_binding'):
-        from .dev_image_binding import verify_attached
-        verify_attached(bound, disks)
+    bound = opening.get('image_binding')
+    if standard:
+        expected_disk = binding.work_disk(expected, opening['data_disk_size_gib'])
+        if expected_disk != opening['work_disk']:
+            raise ValueError('work disk selection differs from the original fixed template')
+        disk = (binding.verify_attached(bound, disks, selected_work_disk=expected_disk) if bound
+                else binding.verify_work_disk(expected_disk, disks))
+    else:
+        if bound:
+            binding.verify_attached(bound, disks)
+        disk = legacy_data_disk(template, bound, expected, disks)
+        if disk is None:
+            return {'layout': 'system-only', 'disks': disks}
+    args = {'disk': disk, 'mode': template['mode'], 'user': opening['ssh']['user'], 'home': opening['ssh']['home']}
+    if standard:
+        args['layout'] = binding.SYSTEM_TOOLS
+    repo = Path(__file__).resolve().parents[3]
+    script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
+                                      + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()
+    payload = base64.b64encode(json.dumps(args).encode()).decode()
+    result = execute_command('set -eu\n/usr/bin/python3 -I - ' + shlex.quote(payload)
+                             + " <<'NOVAROCKS_STORAGE'\n" + script + '\nNOVAROCKS_STORAGE\n', 'task-storage')
+    return {'disks': disks, 'layout': json.loads(result)}
+
+
+def legacy_data_disk(template, bound, expected, disks):
+    if bound:
         expected = bound['data_disks']
     attached = [d for d in disks if d['Type'] == 'data']
     if not expected and not attached:
-        return {'layout': 'system-only', 'disks': disks}
+        return None
     if len(expected) != 1 or len(attached) != 1:
         raise ValueError('explicit task data disk mapping is required for this disk inventory')
     disk = attached[0]
@@ -63,11 +94,4 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command):
     if template['mode'] == 'prebaked' and (not expected[0].get('SnapshotId')
                                            or disk['SourceSnapshotId'] != expected[0]['SnapshotId']):
         raise ValueError('task data disk was not restored from the captured template snapshot')
-    args = {'disk': disk, 'mode': template['mode'], 'user': opening['ssh']['user'], 'home': opening['ssh']['home']}
-    repo = Path(__file__).resolve().parents[3]
-    script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
-                                      + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()
-    payload = base64.b64encode(json.dumps(args).encode()).decode()
-    result = execute_command('set -eu\n/usr/bin/python3 -I - ' + shlex.quote(payload)
-                             + " <<'NOVAROCKS_STORAGE'\n" + script + '\nNOVAROCKS_STORAGE\n', 'task-storage')
-    return {'disks': disks, 'layout': json.loads(result)}
+    return disk

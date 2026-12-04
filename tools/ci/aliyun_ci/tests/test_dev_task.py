@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from aliyun_ci.config import validate_config
 from aliyun_ci import dev_cloud as cloud
@@ -76,6 +77,8 @@ class ECS:
     def __init__(self, cfg):
         self.cfg = cfg
         self.instances, self.ids, self.calls, self.hidden = {}, {}, [], 0
+        self.template_work_disk = {'Category': 'cloud_essd', 'PerformanceLevel': 'PL0', 'Size': 150, 'DeleteWithInstance': True}
+        self.work_disks = {}
         self.lose_create, self.lose_without_effect = False, False
         self.launch_image = cfg['template']['image_id']
         self.missing_auto_release = False
@@ -90,7 +93,7 @@ class ECS:
                 return {'LaunchTemplateVersionSets': {'LaunchTemplateVersionSet': [{
                     'LaunchTemplateId': template['id'], 'VersionNumber': template['version'],
                     'LaunchTemplateData': {'ImageId': self.launch_image, 'InstanceType': 'ecs.test',
-                                           'SystemDisk.Size': 200, 'DataDisks': {'DataDisk': []}}}]}}
+                                           'SystemDisk.Size': 200, 'DataDisks': {'DataDisk': [self.template_work_disk]}}}]}}
             if action == 'DescribeImages':
                 return {'Images': {'Image': [{'ImageId': OFFICIAL, 'Architecture': 'x86_64', 'ImageOwnerAlias': 'system',
                                               'ImageFamily': 'acs:ubuntu_24_04_x64'}]}}
@@ -107,6 +110,13 @@ class ECS:
                             if all(any(tag['TagKey'] == key and tag['TagValue'] == value
                                        for tag in instance['Tags']['Tag']) for key, value in required.items())]
                 return {'TotalCount': len(rows), 'Instances': {'Instance': rows}}
+            if action == 'DescribeDisks':
+                identifier = params['InstanceId']
+                rows = [{'Type': 'system', 'Device': '/dev/xvda', 'Size': 200, 'Category': 'cloud_essd_entry',
+                         'DiskId': 'd-system-' + identifier, 'InstanceId': identifier},
+                        {**self.work_disks[identifier], 'Type': 'data', 'Device': '/dev/xvdb',
+                         'DiskId': 'd-work-' + identifier, 'InstanceId': identifier}]
+                return {'TotalCount': len(rows), 'Disks': {'Disk': rows}}
             if action == 'RunInstances':
                 if self.no_stock_once:
                     self.no_stock_once = False
@@ -115,6 +125,7 @@ class ECS:
                     raise TimeoutError()
                 token = params['ClientToken']
                 identifier = self.ids.setdefault(token, 'i-' + str(len(self.ids) + 1))
+                self.work_disks[identifier] = dict(params.get('DataDisk', [self.template_work_disk])[0])
                 self.instances[identifier] = {'RegionId': self.cfg['region'], 'InstanceId': identifier,
                     'ImageId': self.cfg['template']['image_id'], 'Status': 'Running', 'AutoReleaseTime': params['AutoReleaseTime'],
                     'SecurityGroupIds': {'SecurityGroupId': [params['SecurityGroupId']]}, 'KeyPairName': params['KeyPairName'],
@@ -348,7 +359,7 @@ class DevTests(unittest.TestCase):
         barrier = threading.Barrier(2)
         def submit(worker):
             barrier.wait()
-            opening = cloud.open_attempt(self.cfg, self.store, 'parallel', False, lambda: NOW)
+            opening = cloud.open_attempt(self.cfg, self.store, 'parallel', False, lambda: NOW, ecs=self.ecs)
             action = Actions(self.cfg, self.store, opening).submit_round({
                 'kind':'round','key':'same','explicit_key':False,'sha':self.sha,'tree':'t','test':'rust',
                 'rust_filter':None,'observer':worker})
@@ -422,7 +433,7 @@ class DevTests(unittest.TestCase):
         from aliyun_ci.dev_timing import Timeline
         barrier = threading.Barrier(2)
         def allocate(_):
-            opening = cloud.open_attempt(self.cfg, self.store, 'parallel-ecs', False, lambda: NOW)
+            opening = cloud.open_attempt(self.cfg, self.store, 'parallel-ecs', False, lambda: NOW, ecs=self.ecs)
             timing = Timeline(self.root/'concurrent')
             barrier.wait()
             return cloud.allocate(self.cfg, self.ecs, self.store, opening, timing, lambda: NOW, lambda _: None)
@@ -433,6 +444,64 @@ class DevTests(unittest.TestCase):
         calls = self.ecs.calls_for('RunInstances')
         self.assertTrue(all(c['Amount'] == 1 and c['ClientToken'] == calls[0]['ClientToken'] for c in calls))
 
+    def test_cold_task_pins_selected_capacity_across_rounds_and_recovers_legacy_attempt(self):
+        self.run_round(data_disk_size_gib=80)
+        self.assertEqual(self.status()['data_disk_size_gib'], 80)
+        self.assertEqual(self.guest.starts[0]['storage_layout'], 'system-tools')
+        self.assertEqual(self.guest.starts[0]['data_disk_size_gib'], 80)
+        self.run_round()
+        with self.assertRaisesRegex(ValueError, 'original attempt'):
+            self.run_round(data_disk_size_gib=200)
+        self.assertEqual([v['DataDisk'][0]['Size'] for v in self.ecs.calls_for('RunInstances')], [80])
+        self.close()
+        self.run_round(data_disk_size_gib=200)
+        self.assertEqual(self.status()['data_disk_size_gib'], 200)
+        original = cloud.open_attempt(self.cfg, self.store, 'old-disk', False, lambda: NOW, ecs=self.ecs)
+        for key in ('data_disk_size_gib', 'work_disk', 'storage_layout'):
+            original.pop(key)
+        path = cloud.attempt_root(self.cfg, original) + '/open.json'
+        self.store.values[path] = cloud.encode(original)
+        recovered = cloud.open_attempt(self.cfg, self.store, 'old-disk', False, lambda: NOW)
+        self.assertEqual(recovered, original)
+        self.assertNotIn('DataDisk', cloud.launch_parameters(recovered))
+        with self.assertRaisesRegex(ValueError, 'original attempt'):
+            cloud.open_attempt(self.cfg, self.store, 'old-disk', False, lambda: NOW, data_disk_size_gib=80)
+
+    def test_unspecified_disk_size_reuses_the_concurrent_winning_size(self):
+        def first_writer(oss, key, proposed):
+            return {**proposed, 'data_disk_size_gib': 80, 'work_disk': {**proposed['work_disk'], 'Size': 80}}
+
+        with patch.object(cloud, 'elect', side_effect=first_writer):
+            opening = cloud.open_attempt(self.cfg, self.store, 'size-race', False, lambda: NOW, ecs=self.ecs)
+        self.assertEqual(opening['work_disk']['Size'], 80)
+
+    def test_concurrent_different_disk_sizes_cannot_both_open_the_same_attempt(self):
+        rendezvous = threading.Barrier(2, timeout=5)
+        describe = self.ecs.call
+
+        def arrive(action, **params):
+            if action == 'DescribeLaunchTemplateVersions':
+                rendezvous.wait()
+            return describe(action, **params)
+
+        def claim(size):
+            try:
+                opening = cloud.open_attempt(self.cfg, self.store, 'size-race', False, lambda: NOW,
+                                             ecs=self.ecs, data_disk_size_gib=size)
+                return 'owned', opening['data_disk_size_gib']
+            except ValueError as error:
+                self.assertIn('original attempt', str(error))
+                return 'rejected', size
+
+        with patch.object(self.ecs, 'call', side_effect=arrive), ThreadPoolExecutor(2) as workers:
+            results = dict(workers.map(claim, [80, 200]))
+        self.assertEqual(set(results), {'owned', 'rejected'})
+        winner, closed = cloud.latest(self.cfg, self.store, 'size-race')
+        self.assertIsNone(closed)
+        self.assertEqual(winner['work_disk']['Size'], results['owned'])
+        self.assertNotEqual(results['owned'], results['rejected'])
+        self.assertFalse(self.ecs.calls_for('RunInstances'))
+
     def test_public_key_bound_by_contents_without_a_regional_keypair(self):
         from aliyun_ci.dev_config import read_public_key
         identity = self.root / 'workstation'
@@ -441,7 +510,7 @@ class DevTests(unittest.TestCase):
         path = identity.with_suffix('.pub')
         self.cfg.data['ssh']['public_key_file'] = str(path)
         self.cfg.data['launch_overrides'].pop('key_pair_name')
-        opening = cloud.open_attempt(self.cfg, self.store, 'key-test', False, lambda: NOW)
+        opening = cloud.open_attempt(self.cfg, self.store, 'key-test', False, lambda: NOW, ecs=self.ecs)
         key = opening['ssh']['public_key']
         self.assertTrue(key['fingerprint'].startswith('SHA256:'))
         self.assertNotIn('workstation-comment', json.dumps(key))

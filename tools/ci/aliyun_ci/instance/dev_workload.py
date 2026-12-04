@@ -191,8 +191,25 @@ class Workload:
             if image['Id'] != reference['id'] or (image['Os'], image['Architecture']) != ('linux', 'amd64'):
                 raise ValueError(f'active image {name} differs from the captured development input')
             images[name] = image['Id']
-        write_json(self.directory / 'image-reuse.json', {'images': images, 'sdk_python': python,
-                   'uid': os.geteuid(), 'gid': os.getegid(), 'home': str(Path.home())})
+        reuse = {'images': images, 'sdk_python': python, 'uid': os.geteuid(), 'gid': os.getegid(),
+                 'home': str(Path.home())}
+        if self.request.get('storage_layout') == 'system-tools':
+            home = Path.home()
+            docker_root = self.command(['docker', 'info', '--format', '{{.DockerRootDir}}'],
+                                       output=True, with_docker=True).stdout.decode().strip()
+            mounts = baked['mounts']
+            tools = [home / '.rustup', home / '.cargo/bin', Path(python).parent,
+                     Path(mounts['docker']['path']), Path(mounts['containerd']['path'])]
+            work = [self.checkout, self.directory, home / '.cargo/registry', home / '.cargo/git']
+            system_device = Path('/').stat().st_dev
+            work_device = Path('/srv/novarocks-dev').stat().st_dev
+            if (baked.get('storage_layout') != 'system-tools' or docker_root != mounts['docker']['path']
+                    or system_device == work_device
+                    or any(path.stat().st_dev != system_device for path in tools)
+                    or any(path.stat().st_dev != work_device for path in work)):
+                raise ValueError('worker tools or task paths are on an unexpected filesystem')
+            reuse['storage_layout'] = 'system-tools'
+        write_json(self.directory / 'image-reuse.json', reuse)
         version = self.command([python, '--version'], output=True).stdout.decode().strip()
         if not version.startswith('Python 3.12.'):
             raise ValueError('guest does not have the Ubuntu 24.04 OSS SDK ABI')

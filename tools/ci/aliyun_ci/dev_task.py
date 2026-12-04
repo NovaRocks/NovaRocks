@@ -31,6 +31,7 @@ import uuid
 
 from . import dev_cloud as cloud
 from . import source_bundle
+from .config import positive
 from .dev_timing import Timeline, check_identity, receive
 from .dev_transport import SSHGuest, guest_connection, preparation_archive
 from .lifecycle import delete_exact
@@ -45,6 +46,8 @@ def add_commands(sub):
     run.add_argument('--test', choices=('oss-smoke', 'rust'), default='oss-smoke')
     run.add_argument('--rust-filter', help='Exact nextest filter expression for a targeted Rust batch')
     run.add_argument('--request-id', help='Idempotency key for an intentional rerun of the same candidate')
+    run.add_argument('--data-disk-size-gib', type=int, metavar='N',
+                     help='Size of the task-owned blank work disk in GiB (default: numeric template size)')
     status = sub.add_parser('dev-status', help='Recover the original instance and candidate round')
     status.add_argument('--task', required=True)
     status.add_argument('--follow', action='store_true')
@@ -60,7 +63,8 @@ def execute(config, args):
     args_root = {'evidence_root': args.evidence_root}
     if args.command == 'dev-run':
         value = run_dev(config, None, None, task=args.task, source=args.source, sha=args.sha, test=args.test,
-                        rust_filter=args.rust_filter, request_id=args.request_id, requested_ns=args.requested_ns,
+                        rust_filter=args.rust_filter, request_id=args.request_id, data_disk_size_gib=args.data_disk_size_gib,
+                        requested_ns=args.requested_ns,
                         requested_utc=args.requested_utc, **args_root)
         return value, int(not value.get('passed'))
     services = adapters(config)
@@ -148,6 +152,8 @@ def make_request(opening, action, identifier):
     if opening.get('image_binding'):
         from .dev_image_binding import digest
         request['image_binding_sha256'] = digest(opening['image_binding'])
+    if 'work_disk' in opening:
+        request.update(storage_layout=opening['storage_layout'], data_disk_size_gib=opening['data_disk_size_gib'])
     if opening['qualify']:
         store = request['object_store']
         probe = uuid.uuid5(uuid.NAMESPACE_URL, f"{identifier}/{task}/{attempt}/{number}/{action['sha']}")
@@ -310,10 +316,12 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
         sleep(1)
 
 
-def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filter=None, request_id=None,
+def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filter=None, request_id=None, data_disk_size_gib=None,
             qualify=False, evidence_root=None, requested_ns=None, requested_utc=None,
             guest_factory=SSHGuest, now=cloud.utcnow, sleep=time.sleep, build_preparation=preparation_archive):
     cloud.task_root(config, task)
+    if data_disk_size_gib is not None:
+        positive(data_disk_size_gib, 'data disk size in GiB')
     if test not in ('oss-smoke', 'rust') or (rust_filter is not None and
             (test != 'rust' or not rust_filter.strip() or '\0' in rust_filter)):
         raise ValueError('invalid candidate test selection or Rust filter')
@@ -322,7 +330,8 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
     timeline = Timeline(evidence_parent(task, source, evidence_root), requested_ns, requested_utc)
     source = Path(source).resolve(strict=True)
     put_local(timeline.directory, 'invocation.json', {'command': 'dev-run', 'source': str(source), 'sha': sha,
-              'test': test, 'task': task, 'request_id': request_id, 'rust_filter': rust_filter, 'qualify': qualify})
+              'test': test, 'task': task, 'request_id': request_id, 'rust_filter': rust_filter, 'qualify': qualify,
+              'requested_data_disk_size_gib': data_disk_size_gib})
     source_dir = timeline.directory / 'source'
     manifest = source_bundle.create(source, source_dir, sha=sha)
     timeline.mark('bundle_prepared')
@@ -330,7 +339,7 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
         from .sdk import adapters
         services = adapters(config)
         ecs, oss = services['ecs'], services['oss']
-    opening = cloud.open_attempt(config, oss, task, qualify, now)
+    opening = cloud.open_attempt(config, oss, task, qualify, now, ecs=ecs, data_disk_size_gib=data_disk_size_gib)
     actions = Actions(config, oss, opening)
     source_key = f"{actions.root}/sources/{manifest['bundle_sha256']}"
     key = request_id or hashlib.sha256(cloud.encode([sha, test, rust_filter])).hexdigest()
@@ -513,6 +522,8 @@ def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, gues
     value = {'task': task, 'attempt': opening['attempt'], 'instance_id': identifier, 'compute': compute,
              'state': 'closing' if rows and rows[-1]['kind'] == 'close' else 'open',
              'template': opening['template'], 'auto_release': opening['auto_release'], 'rounds': []}
+    if 'work_disk' in opening:
+        value.update(storage_layout=opening['storage_layout'], data_disk_size_gib=opening['data_disk_size_gib'])
     for action in rounds:
         result = actions.result(action)
         if result:

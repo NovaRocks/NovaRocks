@@ -139,6 +139,8 @@ class CaptureECS(ECS):
     def __init__(self, deployment):
         super().__init__(deployment)
         self.image = None
+        self.snapshot = None
+        self.drop_snapshot_response = False
         self.drop_create_response = False
         self.hide_next_lookup = False
 
@@ -147,6 +149,17 @@ class CaptureECS(ECS):
             self.calls.append((action, params))
             self.instances[params['InstanceId']]['Status'] = 'Stopped'
             return {}
+        if action == 'DescribeSnapshots':
+            rows = [self.snapshot] if self.snapshot else []
+            return {'TotalCount': len(rows), 'Snapshots': {'Snapshot': rows}}
+        if action == 'CreateSnapshot':
+            self.calls.append((action, params))
+            self.snapshot = {'SnapshotId': 's-system', 'SourceDiskId': params['DiskId'], 'SourceDiskType': 'system',
+                             'SourceDiskSize': '40', 'SnapshotName': params['SnapshotName'], 'Status': 'accomplished'}
+            if self.drop_snapshot_response:
+                self.drop_snapshot_response = False
+                raise TimeoutError('lost snapshot response')
+            return {'SnapshotId': self.snapshot['SnapshotId']}
         if action == 'CreateImage':
             self.calls.append((action, params))
             self.image = {'ImageId': 'm-development', 'ImageName': params['ImageName'],
@@ -154,6 +167,9 @@ class CaptureECS(ECS):
                           'DiskDeviceMappings': {'DiskDeviceMapping': [
                               {'Device': '/dev/xvda', 'Size': '40', 'SnapshotId': 's-system'},
                               {'Device': '/dev/xvdb', 'Size': '150', 'SnapshotId': 's-data'}]}}
+            if 'SnapshotId' in params:
+                self.image['DiskDeviceMappings']['DiskDeviceMapping'] = [
+                    {'Device': '/dev/xvda', 'Size': '40', 'SnapshotId': params['SnapshotId']}]
             if self.drop_create_response:
                 self.drop_create_response = False
                 self.hide_next_lookup = True
@@ -176,12 +192,12 @@ class BuildRecoveryTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
-        self.disks = [{'Type': 'system', 'Size': 40, 'Device': '/dev/xvda'},
-                      {'Type': 'data', 'Size': 150, 'Device': '/dev/xvdb'}]
+        self.disks = [{'Type': 'system', 'Size': 40, 'Device': '/dev/xvda', 'DiskId': 'd-builder-system'},
+                      {'Type': 'data', 'Size': 150, 'Device': '/dev/xvdb', 'DiskId': 'd-builder-work'}]
         for obj, method, result in (
             (dev_image, 'preparation_archive', self.directory / 'original.tar.gz'),
             (dev_image, 'SSHGuest', object()),
-            (dev_image, 'guest_bake', {'preparation_sha': self.deployment['preparation_sha']}),
+            (dev_image, 'guest_bake', {'preparation_sha': self.deployment['preparation_sha'], 'storage_layout': 'system-tools'}),
             (dev_image, 'run_command', ''),
             (dev_storage, 'original_disks', self.disks),
         ):
@@ -190,7 +206,18 @@ class BuildRecoveryTest(unittest.TestCase):
     def build(self):
         return dev_image.build(self.deployment, self.ecs, self.store, build_id='noble',
                                evidence_root=self.directory, now=lambda: NOW,
-                               sleep=lambda _: self.fail('unexpected wait for a stopped builder'))
+                               sleep=lambda _: None)
+
+    def test_lost_snapshot_response_recovers_only_the_original_system_disk(self):
+        self.ecs.drop_snapshot_response = True
+        with self.assertRaises(TimeoutError):
+            self.build()
+        captured = self.build()
+        self.assertEqual([d['DiskId'] for d in captured['disks']], ['d-builder-system'])
+        self.assertEqual([p['DiskId'] for p in self.ecs.calls_for('CreateSnapshot')], ['d-builder-system'])
+        create, = self.ecs.calls_for('CreateImage')
+        self.assertEqual(create['SnapshotId'], 's-system')
+        self.assertNotIn('InstanceId', create)
 
     def test_unknown_capture_recovers_its_image_without_restarting_the_builder(self):
         self.ecs.drop_create_response = True

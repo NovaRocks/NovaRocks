@@ -154,12 +154,56 @@ def identify_capture(ecs, opening, name):
     return rows[0]['ImageId']
 
 
-def create_capture(config, ecs, oss, opening, instance_id, key, now, sleep):
+def system_snapshot(ecs, oss, opening, disk, key, name, now, sleep):
+    """Resume the snapshot of the sealed builder's system disk before creating the image."""
+    region = opening['region']
+    snapshot_name = name + '-system'
+    params = dict(DiskId=disk['DiskId'], SnapshotName=snapshot_name, Tag=tag_query(opening['tags']))
+    saved_key = key + '/system-snapshot.json'
+    saved = cloud.optional(oss, saved_key)
+    snapshot_id = saved['snapshot_id'] if saved else None
+    if saved and saved['disk_id'] != disk['DiskId']:
+        raise ValueError('original snapshot belongs to another builder disk')
+    while now() < parse_time(opening['deadline']):
+        reply = ecs.call('DescribeSnapshots', RegionId=region, **params)
+        rows = reply['Snapshots']['Snapshot']
+        if len(rows) != int(reply['TotalCount']) or len(rows) > 1:
+            raise ValueError('could not identify one original system snapshot')
+        if rows:
+            row = rows[0]
+            if (row['SourceDiskId'] != disk['DiskId'] or row['SourceDiskType'] != 'system'
+                    or int(row['SourceDiskSize']) != disk['Size'] or row['SnapshotName'] != snapshot_name
+                    or (snapshot_id and row['SnapshotId'] != snapshot_id)):
+                raise ValueError('system snapshot differs from the sealed builder disk')
+            snapshot_id = row['SnapshotId']
+        elif not snapshot_id:
+            token = hashlib.sha256(('system-snapshot-' + opening['token']).encode()).hexdigest()
+            snapshot_id = ecs.call('CreateSnapshot', RegionId=region, ClientToken=token, **params).get('SnapshotId')
+        if not re.fullmatch(r's-[a-zA-Z0-9-]+', str(snapshot_id)):
+            raise ValueError('snapshot service did not identify the original system snapshot')
+        if saved is None:
+            saved = {'disk_id': disk['DiskId'], 'snapshot_id': snapshot_id}
+            oss.put(saved_key, cloud.encode(saved), write_once=True)
+        if rows:
+            if row['Status'] == 'accomplished':
+                return snapshot_id
+            if row['Status'] != 'progressing':
+                raise RuntimeError('system snapshot ended in ' + row['Status'])
+        sleep(4)
+    raise TimeoutError('system snapshot did not finish before the original deadline')
+
+
+def create_capture(config, ecs, oss, opening, instance_id, disks, key, now, sleep):
     """Resume one original token and keep its builder while a create response is uncertain."""
     region = config['region']
     token = hashlib.sha256(('capture-' + opening['token']).encode()).hexdigest()
     name = 'novarocks-dev-' + opening['token'][:24]
     intent = {'instance_id': instance_id, 'image_name': name, 'token': token}
+    system_only = opening.get('storage_layout') == 'system-tools'
+    if system_only:
+        if len(disks) != 1 or disks[0]['Type'] != 'system':
+            raise ValueError('the development image must capture exactly its prepared system disk')
+        intent['system_disk_id'] = disks[0]['DiskId']
     oss.put(key + '/capture-intent.json', cloud.encode(intent), write_once=True)
     image = identify_capture(ecs, opening, name)
     if not image:
@@ -179,8 +223,11 @@ def create_capture(config, ecs, oss, opening, instance_id, key, now, sleep):
             wait_stopped(config, cloud.instance_plan(opening), ecs, instance_id, now=now, sleep=sleep)
         if now() >= parse_time(opening['deadline']):
             raise TimeoutError('original deadline passed before image creation')
+        source = {'InstanceId': instance_id}
+        if system_only:
+            source = {'SnapshotId': system_snapshot(ecs, oss, opening, disks[0], key, name, now, sleep)}
         try:
-            response = ecs.call('CreateImage', RegionId=region, InstanceId=instance_id, ClientToken=token,
+            response = ecs.call('CreateImage', RegionId=region, **source, ClientToken=token,
                                 ImageName=name, Tag=tag_query(opening['tags']))
             image = response.get('ImageId')
             if not isinstance(image, str) or not re.fullmatch(r'm-[a-zA-Z0-9-]+', image):
@@ -199,7 +246,7 @@ def create_capture(config, ecs, oss, opening, instance_id, key, now, sleep):
 def capture(config, ecs, oss, opening, instance_id, disks, key, now, sleep):
     creation = cloud.optional(oss, key + '/create-image.json')
     if not creation:
-        creation = create_capture(config, ecs, oss, opening, instance_id, key, now, sleep)
+        creation = create_capture(config, ecs, oss, opening, instance_id, disks, key, now, sleep)
     if creation['instance_id'] != instance_id:
         raise ValueError('recorded capture refers to a different builder')
     image = creation['image_id']
@@ -214,6 +261,11 @@ def capture(config, ecs, oss, opening, instance_id, disks, key, now, sleep):
                 if rows[0]['Architecture'] != 'x86_64' or rows[0]['ImageOwnerAlias'] != 'self':
                     raise ValueError('custom image architecture or owner differs')
                 mappings = rows[0]['DiskDeviceMappings']['DiskDeviceMapping']
+                if opening.get('storage_layout') == 'system-tools':
+                    original = cloud.optional(oss, key + '/system-snapshot.json')
+                    if (not original or original['disk_id'] != disks[0]['DiskId'] or len(mappings) != 1
+                            or mappings[0].get('SnapshotId') != original['snapshot_id']):
+                        raise ValueError('custom image does not reference the sealed system snapshot')
                 return image, capture_disks(mappings, disks)
             if rows[0]['Status'] not in ('Creating', 'Waiting'):
                 raise RuntimeError('image capture ended in ' + rows[0]['Status'])
@@ -268,6 +320,10 @@ def build(config, ecs, oss, *, build_id, evidence_root=None, now=cloud.utcnow, s
                                       timeline.directory, timeline, now, sleep) as guest:
                     facts = guest_bake(guest, archive, opening, timeline, oss, key)
                 disks = original_disks(config, ecs, identifier)
+                if opening.get('storage_layout') == 'system-tools':
+                    if facts.get('storage_layout') != 'system-tools':
+                        raise ValueError('builder did not install its reusable inputs on the system volume')
+                    disks = [disk for disk in disks if disk['Type'] == 'system']
                 prepared = cloud.elect(oss, key + '/prepared.json', {
                     'instance_id': identifier, 'facts': facts, 'disks': disks})
             if not identifier or prepared['instance_id'] != identifier:
@@ -369,6 +425,9 @@ def qualification_proof(archive, candidate, run, target=None):
         def obj(member):
             return json.load(source.extractfile(member))
         request, end, reuse, probe = map(obj, ('request.json','end.json','image-reuse.json','sdk-probe.json'))
+        if candidate.get('storage_layout') == 'system-tools' and (
+                request.get('storage_layout') != 'system-tools' or reuse.get('storage_layout') != 'system-tools'):
+            raise ValueError('qualification did not observe the system tools and separate work volume')
         if target is not None:
             if request.get('image_binding_sha256') != binding.digest(target) or request.get('test') != 'oss-smoke':
                 raise ValueError('qualification archive belongs to another numeric target binding or test')

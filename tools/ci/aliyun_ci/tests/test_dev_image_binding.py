@@ -16,6 +16,7 @@
 # under the License.
 
 """A hardware template and an image capture have independent, proof-carrying identities."""
+import base64
 import hashlib
 import io
 import json
@@ -25,7 +26,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from aliyun_ci import dev_cloud as cloud, dev_image, dev_image_binding as binding
+from aliyun_ci import dev_cloud as cloud, dev_image, dev_image_binding as binding, dev_storage
 from aliyun_ci.config import validate_config
 from .test_dev_task import ECS, NOW, OFFICIAL, Store, config
 
@@ -52,11 +53,15 @@ class TargetCloud(ECS):
                 raise AssertionError('DescribeTasks did not address the original import and image')
             return {'TaskSet': {'Task': [self.import_task]}}
         if action == 'DescribeDisks':
-            return {'TotalCount': 2, 'Disks': {'Disk': [
+            disks = [
                 {**m, 'DiskId': 'd-' + m['Type'], 'Size': int(m['Size']), 'InstanceId': params['InstanceId'],
                  'SourceSnapshotId': self.source_snapshot if m['Type'] == 'data' else '', 'DeleteWithInstance': True,
                  'Category': 'cloud_essd' if m['Type'] == 'data' else 'cloud_essd_entry', 'PerformanceLevel': 'PL0'}
-                for m in self.snapshots]}}
+                for m in self.snapshots]
+            if all(d['Type'] == 'system' for d in disks):
+                disks.append({**self.work_disks[params['InstanceId']], 'DiskId': 'd-work', 'Device': '/dev/xvdb',
+                              'Type': 'data', 'InstanceId': params['InstanceId'], 'SourceSnapshotId': self.source_snapshot})
+            return {'TotalCount': len(disks), 'Disks': {'Disk': disks}}
         value = super().call(action, **params)
         if action == 'RunInstances':
             instance = self.instances[value['InstanceIdSets']['InstanceIdSet'][0]]
@@ -120,6 +125,9 @@ class BindingTests(unittest.TestCase):
                  **{k: {'ok': True} for k in ('put','get','delete')}, 'stat': {'ok': True, 'status': 404, 'exists': False}}
         image = {k: self.candidate[k] for k in ('uid','gid','sdk_python','home')}
         image['images'] = {name: ref['id'] for name, ref in self.candidate['images'].items()}
+        if selected.get('storage_layout') == 'system-tools':
+            request.update(storage_layout='system-tools', data_disk_size_gib=selected['data_disks'][0]['Size'])
+            image['storage_layout'] = 'system-tools'
         fixture = {'worker_swap': {**self.candidate['worker_swap'], 'active': True}, 'cargo_build_jobs': '6'}
         files = {'request.json': request, 'end.json': end, 'image-reuse.json': image, 'sdk-probe.json': probe, 'fixture.json': fixture}
         output = io.BytesIO()
@@ -206,6 +214,63 @@ class BindingTests(unittest.TestCase):
         receipt = cloud.validate_launch(warm, self.api, self.store, opening)
         self.assertIsNone(receipt['base_image_id'])
         self.assertEqual(receipt['overrides']['ImageId'], 'm-import')
+
+    def test_one_system_tools_qualification_serves_80_200_and_the_template_default(self):
+        self.candidate['storage_layout'] = 'system-tools'
+        self.candidate['disks'] = self.disks[:1]
+        self.candidate['source_manual']['objects'] = self.candidate['source_manual']['objects'][:1]
+        self.api.snapshots = self.api.snapshots[:1]
+        self.api.source_snapshot = ''
+        self.register()
+        qualified = self.qualify()
+        warm, original = self.select()
+        self.assertEqual(original['storage_layout'], 'system-tools')
+        self.assertEqual(original['data_disks'][0]['Size'], 150)
+        self.assertNotIn('SnapshotId', original['data_disks'][0])
+        for requested, size in ((80, 80), (200, 200), (None, 150)):
+            with self.subTest(size=size):
+                task = 'work-' + str(size)
+                opening = cloud.open_attempt(warm, self.store, task, False, lambda: NOW, data_disk_size_gib=requested)
+                timeline = Mock(observer=task, marks={})
+                instance = cloud.allocate(warm, self.api, self.store, opening, timeline, lambda: NOW, lambda _: None)
+                self.assertEqual(qualified['binding_sha256'], binding.digest(opening['image_binding']))
+                self.assertEqual(opening['data_disk_size_gib'], size)
+                self.assertEqual(self.api.work_disks[instance['InstanceId']]['Size'], size)
+                self.assertNotIn('SnapshotId', self.api.calls_for('RunInstances')[-1]['DataDisk'][0])
+                result = Mock(return_value='{"prepared":true}')
+                with patch.object(dev_storage.subprocess, 'check_output', return_value=b'# pinned storage preparation'):
+                    dev_storage.prepare_guest(warm, self.api, opening, instance['InstanceId'], result)
+                script, name = result.call_args.args
+                payload = json.loads(base64.b64decode(script.split('/usr/bin/python3 -I - ', 1)[1].split(' ', 1)[0]))
+                self.assertEqual(name, 'task-storage')
+                self.assertEqual((payload['layout'], payload['mode'], payload['disk']['Size'], payload['disk']['DiskId']),
+                                 ('system-tools', 'prebaked', size, 'd-work'))
+        resumed = cloud.open_attempt(warm, self.store, 'work-80', False, lambda: NOW)
+        self.assertEqual(resumed['data_disk_size_gib'], 80)
+        with self.assertRaisesRegex(ValueError, 'original attempt'):
+            cloud.open_attempt(warm, self.store, 'work-80', False, lambda: NOW, data_disk_size_gib=200)
+        self.api.source_snapshot = 's-unrequested'
+        with self.assertRaisesRegex(ValueError, 'blank disposable'):
+            cloud.allocate(warm, self.api, self.store, resumed, Mock(observer='retry', marks={}), lambda: NOW, lambda _: None)
+
+    def test_false_layout_or_snapshot_backed_target_cannot_bind_a_fresh_worker(self):
+        self.candidate['storage_layout'] = 'system-tools'
+        with self.assertRaisesRegex(ValueError, 'exactly one system snapshot'):
+            self.register()
+        self.candidate['disks'] = self.disks[:1]
+        target = self.api.templates[5]['DataDisks']['DataDisk'][0]
+        for change in ({'SnapshotId': 's-snapshot'}, {'DeleteWithInstance': False}, {'Category': ''}):
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaisesRegex(ValueError, 'blank'):
+                binding.make_binding(self.api.templates[5], self.candidate, self.cfg['template'])
+        with patch.dict(self.api.templates[5], {'DataDisks': {'DataDisk': []}}), self.assertRaisesRegex(ValueError, 'exactly one'):
+            binding.make_binding(self.api.templates[5], self.candidate, self.cfg['template'])
+
+    def test_builder_does_not_run_the_guest_disk_preparation(self):
+        opening = cloud.open_attempt(self.cfg, self.store, 'system-builder', False, lambda: NOW, builder=True)
+        called = Mock()
+        result = dev_storage.prepare_guest(self.cfg, self.api, opening, 'i-builder', called)
+        self.assertEqual(result['layout'], 'builder-system-only')
+        called.assert_not_called()
 
     def test_native_capture_qualifies_on_an_unrelated_hardware_template_after_builder_release(self):
         self.candidate.pop('source_manual')

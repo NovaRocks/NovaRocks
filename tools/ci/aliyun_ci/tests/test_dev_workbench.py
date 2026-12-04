@@ -47,7 +47,7 @@ class WorkbenchTests(unittest.TestCase):
         original = validate_config(values)
         store = Store()
         with patch.object(wb, 'cli_path', return_value='/bin/workbench'):
-            opening = dev_cloud.open_attempt(original, store, 'private', False, lambda: NOW)
+            opening = dev_cloud.open_attempt(original, store, 'private', False, lambda: NOW, ecs=ECS(original))
         self.assertEqual(opening['ssh'], {'user': 'ubuntu', 'home': '/home/ubuntu', 'transport': 'workbench'})
         checked = dev_cloud.validate_launch(original, ECS(original), store, opening)
         self.assertEqual(checked['template_version'], 7)

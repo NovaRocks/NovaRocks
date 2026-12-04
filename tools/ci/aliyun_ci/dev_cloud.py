@@ -25,6 +25,7 @@ import re
 from types import SimpleNamespace
 
 from . import dev_image_binding as image_binding
+from .config import positive
 from .dev_config import read_public_key
 from .lifecycle import NO_STOCK, UNKNOWN, describe_instances, owned, tag_query, verify_instance, wait_running
 from .plan import identity_tags, parse_time, timestamp
@@ -84,12 +85,29 @@ def latest(config, oss, task):
     return opening, optional(oss, prefix + '/closed.json')
 
 
-def open_attempt(config, oss, task, qualifier, now, *, builder=False):
+def template_data(ecs, region, template):
+    versions = ecs.call('DescribeLaunchTemplateVersions', RegionId=region, LaunchTemplateId=template['id'],
+                        LaunchTemplateVersion=[template['version']])['LaunchTemplateVersionSets']['LaunchTemplateVersionSet']
+    if len(versions) != 1 or versions[0].get('LaunchTemplateId') != template['id'] or (
+            int(versions[0].get('VersionNumber', -1)) != template['version']):
+        raise ValueError('could not confirm the fixed numeric launch template')
+    return versions[0]['LaunchTemplateData']
+
+
+def check_size_choice(opening, requested):
+    if requested is not None and requested != opening.get('data_disk_size_gib'):
+        raise ValueError('requested data disk size differs from the original attempt; use a new task or close this attempt')
+
+
+def open_attempt(config, oss, task, qualifier, now, *, builder=False, ecs=None, data_disk_size_gib=None):
+    if data_disk_size_gib is not None:
+        positive(data_disk_size_gib, 'data disk size in GiB')
     purpose = 'image-builder' if builder else 'development'
     opening, closed = latest(config, oss, task)
     if opening and not closed:
         if opening['purpose'] != purpose or bool(qualifier) != opening['qualify']:
             raise ValueError('open attempt has a different development or image purpose')
+        check_size_choice(opening, data_disk_size_gib)
         return opening
     if closed and closed.get('compute') != 'released':
         raise ValueError('previous ECS release is unconfirmed')
@@ -116,25 +134,39 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False):
         opening['ssh']['transport'] = 'workbench'
     if key_file := config['ssh'].get('public_key_file'):
         opening['ssh']['public_key'] = read_public_key(key_file)
-    if opening['template']['mode'] == 'prebaked':
+    disk = None
+    if builder:
+        opening['storage_layout'] = image_binding.SYSTEM_TOOLS
+    elif opening['template']['mode'] == 'cold':
+        if ecs is None:
+            raise ValueError('opening a cold development attempt requires its numeric template disk configuration')
+        launch = template_data(ecs, opening['region'], opening['template'])
+        disk = image_binding.work_disk((launch.get('DataDisks') or {}).get('DataDisk', []), data_disk_size_gib)
+    else:
         bound = optional(oss, image_binding.target_root(config, opening['template']) + '/binding.json')
         if bound is not None:
             opening['image_binding'] = bound
+            if bound.get('storage_layout') == image_binding.SYSTEM_TOOLS:
+                disk = image_binding.work_disk(bound['data_disks'], data_disk_size_gib)
+    if disk:
+        opening.update(storage_layout=image_binding.SYSTEM_TOOLS, data_disk_size_gib=disk['Size'], work_disk=disk)
+    elif data_disk_size_gib is not None:
+        raise ValueError('configurable work disk size requires a system-tools worker or a new cold task')
     actual = elect(oss, attempt_root(config, opening) + '/open.json', opening)
     if actual['purpose'] != purpose or actual['qualify'] != bool(qualifier):
         raise ValueError('another controller opened this task with a different purpose')
+    check_size_choice(actual, data_disk_size_gib)
     return actual
 
 
 def validate_launch(config, ecs, oss, opening):
     region, template = opening['region'], opening['template']
-    versions = ecs.call('DescribeLaunchTemplateVersions', RegionId=region, LaunchTemplateId=template['id'],
-                        LaunchTemplateVersion=[template['version']])['LaunchTemplateVersionSets']['LaunchTemplateVersionSet']
-    if len(versions) != 1 or versions[0].get('LaunchTemplateId') != template['id'] or (
-            int(versions[0].get('VersionNumber', -1)) != template['version']):
-        raise ValueError('could not confirm the fixed numeric launch template')
-    launch = versions[0]['LaunchTemplateData']
+    launch = template_data(ecs, region, template)
     bound = opening.get('image_binding')
+    if 'work_disk' in opening:
+        expected_disk = image_binding.work_disk((launch.get('DataDisks') or {}).get('DataDisk', []), opening['data_disk_size_gib'])
+        if expected_disk != opening['work_disk']:
+            raise ValueError('work disk no longer matches the original fixed template selection')
     allowed_images = ((None, '', bound['template_image_id']) if bound else
                       (None, '', opening['base_image_id']) if template['mode'] == 'cold' else (template['image_id'],))
     if launch.get('ImageId') not in allowed_images or launch.get('RamRoleName') not in (None, '', opening['role_name']):
@@ -194,6 +226,8 @@ def launch_parameters(opening):
         overrides['ImageId'] = bound['image_id']
         if bound['data_disks']:
             overrides['DataDisk'] = bound['data_disks']
+    if 'work_disk' in opening:
+        overrides['DataDisk'] = [opening['work_disk']]
     return overrides
 
 
@@ -310,14 +344,21 @@ def allocate(config, ecs, oss, opening, timeline, now, sleep):
     if 'Tapi' in timeline.marks and optional(oss, root + '/allocation-peer.json'):
         timeline.allocation_observation = 'concurrent_submission'
     check_role(ecs, opening, identifier)
-    if bound := opening.get('image_binding'):
-        if instance.get('InstanceType') != bound['instance_type']:
+    bound = opening.get('image_binding')
+    if bound or 'work_disk' in opening:
+        if bound and instance.get('InstanceType') != bound['instance_type']:
             raise ValueError('actual instance type differs from its qualified numeric hardware template')
         from .dev_storage import original_disks
-        disks = original_disks(config, ecs, identifier)
-        image_binding.verify_attached(bound, disks)
-        oss.put(root + '/running-disks.json', encode({'instance_id': identifier, 'disks': disks,
-                'binding_sha256': image_binding.digest(bound)}), write_once=True)
+        disks = original_disks(config, ecs, identifier, work_disk='work_disk' in opening)
+        disk_receipt = {'instance_id': identifier, 'disks': disks}
+        if bound:
+            image_binding.verify_attached(bound, disks, selected_work_disk=opening.get('work_disk'))
+            disk_receipt['binding_sha256'] = image_binding.digest(bound)
+        else:
+            image_binding.verify_work_disk(opening['work_disk'], disks)
+        if 'work_disk' in opening:
+            disk_receipt['work_disk'] = opening['work_disk']
+        oss.put(root + '/running-disks.json', encode(disk_receipt), write_once=True)
     overrides = opening['launch_overrides']
     if 'security_group_id' in overrides and overrides['security_group_id'] not in instance.get('SecurityGroupIds', {}).get('SecurityGroupId', []):
         raise ValueError('running instance security group differs from its explicit binding')
