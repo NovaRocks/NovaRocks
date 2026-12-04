@@ -139,11 +139,10 @@ class Workload:
         cold = self.request['image_mode'] == 'cold' and not installed.exists()
         self.event('fixture_start', action='prepare' if cold else 'activate')
         self.cleanup = 'unknown'
-        if cold:
-            self.command(self.privileged('prepare'))
-        else:
-            self.command([install, 'activate', '--user', getpass.getuser(), '--profile', self.preparation / PROFILE,
-                          '--fixture', 'iceberg-rest', '--object-store-config', cfg, '--worktree', self.checkout])
+        install_args = self.privileged('prepare') if cold else [
+            install, 'activate', '--user', getpass.getuser(), '--profile', self.preparation / PROFILE,
+            '--fixture', 'iceberg-rest', '--object-store-config', cfg, '--worktree', self.checkout]
+        host = json.loads(self.command(install_args, output=True).stdout)['host']
         pub = (self.checkout / 'docker/iceberg-rest/runtime/current/published').resolve(strict=True)
         # The runner consumes fixture secrets in its environment. Archive only the named public facts.
         output = self.command(['bash', '-ec', 'source "$1"; source "$2"; env -0', 'fixture-env',
@@ -168,7 +167,8 @@ class Workload:
             self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', sdk_host, s3_host]))
         facts = {'publication': str(pub), 'machine_id': self.env['NOVA_FIXTURE_MACHINE_ID'],
                  'object_store': actual, 'endpoint': s3_host, 'runner_config': str(config),
-                 'sdk_python': self.env['NOVA_OSS_OPS_PYTHON'], 'cargo_build_jobs': self.env['CARGO_BUILD_JOBS']}
+                 'sdk_python': self.env['NOVA_OSS_OPS_PYTHON'], 'cargo_build_jobs': self.env['CARGO_BUILD_JOBS'],
+                 'worker_swap': host['swap']}
         write_json(self.directory / 'fixture.json', facts)
         if cold:
             write_json(installed, binding)

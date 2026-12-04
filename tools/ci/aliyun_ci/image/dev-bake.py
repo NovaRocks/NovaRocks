@@ -47,8 +47,8 @@ def prepare(source, sha, user, home):
             or output(['findmnt', '-n', '-o', 'FSTYPE', '-T', source]) != 'tmpfs'):
         raise ValueError('trusted preparation source must reside on non-captured root-owned tmpfs')
     profile = source / 'tools/dev/profiles/aliyun-ubuntu24-amd64.json'
-    subprocess.run([source / 'tools/dev/linux-env.sh', 'prepare', '--user', user, '--profile', profile,
-                    '--oss-image-inputs'], check=True)
+    prepared = json.loads(output([source / 'tools/dev/linux-env.sh', 'prepare', '--user', user,
+                                  '--profile', profile, '--oss-image-inputs']))
     def as_user(*args):
         return output(['runuser', '-u', user, '--', 'env', '-i', 'HOME=' + str(home),
                        'LANG=C.UTF-8', 'PATH=' + str(home / '.cargo/bin') + ':/usr/local/bin:/usr/bin:/bin', *args])
@@ -103,7 +103,9 @@ def prepare(source, sha, user, home):
     result = {'schema': 1, 'os': 'ubuntu-24.04', 'architecture': 'x86_64', 'preparation_sha': sha,
               'profile': profile.name, 'user': user, 'home': str(home), 'uid': account.pw_uid,
               'gid': account.pw_gid, 'docker_gid': grp.getgrnam('docker').gr_gid,
-              'images': runtime, 'sdk_python': str(sdk), 'pip_check': pip, 'versions': versions, 'mounts': mounts}
+              'images': runtime, 'sdk_python': str(sdk), 'pip_check': pip, 'versions': versions, 'mounts': mounts,
+              'worker_swap': prepared['host']['swap'],
+              'cargo_build_jobs': json.loads(profile.read_bytes())['cargo_build_jobs']}
     destination = Path('/opt/novarocks-dev/image.json')
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix('.pending')
@@ -116,6 +118,10 @@ def seal(user):
     facts = json.loads(Path('/opt/novarocks-dev/image.json').read_bytes())
     if os.geteuid() != 0 or facts['user'] != user or facts['os'] != 'ubuntu-24.04':
         raise ValueError('only the original dedicated builder can be sealed')
+    observed_swap = json.loads(output(['/usr/bin/python3', '-I', '/usr/local/libexec/novarocks-dev-swap',
+                                       'check-image']))
+    if observed_swap != facts['worker_swap']:
+        raise ValueError('worker swap setup changed before image capture')
     # Source was delivered over SSH to tmpfs. The builder never receives an OSS signed URL or task credentials.
     subprocess.run(['systemctl','stop','docker.socket','docker.service','containerd.service'], check=True)
     for home in (Path('/root'), Path(facts['home'])):

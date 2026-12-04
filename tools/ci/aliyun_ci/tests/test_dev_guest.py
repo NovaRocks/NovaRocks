@@ -63,7 +63,7 @@ class GuestTest(unittest.TestCase):
         env = dict(NOVA_ENV_OBJECT_STORE_CONFIG=str(run / 'object-store.json'), NOVA_ENV_READY='true',
                    NOVA_ENV_OBJECT_STORE_KIND='aliyun-oss', NOVA_OSS_ROLE_NAME='test-role',
                    NOVAROCKS_SQL_TEST_CONFIG=str(config), NOVA_FIXTURE_MACHINE_ID='test-machine',
-                   NOVA_OSS_OPS_PYTHON='/test/python', CARGO_BUILD_JOBS='12')
+                   NOVA_OSS_OPS_PYTHON='/test/python', CARGO_BUILD_JOBS='6')
         sdk_host = 'oss-cn-beijing-internal.aliyuncs.com'
         s3_host = 's3.' + sdk_host
         with patch.object(job, 'command') as command, \
@@ -72,7 +72,9 @@ class GuestTest(unittest.TestCase):
                              'http://' + s3_host, 'https://' + s3_host):
                 with self.subTest(endpoint=endpoint):
                     env['AWS_S3_ENDPOINT'] = endpoint
-                    command.return_value.stdout = b'\0'.join(f'{k}={v}'.encode() for k, v in env.items())
+                    swap = {'path':'/swapfile','file_bytes':16*1024**3,'swappiness':60,'active':True}
+                    command.side_effect = [SimpleNamespace(stdout=json.dumps({'host': {'swap': swap}}).encode()),
+                                           SimpleNamespace(stdout=b'\0'.join(f'{k}={v}'.encode() for k,v in env.items()))]
                     if endpoint == 'https://' + s3_host:
                         job.prepare_fixture()
                         self.assertEqual(workload.read_json(run / 'fixture.json')['endpoint'], s3_host)

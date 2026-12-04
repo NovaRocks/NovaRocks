@@ -896,10 +896,10 @@ and [role deployment](docs/guides/deployment/standalone.md).
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 
-开发子任务在阿里云上各自使用一台临时 ECS。本地编辑，以准确候选 SHA 在目标机验证。SQL 环境使用 Ubuntu 26.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`。现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[版本化准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。
+开发子任务在阿里云上各自使用一台临时 ECS。本地编辑，以准确候选 SHA 在目标机验证。云上 SQL 开发机使用 Ubuntu 24.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`。现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[版本化准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。
 prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
 已有 fixture 直接用，不做自动 digest/BOM/版本/健康/能力检查；只有确实缺失时按推荐构建。损坏、不完整或未知状态报错交人工维护，不自动重建、升级或清卷。
-专用 profile 使用本机可用 CPU，通用构建默认不变。该节点不因此成为正式 CI 来源。
+阿里云 Ubuntu 24.04 OSS profile 默认使用 6 路 Cargo、系统盘 16 GiB swap 和 `vm.swappiness=60`。制镜时预置开机服务，工作实例首次启动时创建自己的 swapfile。开发机验证按候选 SHA 记录。
 
 
 The canonical local test fixture lives at `docker/iceberg-rest/` and is also
