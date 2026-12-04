@@ -30,7 +30,7 @@ use crate::control_runtime::{
     source_positions::{ReapedPosition, SourcePositionError},
 };
 use crate::task_proposal_ingress::RetiredCut;
-use novarocks_worker_protocol::proposal_summary::CutId;
+use novarocks_worker_decisions::proposal_summary::CutId;
 
 pub(super) struct TaskRequestRoute {
     task: TaskIdentity,
@@ -562,7 +562,7 @@ impl TaskRequestRoute {
                     }
                     match refusal.error {
                         CausalError::Cut(
-                            novarocks_worker_protocol::proposal_summary::CutError::ExitUnobserved,
+                            novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved,
                         )
                         | CausalError::Source(
                             SourcePositionError::NotAvailable
@@ -588,9 +588,9 @@ impl TaskRequestRoute {
                                     match refusal.error {
                                 CausalError::ActorTurn(ActorTurnError::StandingInputBusy)
                                 | CausalError::Cut(
-                                    novarocks_worker_protocol::proposal_summary::CutError::ExitUnobserved
-                                    | novarocks_worker_protocol::proposal_summary::CutError::NotReady
-                                    | novarocks_worker_protocol::proposal_summary::CutError::Consuming,
+                                    novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved
+                                    | novarocks_worker_decisions::proposal_summary::CutError::NotReady
+                                    | novarocks_worker_decisions::proposal_summary::CutError::Consuming,
                                 ) => {
                                     // These witnesses observe the same resident
                                     // originals and can be read again next turn.
@@ -605,8 +605,8 @@ impl TaskRequestRoute {
                             }
                         }
                         CausalError::Cut(
-                            novarocks_worker_protocol::proposal_summary::CutError::NotReady
-                            | novarocks_worker_protocol::proposal_summary::CutError::Consuming,
+                            novarocks_worker_decisions::proposal_summary::CutError::NotReady
+                            | novarocks_worker_decisions::proposal_summary::CutError::Consuming,
                         )
                         | CausalError::ActorTurn(ActorTurnError::StandingInputBusy) => {
                             return Ok(false);
@@ -645,7 +645,7 @@ impl TaskRequestRoute {
                             // real original holder. Never replace or reparent
                             // that Source just to make this R header retire.
                             crate::task_proposal_ingress::IngressError::Cut(
-                                novarocks_worker_protocol::proposal_summary::CutError::NotReady,
+                                novarocks_worker_decisions::proposal_summary::CutError::NotReady,
                             )
                             | crate::task_proposal_ingress::IngressError::Source(
                                 SourcePositionError::NotAvailable,

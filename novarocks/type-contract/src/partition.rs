@@ -44,7 +44,7 @@ impl PartitionHashDomain {
     }
 }
 
-/// Full-width avalanche shared with native key hashing. This freezes the
+/// Full-width avalanche shared with key hashing. This freezes the
 /// existing execution author; a low-bit XOR is not a substitute for it.
 pub const fn avalanche_hash_u64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e3779b97f4a7c15);
@@ -59,56 +59,56 @@ pub const fn avalanche_hash_u64(mut value: u64) -> u64 {
 /// combination and partition reduction. Any change requires a new variant.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum PartitionHashAlgorithm {
-    /// Native exchange FNV-based row combination followed by unsigned modulo.
-    NativeExchangeV1,
+    /// exchange FNV-based row combination followed by unsigned modulo.
+    ExchangeV1,
     /// Ordinary exchange over canonical MAP identity, followed by unsigned modulo.
-    NativeExchangeV2,
-    /// The same canonical row encoding and combination as NativeExchangeV1,
+    ExchangeV2,
+    /// The same canonical row encoding and combination as ExchangeV1,
     /// followed by InstanceV1 or DriverV1 full-width domain mixing before
     /// unsigned modulo at that level. Source and Task identities never enter.
-    NativeHierarchicalV1,
-    /// Native bucket-shuffle CRC32 combination followed by bucket modulo.
-    NativeBucketCrc32V1,
+    HierarchicalV1,
+    /// bucket-shuffle CRC32 combination followed by bucket modulo.
+    BucketCrc32V1,
     /// Ordinary exchange over declared Variant values and complete typed keys.
-    NativeVariantV1,
+    VariantV1,
     /// Complete aggregate key placement. Matchable rows use the ordinary
     /// Variant hash; independent occurrences may use any single destination.
-    NativeVariantGroupingV1,
+    VariantGroupingV1,
 }
 
 impl PartitionHashAlgorithm {
     /// Initial value of the V1/V2 ordinary exchange base tuple. A persisted
     /// aggregate with an empty grouping tuple stores this value verbatim.
-    pub const NATIVE_EXCHANGE_TUPLE_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+    pub const EXCHANGE_TUPLE_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
     pub const fn stable_name(self) -> &'static str {
         match self {
-            Self::NativeExchangeV1 => "novarocks.native-exchange.v1",
-            Self::NativeExchangeV2 => "novarocks.native-exchange.v2",
-            Self::NativeHierarchicalV1 => "novarocks.native-hierarchical.v1",
-            Self::NativeBucketCrc32V1 => "novarocks.native-bucket-crc32.v1",
-            Self::NativeVariantV1 => "novarocks.native-variant.v1",
-            Self::NativeVariantGroupingV1 => "novarocks.native-variant-grouping.v1",
+            Self::ExchangeV1 => "novarocks.exchange.v1",
+            Self::ExchangeV2 => "novarocks.exchange.v2",
+            Self::HierarchicalV1 => "novarocks.hierarchical.v1",
+            Self::BucketCrc32V1 => "novarocks.bucket-crc32.v1",
+            Self::VariantV1 => "novarocks.variant.v1",
+            Self::VariantGroupingV1 => "novarocks.variant-grouping.v1",
         }
     }
 
     pub const fn nulls_equal(self) -> bool {
         match self {
-            Self::NativeExchangeV1
-            | Self::NativeExchangeV2
-            | Self::NativeHierarchicalV1
-            | Self::NativeBucketCrc32V1
-            | Self::NativeVariantV1
-            | Self::NativeVariantGroupingV1 => true,
+            Self::ExchangeV1
+            | Self::ExchangeV2
+            | Self::HierarchicalV1
+            | Self::BucketCrc32V1
+            | Self::VariantV1
+            | Self::VariantGroupingV1 => true,
         }
     }
 
     pub const fn is_variant(self) -> bool {
-        matches!(self, Self::NativeVariantV1 | Self::NativeVariantGroupingV1)
+        matches!(self, Self::VariantV1 | Self::VariantGroupingV1)
     }
 
     pub const fn is_ordinary_exchange(self) -> bool {
-        matches!(self, Self::NativeExchangeV1 | Self::NativeExchangeV2) || self.is_variant()
+        matches!(self, Self::ExchangeV1 | Self::ExchangeV2) || self.is_variant()
     }
 
     pub fn for_grouping_value_types<'a>(
@@ -117,23 +117,23 @@ impl PartitionHashAlgorithm {
         let mut contains_map_key = false;
         for ty in types {
             if contains_variant(ty.value_type()) {
-                return Self::NativeVariantGroupingV1;
+                return Self::VariantGroupingV1;
             }
             contains_map_key |= contains_map(ty.data_type());
         }
         if contains_map_key {
-            Self::NativeExchangeV2
+            Self::ExchangeV2
         } else {
-            Self::NativeExchangeV1
+            Self::ExchangeV1
         }
     }
 
     /// Ordinary grouped and set keys containing a MAP need its unordered identity.
     pub fn for_grouping_keys<'a>(types: impl IntoIterator<Item = &'a DataType>) -> Self {
         if types.into_iter().any(contains_map) {
-            Self::NativeExchangeV2
+            Self::ExchangeV2
         } else {
-            Self::NativeExchangeV1
+            Self::ExchangeV1
         }
     }
 
@@ -141,7 +141,7 @@ impl PartitionHashAlgorithm {
     ///
     /// Ordinary V1 and hierarchical V1 retain positional MAP encoding.
     /// Ordinary V2 hashes MAP entries by their canonical unordered identity. Floating-point
-    /// keys belong to the native exchange, whose encoding folds signed zero
+    /// keys belong to the exchange, whose encoding folds signed zero
     /// and NaN payloads. They do not belong to the bucket algorithm: Iceberg's
     /// bucket transform is undefined for `float` and `double`, and this is its
     /// identity, not ours to widen.
@@ -170,7 +170,7 @@ impl PartitionHashAlgorithm {
         self.supports_partition_key(data_type)
             || matches!(
                 self,
-                Self::NativeExchangeV1 | Self::NativeExchangeV2 | Self::NativeHierarchicalV1
+                Self::ExchangeV1 | Self::ExchangeV2 | Self::HierarchicalV1
             ) && canonical_temporal_key(semantic, data_type)
     }
 
@@ -178,8 +178,8 @@ impl PartitionHashAlgorithm {
         match self {
             // These identities require a complete semantic binding, including
             // its nominal leaves and any other components of the typed key.
-            Self::NativeVariantV1 | Self::NativeVariantGroupingV1 => false,
-            Self::NativeExchangeV1 | Self::NativeExchangeV2 | Self::NativeHierarchicalV1 => {
+            Self::VariantV1 | Self::VariantGroupingV1 => false,
+            Self::ExchangeV1 | Self::ExchangeV2 | Self::HierarchicalV1 => {
                 canonical_key_leaf(data_type)
                     || matches!(
                         data_type,
@@ -187,7 +187,7 @@ impl PartitionHashAlgorithm {
                     )
                     || canonical_key_nesting(data_type)
             }
-            Self::NativeBucketCrc32V1 => {
+            Self::BucketCrc32V1 => {
                 canonical_key_leaf(data_type)
                     || matches!(data_type, DataType::LargeUtf8)
                     || matches!(
@@ -416,20 +416,15 @@ mod tests {
         assert_eq!(physical.data_type(), variant.data_type());
         assert_eq!(
             PartitionHashAlgorithm::for_grouping_value_types([&physical]),
-            PartitionHashAlgorithm::NativeExchangeV1,
+            PartitionHashAlgorithm::ExchangeV1,
         );
         assert_eq!(
             PartitionHashAlgorithm::for_grouping_value_types([&physical, &variant]),
-            PartitionHashAlgorithm::NativeVariantGroupingV1,
+            PartitionHashAlgorithm::VariantGroupingV1,
         );
-        assert!(PartitionHashAlgorithm::NativeVariantV1.supports_partition_value_type(&variant));
-        assert!(
-            PartitionHashAlgorithm::NativeVariantGroupingV1
-                .supports_partition_value_type(&physical)
-        );
-        assert!(
-            !PartitionHashAlgorithm::NativeVariantGroupingV1.supports_partition_value_type(&json)
-        );
+        assert!(PartitionHashAlgorithm::VariantV1.supports_partition_value_type(&variant));
+        assert!(PartitionHashAlgorithm::VariantGroupingV1.supports_partition_value_type(&physical));
+        assert!(!PartitionHashAlgorithm::VariantGroupingV1.supports_partition_value_type(&json));
     }
 
     #[test]
@@ -453,22 +448,22 @@ mod tests {
         )));
         assert_eq!(
             PartitionHashAlgorithm::for_grouping_keys([&DataType::Int64]),
-            PartitionHashAlgorithm::NativeExchangeV1,
+            PartitionHashAlgorithm::ExchangeV1,
         );
         assert_eq!(
             PartitionHashAlgorithm::for_grouping_keys([&DataType::Int64, &map]),
-            PartitionHashAlgorithm::NativeExchangeV2,
+            PartitionHashAlgorithm::ExchangeV2,
         );
         assert_eq!(
             PartitionHashAlgorithm::for_grouping_keys([&nested]),
-            PartitionHashAlgorithm::NativeExchangeV2,
+            PartitionHashAlgorithm::ExchangeV2,
         );
     }
 
     #[test]
-    fn native_exchange_hash_identity_includes_revision_and_null_semantics() {
-        let algorithm = PartitionHashAlgorithm::NativeExchangeV1;
-        assert_eq!(algorithm.stable_name(), "novarocks.native-exchange.v1");
+    fn exchange_hash_identity_includes_revision_and_null_semantics() {
+        let algorithm = PartitionHashAlgorithm::ExchangeV1;
+        assert_eq!(algorithm.stable_name(), "novarocks.exchange.v1");
         assert!(algorithm.nulls_equal());
         assert!(algorithm.supports_partition_key(&DataType::Int64));
         // The exchange folds signed zero and NaN the way grouping does, so a
@@ -476,15 +471,13 @@ mod tests {
         // which has no float in it.
         assert!(algorithm.supports_partition_key(&DataType::Float64));
         assert!(algorithm.supports_partition_key(&DataType::Float32));
-        assert!(
-            !PartitionHashAlgorithm::NativeBucketCrc32V1.supports_partition_key(&DataType::Float64)
-        );
+        assert!(!PartitionHashAlgorithm::BucketCrc32V1.supports_partition_key(&DataType::Float64));
     }
 
     #[test]
-    fn native_exchange_reaches_a_nested_key_its_encoding_covers() {
-        let exchange = PartitionHashAlgorithm::NativeExchangeV1;
-        let bucket = PartitionHashAlgorithm::NativeBucketCrc32V1;
+    fn exchange_reaches_a_nested_key_its_encoding_covers() {
+        let exchange = PartitionHashAlgorithm::ExchangeV1;
+        let bucket = PartitionHashAlgorithm::BucketCrc32V1;
         let list_of = |inner: DataType| DataType::List(Arc::new(Field::new("item", inner, true)));
         let nested = list_of(list_of(DataType::Int64));
         // The exchange encodes a nesting member by member, so the depth is not
@@ -518,10 +511,10 @@ mod tests {
     fn ordinary_view_keys_preserve_the_existing_partition_hash_domains() {
         let list = |item| DataType::List(Arc::new(Field::new("item", item, true)));
         for algorithm in [
-            PartitionHashAlgorithm::NativeExchangeV1,
-            PartitionHashAlgorithm::NativeExchangeV2,
-            PartitionHashAlgorithm::NativeHierarchicalV1,
-            PartitionHashAlgorithm::NativeBucketCrc32V1,
+            PartitionHashAlgorithm::ExchangeV1,
+            PartitionHashAlgorithm::ExchangeV2,
+            PartitionHashAlgorithm::HierarchicalV1,
+            PartitionHashAlgorithm::BucketCrc32V1,
         ] {
             for data_type in [
                 DataType::Utf8View,
@@ -539,28 +532,27 @@ mod tests {
             assert!(!algorithm.supports_partition_key(&dictionary));
         }
         assert!(
-            !PartitionHashAlgorithm::NativeBucketCrc32V1
+            !PartitionHashAlgorithm::BucketCrc32V1
                 .supports_partition_key(&list(DataType::BinaryView))
         );
         assert!(
-            PartitionHashAlgorithm::NativeExchangeV1
-                .supports_partition_key(&list(DataType::BinaryView))
+            PartitionHashAlgorithm::ExchangeV1.supports_partition_key(&list(DataType::BinaryView))
         );
     }
 
     #[test]
     fn bucket_hash_and_layout_have_distinct_closed_identities() {
         assert_eq!(
-            PartitionHashAlgorithm::NativeBucketCrc32V1.stable_name(),
-            "novarocks.native-bucket-crc32.v1"
+            PartitionHashAlgorithm::BucketCrc32V1.stable_name(),
+            "novarocks.bucket-crc32.v1"
         );
         assert_eq!(
             BucketLayoutAlgorithm::DenseZeroBasedV1.stable_name(),
             "novarocks.bucket-layout.dense-zero-based.v1"
         );
         assert_ne!(
-            PartitionHashAlgorithm::NativeBucketCrc32V1,
-            PartitionHashAlgorithm::NativeExchangeV1
+            PartitionHashAlgorithm::BucketCrc32V1,
+            PartitionHashAlgorithm::ExchangeV1
         );
     }
 
@@ -623,8 +615,8 @@ mod hierarchical_contract_tests {
     #[test]
     fn hierarchy_has_its_own_identity_and_the_same_canonical_key_domain() {
         assert_ne!(
-            PartitionHashAlgorithm::NativeHierarchicalV1.stable_name(),
-            PartitionHashAlgorithm::NativeExchangeV1.stable_name()
+            PartitionHashAlgorithm::HierarchicalV1.stable_name(),
+            PartitionHashAlgorithm::ExchangeV1.stable_name()
         );
         for ty in [
             DataType::Int64,
@@ -634,8 +626,8 @@ mod hierarchical_contract_tests {
             DataType::Binary,
         ] {
             assert_eq!(
-                PartitionHashAlgorithm::NativeHierarchicalV1.supports_partition_key(&ty),
-                PartitionHashAlgorithm::NativeExchangeV1.supports_partition_key(&ty)
+                PartitionHashAlgorithm::HierarchicalV1.supports_partition_key(&ty),
+                PartitionHashAlgorithm::ExchangeV1.supports_partition_key(&ty)
             );
         }
         assert_ne!(

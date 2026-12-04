@@ -896,7 +896,7 @@ impl std::fmt::Debug for IcebergFsFileWrite {
 #[derive(Debug)]
 struct StatisticsStorageFailure {
     file: novarocks_fs::FileError,
-    fact: novarocks_failure_contract::FailureFact,
+    fact: novarocks_failure_types::FailureFact,
 }
 
 impl std::fmt::Display for StatisticsStorageFailure {
@@ -911,14 +911,14 @@ impl std::error::Error for StatisticsStorageFailure {
     }
 }
 
-impl novarocks_failure_contract::FailureProjection for StatisticsStorageFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for StatisticsStorageFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         self.fact
     }
 }
 
 fn statistics_storage_failure(operation: &'static str, error: crate::opendal::Error) -> Error {
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
 
     let file = novarocks_fs::map_object_store_io_error(operation, error);
     let classification = ConnectorError::from(&file);
@@ -2074,7 +2074,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_version_stream_refuses_partial_inventory_and_preserves_stop_fact() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         let directory = tempfile::tempdir().expect("directory");
         for name in ["v1.metadata.json", "v2.metadata.json"] {
             std::fs::write(

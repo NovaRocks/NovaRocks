@@ -111,7 +111,7 @@ skip = [
     { crate = "aes@0.9.3", reason = "hdfs-native 0.14.6 requires aes 0.9; Iceberg aes-gcm 0.10 retains aes 0.8" },
     { crate = "cipher@0.5.2", reason = "hdfs-native 0.14.6 and its crypto family require cipher 0.5; Iceberg aes-gcm retains cipher 0.4" },
     { crate = "ctr@0.10.1", reason = "hdfs-native 0.14.6 requires ctr 0.10; Iceberg aes-gcm retains ctr 0.9" },
-    { crate = "hmac@0.13.0", reason = "hdfs-native 0.14.6 and Reqsign 3 require hmac 0.13; native trust, cluster harness and Reqsign 0.16 retain hmac 0.12" },
+    { crate = "hmac@0.13.0", reason = "hdfs-native 0.14.6 and Reqsign 3 require hmac 0.13; RPC trust, cluster harness and Reqsign 0.16 retain hmac 0.12" },
     { crate = "inout@0.2.5", reason = "cipher 0.5 requires inout 0.2; the Iceberg cipher 0.4 family retains inout 0.1" },
     { crate = "sha1@0.11.0", reason = "Reqsign 3 requires sha1 0.11; mysql_common 0.37 and Reqsign 0.16 retain sha1 0.10" },
     { crate = "sha2@0.11.1", reason = "Reqsign 3 requires sha2 0.11; workspace consumers and retained SDKs use sha2 0.10" },

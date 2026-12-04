@@ -1091,7 +1091,7 @@ mod error_aggregation_tests {
         }
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         let phase = listing_with_cleanup(
-            joined.context("native SQL phase failed"),
+            joined.context("SQL phase failed"),
             Err(
                 anyhow::anyhow!("observer quiescence original deadline expired")
                     .context("observer quiescence failed"),

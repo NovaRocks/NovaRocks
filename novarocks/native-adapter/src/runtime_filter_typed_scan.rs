@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native typed-scan carrier projection.
+//! typed-scan carrier projection.
 //!
 //! This adapter is the one place that sees both the validated carrier and the
 //! provider-neutral decoded scan. It projects their matching variables into
@@ -37,12 +37,12 @@ use novarocks_worker::runtime_filter::typed_scan::{
 };
 use novarocks_worker::typed_scan_filter::TypedScanLiveDynamicFilterFactory;
 
-struct NativeTypedScanLiveDynamicFilterFactory {
+struct BackendTypedScanLiveDynamicFilterFactory {
     wire_scan: ConnectorTableScanSource,
     scan: DecodedConnectorReadScan,
 }
 
-impl TypedScanLiveDynamicFilterFactory for NativeTypedScanLiveDynamicFilterFactory {
+impl TypedScanLiveDynamicFilterFactory for BackendTypedScanLiveDynamicFilterFactory {
     fn build(
         &self,
         session: Option<&RuntimeFilterSessionRef>,
@@ -56,7 +56,7 @@ pub fn typed_scan_live_dynamic_filter_factory(
     wire_scan: ConnectorTableScanSource,
     scan: DecodedConnectorReadScan,
 ) -> Arc<dyn TypedScanLiveDynamicFilterFactory> {
-    Arc::new(NativeTypedScanLiveDynamicFilterFactory { wire_scan, scan })
+    Arc::new(BackendTypedScanLiveDynamicFilterFactory { wire_scan, scan })
 }
 
 /// Projects the carrier's dynamic-filter variable names onto decoded SPI

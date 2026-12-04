@@ -447,7 +447,7 @@ pub(in crate::scenarios::mv_recovery) fn state_inputs(
     let window = state_evidence(metadata, id, bound)?;
     ensure!(
         window.update == 1,
-        "native JOIN race did not select signed incremental T"
+        "JOIN race did not select signed incremental T"
     );
     Ok((
         source_endpoints(

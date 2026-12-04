@@ -1,0 +1,53 @@
+[package]
+name = "novarocks-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+
+[dependencies]
+novarocks-logical-execution.workspace = true
+novarocks-failure-types.workspace = true
+novarocks-coordination-types.workspace = true
+novarocks-function-types.workspace = true
+novarocks-failpoint = { workspace = true, features = ["typed"] }
+novarocks-type-contract.workspace = true
+novarocks-constant-contract.workspace = true
+novarocks-config-value.workspace = true
+arrow.workspace = true
+async-trait.workspace = true
+novarocks-execution-contract.workspace = true
+novarocks-result-types.workspace = true
+novarocks-result-render.workspace = true
+novarocks-sql-parser.workspace = true
+novarocks-physical-plan.workspace = true
+novarocks-spi.workspace = true
+novarocks-sql.workspace = true
+novarocks-types.workspace = true
+novarocks-user-error.workspace = true
+novarocks-workload-control.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+novarocks-expression-types.workspace = true
+novarocks-sql-testkit.workspace = true
+novarocks-functions.workspace = true
+novarocks-resource-contract.workspace = true
+novarocks-connector-contract.workspace = true
+novarocks-sql = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

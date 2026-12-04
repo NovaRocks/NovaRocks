@@ -19,7 +19,7 @@ syntax = "proto3";
 
 import "connector_common.proto";
 
-// NovaRocks-native connector write carriers.
+// NovaRocks connector write carriers.
 //
 // A logical writer handle travels FE -> BE and a commit fragment travels
 // BE -> FE. Each carrier exposes only a purpose-tagged encoded payload. The

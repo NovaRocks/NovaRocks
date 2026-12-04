@@ -121,7 +121,7 @@ pub(super) fn add_append_holds(specs: &mut [StatementSpec], cluster_size: usize)
     for spec in &mut specs[..2] {
         anyhow::ensure!(
             spec.faults.is_empty(),
-            "original row-level MERGE already declares a Native fault"
+            "original row-level MERGE already declares a Fault"
         );
         spec.faults = (0..cluster_size)
             .map(|index| (index, APPEND_HOLD))
@@ -193,7 +193,7 @@ pub(super) fn query_drop(
             None,
             writer_statement_actor::combine(
                 Err(anyhow!(
-                    "row-level append coordinator received another Native fault"
+                    "row-level append coordinator received another Fault"
                 )),
                 ended,
             ),
@@ -250,7 +250,7 @@ pub(super) fn query_drop(
                 }
                 let remaining = context.remaining("observe original writer append hold")?;
                 // Polling does not slow the writer: its real append Future is
-                // held by the authenticated Native scope until end_scopes.
+                // held by the authenticated scope until end_scopes.
                 thread::sleep(remaining.min(Duration::from_millis(10)));
             }
         })();

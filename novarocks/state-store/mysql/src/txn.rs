@@ -42,7 +42,7 @@ use super::error::{MysqlNativeError, MysqlReadStatementError, MysqlTransactionDi
 use super::metrics::{StateStoreMetrics, StateStoreOperation, StateStoreOutcome};
 use super::range::{decode_record, read_range_page};
 use super::runtime::MysqlRuntimeGuard;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, CommitReceipt, ContinuationToken, Direction, Key,
     Precondition, RangePage, RangeRequest, ReadTransaction, StateRecord, StateStoreError,
     StateStoreErrorKind, StateStoreLimits, StoreRevision, Value, VersionToken, WriteAttempt,
@@ -70,7 +70,7 @@ pub(super) struct OwnedMysqlTransaction {
     statement_in_flight: bool,
 }
 
-enum NativeDataCommitOutcome {
+enum DataCommitOutcome {
     Committed,
     BeforeDispatchFailure(StateStoreError),
     Unknown(StateStoreError),
@@ -852,12 +852,12 @@ impl OwnedMysqlTransaction {
         result
     }
 
-    async fn commit_native(mut self) -> NativeDataCommitOutcome {
+    async fn commit_native(mut self) -> DataCommitOutcome {
         if !self.active {
-            return NativeDataCommitOutcome::BeforeDispatchFailure(transaction_finished());
+            return DataCommitOutcome::BeforeDispatchFailure(transaction_finished());
         }
         let Some(connection) = self.connection.take() else {
-            return NativeDataCommitOutcome::BeforeDispatchFailure(transaction_finished());
+            return DataCommitOutcome::BeforeDispatchFailure(transaction_finished());
         };
         self.statement_in_flight = true;
         let result = super::commit::NativeCommitDispatcher::dispatch(
@@ -871,25 +871,23 @@ impl OwnedMysqlTransaction {
         match result.result {
             Ok(()) => {
                 let Some(connection) = result.connection else {
-                    return NativeDataCommitOutcome::Unknown(transaction_finished());
+                    return DataCommitOutcome::Unknown(transaction_finished());
                 };
                 self.connection = Some(connection);
-                NativeDataCommitOutcome::Committed
+                DataCommitOutcome::Committed
             }
             Err(error) if result.phase == super::commit::NativeCommitPhase::BeforeDispatch => {
                 let Some(connection) = result.connection else {
-                    return NativeDataCommitOutcome::BeforeDispatchFailure(error);
+                    return DataCommitOutcome::BeforeDispatchFailure(error);
                 };
                 self.connection = Some(connection);
                 self.active = true;
                 match self.rollback_inner().await {
-                    Ok(()) => NativeDataCommitOutcome::BeforeDispatchFailure(error),
-                    Err(rollback_error) => {
-                        NativeDataCommitOutcome::BeforeDispatchFailure(rollback_error)
-                    }
+                    Ok(()) => DataCommitOutcome::BeforeDispatchFailure(error),
+                    Err(rollback_error) => DataCommitOutcome::BeforeDispatchFailure(rollback_error),
                 }
             }
-            Err(error) => NativeDataCommitOutcome::Unknown(error),
+            Err(error) => DataCommitOutcome::Unknown(error),
         }
     }
 
@@ -1575,16 +1573,16 @@ impl MysqlWriteActorState {
                     Err(error) => return CommitOutcome::DefiniteFailure(error),
                 };
                 match transaction.commit_native().await {
-                    NativeDataCommitOutcome::Committed => {
+                    DataCommitOutcome::Committed => {
                         CommitOutcome::Committed(CommitReceipt { attempt, revision })
                     }
-                    NativeDataCommitOutcome::BeforeDispatchFailure(error) => {
+                    DataCommitOutcome::BeforeDispatchFailure(error) => {
                         classify_terminalized_prepare(
                             error,
                             self.terminalize_undispatched(attempt).await,
                         )
                     }
-                    NativeDataCommitOutcome::Unknown(error) => CommitOutcome::CommitUnknown(error),
+                    DataCommitOutcome::Unknown(error) => CommitOutcome::CommitUnknown(error),
                 }
             }
             Err(error) => self.terminalize_failed_prepare(error).await,

@@ -21,15 +21,15 @@ import "catalog.proto";
 import "connector_common.proto";
 import "value_type.proto";
 
-// NovaRocks-native typed connector read contract.
+// NovaRocks typed connector read contract.
 //
 // Public handles and split categories carry a purpose-tagged provider payload.
 // The generic scheduler reads only the neutral envelope promoted onto
 // ConnectorSplit. Provider-private schemas and semantics live in the provider
 // crate and never enter this package.
 //
-// Owner: produced by the FE native plan/assignment encoder, validated by
-// novarocks-proto, and consumed by the BE native decode adapter. Provider
+// Owner: produced by the FE plan and assignment encoder, validated by
+// novarocks-proto, and consumed by the BE RPC decoder. Provider
 // semantics belong to the provider that produced the variant.
 // Design: ADR-0114 (docs/adr/ADR-0114-trino-aligned-typed-connector-read-stack.md)
 package novarocks.connector_read;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original Int64 shipping GLOBAL witnesses, sharing the lawful Native fixture.
+//! Original Int64 shipping GLOBAL witnesses, sharing the lawful fixture.
 #[path = "support/shift_runtime_funding_helpers.rs"]
 mod shift_helpers;
 #[path = "support/shift_runtime_funding.rs"]

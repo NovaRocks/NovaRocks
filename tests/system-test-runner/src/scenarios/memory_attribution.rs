@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Functional native observation and cancellation on independent processes.
+//! Functional execution observation and cancellation on independent processes.
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
-use crate::scenarios::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::scenarios::{query_lifecycle, task_evidence};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
@@ -91,7 +91,7 @@ impl Scenario for ObservationFamilies {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "native observation requires 1FE+3BE"
+            "execution observation requires 1FE+3BE"
         );
         let ids = context.process_ids();
         ensure!(
@@ -131,7 +131,7 @@ impl Scenario for ObservationFamilies {
                 task_evidence::assert_query_completed_across_boundary(
                     context,
                     &terminal,
-                    "native observation workload",
+                    "execution observation workload",
                 )?;
                 Ok(())
             })();
@@ -178,7 +178,7 @@ impl Scenario for ObservationFamilies {
                 }
                 ensure!(
                     !actor.is_finished(),
-                    "cancellation workload finished before active Native resources were observed"
+                    "cancellation workload finished before active backend resources were observed"
                 );
                 thread::sleep(
                     context
@@ -232,7 +232,7 @@ impl Scenario for ObservationFamilies {
         };
         let cleanup = combine(combine(cancelled, shutdown), query);
         let result = combine(activity, cleanup);
-        // Resource convergence remains an independent original Native oracle.
+        // Resource convergence remains an independent original backend oracle.
         let convergence = query_lifecycle::await_resource_convergence(context, &baseline);
         let (during, work_during) = combine(result, convergence)?;
         let after = query_lifecycle::resource_snapshot(context)?;
@@ -272,10 +272,10 @@ impl Scenario for ObservationFamilies {
                         .with_context(|| format!("BE[{backend}] invalid original gauge {name}"))
                 };
                 ensure!(
-                    read_gauge("novarocks_backend_native_transport_attribution_covered")? == 1,
-                    "BE[{backend}] did not bind the Native transport observation"
+                    read_gauge("novarocks_backend_rpc_transport_attribution_covered")? == 1,
+                    "BE[{backend}] did not bind the RPC transport observation"
                 );
-                read_gauge("novarocks_backend_native_transport_attributed_bytes")
+                read_gauge("novarocks_backend_rpc_transport_attributed_bytes")
             })
             .collect::<Result<Vec<_>>>()?;
         fs::write(
@@ -297,7 +297,7 @@ impl Scenario for ObservationFamilies {
                 "native_transport_tagged_bytes_after_exit": transport_bytes,
             }))?,
         )?;
-        context.action("verified distributed rows, original Native boundary evidence and active Trino cancellation with actual reader exit and resource convergence on independent backends");
+        context.action("verified distributed rows, original Boundary evidence and active Trino cancellation with actual reader exit and resource convergence on independent backends");
         Ok(())
     }
 }
@@ -381,7 +381,7 @@ fn cancel_during_regexp(
         ensure!(
             terminal.execution_id.as_deref() == Some(&execution)
                 && terminal.worker_participations_converged,
-            "regexp cancellation did not converge on the observed Native execution: {terminal:?}"
+            "regexp cancellation did not converge on the observed Execution: {terminal:?}"
         );
         let (stage, task, stop_offset) =
             await_regexp_exit(context, backend, &execution, &task_key)?;
@@ -411,7 +411,7 @@ fn await_regexp_search(
 ) -> Result<(usize, String, String, usize)> {
     loop {
         for backend in 0..context.handle().be_count() {
-            let Some(binding) = context.handle().selected_native_observation_binding(
+            let Some(binding) = context.handle().selected_execution_observation_binding(
                 backend,
                 ObservationAction::TaskProtocol.as_str(),
                 &selected.token,
@@ -454,7 +454,7 @@ fn await_regexp_search(
 fn marker_field<'a>(line: &'a str, key: &str) -> Result<&'a str> {
     line.split_whitespace()
         .find_map(|word| word.strip_prefix(key))
-        .with_context(|| format!("original Native marker omitted {key}"))
+        .with_context(|| format!("original Observation marker omitted {key}"))
 }
 
 fn await_regexp_exit(
@@ -540,7 +540,7 @@ impl CancellationQuery {
     ) -> Result<Self> {
         let cancel = pending.cancel_handle();
         let actor = match thread::Builder::new()
-            .name("native-observation-cancel".into())
+            .name("execution-observation-cancel".into())
             .spawn(move || session.run_pending(pending))
         {
             Ok(actor) => actor,
@@ -593,7 +593,7 @@ impl std::fmt::Display for CleanupFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "native observation failed: {:#}; actual cleanup also failed: {:#}",
+            "execution observation failed: {:#}; actual cleanup also failed: {:#}",
             self.primary, self.cleanup
         )
     }

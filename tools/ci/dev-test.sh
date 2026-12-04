@@ -55,5 +55,5 @@ case "$action" in
     else
       ci_main_cargo check --all-targets "$@"
     fi ;;
-  *) echo "usage: dev-test.sh {prepare|test|list|doc|check} [native execution arguments]" >&2; exit 2 ;;
+  *) echo "usage: dev-test.sh {prepare|test|list|doc|check} [execution arguments]" >&2; exit 2 ;;
 esac

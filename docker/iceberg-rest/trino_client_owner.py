@@ -136,7 +136,7 @@ def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=Non
                     pass
                 child.wait(timeout=budget.remaining_seconds())
         intent.update(state="cleanup_failed" if errors else "released", errors=errors,
-                      child_waited=child is not None and child.poll() is not None, native_exit=code)
+                      child_waited=child is not None and child.poll() is not None, exit=code)
         runtime.atomic_json(directory / "owner.json", intent)
         if errors:
             raise runtime.RuntimeFailure("ResourcesStillPresent", "; ".join(errors))

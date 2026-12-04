@@ -17,9 +17,7 @@
 
 use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
-use novarocks_execution_contract::{
-    TaskIdentity, native_result_support::NativeResultSupportGeometry,
-};
+use novarocks_execution_contract::{TaskIdentity, result_support::ResultSupportGeometry};
 use novarocks_failpoint::observation_marker::{
     QUERY_WORK_RETIREMENT, ROOT_ASYNC_WORK_COMPLETED, lookup,
 };
@@ -128,7 +126,7 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
             end_sequence: number("end_sequence")?,
             input_sealed: true,
         };
-        let segment = NativeResultSupportGeometry::V1.root_segment_backing_capacity_bytes;
+        let segment = ResultSupportGeometry::V1.root_segment_backing_capacity_bytes;
         ensure!(
             value.account > 0
                 && value.limit > 0
@@ -227,7 +225,7 @@ fn parse_retirement(
     Ok(retirement)
 }
 
-/// The existing Work retirement trace is enabled selectively by the native
+/// The existing Work retirement trace is enabled selectively by the test
 /// evidence run. A missing log leaves this independent observation absent.
 pub(super) fn observe_retirement(
     context: &mut ScenarioContext,
@@ -266,8 +264,8 @@ pub(super) fn observe_process_memory(
             .with_context(|| format!("original BE {index} returned invalid {field}"))
     };
     ensure!(
-        read("novarocks_backend_native_transport_attribution_covered")? == 1,
-        "original BE {index} did not bind Native transport attribution"
+        read("novarocks_backend_rpc_transport_attribution_covered")? == 1,
+        "original BE {index} did not bind RPC transport attribution"
     );
     Ok(ProcessMemory {
         query_tagged_bytes: read(
@@ -276,7 +274,7 @@ pub(super) fn observe_process_memory(
         residual_tagged_bytes: read(
             "novarocks_backend_memory_attributed_bytes{band=\"tagged\",class=\"residual\"}",
         )?,
-        transport_tagged_bytes: read("novarocks_backend_native_transport_attributed_bytes")?,
+        transport_tagged_bytes: read("novarocks_backend_rpc_transport_attributed_bytes")?,
     })
 }
 

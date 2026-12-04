@@ -16,7 +16,7 @@
 // under the License.
 
 // Host components only. These tests do not assert a BE producer, backing
-// last-alias, authenticated Native role, or a completed Native scene.
+// last-alias, authenticated role, or a completed scenario.
 
 use super::*;
 use novarocks_execution_contract::root_result::{RootResultData, RootResultEnd};
@@ -53,7 +53,7 @@ fn read(wanted: Option<u64>, consumed: u64) -> RootResultRead {
 }
 fn data1() -> RootResultReply {
     let mut bytes = vec![b'x'; S];
-    // Literal Native LE-u32 length plus the JSON string row opening.
+    // Literal LE-u32 length plus the JSON string row opening.
     bytes[..6].copy_from_slice(&[4, 0, 16, 0, b'[', b'"']);
     RootResultReply {
         root_task: root(),
@@ -418,7 +418,7 @@ async fn actual_original_connection_job_panic_source_is_owned_and_not_formatted(
     }));
     actor.connection_exit = ConnectionExit::Live;
     // Observe the same original task's completed result through the actor.
-    // This fault-injection task is not a BE or an H2-connection job Native claim.
+    // This fault-injection task provides no evidence about a BE or HTTP/2 connection job.
     tokio::task::yield_now().await;
     let observed = actor.observe_held().await;
     let cleaned = actor.settle().await;

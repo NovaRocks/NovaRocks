@@ -80,14 +80,14 @@ pub fn emit(diagnostic_identity_env: &str) {
             .expect("source identity requires a usable worktree HEAD reflog or NOVAROCKS_NATIVE_BUILD_IDENTITY"))
     };
     let explicit = env::var(diagnostic_identity_env).ok().or(fallback_identity);
-    let native_identity = explicit
+    let identity = explicit
         .clone()
         .or_else(|| git_commit.clone())
         .expect("the executable requires an explicit source identity");
     assert!(
-        (1..=128).contains(&native_identity.len())
-            && native_identity != "unknown"
-            && native_identity
+        (1..=128).contains(&identity.len())
+            && identity != "unknown"
+            && identity
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
         "{diagnostic_identity_env} or fallback NOVAROCKS_NATIVE_BUILD_IDENTITY must contain 1-128 ASCII letters, digits, '.', '_' or '-', and must not be 'unknown'"
@@ -106,7 +106,7 @@ pub fn emit(diagnostic_identity_env: &str) {
     let short = source
         .as_deref()
         .map(|source| &source[..8])
-        .unwrap_or(&native_identity);
+        .unwrap_or(&identity);
     let short_version = format!("novarocks-{short}");
     let commit_time = command_output("git", &["log", "-1", "--format=%ci"]).unwrap_or_default();
     let full_version = if commit_time.is_empty() {
@@ -120,7 +120,7 @@ pub fn emit(diagnostic_identity_env: &str) {
     for (key, value) in [
         ("SOURCE_COMMIT", source),
         ("EXPLICIT_IDENTITY", explicit),
-        ("NATIVE_IDENTITY", Some(native_identity)),
+        ("BUILD_IDENTITY", Some(identity)),
         ("SHORT_VERSION", Some(short_version)),
         ("FULL_VERSION", Some(full_version)),
         ("PACKAGE_OPT_LEVEL", env::var("OPT_LEVEL").ok()),

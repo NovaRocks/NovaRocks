@@ -4,7 +4,7 @@ use super::{delta_identity_parts, render_delta_identity, replace_references};
 use crate::catalog_symbol::{mv_management_status_literals, quoted, trino_catalog_source};
 use crate::source_map::{SourceEdit, SourceMap};
 use anyhow::{Context, Result, ensure};
-use novarocks_parser::{Span, ast::*, parser};
+use novarocks_sql_parser::{Span, ast::*, parser};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -379,7 +379,7 @@ impl Visit for NamespaceFields<'_> {
             TrinoStatement::SetColumnType(s) => self.table_name(&s.table_name),
             TrinoStatement::TruncateTable(s) => self.table_name(&s.table_name),
             TrinoStatement::SetProperties(s)
-                if s.kind == novarocks_parser::ast::SetPropertiesKind::Table =>
+                if s.kind == novarocks_sql_parser::ast::SetPropertiesKind::Table =>
             {
                 self.table_name(&s.name)
             }

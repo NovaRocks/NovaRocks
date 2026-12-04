@@ -44,8 +44,8 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
 };
 use novarocks_memory::attribution::future::AttributedFuture;
 use novarocks_memory::lane::LaneShards;
+use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as wire;
 use novarocks_task_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
 use novarocks_types::BackendProcessId;
 use prost::Message;
@@ -54,8 +54,8 @@ use tokio_util::sync::CancellationToken;
 use tonic::{Code, Status};
 
 use crate::BackendDataRuntime;
-use crate::native_client::NativeRpcClient;
-use crate::native_ingress::NativeIngressOwnership;
+use crate::rpc_client::RpcClient;
+use crate::rpc_ingress::RpcIngressOwnership;
 
 // A publication work quantum, not a protocol limit on legal batch length.
 const PAGE: usize = 256;
@@ -251,7 +251,7 @@ impl ExchangeGrantPublisher {
     pub(crate) fn subscribe(
         self: &Arc<Self>,
         subscription: codec::DecodedExchangeGrantSubscription,
-        ownership: Option<Arc<NativeIngressOwnership>>,
+        ownership: Option<Arc<RpcIngressOwnership>>,
     ) -> Result<ExchangeGrantStream, Status> {
         self.reclaim_inactive_peers();
         let mut peers = self.peers.lock().expect("exchange grant publishers");
@@ -304,7 +304,7 @@ pub(crate) struct ExchangeGrantStream {
     snapshot_done: bool,
     finished: bool,
     notified: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
-    _ownership: Option<Arc<NativeIngressOwnership>>,
+    _ownership: Option<Arc<RpcIngressOwnership>>,
 }
 
 impl ExchangeGrantStream {
@@ -599,7 +599,7 @@ impl ExchangeGrantClients {
         wake: ExchangeGrantWake,
     ) -> Result<(), FailureFact> {
         let sender = match self.runtime.native_trust().local_process_identity() {
-            Some(novarocks_native_trust::NativeProcessIdentity::Backend(sender)) => sender,
+            Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(sender)) => sender,
             _ => return Err(exchange_failure(FailureClass::Data, 451)),
         };
         let pair = ExchangeProcessPair::for_stream(stream);
@@ -741,9 +741,9 @@ async fn run_client(
             pair: peer.pair,
             generation,
         };
-        let client = NativeRpcClient::new_backend_endpoint(
+        let client = RpcClient::new_backend_endpoint(
             runtime.clone(),
-            peer.destination.native_endpoint().clone(),
+            peer.destination.rpc_endpoint().clone(),
             peer.pair.receiver,
         );
         let request = codec::encode_grant_subscription(subscription);

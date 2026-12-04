@@ -20,7 +20,7 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use novarocks_config_value::{HeapSize, parse_boolean, parse_duration, parse_heap_size};
-use novarocks_trino_adapter::QueryTextLimit;
+use novarocks_trino_http::QueryTextLimit;
 
 use super::{
     NovaRocksConfig, StandaloneServerConfig, validate_application_configuration,
@@ -752,7 +752,7 @@ fn project_node_query_memory(
 pub(crate) fn apply_query_settings(
     input: &mut RoleDirectory,
     local: &mut StandaloneServerConfig,
-) -> Result<novarocks_query_application::sql::session::registry::SessionPropertyBaseline> {
+) -> Result<novarocks_query::sql::session::registry::SessionPropertyBaseline> {
     for key in ["query.client.timeout", "query.max-length"] {
         if input.role() != ClusterRole::Fe {
             continue;
@@ -787,7 +787,7 @@ pub(crate) fn apply_query_settings(
             None => public_default(input, key, effective, description),
         }
     }
-    use novarocks_query_application::sql::session::registry::{
+    use novarocks_query::sql::session::registry::{
         SessionPropertyBaseline, SessionPropertyDefaultVisibility as Visibility,
     };
     let take_visibility = |raw: Option<&RoleValue>| {

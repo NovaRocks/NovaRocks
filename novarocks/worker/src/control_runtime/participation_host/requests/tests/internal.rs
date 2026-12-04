@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual prepaid Participation continuation custody. Neutral close effects below
-//! are component-model publications, never Native I/O or physical Task exits.
+//! are component-model publications, never RPC I/O or physical Task exits.
 
 use super::*;
 use crate::control_runtime::{

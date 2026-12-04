@@ -27,7 +27,7 @@ use novarocks_execution_contract::{
     AbortCause, CancelReason, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
     TaskIdentity, TaskStatus,
 };
-use novarocks_worker_protocol::convergence::TaskConvergenceSnapshot;
+use novarocks_worker_decisions::convergence::TaskConvergenceSnapshot;
 use std::sync::Arc;
 
 /// Clones retain no live Task owner, Work, source or lifecycle capability.

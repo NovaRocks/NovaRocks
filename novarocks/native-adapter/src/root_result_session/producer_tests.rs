@@ -16,7 +16,7 @@
 // under the License.
 
 //! Functional coverage of the real bounded root session and CPU pool. This
-//! module does not establish Native host installation or distributed support.
+//! module does not establish RPC host installation or distributed support.
 
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use std::time::Duration;
 use super::terminal_observation_tests::{
     OriginalRootNode, in_original_preparation, open_root_in_preparation_with_work,
 };
-use super::{NativeRootResultSession, RootProducerPool};
+use super::{RootProducerPool, RpcRootResultSession};
 use arrow::array::{
     Array, ArrayRef, BinaryArray, Decimal256Array, DictionaryArray, Int32Array, Int64Array,
     RecordBatch, StringArray, StringViewArray,
@@ -42,14 +42,14 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+use novarocks_execution_contract::result_support::ResultSupportGeometry;
 use novarocks_execution_contract::root_lifetime::RootRetentionClose;
 use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
 use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, binding::flush_current};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority};
-use novarocks_result_contract::{
-    ClientRenderSchema, FrozenRootOutput, NativeRenderType, RenderColumn, RenderField,
-    RenderPresentation, RootOutputContract, RootProfileId, ScalarField, ScalarRecord, ScalarSchema,
+use novarocks_result_types::{
+    ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
+    RenderType, RootOutputContract, RootProfileId, ScalarField, ScalarRecord, ScalarSchema,
     ScalarValue, ScalarValueType,
 };
 use novarocks_types::arrow_metadata_owner::{
@@ -81,7 +81,7 @@ fn client(columns: usize) -> FrozenRootOutput {
             source_slot: Some(7),
             name: format!("value_{ordinal}"),
             field: RenderField {
-                native_type: NativeRenderType::String,
+                render_type: RenderType::String,
                 presentation: RenderPresentation::TrinoValue,
                 nullable: true,
             },
@@ -89,8 +89,8 @@ fn client(columns: usize) -> FrozenRootOutput {
         .collect();
     FrozenRootOutput::ClientRows(
         ClientRenderSchema::try_new(
-            novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                novarocks_result_contract::TrinoJsonFacts {
+            novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
@@ -109,7 +109,7 @@ struct Fixture {
     pool: Arc<RootProducerPool>,
     budget: Arc<ResultRetainedBudget>,
     channel: Arc<RootResultChannel>,
-    session: Arc<NativeRootResultSession>,
+    session: Arc<RpcRootResultSession>,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     control: Arc<TaskExecutionControl>,
     // Fields above exit before releasing this same original physical callback.
@@ -173,7 +173,7 @@ fn open_original(
     observation: &LaneShards,
     binding: Option<&QueryMemoryBinding>,
 ) -> (
-    Arc<NativeRootResultSession>,
+    Arc<RpcRootResultSession>,
     Arc<TaskExecutionControl>,
     Arc<OriginalRootNode>,
 ) {
@@ -242,7 +242,7 @@ async fn shutdown(pool: &Arc<RootProducerPool>) {
         .expect("root pool shutdown failed");
 }
 
-async fn await_whole_exit(session: &NativeRootResultSession) {
+async fn await_whole_exit(session: &RpcRootResultSession) {
     tokio::time::timeout(DEADLINE, async {
         loop {
             match session.producer_exit_progress() {
@@ -350,7 +350,7 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
     .expect("root condition exceeded deadline");
 }
 
-async fn input(session: &NativeRootResultSession) -> RootInputPermit {
+async fn input(session: &RpcRootResultSession) -> RootInputPermit {
     tokio::time::timeout(DEADLINE, async {
         loop {
             match session.try_acquire_input().unwrap() {
@@ -679,7 +679,7 @@ async fn one_original_input_position_and_same_task_foreign_issuer_are_distinct()
     use novarocks_execution_contract::failure::FailureProjection;
     assert_eq!(
         error.failure_fact().reason().domain(),
-        novarocks_execution_contract::failure::domain::NATIVE.get()
+        novarocks_execution_contract::failure::domain::RPC.get()
     );
     assert_eq!(error.failure_fact().reason().code(), 513);
     assert!(foreign.is_available());
@@ -748,7 +748,7 @@ async fn tiny_complete_batches_flush_before_finish_and_before_next_input() {
 
 #[tokio::test]
 async fn client_single_row_has_an_exact_one_byte_continuation_before_end() {
-    use novarocks_result_contract::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
+    use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
     let fixture = Fixture::new(client(1));
     let value = "x".repeat(RootProfileV1::SEGMENT_BYTES - 7);
     {
@@ -826,7 +826,7 @@ async fn empty_finish_has_end_without_a_prior_input_or_data_item() {
 async fn governed_root_after_the_last_input_completes_or_reports_original_work_refusal() {
     use novarocks_execution_contract::failure::ResourceScope;
 
-    let geometry = NativeResultSupportGeometry::V1;
+    let geometry = ResultSupportGeometry::V1;
     let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
     let scratch = geometry.root_scratch_capacity_bytes;
     let segment = geometry.root_segment_backing_capacity_bytes;
@@ -1187,7 +1187,7 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
     drop(fixture);
     assert!(!channel.physical_idle());
     let before_release = producer.snapshot().tagged_bytes;
-    let expected = i128::from(NativeResultSupportGeometry::V1.root_segment_backing_capacity_bytes)
+    let expected = i128::from(ResultSupportGeometry::V1.root_segment_backing_capacity_bytes)
         + ATTRIBUTION_TOKEN_BYTES as i128;
     assert_eq!(before_release, expected);
     another_query.run(|| drop(alias));
@@ -1675,7 +1675,7 @@ fn statistics_chunk(ids: &[i32], blob: &str, body: &[u8]) -> (Chunk, std::sync::
 
 #[tokio::test]
 async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::StatisticsArtifactV1,
     ));
@@ -1732,7 +1732,7 @@ async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs
 
 #[tokio::test]
 async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_backing() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::StatisticsArtifactV1,
     ));
@@ -1774,7 +1774,7 @@ async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_b
 }
 
 /// Fixed Root write result rows: (target, fragment) pairs plus an optional
-/// ROW_COUNT, with the schema decoded through the Native layout like a BE task.
+/// ROW_COUNT, with the schema decoded through the layout like a BE task.
 fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
     use arrow::array::{Int8Array, ListArray, MapArray, StructArray};
     use arrow::buffer::OffsetBuffer;
@@ -1845,7 +1845,7 @@ fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
 #[tokio::test]
 async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
     use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordHeader;
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     use novarocks_spi::connector::write_stack::RootRowKind;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::PreparedWriteCommitV1,
@@ -1912,7 +1912,7 @@ async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
 
 #[tokio::test]
 async fn write_commit_without_summary_fails_instead_of_a_success_end() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::PreparedWriteCommitV1,
     ));
@@ -1938,7 +1938,7 @@ async fn write_commit_without_summary_fails_instead_of_a_success_end() {
     assert_eq!(cause.fact().class(), FailureClass::Invariant);
     assert_eq!(
         cause.fact().reason().domain(),
-        novarocks_execution_contract::failure::domain::NATIVE.get()
+        novarocks_execution_contract::failure::domain::RPC.get()
     );
     assert_eq!(cause.fact().reason().code(), 206);
     // Real producer exit proves its handoff, not the asynchronous Task
@@ -1964,7 +1964,7 @@ async fn write_commit_without_summary_fails_instead_of_a_success_end() {
 
 #[tokio::test]
 async fn every_internal_domain_opens_and_an_untyped_scalar_identity_has_no_channel() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let limits = WorkerResultRetainedLimits::try_new(256 << 20, 512 << 20).unwrap();
     let budget = ResultRetainedBudget::new(limits.per_process());
     let health = Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
@@ -2019,7 +2019,7 @@ async fn every_internal_domain_opens_and_an_untyped_scalar_identity_has_no_chann
 fn scalar(field: ScalarField) -> (FrozenRootOutput, ScalarSchema) {
     let schema = ScalarSchema::try_new(field)
         .unwrap()
-        .bind_native_slots(&[7])
+        .bind_slots(&[7])
         .unwrap();
     (FrozenRootOutput::ScalarValue(schema.clone()), schema)
 }
@@ -2045,7 +2045,7 @@ async fn scalar_record(fixture: &Fixture, schema: &ScalarSchema, rows: u64) -> S
 
 #[tokio::test]
 async fn read_only_delete_verification_delivers_exact_internal_receipt() {
-    use novarocks_result_contract::{DeleteVerificationCounts, InternalResultDomain};
+    use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain};
     let expected = DeleteVerificationCounts::try_new(7, 5, 2, u128::MAX - 7).unwrap();
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::DeleteVerificationV1,

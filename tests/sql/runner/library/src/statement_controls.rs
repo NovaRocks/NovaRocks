@@ -20,8 +20,8 @@ use crate::parser::{MV_DOCUMENT_OBSERVATION_TAG, validate_test_capability_tags};
 use crate::session::split_trino_sql_statements;
 use crate::session::split_trino_step_sql;
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_parser::ast::{Expr, LiteralKind, TrinoStatement};
-use novarocks_parser::parser::parse_statement;
+use novarocks_sql_parser::ast::{Expr, LiteralKind, TrinoStatement};
+use novarocks_sql_parser::parser::parse_statement;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug)]

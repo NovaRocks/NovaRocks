@@ -19,8 +19,8 @@
 
 use crate::actors::sql::StatementResult;
 use crate::scenario::ScenarioContext;
-use crate::scenarios::native_sql_controls::SelectedStatement;
 use crate::scenarios::paimon::scan_statement_actor::{ScanActor, combine};
+use crate::scenarios::sql_execution_controls::SelectedStatement;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_failpoint::observation_marker::ObservationAction;
@@ -140,14 +140,10 @@ pub(in crate::scenarios) fn rewrite_for(
 }
 
 fn mv_requirements() -> Vec<(String, String)> {
-    [
-        "novarocks-server",
-        "novarocks-frontend-application",
-        "novarocks-mv-application",
-    ]
-    .into_iter()
-    .map(|owner| (owner.into(), "test-controls".into()))
-    .collect()
+    ["novarocks-server", "novarocks-frontend", "novarocks-mv"]
+        .into_iter()
+        .map(|owner| (owner.into(), "test-controls".into()))
+        .collect()
 }
 
 fn statement_observer(plan: &ClusterTestSessionPlan) -> Result<DomainGrant> {
@@ -177,7 +173,7 @@ pub(in crate::scenarios) fn plan(
     original_deadline: Instant,
     frontend_launches: Vec<FeLaunchIntent>,
 ) -> Result<ClusterTestSessionPlan> {
-    ensure!(cluster_size == 3, "MV scenarios require native 1FE+3BE");
+    ensure!(cluster_size == 3, "MV scenarios require 1FE+3BE");
     ensure!(
         !frontend_launches.is_empty(),
         "MV plan has no frontend launch"
@@ -202,7 +198,7 @@ pub(in crate::scenarios) fn plan(
         let grant = if let Some((token, root)) = writer_token.zip(writer_transport.as_ref()) {
             let action = ObservationAction::ExchangeSnapshot.as_str();
             writer_bindings.push(DomainGrant {
-                domain: "native-observation".into(),
+                domain: "execution-observation".into(),
                 grant_id: format!("bind-mv-writer-{index}"),
                 parameters: json!({
                     "action": format!("bind-{action}"), "root": root, "backend_index": index,
@@ -211,7 +207,7 @@ pub(in crate::scenarios) fn plan(
                 }),
             });
             Some(DomainGrant {
-                domain: "native-observation".into(),
+                domain: "execution-observation".into(),
                 grant_id: format!("mv-writer-{index}"),
                 parameters: json!({
                     "action": action, "root": root, "backend_index": index,
@@ -270,10 +266,7 @@ pub(in crate::scenarios) fn first_refresh_plan(
     cluster_size: usize,
     original_deadline: Instant,
 ) -> Result<ClusterTestSessionPlan> {
-    ensure!(
-        cluster_size == 3,
-        "MV first refresh requires native 1FE+3BE"
-    );
+    ensure!(cluster_size == 3, "MV first refresh requires 1FE+3BE");
     let mut plan = ClusterTestSessionPlan::new(original_deadline)?;
     let root = plan.reserve_transport("query-lifecycle-faults")?;
     let frontend = plan.reserve_launch(RoleSlot::Frontend)?;

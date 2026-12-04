@@ -49,7 +49,7 @@ mod registered_file;
 
 use mapping_uses::MappingUses;
 
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, connector_reason,
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};

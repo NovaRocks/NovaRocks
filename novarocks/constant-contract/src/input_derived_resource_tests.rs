@@ -237,7 +237,7 @@ fn input_derived_list_pool_materializes_backing_and_outer_null() {
 
 #[test]
 fn input_derived_preflight_keeps_metadata_and_reports_actual_offset_extent() {
-    use novarocks_failure_contract::{FailureClass, FailureProjection, RepresentationBoundary};
+    use novarocks_failure_types::{FailureClass, FailureProjection, RepresentationBoundary};
 
     let control = Control(AtomicBool::new(false));
     let field = Field::new("source", DataType::Utf8, false)

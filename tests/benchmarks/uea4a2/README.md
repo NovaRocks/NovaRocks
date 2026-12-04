@@ -1,6 +1,6 @@
 # Range 与短查询功能输入
 
-本目录名为历史布局，当前仅保留功能fixture及显式producer；release测量controller、pilot/calibration/window、比较器和workload门限已退出。四writer本地conformance数据的canonical owner见 [FS writer corpus](../../../novarocks/fs/tests/data/writer-corpus/README.md)。旧receipt/路径只解释来源，不证明当前远端健康。
+本目录名为历史布局，当前仅保留功能fixture及显式producer；release测量controller、pilot/calibration/window、比较器和workload门限已退出。四writer本地conformance数据的canonical owner见 [FS writer corpus](../../../novarocks/storage/fs/tests/data/writer-corpus/README.md)。旧receipt/路径只解释来源，不证明当前远端健康。
 
 `uea4/iceberg-range-functional` 与 `connector/iceberg-short-range-concurrent` 在自己的私有 REST/MinIO/Spark 运行内生成并核验输入。多文件场景核对 24 个真实文件、id=0..767 的完整行序及 LIMIT 后退出。短表核对 4096 行一个真实文件，四个 actor 分别检查 id=1..10 与 value=3×id。两个入口均不消费预生成 manifest。
 

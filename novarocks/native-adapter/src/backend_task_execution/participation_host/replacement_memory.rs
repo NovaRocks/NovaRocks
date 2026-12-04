@@ -4,8 +4,8 @@
 //! The retained allocation keeps its allocator attribution footer. This owner
 //! takes no QueryContext, Task, Participation or Work lifetime obligation.
 
-use crate::native_query_context::NativeTaskAdmissionError;
-use crate::test_controls::{NativeFaultClaim, NativeTestControls};
+use crate::rpc_query_context::RpcTaskAdmissionError;
+use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 use novarocks_execution::runtime::query_context::QueryMemoryAccountError;
 use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
@@ -21,7 +21,7 @@ const MIB: usize = 1024 * 1024;
 pub(super) struct ReplacementMemory(Mutex<BTreeMap<novarocks_types::QueryId, Trial>>);
 
 struct Trial {
-    claim: NativeFaultClaim,
+    claim: RpcFaultClaim,
     original: ParticipationRef,
     work: u64,
     retained_bytes: usize,
@@ -32,7 +32,7 @@ struct Trial {
 impl ReplacementMemory {
     pub(super) fn establish(
         &self,
-        controls: &NativeTestControls,
+        controls: &RpcTestControls,
         participation: ParticipationRef,
         work: &Account,
     ) -> Result<(), HostRejection> {
@@ -170,7 +170,7 @@ fn allocate(work: &Account, bytes: usize) -> Result<Vec<u8>, HostRejection> {
     .map_err(|error| match error {
         WorkPublicationError::Capacity(error) => {
             let cause =
-                NativeTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(error));
+                RpcTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(error));
             let category = super::super::execution_host::failure_category(&cause);
             HostRejection::from_domain(category, cause)
         }
@@ -192,7 +192,7 @@ fn fixture_error(detail: impl AsRef<str>) -> HostRejection {
 }
 
 fn record(
-    claim: &NativeFaultClaim,
+    claim: &RpcFaultClaim,
     participation: ParticipationRef,
     work: u64,
     bytes: usize,

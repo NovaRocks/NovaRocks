@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native Backend gRPC service and its domain handlers.
+//! Backend gRPC service and its domain handlers.
 //!
 //! The generic generated listener, authenticated transport, and its lifecycle
 //! are owned by `novarocks-native-adapter`; this role owns its service facts.
@@ -25,14 +25,14 @@ use std::time::Instant;
 
 use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
 use novarocks_execution_contract::CatalogManifest;
-use novarocks_proto_models::{catalog, filter, novarocks as proto};
+use novarocks_proto::{catalog, filter, novarocks as proto};
 
-use crate::native_ingress::NativeIngressOwnership;
+use crate::rpc_ingress::RpcIngressOwnership;
 use crate::{
     backend_catalog_manifest::{BackendCatalogManifestAuthority, authenticate_manifest_frontend},
     backend_heartbeat::BackendHeartbeatResponder,
     catalog_prune_rpc::{CatalogReachabilityAuthority, handle_prune_catalogs},
-    exchange_data_plane::NativeExchangeDataPlane,
+    exchange_data_plane::RpcExchangeDataPlane,
     generated::nova_rocks_grpc_server::NovaRocksGrpc,
     runtime_filter_rpc::{BackendRuntimeFilterEnvelopeIngress, handle_runtime_filter_envelope},
     task_protocol::{TaskExecutionIngress, TaskIngressTiming, TaskStatusEventStream},
@@ -47,11 +47,11 @@ pub struct BackendRpcService {
     catalog_reachability: Arc<dyn CatalogReachabilityAuthority>,
     heartbeat: BackendHeartbeatResponder,
     catalog_manifest: Option<BackendCatalogManifestAuthority>,
-    exchange_data_plane: NativeExchangeDataPlane,
+    exchange_data_plane: RpcExchangeDataPlane,
     observation: Option<novarocks_memory::LaneShards>,
     runtime_filter_ingress: Arc<dyn BackendRuntimeFilterEnvelopeIngress>,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
 }
 
 impl BackendRpcService {
@@ -89,7 +89,7 @@ impl BackendRpcService {
             catalog_reachability,
             heartbeat,
             catalog_manifest: None,
-            exchange_data_plane: NativeExchangeDataPlane::new_with_observation(
+            exchange_data_plane: RpcExchangeDataPlane::new_with_observation(
                 exchange_receiver_port,
                 task_inbound_capabilities,
                 unit_backend,
@@ -102,7 +102,7 @@ impl BackendRpcService {
         }
     }
     /// Install the one manifest already bound to this process's descriptor,
-    /// before cloning the service into its Native listeners.
+    /// before cloning the service into its RPC listeners.
     pub fn with_catalog_manifest(
         mut self,
         manifest: Arc<CatalogManifest>,
@@ -120,17 +120,17 @@ impl BackendRpcService {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: Arc<crate::test_controls::NativeTestControls>,
+        controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
         self.test_controls = Some(controls);
         self
     }
 }
 
-fn ingress_ownership<T>(request: &tonic::Request<T>) -> Option<Arc<NativeIngressOwnership>> {
+fn ingress_ownership<T>(request: &tonic::Request<T>) -> Option<Arc<RpcIngressOwnership>> {
     request
         .extensions()
-        .get::<Arc<NativeIngressOwnership>>()
+        .get::<Arc<RpcIngressOwnership>>()
         .cloned()
 }
 
@@ -138,17 +138,17 @@ fn retired_fetch_result_status() -> tonic::Status {
     tonic::Status::unimplemented("FetchResult is retired; use FetchRootResult")
 }
 
-struct NativeBlockingDispatch<F> {
+struct RpcBlockingDispatch<F> {
     observation: Option<novarocks_memory::LaneShards>,
     handler: Option<F>,
 }
 
-impl<F> NativeBlockingDispatch<F> {
+impl<F> RpcBlockingDispatch<F> {
     fn run<T>(mut self) -> T
     where
         F: FnOnce() -> T,
     {
-        let handler = self.handler.take().expect("one original Native dispatch");
+        let handler = self.handler.take().expect("one original Dispatch");
         match &self.observation {
             Some(owner) => owner.run(handler),
             None => handler(),
@@ -156,7 +156,7 @@ impl<F> NativeBlockingDispatch<F> {
     }
 }
 
-impl<F> Drop for NativeBlockingDispatch<F> {
+impl<F> Drop for RpcBlockingDispatch<F> {
     fn drop(&mut self) {
         if let Some(handler) = self.handler.take() {
             match &self.observation {
@@ -179,7 +179,7 @@ fn serve_blocking<T: Send + 'static>(
     observation: Option<novarocks_memory::LaneShards>,
     handler: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
-    let dispatch = NativeBlockingDispatch {
+    let dispatch = RpcBlockingDispatch {
         observation,
         handler: Some(handler),
     };
@@ -217,10 +217,7 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::backend_metrics::native_blocking_queue_wait(
-                "exchange_unit",
-                queued_at.elapsed(),
-            );
+            crate::backend_metrics::rpc_blocking_queue_wait("exchange_unit", queued_at.elapsed());
             let _ownership = ownership;
             kernel.deliver_unit(raw, caller)
         })
@@ -239,10 +236,7 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::backend_metrics::native_blocking_queue_wait(
-                "exchange_demand",
-                queued_at.elapsed(),
-            );
+            crate::backend_metrics::rpc_blocking_queue_wait("exchange_demand", queued_at.elapsed());
             let _ownership = ownership;
             kernel.register_unit_demands(raw, caller)
         })
@@ -272,7 +266,7 @@ impl NovaRocksGrpc for BackendRpcService {
         _request: tonic::Request<proto::AnnounceBackendRequest>,
     ) -> Result<tonic::Response<proto::AnnounceBackendResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented(
-            "backend announce is accepted only by the frontend native ingress",
+            "backend announce is accepted only by the frontend RPC ingress",
         ))
     }
 
@@ -285,10 +279,7 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::backend_metrics::native_blocking_queue_wait(
-                "runtime_filter",
-                queued_at.elapsed(),
-            );
+            crate::backend_metrics::rpc_blocking_queue_wait("runtime_filter", queued_at.elapsed());
             let _ownership = ownership;
             handle_runtime_filter_envelope(ingress, raw)
         })
@@ -317,10 +308,7 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::backend_metrics::native_blocking_queue_wait(
-                "prune_catalogs",
-                queued_at.elapsed(),
-            );
+            crate::backend_metrics::rpc_blocking_queue_wait("prune_catalogs", queued_at.elapsed());
             let _ownership = ownership;
             handle_prune_catalogs(authority.as_ref(), raw)
         })
@@ -340,7 +328,7 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::backend_metrics::native_blocking_queue_wait("heartbeat", queued_at.elapsed());
+            crate::backend_metrics::rpc_blocking_queue_wait("heartbeat", queued_at.elapsed());
             let _ownership = ownership;
             heartbeat.respond(raw)
         })
@@ -371,7 +359,7 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::backend_metrics::native_blocking_queue_wait(
+            crate::backend_metrics::rpc_blocking_queue_wait(
                 "fetch_catalog_manifest_page",
                 queued_at.elapsed(),
             );
@@ -397,11 +385,11 @@ impl NovaRocksGrpc for BackendRpcService {
     ) -> Result<tonic::Response<proto::ApplyTaskOperationsResponse>, tonic::Status> {
         let ingress = Arc::clone(&self.task_execution_ingress);
         let ownership = ingress_ownership(&request).ok_or_else(|| {
-            tonic::Status::internal("task operation request is missing native ingress ownership")
+            tonic::Status::internal("task operation request is missing RPC ingress ownership")
         })?;
         #[cfg(novarocks_dev_controls)]
         let hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_native_ingress_hold(controls, &request)?
+            crate::task_protocol_fault::claim_rpc_ingress_hold(controls, &request)?
         } else {
             None
         };
@@ -409,14 +397,14 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         #[cfg(novarocks_dev_controls)]
         let registry_hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_native_registry_hold(controls, &raw)?
+            crate::task_protocol_fault::claim_rpc_registry_hold(controls, &raw)?
         } else {
             None
         };
         #[cfg(novarocks_dev_controls)]
         if registry_hold_token.is_some() {
             return Err(tonic::Status::unimplemented(
-                "synchronous Native registry lock holds are retired",
+                "synchronous RPC registry lock holds are retired",
             ));
         }
         #[cfg(novarocks_dev_controls)]
@@ -424,13 +412,13 @@ impl NovaRocksGrpc for BackendRpcService {
             // This same admitted RPC owns the ordinary RunningPermit and raw
             // input throughout the asynchronous test-role rendezvous. Neither
             // a Worker poller nor a blocking pool owns another call or permit.
-            crate::task_protocol_fault::hold_native_ingress_ordinary_request(
+            crate::task_protocol_fault::hold_rpc_ingress_ordinary_request(
                 claim,
                 ownership.deadline(),
             )
             .await?;
         }
-        // This exact admitted Native owner remains live while the original
+        // This exact admitted RPC owner remains live while the original
         // Worker request is awaited. No blocking executor owns a second call.
         let response = ingress
             .apply_task_operations_at(raw, timing, ownership)
@@ -444,7 +432,7 @@ impl NovaRocksGrpc for BackendRpcService {
     ) -> Result<tonic::Response<proto::ApplyTaskOperationsResponse>, tonic::Status> {
         let ingress = Arc::clone(&self.task_execution_ingress);
         let ownership = ingress_ownership(&request).ok_or_else(|| {
-            tonic::Status::internal("task control request is missing native ingress ownership")
+            tonic::Status::internal("task control request is missing RPC ingress ownership")
         })?;
         let timing = TaskIngressTiming::new(ownership.arrival(), ownership.deadline());
         let raw = request.into_inner();
@@ -460,9 +448,7 @@ impl NovaRocksGrpc for BackendRpcService {
     ) -> Result<tonic::Response<Self::SubscribeTaskStatusStream>, tonic::Status> {
         let ingress = Arc::clone(&self.task_execution_ingress);
         let ownership = ingress_ownership(&request).ok_or_else(|| {
-            tonic::Status::internal(
-                "status subscription is missing original native ingress ownership",
-            )
+            tonic::Status::internal("status subscription is missing original RPC ingress ownership")
         })?;
         let deadline = ownership.deadline();
         let raw = request.into_inner();
@@ -476,7 +462,7 @@ impl NovaRocksGrpc for BackendRpcService {
     ) -> Result<tonic::Response<proto::FetchTaskDynamicFiltersResponse>, tonic::Status> {
         let ownership = ingress_ownership(&request).ok_or_else(|| {
             tonic::Status::internal(
-                "fetch_task_dynamic_filters request is missing original native ingress ownership",
+                "fetch_task_dynamic_filters request is missing original RPC ingress ownership",
             )
         })?;
         let deadline = ownership.deadline();
@@ -495,7 +481,7 @@ impl NovaRocksGrpc for BackendRpcService {
     ) -> Result<tonic::Response<proto::GetFinalTaskInfoResponse>, tonic::Status> {
         let ownership = ingress_ownership(&request).ok_or_else(|| {
             tonic::Status::internal(
-                "get_final_task_info request is missing original native ingress ownership",
+                "get_final_task_info request is missing original RPC ingress ownership",
             )
         })?;
         let deadline = ownership.deadline();

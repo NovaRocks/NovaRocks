@@ -4,7 +4,7 @@
 # information. Licensed under the Apache License, Version 2.0.
 """Explicit TRC-1 released-client oracle; never pulls images or changes assertions.
 
-The native System scenario owns registration and the original deadline. This
+The System scenario owns registration and the original deadline. This
 helper retains raw pages, exact subprocess exits and catalog-first cleanup.
 G1 compares same-signature values; a declared future owner never permits a
 same-signature value mismatch. Numeric JSON tokens retain their lexical form.
@@ -894,7 +894,7 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
 
     def interrupt_cli(self):
         # The helper below records the actual full container identity and delivered SIGINT.
-        # Native scenario additionally observes the original cluster's resource convergence.
+        # The scenario additionally observes the original cluster's resource convergence.
         table = f"{self.nova_catalog}.{self.namespace}.cli_pages"
         result = self.invoke_cli(["--probe-interrupt", "--execute",
             f"SELECT COUNT(*) FROM {table} a CROSS JOIN {table} b CROSS JOIN {table} c CROSS JOIN {table} d CROSS JOIN {table} e CROSS JOIN {table} f"],

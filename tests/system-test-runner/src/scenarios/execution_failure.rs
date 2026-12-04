@@ -21,8 +21,8 @@ use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use crate::scenarios::{
-    native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
     query_lifecycle::{await_resource_convergence, resource_snapshot},
+    sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
@@ -39,7 +39,7 @@ use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 mod heterogeneous;
 
 const BACKENDS: usize = 3;
-// The finite UNION ALL uses real compiled Native preparation. The hint is
+// The finite UNION ALL uses real compiled Preparation. The hint is
 // statement-scoped; subsequent queries keep their original node limits.
 const RESOURCE_SQL: &str = "WITH SESSION query_max_memory_per_node = '0B' SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT 17 AS v UNION ALL SELECT 19) t ORDER BY v";
 pub(super) const NEXT_SQL: &str =
@@ -248,7 +248,7 @@ fn prepared_join_tasks(
     let mut multiple_tasks = false;
     for index in 0..BACKENDS {
         let owner = context.handle();
-        let binding = owner.selected_native_observation_binding(
+        let binding = owner.selected_execution_observation_binding(
             index,
             ObservationAction::TaskProtocol.as_str(),
             &selected.token,
@@ -326,7 +326,7 @@ pub(super) fn run_rejection_policy(
 ) -> Result<()> {
     ensure!(
         context.handle().be_count() == BACKENDS,
-        "execution rejection requires native 1FE+3BE"
+        "execution rejection requires 1FE+3BE"
     );
     let baseline = resource_snapshot(context)?;
     ensure!(
@@ -468,16 +468,16 @@ fn run_rejection_body(
             .is_some_and(|fact| fact.class() == expected_class),
         "public rejection class differs from the authoritative original failure"
     );
-    let mut native_observations = Vec::new();
+    let mut execution_observations = Vec::new();
     let mut replacement_observed = false;
     for index in 0..BACKENDS {
-        let first = context.handle().selected_native_observation_binding(
+        let first = context.handle().selected_execution_observation_binding(
             index,
             novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
             &resource.token,
             Some(1),
         )?;
-        let replacement = context.handle().selected_native_observation_binding(
+        let replacement = context.handle().selected_execution_observation_binding(
             index,
             novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
             &resource.token,
@@ -489,13 +489,13 @@ fn run_rejection_body(
                 json!({"backend_index":binding.backend_index,"backend_process_id":binding.backend_process_id,
                 "query_id_hi":binding.query_id_hi,"query_id_lo":binding.query_id_lo,"attempt_id":binding.attempt_id})
             };
-        native_observations.push(json!({"backend_index":index,
+        execution_observations.push(json!({"backend_index":index,
             "original_attempt":first.map(binding_json),"replacement_attempt":replacement.map(binding_json)}));
     }
     write_artifact(
         context,
-        "rejection-native-attempts.json",
-        &json!(native_observations),
+        "rejection-attempts.json",
+        &json!(execution_observations),
     )?;
     ensure!(
         !replacement_observed,
@@ -550,7 +550,7 @@ fn run_rejection_body(
         "rejection-independent-terminal.json",
         &terminal_json(&other_terminal),
     )?;
-    context.action("verified explicit-session next statement and independent Native query returned exact typed rows after rejection");
+    context.action("verified explicit-session next statement and independent Query returned exact typed rows after rejection");
     Ok(())
 }
 

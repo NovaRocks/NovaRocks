@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_contract::{FINAL_TASK_INFO_MAX_OPERATORS, TaskIdentity};
-use novarocks_worker_protocol::participation::{ParticipationInput, TerminalStatistics};
+use novarocks_worker_decisions::participation::{ParticipationInput, TerminalStatistics};
 use std::sync::{Arc, Mutex};
 
 pub(crate) const STATISTICS_INPUT_POSITIONS: usize = 1;

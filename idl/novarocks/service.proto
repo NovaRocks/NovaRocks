@@ -17,7 +17,7 @@
 
 syntax = "proto3";
 
-// NovaRocks-native FE<->BE gRPC contract. Top-level package `novarocks` is the
+// NovaRocks FE<->BE gRPC contract. Top-level package `novarocks` is the
 // RPC-envelope package (service + envelope messages only). Domain messages move
 // to novarocks.{plan,expr,filter,common} subpackages in NIDL-1/2/3.
 //
@@ -32,8 +32,8 @@ import "filter.proto";
 import "result.proto";
 
 // FE<->BE control + data-plane RPC surface. One service, all cluster-internal
-// traffic. Server: novarocks/native-adapter/src/native_server.rs. Clients: the
-// Frontend Application native task transport. A query becomes work on a
+// traffic. Server: novarocks/native-adapter/src/rpc_server.rs. Clients: the
+// frontend task RPC transport. A query becomes work on a
 // backend only through ApplyTaskOperations, and a task's terminal is its own
 // status, read back through SubscribeTaskStatus and GetFinalTaskInfo.
 service NovaRocksGrpc {
@@ -44,7 +44,7 @@ service NovaRocksGrpc {
   rpc DeliverExchangeUnit(DeliverExchangeUnitRequest) returns (DeliverExchangeUnitResponse);
   rpc RegisterExchangeDemand(RegisterExchangeDemandRequest) returns (RegisterExchangeDemandResponse);
   rpc SubscribeExchangeGrants(SubscribeExchangeGrantsRequest) returns (stream ExchangeGrantBatch);
-  // Native runtime-filter envelope propagation.
+  // Runtime filter envelope propagation.
   rpc TransmitRuntimeFilterEnvelope(novarocks.filter.RuntimeFilterEnvelope)
       returns (novarocks.filter.RuntimeFilterEnvelopeResponse);
   // Coordinator polls a fragment instance for result batches.
@@ -62,7 +62,7 @@ service NovaRocksGrpc {
   rpc FetchCatalogManifestPage(FetchCatalogManifestPageRequest)
       returns (FetchCatalogManifestPageResponse);
 
-  // Native task protocol. One batched mutation entry, two typed observation
+  // Task protocol. One batched mutation entry, two typed observation
   // reads, one status subscription, and the root result data plane.
   //
   // The batch is a transport convenience only: each item carries its own
@@ -116,7 +116,7 @@ enum BackendReportedState {
   BACKEND_REPORTED_STATE_DRAINING = 2;
 }
 
-message NativeResultSupportGeometry {
+message ResultSupportGeometry {
   reserved 4, 5, 6, 71;
   reserved "frontend_closing_positions", "frontend_ordinary_connections",
       "frontend_control_connections", "frontend_closing_all_objects_bytes";
@@ -159,7 +159,7 @@ message NativeResultSupportGeometry {
   uint64 transport_nonroot_decoded_expanded_bytes = 40;
   uint64 transport_nonroot_wire_logical_bytes = 41;
   bool transport_nonroot_compression = 42;
-  uint64 transport_frontend_native_additional_bytes = 43;
+  uint64 transport_frontend_rpc_additional_bytes = 43;
   uint64 transport_data_handshake_positions = 44;
   uint64 transport_control_handshake_positions = 45;
   uint64 transport_exchange_connections_per_peer = 46;
@@ -200,7 +200,7 @@ message NativeResultSupportGeometry {
 message BoundedRootSupport {
   QueryControlEndpoint control_endpoint = 1;
   uint32 profile_id = 2;
-  NativeResultSupportGeometry geometry = 3;
+  ResultSupportGeometry geometry = 3;
 }
 
 message BackendProcessDescriptor {
@@ -686,7 +686,7 @@ message DatacacheOptions {
   optional int32 priority = 2;
 }
 
-// Query options consumed by NovaRocks native runtime.
+// Query options consumed by the NovaRocks runtime.
 // Design: docs/adr/ADR-0162-in-memory-query-execution-boundary.md
 message QueryOptions {
   reserved 1;
@@ -766,7 +766,7 @@ message HeartbeatResponse {
 }
 
 // ============================================================================
-// Native task protocol.
+// Task protocol.
 //
 // Eight typed operations plus one logical status subscription are the whole
 // control and observation surface of a task; the root result keeps its own
@@ -1237,10 +1237,10 @@ message TaskOperation {
 // batch-global success. A partial failure leaves every other item exactly as
 // its own receipt reports.
 message ApplyTaskOperationsRequest {
-  repeated TaskOperation operations = 1;  // 1..=32; bytes follow the configured Native method limit
+  repeated TaskOperation operations = 1;  // 1..=32; bytes follow the configured RPC method limit
 }
 
-// Only bounded control mutations may use the small Native method.
+// Only bounded control mutations may use the small RPC method.
 // Each item keeps its own operation identity and relative wait budget.
 // Narrow projection of the original UpdateTask operation. The operation
 // envelope and task update sequencing remain unchanged.
@@ -1828,7 +1828,7 @@ message FetchTaskResultRequest {
   // backend retains and exactly replays one unacknowledged packet; gaps and
   // future acknowledgements fail closed.
   optional uint64 acknowledged_packet_sequence = 3;
-  // Positive payload-byte credit for this response. The Native codec also
+  // Positive payload-byte credit for this response. The RPC codec also
   // caps this below the process-wide gRPC decode limit so the response
   // envelope cannot make a legal payload exceed that transport limit.
   uint64 max_result_bytes = 4;

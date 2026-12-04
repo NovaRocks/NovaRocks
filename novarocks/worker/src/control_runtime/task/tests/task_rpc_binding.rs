@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual LoadInput adoption and finite original roles; this empty-vector
-//! protocol fixture proves neither production R funding nor Native/RF exit.
+//! protocol fixture proves neither production R funding nor runtime/RF exit.
 
 use super::*;
 use crate::control_runtime::{
@@ -25,7 +25,7 @@ use crate::control_runtime::{
 };
 use novarocks_control_runtime_core::completion::ConsumerKind;
 use novarocks_control_runtime_core::identity::ConsumerId;
-use novarocks_worker_protocol::lease::MonotonicInstant;
+use novarocks_worker_decisions::lease::MonotonicInstant;
 use std::time::Duration;
 
 fn original_rpc_roles(

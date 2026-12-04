@@ -22,7 +22,7 @@ use super::{
 };
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult};
 use crate::scenario::ScenarioContext;
-use crate::scenarios::native_sql_controls::SelectedStatement;
+use crate::scenarios::sql_execution_controls::SelectedStatement;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     QueryLifecycleStatementObservation, TestClusterOwner,
@@ -179,7 +179,7 @@ impl Owner {
         size: usize,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
-        ensure!(size == 3, "connector controls require native 1FE+3BE");
+        ensure!(size == 3, "connector controls require 1FE+3BE");
         ensure!(
             !specs.is_empty() && specs.len() <= 64,
             "connector statement set exceeds finite bound"
@@ -252,7 +252,7 @@ impl Owner {
                     .clone();
                 add(
                     &mut launches.get_mut(&fe).unwrap().1,
-                    "native-observation",
+                    "execution-observation",
                     json!({"action":format!("bind-{action}"),"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt}),
                 );
                 let mut parameters = json!({"action":action,"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id});
@@ -261,7 +261,7 @@ impl Owner {
                 }
                 add(
                     &mut launches.get_mut(&be).unwrap().1,
-                    "native-observation",
+                    "execution-observation",
                     parameters,
                 );
             }
@@ -269,10 +269,10 @@ impl Owner {
             for &(index, action) in &spec.faults {
                 ensure!(
                     index < 3 && unique.insert((index, action)),
-                    "duplicate connector Native fault target"
+                    "duplicate connector Fault target"
                 );
                 novarocks_failpoint::QueryLifecycleFaultKind::parse(action)
-                    .context("unsupported connector Native fault")?;
+                    .context("unsupported connector Fault")?;
                 let be = (RoleSlot::Backend(index), spec.be_launch[index]);
                 let target = launches
                     .get(&be)
@@ -308,7 +308,7 @@ impl Owner {
                 let owners = if role == RoleSlot::Frontend {
                     &[
                         "novarocks-server",
-                        "novarocks-frontend-application",
+                        "novarocks-frontend",
                         "novarocks-native-adapter",
                     ][..]
                 } else {

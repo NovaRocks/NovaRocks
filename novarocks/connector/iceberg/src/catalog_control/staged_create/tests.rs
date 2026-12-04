@@ -768,7 +768,7 @@ pub(super) fn stage_http_request(
 #[test]
 fn rest_stage_same_name_preserves_the_typed_failure_for_both_policies() {
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureClass, FailureFact, FailureProjection,
         connector_reason::ICEBERG_TABLE_ALREADY_EXISTS,
     };

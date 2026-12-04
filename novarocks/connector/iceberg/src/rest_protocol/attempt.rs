@@ -63,7 +63,7 @@ impl fmt::Debug for BindingStepError {
                 &self
                     .original
                     .as_ref()
-                    .map(novarocks_failure_contract::FailureProjection::failure_fact),
+                    .map(novarocks_failure_types::FailureProjection::failure_fact),
             )
             .finish_non_exhaustive()
     }
@@ -78,7 +78,7 @@ impl fmt::Debug for AttemptFailure {
                 &self
                     .original
                     .as_ref()
-                    .map(novarocks_failure_contract::FailureProjection::failure_fact),
+                    .map(novarocks_failure_types::FailureProjection::failure_fact),
             )
             .finish_non_exhaustive()
     }

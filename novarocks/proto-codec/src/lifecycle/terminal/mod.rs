@@ -6,7 +6,7 @@
 //! depends on their runtime representations.
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::{common, novarocks};
+use novarocks_proto::{common, novarocks};
 
 pub const QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1: u32 = 1;
 pub const QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES: usize = 16_384;

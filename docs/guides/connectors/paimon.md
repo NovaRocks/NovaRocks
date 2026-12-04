@@ -66,7 +66,7 @@ system table、change-window、procedure、named reference 和 pinned-file-set �
 
 ## 保留的手工 fixture 配方
 
-Paimon 读取能力与产品测试均已暂停；保留的是 Provider 注册、catalog 配置与投影。Paimon SQL suite、既有读取组件测试以及 13 个依赖 Paimon 的 native system 场景均关闭，包含六个 connector 场景、五个 mixed catalog-planning 场景和两个 scan-readiness 场景。runner 明确拒绝选择这些场景，暂停状态不表示验收通过。
+Paimon 读取能力与产品测试均已暂停；保留的是 Provider 注册、catalog 配置与投影。Paimon SQL suite、既有读取组件测试以及 13 个依赖 Paimon 的 System 场景均关闭，包含六个 connector 场景、五个 mixed catalog-planning 场景和两个 scan-readiness 场景。runner 明确拒绝选择这些场景，暂停状态不表示验收通过。
 
 仓库中的 `docker/paimon-read` 使用固定版本的 Spark/Paimon 创建外部 fixture，并用
 Spark 直接读取产生 oracle。以下保留历史配方；prepare/verify 是可手工调用的输入工具，SQL 验收命令当前被拒绝，CI 不准备 Paimon fixture。cleanup 继续可调用，用于清理匹配 run-id 的既有私有 fixture：
@@ -89,4 +89,4 @@ docker/paimon-read/cleanup.sh \
   --output-dir "$PAI_REPORT_ROOT/fixture"
 ```
 
-保留的产品验收场景使用 native `1FE+3BE`；恢复运行须先满足上述上游版本与授权读取边界，再明确并重新验证测试范围，当前无重新启用开关。
+保留的产品验收场景使用 `1FE+3BE`；恢复运行须先满足上述上游版本与授权读取边界，再明确并重新验证测试范围，当前无重新启用开关。

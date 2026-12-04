@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Actual source journal/effects, original package author, LocalCompiler and
-//! Frame. The shared SQL fixture deliberately disables folding; native whole
+//! Frame. The shared SQL fixture deliberately disables folding; whole
 //! cases and production FE folding remain separate acceptance obligations.
 use arrow::array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
-use novarocks_expression_contract::RootOrdinal;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_functions::{
     FunctionArgumentType, FunctionResultType, FunctionValueType, KernelEvaluationControl,
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
@@ -379,7 +379,7 @@ fn constant_outputs(sql: &str) -> Vec<ArrayRef> {
     actual
 }
 #[test]
-fn native_bitwise_not_intrinsic_actual_project_sql_unchanged_constants_execute_each_root() {
+fn bitwise_not_intrinsic_actual_project_sql_unchanged_constants_execute_each_root() {
     let sql = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/sql/correctness/project/sql/project_bitnot_operator_semantics.sql"

@@ -15,17 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Resolve the Native role's real admission geometry for the sole Worker
+//! Resolve the role's real admission geometry for the sole Worker
 //! Node. This leaf constructs no clock, host, executor or completion owner.
 
 use crate::{
-    native_lane::NativeLane,
-    native_server::NativeIngressConfig,
-    native_transport_admission::{
+    rpc_lane::RpcLane,
+    rpc_server::RpcIngressConfig,
+    rpc_transport_admission::{
         TransportRole, incoming_lane_stream_limit, root_result_ingress_owner_limit,
     },
 };
-use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+use novarocks_execution_contract::result_support::ResultSupportGeometry;
 use novarocks_task_codec::TransportBudget;
 use novarocks_worker::{
     LeaseBounds, METRIC_PUBLISH_MIN_INTERVAL, NODE_CONTROL_STEP_BUDGET,
@@ -47,7 +47,7 @@ impl fmt::Display for WorkerNodeConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RootIngress(error) => {
-                write!(f, "resolve actual Native Root ingress positions: {error}")
+                write!(f, "resolve actual Root ingress positions: {error}")
             }
             Self::Policy(error) => write!(f, "resolve Worker request policy: {error}"),
             Self::Geometry(error) => write!(f, "resolve Worker Node geometry: {error}"),
@@ -73,16 +73,16 @@ impl ResolvedWorkerNodeConfig {
     /// composition. Each physical pool remains independent even when counts
     /// happen to be equal; queue sizes are derived by the original Node owner.
     pub(super) fn try_new(
-        native: NativeIngressConfig,
+        rpc_ingress: RpcIngressConfig,
         preparation: TaskPreparationLimits,
         workers: NodeWorkers,
     ) -> Result<Self, WorkerNodeConfigError> {
         let transport = TransportBudget::DEFAULT;
         let tasks = NonZeroUsize::new(transport.max_tasks_per_participation()).ok_or(
-            WorkerNodeConfigError::Invalid("Native Task bound must be positive"),
+            WorkerNodeConfigError::Invalid("Task bound must be positive"),
         )?;
         let active = NonZeroUsize::new(transport.max_active_tasks_per_backend()).ok_or(
-            WorkerNodeConfigError::Invalid("Native active Task bound must be positive"),
+            WorkerNodeConfigError::Invalid("active Task bound must be positive"),
         )?;
         if workers.preparation.get() != preparation.workers() {
             return Err(WorkerNodeConfigError::Invalid(
@@ -91,33 +91,31 @@ impl ResolvedWorkerNodeConfig {
         }
         if preparation.per_participation() > tasks.get() {
             return Err(WorkerNodeConfigError::Invalid(
-                "per-Participation preparation positions exceed the actual Native Task bound",
+                "per-Participation preparation positions exceed the actual Task bound",
             ));
         }
-        let profile = NativeResultSupportGeometry::V1;
+        let profile = ResultSupportGeometry::V1;
         let root_holders = NonZeroUsize::new(
             usize::try_from(profile.root_live_send_holders).map_err(|_| {
-                WorkerNodeConfigError::Invalid(
-                    "Native Root holder geometry does not fit the target",
-                )
+                WorkerNodeConfigError::Invalid("Root holder geometry does not fit the target")
             })?,
         )
         .ok_or(WorkerNodeConfigError::Invalid(
-            "Native Root holder geometry must be positive",
+            "Root holder geometry must be positive",
         ))?;
         // Root unary ingress has a separate gate and real response-body tails.
         // Its original holders are not covered by ordinary_running/waiting.
         let root_requests = root_result_ingress_owner_limit(TransportRole::Backend, &profile)
             .map_err(WorkerNodeConfigError::RootIngress)?;
         let status_requests =
-            incoming_lane_stream_limit(TransportRole::Backend, NativeLane::Observation, &profile)
+            incoming_lane_stream_limit(TransportRole::Backend, RpcLane::Observation, &profile)
                 .map_err(WorkerNodeConfigError::RootIngress)?;
         let policy = ControlRuntimePolicy::try_new_with_request_sources(
             IngressPositionLimits {
-                ordinary_running: native.ordinary_running,
-                ordinary_waiting: native.ordinary_waiting,
-                control_running: native.control_running,
-                control_waiting: native.control_waiting,
+                ordinary_running: rpc_ingress.ordinary_running,
+                ordinary_waiting: rpc_ingress.ordinary_waiting,
+                control_running: rpc_ingress.control_running,
+                control_waiting: rpc_ingress.control_waiting,
                 max_batch_items: transport.max_batch_items(),
                 root_read_holders: root_holders.get(),
             },
@@ -136,7 +134,7 @@ impl ResolvedWorkerNodeConfig {
                 WorkerNodeConfigError::Invalid("preparation bytes must be positive"),
             )?,
             policy,
-            native_root_data_holders: root_holders,
+            rpc_root_data_holders: root_holders,
         })
         .map_err(WorkerNodeConfigError::Geometry)?;
         let request_positions = geometry.request_positions().get();

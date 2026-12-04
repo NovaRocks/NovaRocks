@@ -17,26 +17,26 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# idl/novarocks — NovaRocks-native IDL
+# idl/novarocks — NovaRocks IDL
 
 The single active evolution area for NovaRocks's own wire contract. StarRocks
 IDL (thrift + StarRocks proto) stays outside `idl/novarocks` and is not the
 active evolution surface; remaining StarRocks imports here are transitional.
 
-Arc: NIDL (NovaRocks-native IDL & StarRocks-protocol retirement). This directory
+Arc: NIDL (NovaRocks IDL & StarRocks-protocol retirement). This directory
 is the NIDL-0 baseline; later NIDL tasks add the staged packages below.
 
 ## Ownership
 
-- 本目录是长期维护的、语言中立的 native wire 契约来源；生成 Rust DTO 与 descriptor
-  的唯一 owner 是 `novarocks/proto-models`。
-- `novarocks/plan-codec` 拥有 frozen package 的类型化投影；FE 编码与 BE preparation
-  消费同一契约。Native Adapter 拥有 RPC/DTO 边界，Worker 拥有 Task 生命周期；
+- 本目录是长期维护的、语言中立的 RPC wire 契约来源；生成 Rust DTO 与 descriptor
+  的唯一 owner 是 `novarocks/rpc/proto`。
+- `novarocks/execution/plan-codec` 拥有 frozen package 的类型化投影；FE 编码与 BE preparation
+  消费同一契约。RPC 适配器拥有 RPC/DTO 边界，Worker 拥有 Task 生命周期；
   wire 消息不授予函数、Provider 或运行能力。
 
 ## Package layout
 
-- `novarocks`（`service.proto`）：native gRPC envelope 与 `NovaRocksGrpc`，RPC 路径保持
+- `novarocks`（`service.proto`）：gRPC envelope 与 `NovaRocksGrpc`，RPC 路径保持
   `/novarocks.NovaRocksGrpc/*`；FrozenFragment 只携带 opaque package。
 - `novarocks.physical_package_v2`（`physical_package_v2.proto`）：唯一静态 package，
   共享 types、constants、function/aggregate bindings、provider facts 与关系声明。
@@ -47,10 +47,11 @@ is the NIDL-0 baseline; later NIDL tasks add the staged packages below.
   不表示存在旧计划树 decoder。`expr.proto`、`plan.proto` 已不在本目录。
 - `novarocks.common`、`novarocks.filter` 等其余专属 package 保持各自原事实 owner。
 
-计划修订号 27 在 `PhysicalNode.expressions`（字段 30）承载单元，保存端口、定义、根、
+计划在 `PhysicalNode.expressions`（字段 30）承载单元，保存端口、定义、根、
 控制、标量声明与请求。类型、常量与函数绑定表由 package 共享。窗口使用关系调用，
 帧偏移直接引用常量。退役的 fragment 表达式表和 package 控制字段的名称及编号均保留，
-原 codec 边界拒绝退役载荷。原生兼容身份使用修订号 27 与当前描述符摘要，epoch 为 15。详见
+codec 边界拒绝退役载荷。FE 的成员版本准入沿 [ADR-0295](../../docs/adr/ADR-0295-admit-native-backends-by-release-version.md)。
+术语见 [ADR-0297](../../docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)。表达式单元契约详见
 [ADR-0238](../../docs/adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)。
 
 ## Tag discipline

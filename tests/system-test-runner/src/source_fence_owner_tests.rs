@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real-pipe fence contracts; these tests do not provide Native or role-exit evidence.
+//! Real-pipe fence contracts; these tests do not provide RPC or role-exit evidence.
 use super::*;
 use std::fs::File;
 use std::time::Duration;

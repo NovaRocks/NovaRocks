@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original client IDs, control receipts and SQL history in native 1FE+3BE.
+//! Original client IDs, control receipts and SQL history in 1FE+3BE.
 
 use super::{
     await_idle, failed_query, require_error, require_original_statement_held, success,

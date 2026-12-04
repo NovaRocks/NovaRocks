@@ -2,10 +2,10 @@
 # restart and must never run in all-in-one mode.
 explicit_only = true
 fixture_catalogs = ["ice_rest"]
-heavy = { reason = "cost", detail = "Native 1FE+3BE acceptance of runtime-state cut across an FE restart; run serially." }
+heavy = { reason = "cost", detail = "1FE+3BE acceptance of runtime-state cut across an FE restart; run serially." }
 
 [impact]
-paths = ["novarocks/frontend-application/src/statistics/**", "novarocks/frontend-application/src/query_execution/statistics/**", "novarocks/connector/iceberg/src/catalog_control/statistics/**", "novarocks/frontend-application/src/state_family/**"]
+paths = ["novarocks/server/frontend/src/statistics/**", "novarocks/server/frontend/src/query_execution/statistics/**", "novarocks/connector/iceberg/src/catalog_control/statistics/**", "novarocks/server/frontend/src/state_family/**"]
 
 [reuse]
 scope = "suite"

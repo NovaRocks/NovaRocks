@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use novarocks_failure_contract::connector_reason::{
+use novarocks_failure_types::connector_reason::{
     ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
 };
 use novarocks_spi::connector::{
@@ -727,7 +727,7 @@ async fn denied_child_directory_is_a_filesystem_failure() {
     use std::os::unix::fs::PermissionsExt;
 
     // Root can traverse a directory even with mode 000, so this fixture
-    // requires the same denial semantics as the native process.
+    // requires the same denial semantics as the role process.
     let fixture = Fixture::new();
     let table = table_with_empty_manifest_list(&fixture).await;
     let denied = fixture.table_root.join("denied");

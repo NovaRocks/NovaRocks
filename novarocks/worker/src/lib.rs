@@ -23,7 +23,7 @@
     )
 )]
 
-//! Worker-owned policy for native task execution.
+//! Worker-owned policy for task execution.
 //!
 //! The execution contract supplies immutable cross-process facts. This crate
 //! decides how one worker admits those facts, advances local lifecycle state,
@@ -198,14 +198,14 @@ pub use novarocks_control_runtime::history::{
 pub use novarocks_control_runtime_core::history::EffectHistoryPhase as WorkerEffectHistoryPhase;
 pub use novarocks_control_runtime_core::history::HistoryFact as WorkerHistoryFact;
 pub use novarocks_execution_contract::AdmissionEpochCapability;
-pub use novarocks_worker_protocol::admission::AdmissionTicketObservation as NodeAdmissionTicketObservation;
-pub use novarocks_worker_protocol::observation::{
+pub use novarocks_worker_decisions::admission::AdmissionTicketObservation as NodeAdmissionTicketObservation;
+pub use novarocks_worker_decisions::observation::{
     CoveredObservationBookmark as NodeCoveredObservationBookmark,
     CoveredObservationFact as NodeCoveredObservationFact,
     CoveredObservationFrame as NodeCoveredObservationFrame,
     CoveredSubscriptionRequest as NodeCoveredSubscriptionRequest,
 };
-pub use novarocks_worker_protocol::participation::{
+pub use novarocks_worker_decisions::participation::{
     TerminalIntent as TaskTerminalIntent, TerminalObservation as TaskTerminalObservation,
     TerminalStatistics as TaskTerminalStatistics,
 };
@@ -223,7 +223,7 @@ pub use reliable_transport::{
 };
 pub use runtime_filter_error::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 
-pub use novarocks_worker_protocol::participation::ParticipationAbortOrigin;
+pub use novarocks_worker_decisions::participation::ParticipationAbortOrigin;
 pub use task_completion::{
     CompletionReservationError, TaskCompletionAction, TaskCompletionReservation,
     TaskCompletionSignal, TaskCompletionSlotRefusal, TaskCompletionSupervisor, TaskTerminalAction,
@@ -348,7 +348,7 @@ pub use control_runtime::node_api::{
     WorkerObservationStream,
 };
 
-pub use novarocks_worker_protocol::observation::{
+pub use novarocks_worker_decisions::observation::{
     CoveredSubscriptionError as NodeCoveredSubscriptionError,
     QuiesceObservationCursor as NodeQuiesceObservationCursor,
 };

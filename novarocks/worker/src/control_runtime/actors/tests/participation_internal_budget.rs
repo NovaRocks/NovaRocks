@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual Actor/batch and paid SourceSlot integration. Task physical facts
-//! below are explicit protocol-budget model inputs, not Native executor exit.
+//! below are explicit protocol-budget model inputs, not runtime executor exit.
 //! Rich payload destruction, original reports, cut custody and Work reaping
 //! are real; no numeric SourceId or replacement request is manufactured.
 
@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
     AbortCause, TaskConclusion, TaskConclusionProposal, TaskFailurePhase, TerminationDetail,
     failure::{FailureFact, FailureReason, domain},
 };
-use novarocks_worker_protocol::proposal_summary::Proposal;
+use novarocks_worker_decisions::proposal_summary::Proposal;
 use std::{
     num::NonZeroU16,
     sync::{

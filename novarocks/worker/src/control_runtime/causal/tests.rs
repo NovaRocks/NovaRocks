@@ -16,7 +16,7 @@
 // under the License.
 
 //! Exact request envelopes run through the real Participation actor and original
-//! causal positions. This component fixture has no Native callback or I/O body.
+//! causal positions. This component fixture has no runtime callback or I/O body.
 
 use super::*;
 use crate::control_runtime::actors::{
@@ -39,8 +39,8 @@ use novarocks_execution_contract::{
     AbortCause, CancelReason, OperationOutcome, TaskConclusion, TaskConclusionProposal,
     TerminationDetail,
 };
-use novarocks_worker_protocol::participation::ParticipationCommand;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::participation::ParticipationCommand;
+use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
     lease::MonotonicInstant,
     participation::{ParticipationEffect, RequestResult},
@@ -309,7 +309,7 @@ impl Harness {
         }
         effects.extend(self.fixture.drain(delivery.event));
         // Observe the same original RPC Work, not a synchronous return guess.
-        // This is no claim about a Native callback, physical I/O or S8 recovery.
+        // This is no claim about a runtime callback, physical I/O or S8 recovery.
         self.exit_author();
         self.ingress
             .observe_cut_exit(delivery.cut, true, true)

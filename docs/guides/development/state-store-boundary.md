@@ -8,7 +8,7 @@ dependency direction.
 
 | Crate | Package | Owns |
 |---|---|---|
-| `novarocks/state-store/api` | `novarocks-state-store-api` | The neutral storage contract: transactions, ranges and pagination tokens, versions, commit outcomes, typed errors, limits, and the provider descriptor/factory/instance/lifecycle contract. |
+| `novarocks/state-store/api` | `novarocks-state-store` | The neutral storage contract: transactions, ranges and pagination tokens, versions, commit outcomes, typed errors, limits, and the provider descriptor/factory/instance/lifecycle contract. |
 | `novarocks/state-store/testkit` | `novarocks-state-store-testkit` | Shared test mechanics: the in-memory reference store and the behaviour suite every provider is expected to satisfy. |
 | `novarocks/state-store/{sqlite,mysql,foundationdb}` | one package each | Physical storage: connections, workers, private schema and encoding, driver errors, internal metrics. |
 

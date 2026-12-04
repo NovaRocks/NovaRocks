@@ -75,7 +75,7 @@ pub(crate) fn arrow_type_to_primitive(data_type: &DataType) -> Result<PrimitiveT
         DataType::FixedSizeBinary(16) => Ok(PrimitiveType::LargeInt),
         DataType::Time64(_) => Ok(PrimitiveType::Time),
         other => Err(format!(
-            "Arrow-to-native primitive conversion does not support data type {other:?}"
+            "Arrow-to primitive conversion does not support data type {other:?}"
         )),
     }
 }

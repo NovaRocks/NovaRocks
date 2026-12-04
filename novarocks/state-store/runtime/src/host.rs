@@ -21,7 +21,7 @@ pub use prepared::PreparedStateStoreHost;
 use std::sync::Arc;
 use std::time::Instant;
 
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     StateStore, StateStoreError, StateStoreErrorKind, StateStoreOpenRequest, StateStoreProviderId,
     StateStoreProviderInstance, StateStoreProviderLifecycle,
 };
@@ -44,10 +44,10 @@ pub struct StateStoreHost {
     state_store: Option<Arc<dyn StateStore>>,
     run_policy: StateStoreRunPolicy,
     instance: Box<dyn StateStoreProviderInstance>,
-    original_dependencies: Option<Vec<novarocks_state_store_api::SharedDependency>>,
+    original_dependencies: Option<Vec<novarocks_state_store::SharedDependency>>,
     original_sources: Option<(
-        novarocks_state_store_api::StateStoreBlockingSourceVocabulary,
-        novarocks_state_store_api::InstanceScope,
+        novarocks_state_store::StateStoreBlockingSourceVocabulary,
+        novarocks_state_store::InstanceScope,
     )>,
 }
 
@@ -116,9 +116,9 @@ impl StateStoreHost {
     /// releasing the Host's exposed store alias. No legacy shutdown is used.
     pub fn prepare_original_close_in(
         &mut self,
-        execution: &novarocks_state_store_api::StateStoreExecutionContext,
-        target: &mut Option<Box<dyn novarocks_state_store_api::StateStoreOriginalClose>>,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        execution: &novarocks_state_store::StateStoreExecutionContext,
+        target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalClose>>,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         if target.is_some() {
             return Err(StateStoreError::new(
                 StateStoreErrorKind::InvalidRequest,
@@ -141,9 +141,9 @@ impl StateStoreHost {
 
     pub fn poll_original_closed(
         &mut self,
-        original: &mut dyn novarocks_state_store_api::StateStoreOriginalClose,
+        original: &mut dyn novarocks_state_store::StateStoreOriginalClose,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_state_store_api::StateStoreExecutionFailure>> {
+    ) -> std::task::Poll<Result<(), novarocks_state_store::StateStoreExecutionFailure>> {
         let result = original.poll_closed(cx);
         if matches!(result, std::task::Poll::Ready(Ok(()))) {
             self.lifecycle = StateStoreHostLifecycle::Stopped;
@@ -156,8 +156,8 @@ impl StateStoreHost {
     pub fn original_blocking_sources(
         &self,
     ) -> Option<(
-        novarocks_state_store_api::StateStoreBlockingSourceVocabulary,
-        novarocks_state_store_api::InstanceScope,
+        novarocks_state_store::StateStoreBlockingSourceVocabulary,
+        novarocks_state_store::InstanceScope,
     )> {
         self.original_sources
     }
@@ -166,7 +166,7 @@ impl StateStoreHost {
     /// An empty slice is explicit pure work; absence supplies no route facts.
     pub fn original_blocking_dependency_facts(
         &self,
-    ) -> Option<&[novarocks_state_store_api::SharedDependency]> {
+    ) -> Option<&[novarocks_state_store::SharedDependency]> {
         self.original_dependencies.as_deref()
     }
 
@@ -242,8 +242,8 @@ impl StateStoreHost {
 }
 
 fn canonical_blocking_facts(
-    facts: Option<Vec<novarocks_state_store_api::SharedDependency>>,
-) -> Option<Vec<novarocks_state_store_api::SharedDependency>> {
+    facts: Option<Vec<novarocks_state_store::SharedDependency>>,
+) -> Option<Vec<novarocks_state_store::SharedDependency>> {
     facts.map(|mut facts| {
         facts.sort_unstable();
         facts.dedup();
@@ -251,9 +251,9 @@ fn canonical_blocking_facts(
     })
 }
 fn validate_selected_original_facts(
-    descriptor: novarocks_state_store_api::StateStoreProviderDescriptor,
-    vocabulary: Option<novarocks_state_store_api::StateStoreBlockingSourceVocabulary>,
-    dependencies: Option<&[novarocks_state_store_api::SharedDependency]>,
+    descriptor: novarocks_state_store::StateStoreProviderDescriptor,
+    vocabulary: Option<novarocks_state_store::StateStoreBlockingSourceVocabulary>,
+    dependencies: Option<&[novarocks_state_store::SharedDependency]>,
 ) -> Result<(), StateStoreHostError> {
     if vocabulary.is_some() && dependencies.is_none() {
         return Err(StateStoreHostError::provider_failure(
@@ -270,9 +270,9 @@ fn validate_selected_original_facts(
 }
 
 fn validate_original_instance(
-    descriptor: novarocks_state_store_api::StateStoreProviderDescriptor,
-    vocabulary: Option<novarocks_state_store_api::StateStoreBlockingSourceVocabulary>,
-    dependencies: Option<&[novarocks_state_store_api::SharedDependency]>,
+    descriptor: novarocks_state_store::StateStoreProviderDescriptor,
+    vocabulary: Option<novarocks_state_store::StateStoreBlockingSourceVocabulary>,
+    dependencies: Option<&[novarocks_state_store::SharedDependency]>,
     instance: &dyn StateStoreProviderInstance,
 ) -> Result<(), StateStoreHostError> {
     validate_open_instance(descriptor, instance)?;
@@ -306,7 +306,7 @@ fn validate_original_instance(
 }
 
 fn validate_open_instance(
-    descriptor: novarocks_state_store_api::StateStoreProviderDescriptor,
+    descriptor: novarocks_state_store::StateStoreProviderDescriptor,
     instance: &dyn StateStoreProviderInstance,
 ) -> Result<(), StateStoreHostError> {
     let provider_id = descriptor.id;
@@ -350,7 +350,7 @@ fn validate_open_instance(
 mod tests {
     use std::time::Duration;
 
-    use novarocks_state_store_api::{StateStoreProviderDescriptor, StateStoreProviderId};
+    use novarocks_state_store::{StateStoreProviderDescriptor, StateStoreProviderId};
     use novarocks_state_store_testkit::testing::InMemoryStateStoreProviderFactory;
 
     use super::*;

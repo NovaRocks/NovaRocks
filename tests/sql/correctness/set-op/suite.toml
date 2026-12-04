@@ -20,16 +20,16 @@ fixture_catalogs = ["ice_hadoop"]
 
 [impact]
 paths = [
-    "novarocks/local-compiler/src/lowering.rs",
-    "novarocks/local-compiler/src/union.rs",
-    "novarocks/local-compiler/src/channels.rs",
-    "novarocks/execution/src/exec/pipeline/builder/compiled/set_op*",
-    "novarocks/execution/src/exec/shared_stage/**",
-    "novarocks/sql/src/analyzer/mod.rs",
-    "novarocks/execution/src/exec/operators/setop/**",
-    "novarocks/execution/src/exec/hash_table/**",
-    "novarocks/sql/src/planner/distributed/build/contract_lowering.rs",
-    "novarocks/physical-plan/src/wait_graph.rs",
+    "novarocks/execution/local-compiler/src/lowering.rs",
+    "novarocks/execution/local-compiler/src/union.rs",
+    "novarocks/execution/local-compiler/src/channels.rs",
+    "novarocks/execution/kernel/src/exec/pipeline/builder/compiled/set_op*",
+    "novarocks/execution/kernel/src/exec/shared_stage/**",
+    "novarocks/sql/planner/src/analyzer/mod.rs",
+    "novarocks/execution/kernel/src/exec/operators/setop/**",
+    "novarocks/execution/kernel/src/exec/hash_table/**",
+    "novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs",
+    "novarocks/execution/physical-plan/src/wait_graph.rs",
 ]
 
 [reuse]

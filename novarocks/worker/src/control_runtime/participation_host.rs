@@ -70,7 +70,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
-use novarocks_worker_protocol::{control::ControlEffect, participation::ParticipationCore};
+use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationCore};
 use std::{collections::BTreeMap, sync::Arc};
 
 // The actual child-scope metadata holders. The original admission and the
@@ -337,9 +337,9 @@ pub(crate) struct ParticipationHostRecord {
     /// Issued only by this process Root's actual baseline Work. This does not
     /// keep a Participation execution owner or a caller's R alive.
     process_source_parent: WorkChildAuthority,
-    establishment: novarocks_worker_protocol::participation::ParticipationEstablishment,
+    establishment: novarocks_worker_decisions::participation::ParticipationEstablishment,
     initial_generation: novarocks_control_runtime_core::identity::Generation,
-    request_horizon: novarocks_worker_protocol::lease::RequestHorizon,
+    request_horizon: novarocks_worker_decisions::lease::RequestHorizon,
     resources: ParticipationHostResources,
     tasks: BTreeMap<TaskIdentity, TaskHostOwner>,
     retired_task_reads: BTreeMap<TaskIdentity, Arc<super::lifecycle_read::TaskReadSnapshot>>,
@@ -355,7 +355,7 @@ pub(crate) struct ParticipationHostRecord {
     task_request_cuts: BTreeMap<
         (
             TaskIdentity,
-            novarocks_worker_protocol::proposal_summary::CutId,
+            novarocks_worker_decisions::proposal_summary::CutId,
         ),
         novarocks_control_runtime_core::identity::ScopedWorkRef,
     >,
@@ -920,7 +920,7 @@ impl ParticipationHostRecord {
         ticket: EffectTicket<WorkerAction>,
     ) -> Result<(), (EstablishRouteError, EffectTicket<WorkerAction>)> {
         let WorkerAction::Participation(
-            novarocks_worker_protocol::participation::ParticipationEffect::EstablishProbed {
+            novarocks_worker_decisions::participation::ParticipationEffect::EstablishProbed {
                 request,
                 ..
             },
@@ -1003,7 +1003,7 @@ impl ParticipationHostRecord {
         }
         let task = match &ticket.effect {
             WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::LoadInput {
+                novarocks_worker_decisions::participation::ParticipationEffect::LoadInput {
                     task,
                     ..
                 },
@@ -1188,7 +1188,7 @@ impl ParticipationHostRecord {
         }
         if self
             .task_request_cuts
-            .range((task, novarocks_worker_protocol::proposal_summary::CutId(0))..)
+            .range((task, novarocks_worker_decisions::proposal_summary::CutId(0))..)
             .take_while(|((identity, _), _)| *identity == task)
             .any(|(_, work)| {
                 self.resources
@@ -1272,7 +1272,7 @@ mod tests {
     use novarocks_types::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
     };
-    use novarocks_worker_protocol::{
+    use novarocks_worker_decisions::{
         admission::AdmissionTicketConfig,
         control::{ControlConfig, ControlCore, ControlInput, EstablishSemanticFacts},
         creation::PayloadId,
@@ -1367,10 +1367,10 @@ mod tests {
         capability: AdmissionEpochCapability,
         now: Tick,
         model_establishment_decision:
-            Option<novarocks_worker_protocol::participation::ParticipationEstablishmentDecision>,
+            Option<novarocks_worker_decisions::participation::ParticipationEstablishmentDecision>,
         capture_control: bool,
         retirement_identity:
-            Option<novarocks_worker_protocol::retention::ParticipationRetirementIdentity>,
+            Option<novarocks_worker_decisions::retention::ParticipationRetirementIdentity>,
     }
     impl Harness {
         fn new(participation_storage: StorageNeed) -> Self {
@@ -1557,7 +1557,7 @@ mod tests {
         fn binding_with_establishment(
             &self,
             actor: ActorId,
-            establishment: novarocks_worker_protocol::participation::ParticipationEstablishment,
+            establishment: novarocks_worker_decisions::participation::ParticipationEstablishment,
         ) -> ParticipationHostBinding {
             ParticipationHostBinding {
                 actor,
@@ -1800,7 +1800,7 @@ mod tests {
                                     .acknowledgement
                                     .as_ref()
                                     .expect("Accepted retains the original acknowledgement");
-                                let novarocks_worker_protocol::control::ControlReplyBody::Participation(
+                                let novarocks_worker_decisions::control::ControlReplyBody::Participation(
                                     actual,
                                 ) = &settlement.body
                                 else {
@@ -1936,11 +1936,11 @@ mod tests {
             // The external Root waiter may expire independently. Only the
             // actual Participation decision determines whether materialization ended.
             let fact = if self.model_establishment_decision.is_some() {
-                novarocks_worker_protocol::participation::ParticipationInput::OwnerFenced
+                novarocks_worker_decisions::participation::ParticipationInput::OwnerFenced
             } else {
-                novarocks_worker_protocol::participation::ParticipationInput::MaterializationFinished {
+                novarocks_worker_decisions::participation::ParticipationInput::MaterializationFinished {
                     result: Err(
-                        novarocks_worker_protocol::creation::AdmissionRefusal::Verdict(
+                        novarocks_worker_decisions::creation::AdmissionRefusal::Verdict(
                             OperationOutcome::OwnerFailed,
                         ),
                     ),
@@ -1954,7 +1954,7 @@ mod tests {
             for _ in 0..8 {
                 let input = requests::model_fact(
                     self,
-                    novarocks_worker_protocol::participation::ParticipationInput::NextInternal,
+                    novarocks_worker_decisions::participation::ParticipationInput::NextInternal,
                     self.now.0,
                 );
                 requests::complete_model_effects(self, input);
@@ -1969,7 +1969,7 @@ mod tests {
             let mut host = host_address.lock().unwrap();
             if let Ok(proof) = self.runtime.failure_proof_for(host.registration()) {
                 self.retirement_identity = Some(
-                    novarocks_worker_protocol::retention::ParticipationRetirementIdentity::OwnerFailure {
+                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::OwnerFailure {
                         actor: proof.registration().actor(),
                         initial_epoch: proof.initial_epoch(),
                         failed_epoch: proof.failed_epoch(),
@@ -1977,7 +1977,7 @@ mod tests {
                 );
             } else if let Some(close_epoch) = host.resources.execution_close_epoch {
                 self.retirement_identity = Some(
-                    novarocks_worker_protocol::retention::ParticipationRetirementIdentity::Protocol {
+                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
                         close_epoch,
                     },
                 );

@@ -73,7 +73,7 @@ impl Scenario for NodeQueryLimits {
         let mut declaration =
             super::super::declarations::for_module("execution_failure", self.name(), true);
         declaration.impact.paths.extend([
-            "novarocks/memory/src/node_query.rs".into(),
+            "novarocks/resource/memory/src/node_query.rs".into(),
             "novarocks/worker/src/control_runtime/participation_host/*".into(),
             "novarocks-server/library/src/app_config*".into(),
             "tests/cluster-harness/src/role_directory.rs".into(),
@@ -144,10 +144,7 @@ impl Scenario for NodeQueryLimits {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        ensure!(
-            context.handle().be_count() == BACKENDS,
-            "expected native 1FE+3BE"
-        );
+        ensure!(context.handle().be_count() == BACKENDS, "expected 1FE+3BE");
         let deadline = context.deadline();
         let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         for catalog in CATALOGS {
@@ -298,7 +295,7 @@ fn observer_process(
 ) -> Result<novarocks_types::BackendProcessId> {
     Ok(context
         .handle()
-        .selected_native_observation_binding(
+        .selected_execution_observation_binding(
             backend,
             ObservationAction::TaskProtocol.as_str(),
             &selected.token,

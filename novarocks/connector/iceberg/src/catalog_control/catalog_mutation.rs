@@ -1232,7 +1232,7 @@ fn execute_create_table(
     };
     let policy = *policy;
     let reads = SynchronousCreateCatalogReads { provider, request };
-    // Both native read adapters return Ready. Pure preparation remains on this
+    // Both read adapters return Ready. Pure preparation remains on this
     // caller; only each real metadata read crosses the original runtime bridge.
     let setup = prepare_ordinary_create(provider, request, policy, &reads)
         .now_or_never()
@@ -1819,8 +1819,8 @@ impl std::fmt::Display for PartitionTransformValidationFailure {
     }
 }
 impl std::error::Error for PartitionTransformValidationFailure {}
-impl novarocks_failure_contract::FailureProjection for PartitionTransformValidationFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for PartitionTransformValidationFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         match self {
             Self::InvalidType(_) => ConnectorErrorKind::InvalidRequest.failure_fact(),
             Self::Capability(_) => ConnectorErrorKind::Unsupported.failure_fact(),
@@ -11751,7 +11751,7 @@ mod tests {
 
     #[test]
     fn async_property_partition_conflict_is_original_uncommitted_without_dispatch() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
         let (executor, _warehouse, provider) = document_provider();
         let table = guarded_table(&provider);
@@ -12777,7 +12777,7 @@ mod tests {
             DataSizeFailureReason as R, DataSizeParseFailure as Parse, DataSizeProperty as P,
             DataSizePropertyFailure, DataSizeRangeFailure as Range, normalize_data_size_property,
         };
-        use novarocks_failure_contract::SharedFailureCause;
+        use novarocks_failure_types::SharedFailureCause;
         use novarocks_spi::connector::DdlPropertyValue as V;
         use std::error::Error;
         let control = context();
@@ -12863,7 +12863,7 @@ mod tests {
     #[test]
     fn ddl_data_size_scan_preserves_original_control_failure_and_source() {
         use crate::table_properties::{DataSizeProperty, normalize_data_size_property};
-        use novarocks_failure_contract::{FailureFact, FailureProjection};
+        use novarocks_failure_types::{FailureFact, FailureProjection};
         use novarocks_spi::connector::DdlPropertyValue;
         use std::{
             error::Error,
@@ -13155,7 +13155,7 @@ mod tests {
             DataSizeFailureReason, DataSizeParseFailure, DataSizePropertyFailure,
             ExtraPropertyWrite, project_partial_raw_table_property as project,
         };
-        use novarocks_failure_contract::{FailureFact, FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
         use novarocks_spi::connector::{DdlPropertyChange as C, DdlPropertyValue as V};
         use std::{
             error::Error,
@@ -13385,7 +13385,7 @@ mod tests {
     #[test]
     fn ddl_partitioning_string_scan_retains_the_original_control_cause() {
         use crate::table_properties::parse_table_partitioning_property as parse;
-        use novarocks_failure_contract::{FailureFact, FailureProjection};
+        use novarocks_failure_types::{FailureFact, FailureProjection};
         use novarocks_spi::connector::DdlPropertyValue;
         use std::{
             error::Error,
@@ -13605,7 +13605,7 @@ mod tests {
     #[test]
     fn evaluated_create_property_copy_preserves_original_control_failure() {
         use crate::table_properties::prepare_create_table_properties as prepare;
-        use novarocks_failure_contract::{FailureFact, FailureProjection};
+        use novarocks_failure_types::{FailureFact, FailureProjection};
         use novarocks_spi::connector::DdlPropertyValue as V;
         use std::{
             error::Error,
@@ -14200,7 +14200,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_partition_binding_retains_native_names_ids_and_exact_sources() {
+    fn typed_partition_binding_retains_names_ids_and_exact_sources() {
         use crate::table_properties::bind_create_table_partitioning as bind;
         let source = Arc::new(
             Schema::builder()

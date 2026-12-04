@@ -21,7 +21,7 @@ use crate::scenario::{Scenario, ScenarioContext};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
-use novarocks_proto_models::{novarocks as proto, result as result_proto};
+use novarocks_proto::{novarocks as proto, result as result_proto};
 use prost::Message;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -86,7 +86,7 @@ struct HealthQuery {
 fn foreign_root_task() -> proto::TaskIdentity {
     proto::TaskIdentity {
         query_execution_id: Some(proto::QueryExecutionId {
-            query_id: Some(novarocks_proto_models::common::UniqueId { hi: 1, lo: 2 }),
+            query_id: Some(novarocks_proto::common::UniqueId { hi: 1, lo: 2 }),
             attempt_id: 1,
         }),
         stage_id: 1,
@@ -129,7 +129,7 @@ fn refusal_request(
 fn assert_root_refusal_response(
     case: &RefusalCase,
     request: &proto::FetchRootResultRequest,
-    response: &super::native_trust::GrpcProbe,
+    response: &super::rpc_trust::GrpcProbe,
 ) -> Result<()> {
     ensure!(
         response.http_status == 200 && response.grpc_status == Some(case.grpc_status),
@@ -219,7 +219,7 @@ impl Scenario for RootReadRefusal {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "root refusal requires native 1FE+3BE"
+            "root refusal requires 1FE+3BE"
         );
         let manifest: RefusalManifest = serde_json::from_str(include_str!(
             "../../../../docs/testing/trc-3/root-read-refusal-v3.json"
@@ -259,7 +259,7 @@ impl Scenario for RootReadRefusal {
             frame.extend_from_slice(&u32::try_from(payload.len())?.to_be_bytes());
             frame.extend_from_slice(&payload);
             let response =
-                super::native_trust::bounded_authenticated_probe(context, &manifest.path, &frame)?;
+                super::rpc_trust::bounded_authenticated_probe(context, &manifest.path, &frame)?;
             let checked = assert_root_refusal_response(case, &request, &response);
             observations.push(serde_json::json!({"expected":case,"response":response,"request_bytes":frame.len()}));
             std::fs::write(
@@ -292,7 +292,7 @@ impl Scenario for RootReadRefusal {
                 && health.columns[0].type_signature.raw_type == "bigint"
                 && health.columns[0].type_signature.arguments.is_empty()
                 && health.rows == vec![vec![TrinoValue::Integer(manifest.health.expected_value)]],
-            "native follow-up lost its declared BIGINT total=5050 after root refusals"
+            "follow-up lost its declared BIGINT total=5050 after root refusals"
         );
         std::fs::write(
             context.scenario_root().join("root-refusal-follow-up.json"),
@@ -308,7 +308,7 @@ impl Scenario for RootReadRefusal {
                 .zip(&after)
                 .all(|(a, b)| a.is_finite() && b.is_finite() && b >= a)
                 && before.iter().zip(&after).any(|(a, b)| b > a),
-            "follow-up never created a native task"
+            "follow-up never created a task"
         );
         await_idle(context, "root-refusal", "after", epoch)?;
         context.record_phase_observation(
@@ -316,7 +316,7 @@ impl Scenario for RootReadRefusal {
             1,
             1,
             1,
-            "authenticated-native-root",
+            "authenticated-rpc-root",
             7,
             "passed",
             BTreeMap::from([
@@ -324,7 +324,7 @@ impl Scenario for RootReadRefusal {
                 ("health_rows", health.rows.len() as u64),
             ]),
         )?;
-        context.action("verified seven frozen authenticated root request refusals, exact native follow-up rows and public owner convergence");
+        context.action("verified seven frozen authenticated root request refusals, exact follow-up rows and public owner convergence");
         Ok(())
     }
 }
@@ -412,12 +412,12 @@ mod root_refusal_v3_tests {
         ))
         .unwrap()
     }
-    fn captured(message: proto::FetchRootResultResponse) -> super::super::native_trust::GrpcProbe {
+    fn captured(message: proto::FetchRootResultResponse) -> super::super::rpc_trust::GrpcProbe {
         let payload = message.encode_to_vec();
         let mut frame = vec![0];
         frame.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
         frame.extend_from_slice(&payload);
-        super::super::native_trust::GrpcProbe {
+        super::super::rpc_trust::GrpcProbe {
             http_status: 200,
             grpc_status: Some(0),
             grpc_message: None,
@@ -517,7 +517,7 @@ mod root_refusal_v3_tests {
             );
             assert_eq!(case.grpc_status, 3);
             let request = refusal_request(case, &foreign_root_task()).unwrap();
-            let mut response = super::super::native_trust::GrpcProbe {
+            let mut response = super::super::rpc_trust::GrpcProbe {
                 http_status: 200,
                 grpc_status: Some(3),
                 grpc_message: None,

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Central codec for the native task protocol.
+//! Central codec for the task protocol.
 //!
 //! This module is the only place that converts between the transport-neutral
 //! task domain and the generated wire messages. It validates structure,
@@ -112,8 +112,8 @@ mod tests {
         TaskStatusVersion, TerminationDetail,
     };
     use novarocks_execution_contract::task_execution::transition::ParticipationState;
+    use novarocks_proto::{common, filter, novarocks};
     use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
-    use novarocks_proto_models::{common, filter, novarocks};
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn task_catalog_handles_preserve_presence_order_and_exact_wire_size() {
         use crate::creation::size;
-        use novarocks_proto_models::catalog::{CatalogHandle, CatalogHandles};
+        use novarocks_proto::catalog::{CatalogHandle, CatalogHandles};
         use prost::encoding::encoded_len_varint;
 
         let alpha = CatalogHandle {
@@ -1915,7 +1915,7 @@ mod tests {
     fn a_split_assignment_projects_its_watermark_tokens() {
         let process = backend();
         let (_, envelope_value) = envelope(OperationKind::UpdateTask);
-        let assignment = novarocks_proto_models::connector_read::SplitAssignment {
+        let assignment = novarocks_proto::connector_read::SplitAssignment {
             plan_node_id: 10,
             splits: Vec::new(),
             no_more_splits: true,
@@ -2425,7 +2425,7 @@ mod tests {
         let wire = novarocks::TaskDomainUpdate {
             domain: Some(novarocks::task_domain_update::Domain::SplitAssignment(
                 novarocks::TaskSplitAssignmentDomain {
-                    assignment: Some(novarocks_proto_models::connector_read::SplitAssignment {
+                    assignment: Some(novarocks_proto::connector_read::SplitAssignment {
                         plan_node_id: 7,
                         // The terminal marker with no splits: the case a task
                         // that received nothing still has to hear, and the one

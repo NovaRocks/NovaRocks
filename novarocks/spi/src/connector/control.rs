@@ -95,7 +95,7 @@ pub trait ConnectorExecutionDistribution: Send + Sync {
 
 /// Process-local input used by a frontend composition root when a catalog
 /// attachment is created or restored. Properties are intentionally kept out of
-/// the native wire contract; the provider uses them to resolve local clients
+/// the RPC wire contract; the provider uses them to resolve local clients
 /// and credentials before returning a control binding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorControlFactoryRequest {

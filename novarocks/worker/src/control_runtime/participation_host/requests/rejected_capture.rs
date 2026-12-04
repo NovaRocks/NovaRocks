@@ -86,7 +86,7 @@ struct Custody {
     exit_custody: ExitCustody,
     notice: ParticipationReadyNotice,
     state: Mutex<State>,
-    // Pure original Native admission bookkeeping. Unknown cleanup retains it;
+    // Pure original runtime admission bookkeeping. Unknown cleanup retains it;
     // successful cleanup releases it only after the last actual holder exits.
     _ingress: WorkerIngressResponsibility,
     retained: Mutex<Option<Arc<Custody>>>,
@@ -406,7 +406,7 @@ impl Drop for RejectedCaptureJob {
                 state.failure = Some(RejectedCaptureFailure::JobLost);
                 (state.authority.take(), state.sender.take())
             };
-            // Stable raw and pure Native backing remain in the original
+            // Stable raw and pure runtime backing remain in the original
             // retained custody. Missing Job is Unknown, never unused exit.
             drop(authority);
             drop(sender);

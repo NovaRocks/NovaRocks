@@ -109,7 +109,7 @@ pub type CatalogWriteExecutionResolver = Arc<
         + Sync,
 >;
 
-/// The SPI-only facts a typed reader retains after native carrier decoding.
+/// The SPI-only facts a typed reader retains after carrier decoding.
 ///
 /// The protocol adapter constructs this value after it has validated and
 /// decoded the carrier. Worker execution deliberately receives neither a DTO
@@ -222,7 +222,7 @@ impl ConnectorReservationBackend for WorkerConnectorReservation {
         let additional = i64::try_from(additional).map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
-                "connector reservation exceeds the native memory tracker range",
+                "connector reservation exceeds the memory tracker range",
             )
         })?;
         if let Err(error) = self.tracker.consume_and_check_limit(additional) {
@@ -246,7 +246,7 @@ impl ConnectorReservationBackend for WorkerConnectorReservation {
         let bytes = i64::try_from(bytes).map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "connector resource lease target exceeds the native memory tracker range",
+                "connector resource lease target exceeds the memory tracker range",
             )
         })?;
         if bytes > self.bytes {
@@ -286,13 +286,13 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
             .ok_or_else(|| {
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "connector attempted to reserve runtime memory before native fragment admission",
+                    "connector attempted to reserve runtime memory before fragment admission",
                 )
             })?;
         let bytes = i64::try_from(bytes).map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
-                "connector reservation exceeds the native memory tracker range",
+                "connector reservation exceeds the memory tracker range",
             )
         })?;
         if let Err(error) = tracker.consume_and_check_limit(bytes) {
@@ -313,7 +313,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         let installed = self.binding.get().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "connector attempted to allocate before native fragment admission",
+                "connector attempted to allocate before fragment admission",
             )
         })?;
         match &installed.work {
@@ -569,11 +569,7 @@ mod tests {
             .err()
             .expect("reservation before tracker installation must fail closed");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-        assert!(
-            error
-                .to_string()
-                .contains("before native fragment admission")
-        );
+        assert!(error.to_string().contains("before fragment admission"));
     }
 
     #[test]

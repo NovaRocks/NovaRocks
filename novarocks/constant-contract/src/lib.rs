@@ -388,7 +388,7 @@ pub enum ConstantError {
     Control(CompileControlError),
     Type(ValueTypeError),
     Invalid(&'static str),
-    Source(novarocks_failure_contract::SharedFailureCause),
+    Source(novarocks_failure_types::SharedFailureCause),
     Limit(&'static str),
 }
 impl From<ValueTypeError> for ConstantError {

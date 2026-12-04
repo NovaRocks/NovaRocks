@@ -192,20 +192,20 @@ mod tests {
     use crate::resources::IcebergMetadataResources;
 
     #[test]
-    fn native_hadoop_rejects_every_document_management_operation_before_catalog_io() {
-        assert_native_management_refused_before_io("hadoop");
+    fn hadoop_rejects_every_document_management_operation_before_catalog_io() {
+        assert_management_refused_before_io("hadoop");
     }
 
     #[test]
-    fn native_hive_rejects_every_document_management_operation_before_catalog_io() {
-        assert_native_management_refused_before_io("hive");
+    fn hive_rejects_every_document_management_operation_before_catalog_io() {
+        assert_management_refused_before_io("hive");
     }
 
-    fn assert_native_management_refused_before_io(catalog_kind: &str) {
+    fn assert_management_refused_before_io(catalog_kind: &str) {
         let tokio = tokio::runtime::Runtime::new().unwrap();
         let handle = tokio.handle().clone();
         let warehouse = tempfile::tempdir().unwrap();
-        // No metastore is needed: the native catalog must refuse document
+        // No metastore is needed: the catalog must refuse document
         // management without contacting this reserved loopback endpoint.
         let metastore = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         metastore.set_nonblocking(true).unwrap();
@@ -234,12 +234,12 @@ mod tests {
         );
         let state = IcebergCatalogControlState::new(configuration);
         let resources = IcebergMetadataResources::new(binding, handle);
-        let native_runtime = crate::metadata_context::IcebergMetadataContext::try_new(
+        let backend_runtime = crate::metadata_context::IcebergMetadataContext::try_new(
             state.clone(),
             resources.clone(),
         )
         .unwrap();
-        let empty_admission = native_runtime.novarocks_catalog().admit(
+        let empty_admission = backend_runtime.novarocks_catalog().admit(
             &crate::catalog::admission::CatalogAdmissionRequest::statement(
                 crate::catalog::admission::CatalogOperation::CreateTable(
                     CatalogCreateIntent::EmptyTable,
@@ -249,7 +249,7 @@ mod tests {
         );
         assert_eq!(empty_admission.is_ok(), catalog_kind == "hadoop");
         assert!(
-            native_runtime
+            backend_runtime
                 .novarocks_catalog()
                 .admit(
                     &crate::catalog::admission::CatalogAdmissionRequest::statement(
@@ -262,7 +262,7 @@ mod tests {
                 .is_err()
         );
         let catalog = Arc::new(AdmissionCatalogSpy::new(Arc::clone(
-            native_runtime.novarocks_catalog(),
+            backend_runtime.novarocks_catalog(),
         )));
         let runtime = Arc::new(
             crate::metadata_context::IcebergMetadataContext::with_catalog_for_test(

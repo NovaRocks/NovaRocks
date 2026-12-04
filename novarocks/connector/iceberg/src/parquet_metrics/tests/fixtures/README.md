@@ -1,7 +1,7 @@
 # Parquet footer metric references
 
-The Iceberg Java 1.12.0 comparison uses the same C16 Parquet bytes as the native
-Iceberg compatibility suite. The input SHA-256 is
+The Iceberg Java 1.12.0 comparison uses the same C16 Parquet bytes as the
+NovaRocks Iceberg compatibility suite. The input SHA-256 is
 `b90e7a6aafaeb38254b6a0b450f0b1b9775142ef85137f4af19f7414e3813de7`. The expected metrics came from
 `ParquetUtil.fileMetrics` at Iceberg commit
 `212aa894e919ff9fdf89160da4aadcbe6858ac01` with the default `truncate(16)` mode.

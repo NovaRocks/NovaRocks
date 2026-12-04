@@ -218,7 +218,7 @@ impl ParticipationWorkTestOwner {
             .ledger
             .remove_scope(self.registry.0.scope.id())?;
         self.registry.retire_memory_after_scope_exit(
-            novarocks_worker_protocol::lease::MonotonicInstant::from_origin(Duration::ZERO),
+            novarocks_worker_decisions::lease::MonotonicInstant::from_origin(Duration::ZERO),
         );
         assert!(!self.registry.has_unsettled_query_memory());
         self.finished = true;

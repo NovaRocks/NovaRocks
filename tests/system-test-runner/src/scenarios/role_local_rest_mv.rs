@@ -13,7 +13,7 @@ use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioHeavyReason, ScenarioLaunchConfig,
 };
 use anyhow::{Context, Result, anyhow, ensure};
-use novarocks_cluster_harness::NativeTrustFixture;
+use novarocks_cluster_harness::RpcTrustFixture;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
@@ -48,8 +48,8 @@ impl Scenario for RoleLocalRestMv {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = super::declarations::for_module("connector", self.name(), true);
         declaration.impact.paths.extend([
-            "novarocks/catalog-application/**".into(),
-            "novarocks/mv-application/**".into(),
+            "novarocks/catalog/service/**".into(),
+            "novarocks/maintenance/mv/**".into(),
             "novarocks-server/library/src/deployment_config/catalog*".into(),
             "tests/cluster-harness/src/isolated_iceberg_rest.rs".into(),
             "tests/cluster-harness/src/preconfigured_catalog.rs".into(),
@@ -64,7 +64,7 @@ impl Scenario for RoleLocalRestMv {
         );
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
-            detail: "requires private rest-mv, MinIO, and native 1FE+3BE",
+            detail: "requires private rest-mv, MinIO, and 1FE+3BE",
         });
         declaration
     }
@@ -99,7 +99,7 @@ impl Scenario for RoleLocalRestMv {
             "true".into(),
         )]));
         let mut launch = ScenarioLaunchConfig {
-            native_trust_fixture: NativeTrustFixture::pem_ip(),
+            rpc_trust_fixture: RpcTrustFixture::pem_ip(),
             ..Default::default()
         };
         let identity = rest.static_s3_identity();

@@ -33,19 +33,19 @@ class Selection(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.repo = Path(self.temporary.name)
         self.metadata = {'version':1, 'workspace_members':['sql-id','ice-id','server-id'], 'packages':[
-            self.package('sql-id','sql-owner','novarocks/sql'),
+            self.package('sql-id','sql-owner','novarocks/sql/planner'),
             self.package('ice-id','ice-owner','novarocks/connector/iceberg'),
             self.package('server-id','server','novarocks-server')]}
         self.sql = {'schema':1, 'suites':[
-            {'name':'optimizer', 'impact':{'paths':['novarocks/sql/src/optimizer/**']}, 'explicit_only':False},
-            {'name':'sql-heavy', 'impact':{'paths':['novarocks/sql/src/planner/**']}, 'explicit_only':True},
+            {'name':'optimizer', 'impact':{'paths':['novarocks/sql/planner/src/optimizer/**']}, 'explicit_only':False},
+            {'name':'sql-heavy', 'impact':{'paths':['novarocks/sql/planner/src/planner/**']}, 'explicit_only':True},
             {'name':'ice-heavy', 'impact':{'paths':['novarocks/connector/iceberg/**']}, 'explicit_only':True}]}
         self.system = {'schema':1, 'scenarios':[
-            {'name':'sql-system-heavy','default':False,'declaration':{'impact':{'paths':['novarocks/sql/src/planner/**']}}},
+            {'name':'sql-system-heavy','default':False,'declaration':{'impact':{'paths':['novarocks/sql/planner/src/planner/**']}}},
             {'name':'ice-system-heavy','default':False,'declaration':{'impact':{'paths':['novarocks/connector/iceberg/**']}}}]}
         self.stages = {'schema':1,'stages':[
             {'name':'generic','tier':'admission','domain':['**']},
-            {'name':'sql-stage','tier':'admission','domain':['novarocks/sql/src/optimizer/**']},
+            {'name':'sql-stage','tier':'admission','domain':['novarocks/sql/planner/src/optimizer/**']},
             {'name':'ice-stage','tier':'full','domain':['novarocks/connector/iceberg/**']}]}
         self.rules = {'schema':1,'rules':[
             {'paths':['Cargo.toml','Cargo.lock','.cargo/**'],'action':'broad','reason':'global build input'},
@@ -65,7 +65,7 @@ class Selection(unittest.TestCase):
         return {value['name'] for value in chosen[kind]}
 
     def test_direct_mapping_and_native_rdeps_filter(self):
-        chosen=self.choose(['novarocks/sql/src/optimizer/rule.rs'])
+        chosen=self.choose(['novarocks/sql/planner/src/optimizer/rule.rs'])
         self.assertEqual(chosen['packages'],['sql-owner'])
         self.assertEqual(chosen['rust_filterset'],'rdeps(=sql-owner)')
         self.assertTrue(chosen['doctest'])
@@ -77,7 +77,7 @@ class Selection(unittest.TestCase):
     def test_workspace_aggregate_is_deferred_before_observations_even_for_broad_selection(self):
         item={'name':'workspace nextest and doctests','tier':'admission','domain':['**']}
         self.stages['stages'].append(item)
-        for paths in (['novarocks/sql/src/optimizer/rule.rs'],['Cargo.toml']):
+        for paths in (['novarocks/sql/planner/src/optimizer/rule.rs'],['Cargo.toml']):
             with self.subTest(paths=paths):
                 chosen=self.choose(paths)
                 self.assertNotIn(item['name'],self.names(chosen,'stages'))
@@ -104,7 +104,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(sql_case_arguments({},None),[])
 
     def test_unknown_owned_path_widens_only_known_package_domain(self):
-        chosen=self.choose(['novarocks/sql/src/new_unmapped/file.rs'])
+        chosen=self.choose(['novarocks/sql/planner/src/new_unmapped/file.rs'])
         self.assertFalse(chosen['broad'])
         self.assertEqual(chosen['packages'],['sql-owner'])
         self.assertEqual(self.names(chosen,'sql_suites'),{'optimizer','sql-heavy'})
@@ -195,7 +195,7 @@ class Selection(unittest.TestCase):
         repository = Path(__file__).resolve().parents[3]
         self.rules = json.loads((repository / 'tools/ci/verification/impact-rules.json').read_text())
         for path in ('novarocks/spi/src/connector/write_stack/relation.rs',
-                     'novarocks/plan-codec/src/physical_summary_v2.rs'):
+                     'novarocks/execution/plan-codec/src/physical_summary_v2.rs'):
             with self.subTest(path=path):
                 wire = self.choose([path])
                 combined = self.choose(['AGENTS.md', 'CLAUDE.md', path])
@@ -214,7 +214,7 @@ class Selection(unittest.TestCase):
         self.assertTrue(all(record['kind']=='rust-test' and record['tier']=='heavy' and record['mode']=='default' for record in heavy))
         self.assertTrue(all('package(=' in record['filterset'] for record in records))
         self.assertTrue(all('unit' not in record for record in records))
-        chosen=self.choose(['novarocks/sql/src/optimizer/rule.rs'])
+        chosen=self.choose(['novarocks/sql/planner/src/optimizer/rule.rs'])
         self.assertEqual(len(chosen['heavy_ignored']),1)
         self.assertEqual(chosen['heavy_ignored_summary_basis'],'direct-owner')
         self.assertTrue(chosen['heavy_ignored_requires_native_resolution'])
@@ -227,13 +227,13 @@ class Selection(unittest.TestCase):
         self.assertFalse(chosen['broad'])
 
     def test_domain_intersection_understands_globbed_package_names(self):
-        self.assertTrue(domain_intersects('novarocks/sql',['novarocks/sql/src/optimizer/**']))
-        self.assertTrue(domain_intersects('novarocks/query-application',['novarocks/*-application/src/**']))
-        self.assertFalse(domain_intersects('novarocks/execution',['novarocks/*-application/src/**']))
-        self.assertFalse(domain_intersects('novarocks/sql',['novarocks/connector/iceberg/**']))
+        self.assertTrue(domain_intersects('novarocks/sql/planner',['novarocks/sql/planner/src/optimizer/**']))
+        self.assertTrue(domain_intersects('novarocks/execution/plan-codec',['novarocks/*-codec/src/**']))
+        self.assertFalse(domain_intersects('novarocks/execution/kernel',['novarocks/*-codec/src/**']))
+        self.assertFalse(domain_intersects('novarocks/sql/planner',['novarocks/connector/iceberg/**']))
 
     def test_input_order_and_duplicates_do_not_change_selection(self):
-        a='novarocks/sql/src/optimizer/rule.rs'
+        a='novarocks/sql/planner/src/optimizer/rule.rs'
         b='novarocks/connector/iceberg/src/reader.rs'
         self.assertEqual(self.choose([a,b]),self.choose([b,a,a]))
 

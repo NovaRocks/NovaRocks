@@ -30,8 +30,8 @@ use crate::iceberg::{
 };
 use anyhow::{Context, Result, ensure};
 use arrow::record_batch::RecordBatch;
-use novarocks_failure_contract::connector_reason::ICEBERG_TOO_MANY_OPEN_PARTITIONS;
-use novarocks_failure_contract::{
+use novarocks_failure_types::connector_reason::ICEBERG_TOO_MANY_OPEN_PARTITIONS;
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, ResourceDimension, ResourceFacts, ResourceScope,
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorExecutionResources};

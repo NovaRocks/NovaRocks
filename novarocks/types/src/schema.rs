@@ -174,7 +174,7 @@ pub enum SqlType {
     /// Iceberg v3 nanosecond timestamp (`timestamp_ns`). Default DATETIME stays
     /// microsecond; this is a distinct variant so existing DATETIME behavior is
     /// untouched. Time zone (`timestamptz_ns`) is carried at the Arrow level on
-    /// read/insert; native CREATE of the tz variant is out of scope.
+    /// read/insert; CREATE of the tz variant is out of scope.
     DateTimeNs,
     Time,
     /// Complete SQL temporal semantics paired with the column's actual layout.

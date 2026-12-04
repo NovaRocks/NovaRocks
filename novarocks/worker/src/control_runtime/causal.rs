@@ -55,7 +55,7 @@ use novarocks_execution_contract::{
     TaskFailurePhase,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     participation::{ParticipationInput, TaskCloseIntent},
     proposal_summary::{CutError, CutId, ProposalSummary, SourceId},
 };

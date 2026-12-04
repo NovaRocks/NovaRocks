@@ -114,7 +114,7 @@ def provision(output: Path, spark_image_id: str, database: str, table_name: str,
         "etag": object_stat["etag"],
         "sha256": digest(output / "data.parquet"),
     }])
-    source = Path(__file__).resolve().parents[4] / "novarocks/fs/tests/data/writer-corpus/spark"
+    source = Path(__file__).resolve().parents[4] / "novarocks/storage/fs/tests/data/writer-corpus/spark"
     for name in ("provision_short_iceberg.sql", "compact_short_iceberg.sql"):
         shutil.copyfile(source / name, output / name)
     artifacts = {name: digest(output / name) for name in (

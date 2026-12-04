@@ -11,18 +11,18 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-failure-contract.workspace = true
+novarocks-failure-types.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 fs2 = "0.4"
 log = "0.4"
-novarocks-state-store-api.workspace = true
+novarocks-state-store.workspace = true
 rusqlite = { version = "0.32", features = ["bundled", "limits"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 uuid = { workspace = true, features = ["v4", "v7"] }
 
 [dev-dependencies]
-novarocks-query-application.workspace = true
+novarocks-query.workspace = true
 novarocks-state-store-testkit.workspace = true
 tempfile.workspace = true
 

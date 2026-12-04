@@ -17,7 +17,7 @@
 
 //! Development session output for Worker-authored Participation facts.
 
-use super::{Action, Authorized, NativeObservationControls};
+use super::{Action, Authorized, BackendObservationControls};
 use novarocks_failpoint::scope::ProcessBinding;
 use novarocks_failpoint::target_binding::ParticipationObservationRecord;
 use novarocks_types::BackendProcessId;
@@ -68,7 +68,7 @@ impl ParticipationObservationOutput {
         clippy::disallowed_methods,
         reason = "The development role session closes and joins its independent observation output."
     )]
-    pub(crate) fn start(controls: Arc<NativeObservationControls>) -> Result<Option<Self>, String> {
+    pub(crate) fn start(controls: Arc<BackendObservationControls>) -> Result<Option<Self>, String> {
         let ProcessBinding::Backend(process) = controls.process else {
             return Err("Participation output requires a BE role".into());
         };
@@ -133,7 +133,7 @@ impl Drop for ParticipationObservationOutput {
 }
 
 fn run_output(
-    controls: Arc<NativeObservationControls>,
+    controls: Arc<BackendObservationControls>,
     receiver: mpsc::Receiver<ParticipationLifecycleEvent>,
     state: &OutputState,
 ) -> Result<(), String> {

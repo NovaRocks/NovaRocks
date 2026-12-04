@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use novarocks_failure_contract::{FailureProjection, connector_reason};
+use novarocks_failure_types::{FailureProjection, connector_reason};
 use novarocks_fs::{
     FsAccessResolver, ObjectStoreConfig, SecretValue, TokioFileIoRuntime, TokioFileIoSpawner,
     TokioRefreshExecutor,

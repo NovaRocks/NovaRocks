@@ -274,9 +274,9 @@ impl std::error::Error for ConnectorMutationFailure {
             .map(|cause| cause as &dyn std::error::Error)
     }
 }
-impl novarocks_failure_contract::FailureProjection for ConnectorMutationFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass as C, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for ConnectorMutationFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass as C, FailureFact, FailureReason, domain};
         if let Some(source) = self.connector_source() {
             return source.failure_fact();
         }

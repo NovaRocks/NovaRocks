@@ -55,7 +55,7 @@ use crate::commit::recovery::FrozenPublicationFacts;
 use crate::iceberg::spec::TableMetadata;
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
 use crate::metadata_context::IcebergMetadataContext;
-use novarocks_failure_contract::{FailureClass, FailureProjection, connector_reason};
+use novarocks_failure_types::{FailureClass, FailureProjection, connector_reason};
 
 mod publication;
 

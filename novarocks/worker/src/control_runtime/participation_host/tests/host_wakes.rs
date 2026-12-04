@@ -16,7 +16,7 @@
 // under the License.
 
 //! The real Participation notice wakes its original Common host owner. No second
-//! ready index, host instance, Native execution or physical exit is simulated.
+//! ready index, host instance, execution or physical exit is simulated.
 
 use super::*;
 

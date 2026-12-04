@@ -20,7 +20,7 @@ use std::str::FromStr;
 
 /// Slot id in the carrier-neutral execution representation.
 ///
-/// SQL and native protocol adapters lower their external slot identifiers to
+/// SQL and protocol adapters lower their external slot identifiers to
 /// this value before they enter construction or execution code.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct SlotId(pub u32);

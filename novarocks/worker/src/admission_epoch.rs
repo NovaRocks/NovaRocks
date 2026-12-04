@@ -19,9 +19,9 @@
 
 use novarocks_execution_contract::AdmissionEpochCapability;
 
-/// The exact admission epoch a new native task-context acquisition must freeze.
+/// The exact admission epoch a new task-context acquisition must freeze.
 ///
-/// A Native transport adapter may observe this opaque capability for a
+/// A RPC transport adapter may observe this opaque capability for a
 /// heartbeat response, but it cannot mint, rotate, or admit against it.
 pub trait WorkerAdmissionEpochAuthority: Send + Sync + 'static {
     fn admission_epoch_capability(&self) -> AdmissionEpochCapability;

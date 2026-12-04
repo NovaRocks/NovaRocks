@@ -99,11 +99,11 @@ impl novarocks_execution_contract::failure::FailureProjection for RootRecordFram
             Self::Statistics(e) => e.failure_fact(),
             Self::Capacity { .. } => FailureFact::new(
                 FailureClass::Resource,
-                FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(221).unwrap()),
+                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(221).unwrap()),
             ),
             Self::Incomplete => FailureFact::new(
                 FailureClass::Data,
-                FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(222).unwrap()),
+                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(222).unwrap()),
             ),
         }
     }

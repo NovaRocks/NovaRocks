@@ -46,7 +46,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity};
-use novarocks_worker_protocol::participation::ParticipationEffect;
+use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{
     any::Any,
     mem::ManuallyDrop,

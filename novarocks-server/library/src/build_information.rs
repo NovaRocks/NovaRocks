@@ -36,14 +36,14 @@ fn owners() -> Vec<(&'static str, &'static [&'static str])> {
     vec![
         crate::compiled_test_capabilities(),
         novarocks_failpoint::compiled_test_capabilities(),
-        novarocks_frontend_application::compiled_test_capabilities(),
-        novarocks_query_application::compiled_test_capabilities(),
+        novarocks_frontend::compiled_test_capabilities(),
+        novarocks_query::compiled_test_capabilities(),
         novarocks_native_adapter::compiled_test_capabilities(),
         novarocks_worker::compiled_test_capabilities(),
         novarocks_execution::compiled_test_capabilities(),
         novarocks_fs::compiled_test_capabilities(),
-        novarocks_connector_iceberg::compiled_test_capabilities(),
-        novarocks_mv_application::compiled_test_capabilities(),
+        novarocks_iceberg::compiled_test_capabilities(),
+        novarocks_mv::compiled_test_capabilities(),
     ]
 }
 
@@ -69,7 +69,7 @@ pub fn value(build: &BuildInformation) -> Result<serde_json::Value, EmptyNodeVer
         "node_version": node_version.as_str(),
         "source_commit": known(build.source_commit),
         "explicit_build_identity": known(build.explicit_identity),
-        "native_build_identity": known(build.native_build_identity),
+        "native_build_identity": known(build.build_identity),
         "build_kind": BUILD_KIND,
         "capabilities": capabilities,
         "declared_profile": serde_json::Value::Null,

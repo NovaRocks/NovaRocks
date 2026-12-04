@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{control_runtime::actors::WorkerAction, task_port::TaskPendingNotice};
 use novarocks_control_runtime::{actor_turn::EffectTicket, read_resource::ResourceReadLoan};
-use novarocks_worker_protocol::participation::ParticipationEffect;
+use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::sync::Arc;
 
 #[must_use = "Return the original read authority after the actual payload borrow exits"]

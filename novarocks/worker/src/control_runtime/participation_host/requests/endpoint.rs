@@ -24,7 +24,7 @@ use crate::control_runtime::{
     request_ready::{ControlRequestReady, RequestExternalLeg},
 };
 use novarocks_control_runtime::publication::PublishedReply;
-use novarocks_worker_protocol::participation::ParticipationReplyBody;
+use novarocks_worker_decisions::participation::ParticipationReplyBody;
 use std::sync::Arc;
 
 pub(super) enum ParticipationRequestEndpoint {

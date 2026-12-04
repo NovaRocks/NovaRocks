@@ -82,8 +82,8 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
 use novarocks_execution_contract::{AdmittedWorkParts, ParticipationRef, TaskIdentity};
-use novarocks_worker_protocol::proposal_summary::CutId;
-use novarocks_worker_protocol::{creation::PayloadId, participation::ParticipationEffect};
+use novarocks_worker_decisions::proposal_summary::CutId;
+use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -571,7 +571,7 @@ pub(crate) struct TaskHostRecord {
     normal_lifetime_ended: bool,
     completion_core_observed: bool,
     production_settlement_cut: Option<(
-        novarocks_worker_protocol::proposal_summary::CutId,
+        novarocks_worker_decisions::proposal_summary::CutId,
         novarocks_control_runtime_core::identity::ScopedWorkRef,
     )>,
     failed_retirement: failed_retirement::FailedRetirementCursor,
@@ -579,11 +579,11 @@ pub(crate) struct TaskHostRecord {
     // These observe their original physical projection jobs, not new work.
     retirement_projections:
         [Option<novarocks_control_runtime::actor_turn::EffectCompletionObserver<WorkerActor>>; 2],
-    host_cut_cursor: Option<novarocks_worker_protocol::proposal_summary::CutId>,
+    host_cut_cursor: Option<novarocks_worker_decisions::proposal_summary::CutId>,
     host_cut_scan: TaskRetirementScan,
     retired_pair_scan: TaskRetirementScan,
     host_retired_pairs: BTreeMap<
-        novarocks_worker_protocol::proposal_summary::CutId,
+        novarocks_worker_decisions::proposal_summary::CutId,
         crate::task_proposal_ingress::RetiredCut,
     >,
 }
@@ -987,7 +987,7 @@ impl TaskHostRecord {
         Ok(true)
     }
     /// Failure publication order and actual producer exit are distinct gates.
-    /// Native preparation records Some before exposing its unique job and
+    /// Runtime preparation records Some before exposing its unique job and
     /// never clears that original custody. Here a missing producer is therefore
     /// meaningful only after the same failed scope has closed fresh issuers:
     /// old EnqueuePreparation guards fail their generation check, while any
@@ -1154,7 +1154,7 @@ impl TaskHostRecord {
         consumers: u64,
     ) -> Result<
         (
-            novarocks_worker_protocol::proposal_summary::CutId,
+            novarocks_worker_decisions::proposal_summary::CutId,
             Box<dyn RegistrationNotice>,
         ),
         TaskHostError,
@@ -1755,14 +1755,14 @@ impl TaskHostRecord {
     pub(crate) fn publish_participation_close(
         &mut self,
         generation: Generation,
-        intent: novarocks_worker_protocol::participation::TaskCloseIntent,
+        intent: novarocks_worker_decisions::participation::TaskCloseIntent,
         gate: Arc<super::participation_close::ParticipationCloseGate>,
     ) -> Result<(), TaskHostError> {
         let kind = match intent {
-            novarocks_worker_protocol::participation::TaskCloseIntent::Quiesce => {
+            novarocks_worker_decisions::participation::TaskCloseIntent::Quiesce => {
                 TaskLifecycleInputKind::QuiesceClose
             }
-            novarocks_worker_protocol::participation::TaskCloseIntent::Abort(_) => {
+            novarocks_worker_decisions::participation::TaskCloseIntent::Abort(_) => {
                 TaskLifecycleInputKind::ParticipationClose
             }
         };
@@ -1788,7 +1788,7 @@ impl TaskHostRecord {
         kind: TaskLifecycleInputKind,
         close: Option<(
             Generation,
-            novarocks_worker_protocol::participation::TaskCloseIntent,
+            novarocks_worker_decisions::participation::TaskCloseIntent,
         )>,
     ) -> Result<InputAuthor, TaskHostError> {
         if self.resources.preparation.is_none() && !kind.is_participation_close() {
@@ -2774,7 +2774,7 @@ impl TaskPreparationJob {
                     .expect("original production captures")
                     .runnable = Some(std::mem::ManuallyDrop::new(runnable));
                 let input =
-                    novarocks_worker_protocol::participation::ParticipationInput::InstalledTask {
+                    novarocks_worker_decisions::participation::ParticipationInput::InstalledTask {
                         task: request.identity(),
                         initial_queued: queued,
                     };
@@ -2995,7 +2995,7 @@ impl TaskHostRecord {
     /// consumers remain independent of those positive physical observations.
     pub(crate) fn advance_production_facts(&mut self) -> Result<bool, TaskHostError> {
         use novarocks_control_runtime_core::{completion::Consumption, identity::ConsumerId};
-        use novarocks_worker_protocol::participation::{ParticipationInput, PhysicalFact};
+        use novarocks_worker_decisions::participation::{ParticipationInput, PhysicalFact};
         let Some(preparation) = self.resources.preparation.clone() else {
             return Ok(false);
         };
@@ -3412,7 +3412,7 @@ impl TaskHostRecord {
             }
             Err(refusal) => match refusal.error {
                 CausalError::Cut(
-                    novarocks_worker_protocol::proposal_summary::CutError::ExitUnobserved,
+                    novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved,
                 )
                 | CausalError::Source(
                     super::source_positions::SourcePositionError::NotAvailable
@@ -3435,9 +3435,9 @@ impl TaskHostRecord {
                         Err(refusal) => match refusal.error {
                             CausalError::ActorTurn(ActorTurnError::StandingInputBusy)
                             | CausalError::Cut(
-                                novarocks_worker_protocol::proposal_summary::CutError::ExitUnobserved
-                                | novarocks_worker_protocol::proposal_summary::CutError::NotReady
-                                | novarocks_worker_protocol::proposal_summary::CutError::Consuming,
+                                novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved
+                                | novarocks_worker_decisions::proposal_summary::CutError::NotReady
+                                | novarocks_worker_decisions::proposal_summary::CutError::Consuming,
                             ) => Ok(progress.progressed),
                             error => Err(TaskHostError::Causal(error)),
                         },
@@ -3445,8 +3445,8 @@ impl TaskHostRecord {
                 }
                 CausalError::ActorTurn(ActorTurnError::StandingInputBusy)
                 | CausalError::Cut(
-                    novarocks_worker_protocol::proposal_summary::CutError::NotReady
-                    | novarocks_worker_protocol::proposal_summary::CutError::Consuming,
+                    novarocks_worker_decisions::proposal_summary::CutError::NotReady
+                    | novarocks_worker_decisions::proposal_summary::CutError::Consuming,
                 ) => Ok(false),
                 error => Err(TaskHostError::Causal(error)),
             },
@@ -3456,7 +3456,7 @@ impl TaskHostRecord {
 
 impl ProductionPreparation {
     fn publish_root_ownership_if_ready(&self) -> Result<bool, TaskHostError> {
-        use novarocks_worker_protocol::participation::{ParticipationInput, PhysicalFact};
+        use novarocks_worker_decisions::participation::{ParticipationInput, PhysicalFact};
         let (author, fact) = {
             let mut state = self
                 .state

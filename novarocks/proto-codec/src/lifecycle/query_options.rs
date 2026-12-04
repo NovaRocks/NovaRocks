@@ -1,6 +1,6 @@
 //! Wire query options shared by lifecycle participants.
 
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 /// A `novarocks.QueryOptions` contract value.
 ///
@@ -32,7 +32,7 @@ mod tests {
     use prost::Message;
 
     use super::QueryOptions;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
 
     #[test]
     fn preserves_the_exact_generated_query_options_message() {

@@ -17,9 +17,7 @@
 
 use std::mem::size_of;
 
-use novarocks_state_store_api::{
-    Precondition, StateStoreError, StateStoreErrorKind, StateStoreLimits,
-};
+use novarocks_state_store::{Precondition, StateStoreError, StateStoreErrorKind, StateStoreLimits};
 
 const MUTATION_KIND_BYTES: usize = 1;
 const PRECONDITION_KIND_BYTES: usize = 1;
@@ -153,7 +151,7 @@ mod tests {
     use super::{
         TRANSACTION_ENVELOPE_BYTES, TransactionBudget, accounted_delete_bytes, accounted_put_bytes,
     };
-    use novarocks_state_store_api::{
+    use novarocks_state_store::{
         Precondition, StateStoreErrorKind, StateStoreLimits, VersionToken,
     };
 

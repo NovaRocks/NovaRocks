@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Production supervision for the native Frontend role.
+//! Production supervision for the Frontend role.
 
 use std::sync::Arc;
 
-use novarocks_frontend_application::{
+use novarocks_frontend::{
     FrontendApplicationError, FrontendApplicationHost, FrontendApplicationOpenConfig,
     FrontendManagementConfig, FrontendManagementServer, FrontendServingConfig,
     prepare_frontend_application_for_server, serve_ready_frontend_session_factory,
@@ -172,7 +172,7 @@ fn combine(
 #[cfg(test)]
 mod tests {
     use super::combine;
-    use novarocks_frontend_application::FrontendApplicationError;
+    use novarocks_frontend::FrontendApplicationError;
 
     #[test]
     fn cleanup_failure_keeps_the_primary_role_failure() {
@@ -184,7 +184,7 @@ mod tests {
 
         assert_eq!(
             error.kind(),
-            novarocks_frontend_application::FrontendApplicationErrorKind::Server
+            novarocks_frontend::FrontendApplicationErrorKind::Server
         );
         assert!(error.to_string().contains("serve failed"));
         assert!(error.to_string().contains("cleanup failed"));

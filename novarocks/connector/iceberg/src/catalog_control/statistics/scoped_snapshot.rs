@@ -177,8 +177,8 @@ impl std::error::Error for SnapshotRawFailure {
         Some(&self.original)
     }
 }
-impl novarocks_failure_contract::FailureProjection for SnapshotRawFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for SnapshotRawFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         self.kind.failure_fact()
     }
 }
@@ -628,7 +628,7 @@ pub(crate) fn raw_read_failure_backing_bytes(
     .expect("closed snapshot diagnostics are nonempty");
     let base = ConnectorError::static_domain_backing_bytes::<SnapshotRawFailure>(detail)
         .map_err(|_| internal("snapshot error layout overflow"))?;
-    novarocks_failure_contract::BoundedDetail::truncating_backing_len(detail)
+    novarocks_failure_types::BoundedDetail::truncating_backing_len(detail)
         .checked_mul(message_clones)
         .and_then(|extra| base.checked_add(extra))
         .ok_or_else(|| internal("snapshot error layout overflow"))
@@ -682,7 +682,7 @@ mod tests {
     }
     #[test]
     fn raw_snapshot_error_retains_sdk_source_and_original_public_fact() {
-        use novarocks_failure_contract::{FailureClass, FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         use std::error::Error;
         let error = raw_read_failure(crate::iceberg::Error::new(
             crate::iceberg::ErrorKind::DataInvalid,
@@ -715,7 +715,7 @@ mod tests {
     }
     #[test]
     fn manifest_schema_capability_preserves_kind_reason_and_sdk_source() {
-        use novarocks_failure_contract::SharedFailureCause;
+        use novarocks_failure_types::SharedFailureCause;
         use std::error::Error;
         let error = raw_read_failure(crate::iceberg::Error::new(
             crate::iceberg::ErrorKind::FeatureUnsupported,

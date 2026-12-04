@@ -25,7 +25,7 @@ impl Scenario for StaticCatalogPlacement {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = super::declarations::for_module("connector", self.name(), true);
         declaration.impact.paths.extend([
-            "novarocks/query-application/src/coordination/schedule*".into(),
+            "novarocks/query/statements/src/coordination/schedule*".into(),
             "novarocks/worker/src/catalog*".into(),
             "novarocks-server/library/src/deployment_config/catalog*".into(),
             "tests/system-test-runner/src/scenarios/static_catalog_placement.rs".into(),
@@ -74,7 +74,7 @@ impl Scenario for StaticCatalogPlacement {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == CLUSTER_SIZE,
-            "static catalog placement requires native 1FE+3BE"
+            "static catalog placement requires 1FE+3BE"
         );
         let mut session = connect(context)?;
         for catalog in ["cfg_a", "cfg_b"] {

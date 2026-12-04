@@ -675,7 +675,7 @@ impl fmt::Display for ZeroExchangeEdgeId {
 impl std::error::Error for ZeroExchangeEdgeId {}
 
 impl ExchangeEdgeId {
-    /// Project a zero-based physical edge ordinal into the nonzero native space.
+    /// Project a zero-based physical edge ordinal into the nonzero protocol ID space.
     pub fn from_physical_ordinal(ordinal: u32) -> Option<Self> {
         ordinal
             .checked_add(1)
@@ -748,7 +748,7 @@ mod tests {
     };
 
     #[test]
-    fn physical_edge_ordinals_project_into_the_nonzero_native_space() {
+    fn physical_edge_ordinals_project_into_the_nonzero_space() {
         assert_eq!(ExchangeEdgeId::from_physical_ordinal(0).unwrap().get(), 1);
         assert_eq!(ExchangeEdgeId::from_physical_ordinal(41).unwrap().get(), 42);
         assert_eq!(

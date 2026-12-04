@@ -15,41 +15,41 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native endpoint readiness probing for Backend role composition.
+//! RPC endpoint readiness probing for Backend role composition.
 
 use std::time::Duration;
 
-use novarocks_types::NativeEndpoint;
+use novarocks_types::RpcEndpoint;
 
 use crate::BackendDataRuntime;
 
-/// Confirms an HTTP/2 channel to this process's advertised Native endpoint.
+/// Confirms an HTTP/2 channel to this process's advertised RPC endpoint.
 ///
 /// The role keeps ownership of listener startup and cleanup. This transport
 /// adapter owns dial admission and its timeout. It does not submit an
 /// application RPC or attest its JWT authentication.
-pub fn wait_for_backend_native_endpoint_ready(
+pub fn wait_for_backend_rpc_endpoint_ready(
     runtime: &BackendDataRuntime,
-    endpoint: NativeEndpoint,
-    class: crate::native_transport_admission::TransportClass,
+    endpoint: RpcEndpoint,
+    class: crate::rpc_transport_admission::TransportClass,
     timeout: Duration,
 ) -> Result<(), String> {
     let owner = runtime.transport_memory_observation().cloned();
     let call = async move {
-        let connector = crate::native_client::admitted_connector(runtime, &endpoint, class, None)?;
-        let channel_endpoint = crate::native_client::native_endpoint(runtime, &endpoint)?;
+        let connector = crate::rpc_client::admitted_connector(runtime, &endpoint, class, None)?;
+        let channel_endpoint = crate::rpc_client::rpc_endpoint(runtime, &endpoint)?;
         let channel =
             tokio::time::timeout(timeout, channel_endpoint.connect_with_connector(connector))
                 .await
                 .map_err(|_| {
                     format!(
-                        "advertised Native endpoint {endpoint} did not become ready within {}ms",
+                        "advertised RPC endpoint {endpoint} did not become ready within {}ms",
                         timeout.as_millis()
                     )
                 })?
                 .map_err(|error| {
                     format!(
-                        "advertised Native endpoint {endpoint} readiness failed: {}",
+                        "advertised RPC endpoint {endpoint} readiness failed: {}",
                         readiness_error_chain(&error)
                     )
                 })?;
@@ -58,10 +58,10 @@ pub fn wait_for_backend_native_endpoint_ready(
         drop(channel);
         Ok(())
     };
-    runtime.block_on(crate::native_server::observe_native_work(owner, || call))
+    runtime.block_on(crate::rpc_server::observe_rpc_work(owner, || call))
 }
 
-// This startup probe uses only the typed Native endpoint and IO connector;
+// This startup probe uses only the typed RPC endpoint and IO connector;
 // no RPC, request headers or application error is part of this chain.
 fn readiness_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     let mut detail = error.to_string();

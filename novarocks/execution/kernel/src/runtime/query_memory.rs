@@ -1,0 +1,196 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+//! Task-hosted account capability transport; this module performs no grant.
+use novarocks_execution_contract::TaskIdentity;
+use novarocks_memory::{Account, CapacityError, MemoryAuthority};
+use novarocks_types::identity::QueryExecutionId;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum QueryMemoryBindingError {
+    OwnerAttemptMismatch,
+    TaskAttemptMismatch,
+    MissingTaskIdentity,
+    QueryIdentityMismatch,
+    MissingExecutionRuntime,
+    Authority(CapacityError),
+}
+impl std::fmt::Display for QueryMemoryBindingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OwnerAttemptMismatch => f.write_str("query memory owner attempt mismatch"),
+            Self::TaskAttemptMismatch => f.write_str("query memory task attempt mismatch"),
+            Self::MissingTaskIdentity => f.write_str("query memory binding requires task identity"),
+            Self::QueryIdentityMismatch => {
+                f.write_str("query memory invocation query identity mismatch")
+            }
+            Self::MissingExecutionRuntime => {
+                f.write_str("query memory binding requires execution runtime")
+            }
+            Self::Authority(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for QueryMemoryBindingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Authority(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+// Design: ADR-0278 (docs/adr/ADR-0278-query-memory-follows-original-execution-ownership.md)
+/// Supplied by the exact context owner. Clones reference one account; they
+/// neither duplicate redemption rights nor establish an invocation scope.
+#[derive(Clone)]
+pub struct QueryMemoryBinding {
+    execution: QueryExecutionId,
+    authority: Arc<MemoryAuthority>,
+    account: Account,
+    observation: novarocks_memory::lane::LaneShards,
+}
+impl QueryMemoryBinding {
+    pub fn try_new(
+        execution: QueryExecutionId,
+        authority: Arc<MemoryAuthority>,
+        account: Account,
+    ) -> Result<Self, QueryMemoryBindingError> {
+        authority
+            .validate_account(&account)
+            .map_err(QueryMemoryBindingError::Authority)?;
+        let observation = account.create_lane_shards();
+        if account.work_limit_bytes().is_some() {
+            use novarocks_memory::lane::CoverageGap;
+            observation.coverage().map_err(|gap| {
+                QueryMemoryBindingError::Authority(match gap {
+                    CoverageGap::ObservationExhausted => CapacityError::MetadataExhausted {
+                        registry: novarocks_memory::MetadataRegistryLabel::ObservationRecords,
+                        limit: u64::from(authority.observation_record_capacity()),
+                    },
+                    CoverageGap::AccountClosed => CapacityError::Closed {
+                        account: account.id(),
+                    },
+                })
+            })?;
+        }
+        Ok(Self {
+            execution,
+            authority,
+            account,
+            observation,
+        })
+    }
+    pub const fn execution(&self) -> QueryExecutionId {
+        self.execution
+    }
+    pub fn authority(&self) -> &Arc<MemoryAuthority> {
+        &self.authority
+    }
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+    /// This authority comes from the already-bound original Work. It is
+    /// never recovered from an attempt ID or current thread.
+    pub fn delivery_account(&self) -> Option<&Account> {
+        self.account.work_limit_bytes().map(|_| &self.account)
+    }
+
+    /// Installs the original Work's ordinary source for a synchronous step.
+    /// Non-governed contexts retain their observation-only behavior.
+    pub fn run_attributed<T>(
+        &self,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, novarocks_memory::WorkPublicationError> {
+        match self.delivery_account() {
+            Some(work) => work.run_work_scope(|| self.observation.run(run)),
+            None => Ok(self.observation.run(run)),
+        }
+    }
+
+    /// Uses the original Work's limit at an application-owned safe point.
+    pub fn check_publication(&self) -> Result<(), novarocks_memory::WorkPublicationError> {
+        if let Some(work) = self.delivery_account() {
+            work.check_work_publication()?;
+        }
+        Ok(())
+    }
+
+    /// Allocation observation for this owner. An uncovered handle still
+    /// shadows the ambient owner and never grants memory or execution rights.
+    pub fn observation(&self) -> &novarocks_memory::lane::LaneShards {
+        &self.observation
+    }
+    pub fn validate_task(
+        &self,
+        identity: TaskIdentity,
+        runtime_authority: &Arc<MemoryAuthority>,
+    ) -> Result<(), QueryMemoryBindingError> {
+        if identity.query_execution_id() != self.execution {
+            return Err(QueryMemoryBindingError::TaskAttemptMismatch);
+        }
+        if !Arc::ptr_eq(runtime_authority, &self.authority) {
+            return Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
+                detail: "account belongs to another authority",
+            }));
+        }
+        runtime_authority
+            .validate_account(&self.account)
+            .map_err(QueryMemoryBindingError::Authority)
+    }
+}
+#[cfg(test)]
+pub(crate) fn test_query_memory_binding(
+    execution: QueryExecutionId,
+    authority: Arc<MemoryAuthority>,
+) -> QueryMemoryBinding {
+    let account = authority
+        .create_account(
+            novarocks_memory::AccountKind::Work,
+            novarocks_memory::ExternalRef::NONE,
+        )
+        .expect("test query memory account");
+    QueryMemoryBinding::try_new(execution, authority, account).expect("test query memory binding")
+}
+
+#[cfg(test)]
+#[path = "query_memory_tests.rs"]
+mod tests;
+
+impl novarocks_failure_types::FailureProjection for QueryMemoryBindingError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use crate::runtime::task::ExecutionReason;
+        use novarocks_failure_types::{FailureClass, FailureFact};
+        let reason = match self {
+            Self::OwnerAttemptMismatch => ExecutionReason::QueryMemoryOwnerAttempt,
+            Self::TaskAttemptMismatch => ExecutionReason::QueryMemoryTaskAttempt,
+            Self::MissingTaskIdentity => ExecutionReason::QueryMemoryMissingTask,
+            Self::QueryIdentityMismatch => ExecutionReason::QueryMemoryQueryIdentity,
+            Self::MissingExecutionRuntime => ExecutionReason::QueryMemoryMissingRuntime,
+            Self::Authority(cause) => {
+                return novarocks_memory_failure::CapacityFailureProjection::new(cause)
+                    .failure_fact();
+            }
+        };
+        FailureFact::new(FailureClass::Invariant, reason.reason())
+    }
+}
+impl From<QueryMemoryBindingError> for crate::runtime::task::ExecutionFailure {
+    fn from(cause: QueryMemoryBindingError) -> Self {
+        Self::from_domain(cause)
+    }
+}

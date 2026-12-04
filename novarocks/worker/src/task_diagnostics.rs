@@ -147,7 +147,7 @@ impl TaskSecondaryDiagnosticsSnapshot {
     /// Copy only the Core's already safe neutral records. An invalid geometry
     /// is rejected rather than truncated into a different observed history.
     pub(crate) fn from_protocol(
-        diagnostics: &novarocks_worker_protocol::proposal_summary::Diagnostics,
+        diagnostics: &novarocks_worker_decisions::proposal_summary::Diagnostics,
     ) -> Option<Self> {
         if diagnostics.entries.len() > MAX_DIAGNOSTICS {
             return None;

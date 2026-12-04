@@ -3176,7 +3176,7 @@ dependencies = [
  "arrow-schema",
  "flatbuffers",
  "novarocks-arrow-ipc-frame",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-type-contract",
  "sha2 0.10.9",
 ]
@@ -3190,17 +3190,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-attempt-protocol"
+name = "novarocks-attempt"
 version = "0.1.0"
 dependencies = [
- "novarocks-coordination-contract",
+ "novarocks-coordination-types",
  "novarocks-execution-contract",
- "novarocks-result-contract",
+ "novarocks-result-types",
  "novarocks-types",
 ]
 
 [[package]]
-name = "novarocks-catalog-application"
+name = "novarocks-catalog"
 version = "0.1.0"
 dependencies = [
  "arrow",
@@ -3208,12 +3208,12 @@ dependencies = [
  "futures",
  "hex",
  "novarocks-connector-contract",
- "novarocks-connector-iceberg",
- "novarocks-connector-starrocks",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-fs",
+ "novarocks-iceberg",
  "novarocks-spi",
- "novarocks-state-store-api",
+ "novarocks-starrocks",
+ "novarocks-state-store",
  "novarocks-state-store-runtime",
  "novarocks-state-store-testkit",
  "novarocks-types",
@@ -3241,10 +3241,10 @@ dependencies = [
  "libc",
  "novarocks-execution-contract",
  "novarocks-failpoint",
- "novarocks-native-trust",
+ "novarocks-proto",
  "novarocks-proto-codec",
- "novarocks-proto-models",
- "novarocks-result-contract",
+ "novarocks-result-types",
+ "novarocks-rpc-trust",
  "novarocks-secret",
  "novarocks-spi",
  "novarocks-task-codec",
@@ -3275,102 +3275,8 @@ version = "0.1.0"
 dependencies = [
  "arrow-schema",
  "bytes",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-type-contract",
-]
-
-[[package]]
-name = "novarocks-connector-iceberg"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "apache-avro",
- "arrow",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "crc32fast",
- "flate2",
- "futures",
- "iceberg",
- "iceberg-catalog-hms",
- "iceberg-catalog-rest",
- "novarocks-cluster-harness",
- "novarocks-config-value",
- "novarocks-connector-contract",
- "novarocks-connector-iceberg-functions",
- "novarocks-failpoint",
- "novarocks-failure-contract",
- "novarocks-fs",
- "novarocks-functions",
- "novarocks-parser",
- "novarocks-proto-codec",
- "novarocks-proto-models",
- "novarocks-spi",
- "novarocks-test-support",
- "novarocks-type-contract",
- "novarocks-types",
- "novarocks-value-arrays",
- "opendal",
- "ordered-float",
- "parquet",
- "prost 0.13.5",
- "prost-build",
- "protoc-bin-vendored",
- "rand 0.8.8",
- "reqwest",
- "roaring 0.10.12",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tracing",
- "typetag",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "novarocks-connector-iceberg-functions"
-version = "0.1.0"
-dependencies = [
- "arrow-array",
- "arrow-buffer",
- "arrow-schema",
- "datasketches",
- "novarocks-failure-contract",
- "novarocks-functions",
- "novarocks-type-contract",
-]
-
-[[package]]
-name = "novarocks-connector-paimon"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures",
- "novarocks-connector-contract",
- "novarocks-spi",
- "novarocks-type-contract",
- "prost 0.13.5",
- "prost-build",
- "protoc-bin-vendored",
- "tokio",
-]
-
-[[package]]
-name = "novarocks-connector-starrocks"
-version = "0.1.0"
-dependencies = [
- "arrow",
- "bytes",
- "futures",
- "novarocks-connector-contract",
- "novarocks-spi",
- "reqwest",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3382,7 +3288,7 @@ dependencies = [
  "arrow-cast",
  "arrow-data",
  "arrow-schema",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-type-contract",
 ]
 
@@ -3399,7 +3305,7 @@ name = "novarocks-control-runtime-core"
 version = "0.1.0"
 
 [[package]]
-name = "novarocks-coordination-contract"
+name = "novarocks-coordination-types"
 version = "0.1.0"
 dependencies = [
  "novarocks-execution-contract",
@@ -3418,9 +3324,9 @@ dependencies = [
 name = "novarocks-error-manifest"
 version = "0.1.0"
 dependencies = [
- "novarocks-parser",
- "novarocks-query-application",
+ "novarocks-query",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-user-error",
 ]
 
@@ -3443,27 +3349,27 @@ dependencies = [
  "novarocks-arrow-batch-codec",
  "novarocks-arrow-ipc-frame",
  "novarocks-connector-contract",
- "novarocks-connector-iceberg",
- "novarocks-connector-iceberg-functions",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
  "novarocks-execution-contract",
  "novarocks-expression",
- "novarocks-expression-contract",
+ "novarocks-expression-types",
  "novarocks-failpoint",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-functions",
+ "novarocks-iceberg",
+ "novarocks-iceberg-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
- "novarocks-parser",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
- "novarocks-query-application",
- "novarocks-result-contract",
+ "novarocks-query",
+ "novarocks-result-types",
  "novarocks-spi",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-sql-testkit",
  "novarocks-test-compile-to-execute",
  "novarocks-type-contract",
@@ -3490,8 +3396,8 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "novarocks-connector-contract",
- "novarocks-failure-contract",
- "novarocks-result-contract",
+ "novarocks-failure-types",
+ "novarocks-result-types",
  "novarocks-types",
  "sha2 0.10.9",
  "uuid",
@@ -3503,23 +3409,23 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "novarocks-constant-contract",
- "novarocks-expression-contract",
- "novarocks-failure-contract",
- "novarocks-function-contract",
+ "novarocks-expression-types",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-functions",
- "novarocks-parser",
+ "novarocks-sql-parser",
  "novarocks-type-contract",
 ]
 
 [[package]]
-name = "novarocks-expression-contract"
+name = "novarocks-expression-types"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
  "novarocks-constant-contract",
- "novarocks-failure-contract",
- "novarocks-function-contract",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-type-contract",
 ]
 
@@ -3536,11 +3442,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-failure-contract"
+name = "novarocks-failure-types"
 version = "0.1.0"
 
 [[package]]
-name = "novarocks-frontend-application"
+name = "novarocks-frontend"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3553,47 +3459,47 @@ dependencies = [
  "h2",
  "hex",
  "novarocks-arrow-batch-codec",
- "novarocks-attempt-protocol",
- "novarocks-catalog-application",
+ "novarocks-attempt",
+ "novarocks-catalog",
  "novarocks-connector-contract",
- "novarocks-connector-iceberg",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
- "novarocks-coordination-contract",
+ "novarocks-coordination-types",
  "novarocks-execution",
  "novarocks-execution-contract",
  "novarocks-expression",
- "novarocks-expression-contract",
+ "novarocks-expression-types",
  "novarocks-failpoint",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-http-access",
+ "novarocks-iceberg",
  "novarocks-local-compiler",
  "novarocks-local-program",
- "novarocks-logical-execution-protocol",
+ "novarocks-logical-execution",
  "novarocks-memory",
- "novarocks-mv-application",
+ "novarocks-mv",
  "novarocks-native-adapter",
- "novarocks-native-trust",
- "novarocks-parser",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
+ "novarocks-proto",
  "novarocks-proto-codec",
- "novarocks-proto-models",
- "novarocks-query-application",
+ "novarocks-query",
  "novarocks-resource-contract",
- "novarocks-result-contract",
  "novarocks-result-render",
+ "novarocks-result-types",
+ "novarocks-rpc-trust",
  "novarocks-secret",
  "novarocks-spi",
  "novarocks-sql",
- "novarocks-state-store-api",
+ "novarocks-sql-parser",
+ "novarocks-state-store",
  "novarocks-state-store-runtime",
  "novarocks-state-store-sqlite",
  "novarocks-state-store-testkit",
  "novarocks-table-maintenance",
  "novarocks-task-codec",
- "novarocks-trino-adapter",
+ "novarocks-trino-http",
  "novarocks-type-contract",
  "novarocks-types",
  "novarocks-user-error",
@@ -3630,7 +3536,7 @@ dependencies = [
  "http-body",
  "libc",
  "novarocks-failpoint",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-secret",
  "novarocks-spi",
  "novarocks-test-support",
@@ -3653,13 +3559,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-function-contract"
+name = "novarocks-function-types"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
  "novarocks-constant-contract",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-type-contract",
 ]
 
@@ -3692,8 +3598,8 @@ dependencies = [
  "mur3",
  "novarocks-arrow-batch-codec",
  "novarocks-constant-contract",
- "novarocks-failure-contract",
- "novarocks-function-contract",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-json-value-format",
  "novarocks-type-contract",
  "novarocks-value-arrays",
@@ -3723,6 +3629,71 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-iceberg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "apache-avro",
+ "arrow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "crc32fast",
+ "flate2",
+ "futures",
+ "iceberg",
+ "iceberg-catalog-hms",
+ "iceberg-catalog-rest",
+ "novarocks-cluster-harness",
+ "novarocks-config-value",
+ "novarocks-connector-contract",
+ "novarocks-failpoint",
+ "novarocks-failure-types",
+ "novarocks-fs",
+ "novarocks-functions",
+ "novarocks-iceberg-functions",
+ "novarocks-proto",
+ "novarocks-proto-codec",
+ "novarocks-spi",
+ "novarocks-sql-parser",
+ "novarocks-test-support",
+ "novarocks-type-contract",
+ "novarocks-types",
+ "novarocks-value-arrays",
+ "opendal",
+ "ordered-float",
+ "parquet",
+ "prost 0.13.5",
+ "prost-build",
+ "protoc-bin-vendored",
+ "rand 0.8.8",
+ "reqwest",
+ "roaring 0.10.12",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "typetag",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "novarocks-iceberg-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "datasketches",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-type-contract",
+]
+
+[[package]]
 name = "novarocks-json-value-format"
 version = "0.1.0"
 
@@ -3735,12 +3706,12 @@ dependencies = [
  "arrow-select",
  "bytes",
  "novarocks-connector-contract",
- "novarocks-connector-iceberg-functions",
  "novarocks-constant-contract",
  "novarocks-expression",
- "novarocks-expression-contract",
- "novarocks-failure-contract",
+ "novarocks-expression-types",
+ "novarocks-failure-types",
  "novarocks-functions",
+ "novarocks-iceberg-functions",
  "novarocks-local-program",
  "novarocks-physical-plan",
  "novarocks-type-contract",
@@ -3758,11 +3729,11 @@ dependencies = [
  "novarocks-constant-contract",
  "novarocks-execution-contract",
  "novarocks-expression",
- "novarocks-expression-contract",
- "novarocks-failure-contract",
- "novarocks-function-contract",
+ "novarocks-expression-types",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-functions",
- "novarocks-result-contract",
+ "novarocks-result-types",
  "novarocks-type-contract",
  "novarocks-types",
  "serde_json",
@@ -3770,13 +3741,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-logical-execution-protocol"
+name = "novarocks-logical-execution"
 version = "0.1.0"
 dependencies = [
- "novarocks-coordination-contract",
+ "novarocks-coordination-types",
  "novarocks-execution-contract",
- "novarocks-failure-contract",
- "novarocks-result-contract",
+ "novarocks-failure-types",
+ "novarocks-result-types",
  "novarocks-types",
 ]
 
@@ -3793,12 +3764,12 @@ dependencies = [
 name = "novarocks-memory-failure"
 version = "0.1.0"
 dependencies = [
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-memory",
 ]
 
 [[package]]
-name = "novarocks-mv-application"
+name = "novarocks-mv"
 version = "0.1.0"
 dependencies = [
  "apache-avro",
@@ -3807,13 +3778,13 @@ dependencies = [
  "bytes",
  "futures",
  "hex",
- "novarocks-catalog-application",
- "novarocks-failure-contract",
+ "novarocks-catalog",
+ "novarocks-failure-types",
  "novarocks-functions",
- "novarocks-query-application",
+ "novarocks-query",
  "novarocks-spi",
  "novarocks-sql",
- "novarocks-state-store-api",
+ "novarocks-state-store",
  "novarocks-state-store-runtime",
  "novarocks-state-store-testkit",
  "novarocks-type-contract",
@@ -3849,7 +3820,7 @@ dependencies = [
  "novarocks-execution",
  "novarocks-execution-contract",
  "novarocks-expression",
- "novarocks-expression-contract",
+ "novarocks-expression-types",
  "novarocks-failpoint",
  "novarocks-functions",
  "novarocks-http-access",
@@ -3857,18 +3828,18 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
- "novarocks-native-trust",
- "novarocks-parser",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
+ "novarocks-proto",
  "novarocks-proto-codec",
- "novarocks-proto-models",
  "novarocks-resource-contract",
- "novarocks-result-contract",
  "novarocks-result-render",
+ "novarocks-result-types",
+ "novarocks-rpc-trust",
  "novarocks-secret",
  "novarocks-spi",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-task-codec",
  "novarocks-test-support",
  "novarocks-transport-io",
@@ -3876,7 +3847,7 @@ dependencies = [
  "novarocks-types",
  "novarocks-value-arrays",
  "novarocks-worker",
- "novarocks-worker-protocol",
+ "novarocks-worker-decisions",
  "once_cell",
  "prometheus",
  "prost 0.13.5",
@@ -3894,7 +3865,161 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-native-trust"
+name = "novarocks-paimon"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "novarocks-connector-contract",
+ "novarocks-spi",
+ "novarocks-type-contract",
+ "prost 0.13.5",
+ "prost-build",
+ "protoc-bin-vendored",
+ "tokio",
+]
+
+[[package]]
+name = "novarocks-physical-plan"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-connector-contract",
+ "novarocks-constant-contract",
+ "novarocks-expression-types",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-result-types",
+ "novarocks-type-contract",
+]
+
+[[package]]
+name = "novarocks-plan-codec"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "arrow-buffer",
+ "flatbuffers",
+ "hex",
+ "novarocks-arrow-batch-codec",
+ "novarocks-arrow-ipc-frame",
+ "novarocks-connector-contract",
+ "novarocks-constant-contract",
+ "novarocks-expression-types",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-local-program",
+ "novarocks-physical-plan",
+ "novarocks-proto",
+ "novarocks-proto-codec",
+ "novarocks-result-types",
+ "novarocks-spi",
+ "novarocks-type-contract",
+ "prost 0.13.5",
+]
+
+[[package]]
+name = "novarocks-proto"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "proc-macro2",
+ "prost 0.13.5",
+ "prost-build",
+ "prost-reflect",
+ "prost-types 0.13.5",
+ "protoc-bin-vendored",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "novarocks-proto-codec"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "novarocks-execution-contract",
+ "novarocks-proto",
+ "novarocks-result-types",
+ "novarocks-spi",
+ "novarocks-type-contract",
+ "novarocks-types",
+ "prost 0.13.5",
+ "uuid",
+]
+
+[[package]]
+name = "novarocks-query"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "futures",
+ "novarocks-config-value",
+ "novarocks-connector-contract",
+ "novarocks-constant-contract",
+ "novarocks-coordination-types",
+ "novarocks-execution-contract",
+ "novarocks-expression-types",
+ "novarocks-failpoint",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-logical-execution",
+ "novarocks-physical-plan",
+ "novarocks-resource-contract",
+ "novarocks-result-render",
+ "novarocks-result-types",
+ "novarocks-spi",
+ "novarocks-sql",
+ "novarocks-sql-parser",
+ "novarocks-sql-testkit",
+ "novarocks-type-contract",
+ "novarocks-types",
+ "novarocks-user-error",
+ "novarocks-workload-control",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "novarocks-resource-contract"
+version = "0.1.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
+name = "novarocks-result-render"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "chrono",
+ "chrono-tz",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-result-types",
+ "novarocks-type-contract",
+ "novarocks-value-arrays",
+]
+
+[[package]]
+name = "novarocks-result-types"
+version = "0.1.0"
+dependencies = [
+ "novarocks-failure-types",
+ "novarocks-json-value-format",
+]
+
+[[package]]
+name = "novarocks-rpc-trust"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -3919,153 +4044,6 @@ dependencies = [
  "tonic",
  "tower 0.5.2",
  "url",
-]
-
-[[package]]
-name = "novarocks-parser"
-version = "0.1.0"
-dependencies = [
- "novarocks-user-error",
- "recursive",
-]
-
-[[package]]
-name = "novarocks-physical-plan"
-version = "0.1.0"
-dependencies = [
- "arrow-array",
- "arrow-schema",
- "novarocks-connector-contract",
- "novarocks-constant-contract",
- "novarocks-expression-contract",
- "novarocks-failure-contract",
- "novarocks-function-contract",
- "novarocks-result-contract",
- "novarocks-type-contract",
-]
-
-[[package]]
-name = "novarocks-plan-codec"
-version = "0.1.0"
-dependencies = [
- "arrow",
- "arrow-buffer",
- "flatbuffers",
- "hex",
- "novarocks-arrow-batch-codec",
- "novarocks-arrow-ipc-frame",
- "novarocks-connector-contract",
- "novarocks-constant-contract",
- "novarocks-expression-contract",
- "novarocks-failure-contract",
- "novarocks-function-contract",
- "novarocks-functions",
- "novarocks-local-program",
- "novarocks-physical-plan",
- "novarocks-proto-codec",
- "novarocks-proto-models",
- "novarocks-result-contract",
- "novarocks-spi",
- "novarocks-type-contract",
- "prost 0.13.5",
-]
-
-[[package]]
-name = "novarocks-proto-codec"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "novarocks-execution-contract",
- "novarocks-proto-models",
- "novarocks-result-contract",
- "novarocks-spi",
- "novarocks-type-contract",
- "novarocks-types",
- "prost 0.13.5",
- "uuid",
-]
-
-[[package]]
-name = "novarocks-proto-models"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "proc-macro2",
- "prost 0.13.5",
- "prost-build",
- "prost-reflect",
- "prost-types 0.13.5",
- "protoc-bin-vendored",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "novarocks-query-application"
-version = "0.1.0"
-dependencies = [
- "arrow",
- "async-trait",
- "bytes",
- "chrono",
- "futures",
- "novarocks-config-value",
- "novarocks-connector-contract",
- "novarocks-constant-contract",
- "novarocks-coordination-contract",
- "novarocks-execution-contract",
- "novarocks-expression-contract",
- "novarocks-failpoint",
- "novarocks-failure-contract",
- "novarocks-function-contract",
- "novarocks-functions",
- "novarocks-logical-execution-protocol",
- "novarocks-parser",
- "novarocks-physical-plan",
- "novarocks-resource-contract",
- "novarocks-result-contract",
- "novarocks-result-render",
- "novarocks-spi",
- "novarocks-sql",
- "novarocks-sql-testkit",
- "novarocks-type-contract",
- "novarocks-types",
- "novarocks-user-error",
- "novarocks-workload-control",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "novarocks-resource-contract"
-version = "0.1.0"
-dependencies = [
- "url",
-]
-
-[[package]]
-name = "novarocks-result-contract"
-version = "0.1.0"
-dependencies = [
- "novarocks-failure-contract",
- "novarocks-json-value-format",
-]
-
-[[package]]
-name = "novarocks-result-render"
-version = "0.1.0"
-dependencies = [
- "arrow",
- "chrono",
- "chrono-tz",
- "novarocks-failure-contract",
- "novarocks-functions",
- "novarocks-result-contract",
- "novarocks-type-contract",
- "novarocks-value-arrays",
 ]
 
 [[package]]
@@ -4095,41 +4073,41 @@ dependencies = [
  "hex",
  "http",
  "libc",
- "novarocks-attempt-protocol",
- "novarocks-catalog-application",
+ "novarocks-attempt",
+ "novarocks-catalog",
  "novarocks-config-value",
  "novarocks-connector-contract",
- "novarocks-connector-iceberg",
- "novarocks-connector-iceberg-functions",
- "novarocks-connector-paimon",
  "novarocks-execution",
  "novarocks-execution-contract",
  "novarocks-expression",
- "novarocks-expression-contract",
+ "novarocks-expression-types",
  "novarocks-failpoint",
- "novarocks-frontend-application",
+ "novarocks-frontend",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-http-access",
+ "novarocks-iceberg",
+ "novarocks-iceberg-functions",
  "novarocks-local-program",
  "novarocks-memory",
- "novarocks-mv-application",
+ "novarocks-mv",
  "novarocks-native-adapter",
- "novarocks-native-trust",
+ "novarocks-paimon",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
- "novarocks-proto-models",
- "novarocks-query-application",
- "novarocks-result-contract",
+ "novarocks-proto",
+ "novarocks-query",
+ "novarocks-result-types",
+ "novarocks-rpc-trust",
  "novarocks-secret",
  "novarocks-spi",
  "novarocks-sql",
  "novarocks-sql-testkit",
- "novarocks-state-store-api",
+ "novarocks-state-store",
  "novarocks-state-store-runtime",
  "novarocks-state-store-sqlite",
  "novarocks-test-compile-to-execute",
- "novarocks-trino-adapter",
+ "novarocks-trino-http",
  "novarocks-type-contract",
  "novarocks-types",
  "novarocks-worker",
@@ -4160,7 +4138,7 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-control-runtime",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-resource-contract",
  "novarocks-secret",
  "novarocks-type-contract",
@@ -4182,18 +4160,18 @@ dependencies = [
  "chrono",
  "hex",
  "novarocks-connector-contract",
- "novarocks-connector-iceberg-functions",
  "novarocks-constant-contract",
  "novarocks-expression",
- "novarocks-expression-contract",
- "novarocks-failure-contract",
- "novarocks-function-contract",
+ "novarocks-expression-types",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-functions",
+ "novarocks-iceberg-functions",
  "novarocks-local-program",
- "novarocks-parser",
  "novarocks-physical-plan",
- "novarocks-result-contract",
+ "novarocks-result-types",
  "novarocks-spi",
+ "novarocks-sql-parser",
  "novarocks-sql-testkit",
  "novarocks-type-contract",
  "novarocks-types",
@@ -4202,6 +4180,14 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "tracing",
+]
+
+[[package]]
+name = "novarocks-sql-parser"
+version = "0.1.0"
+dependencies = [
+ "novarocks-user-error",
+ "recursive",
 ]
 
 [[package]]
@@ -4224,9 +4210,9 @@ dependencies = [
  "novarocks-cluster-harness",
  "novarocks-failpoint",
  "novarocks-fs",
- "novarocks-parser",
  "novarocks-spi",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-test-support",
  "novarocks-test-trino-client",
  "novarocks-types",
@@ -4246,22 +4232,36 @@ name = "novarocks-sql-testkit"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "novarocks-expression-contract",
+ "novarocks-expression-types",
  "novarocks-functions",
- "novarocks-parser",
  "novarocks-physical-plan",
  "novarocks-spi",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-types",
 ]
 
 [[package]]
-name = "novarocks-state-store-api"
+name = "novarocks-starrocks"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "bytes",
+ "futures",
+ "novarocks-connector-contract",
+ "novarocks-spi",
+ "reqwest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "novarocks-state-store"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-resource-contract",
  "sha2 0.10.9",
  "tokio",
@@ -4279,7 +4279,7 @@ dependencies = [
  "futures",
  "hex",
  "novarocks-secret",
- "novarocks-state-store-api",
+ "novarocks-state-store",
  "novarocks-state-store-testkit",
  "serde",
  "serde_json",
@@ -4301,7 +4301,7 @@ dependencies = [
  "hex",
  "mysql_async",
  "novarocks-secret",
- "novarocks-state-store-api",
+ "novarocks-state-store",
  "novarocks-state-store-testkit",
  "rustls",
  "serde",
@@ -4321,8 +4321,8 @@ dependencies = [
  "bytes",
  "futures",
  "hex",
- "novarocks-failure-contract",
- "novarocks-state-store-api",
+ "novarocks-failure-types",
+ "novarocks-state-store",
  "novarocks-state-store-testkit",
  "serde",
  "serde_json",
@@ -4338,9 +4338,9 @@ dependencies = [
  "bytes",
  "fs2",
  "log",
- "novarocks-failure-contract",
- "novarocks-query-application",
- "novarocks-state-store-api",
+ "novarocks-failure-types",
+ "novarocks-query",
+ "novarocks-state-store",
  "novarocks-state-store-testkit",
  "rusqlite",
  "tempfile",
@@ -4354,7 +4354,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "novarocks-state-store-api",
+ "novarocks-state-store",
  "tokio",
  "uuid",
 ]
@@ -4379,19 +4379,19 @@ dependencies = [
  "http",
  "libc",
  "novarocks-cluster-harness",
- "novarocks-connector-iceberg",
  "novarocks-execution",
  "novarocks-execution-contract",
- "novarocks-expression-contract",
+ "novarocks-expression-types",
  "novarocks-failpoint",
  "novarocks-fs",
  "novarocks-functions",
- "novarocks-native-trust",
+ "novarocks-iceberg",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
+ "novarocks-proto",
  "novarocks-proto-codec",
- "novarocks-proto-models",
- "novarocks-result-contract",
+ "novarocks-result-types",
+ "novarocks-rpc-trust",
  "novarocks-secret",
  "novarocks-spi",
  "novarocks-task-codec",
@@ -4417,9 +4417,9 @@ dependencies = [
 name = "novarocks-table-maintenance"
 version = "0.1.0"
 dependencies = [
- "novarocks-coordination-contract",
- "novarocks-failure-contract",
- "novarocks-query-application",
+ "novarocks-coordination-types",
+ "novarocks-failure-types",
+ "novarocks-query",
  "novarocks-type-contract",
  "tokio",
 ]
@@ -4430,9 +4430,9 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "novarocks-execution-contract",
+ "novarocks-proto",
  "novarocks-proto-codec",
- "novarocks-proto-models",
- "novarocks-result-contract",
+ "novarocks-result-types",
  "novarocks-spi",
  "novarocks-types",
  "prost 0.13.5",
@@ -4447,14 +4447,14 @@ dependencies = [
  "novarocks-connector-contract",
  "novarocks-execution",
  "novarocks-expression",
- "novarocks-expression-contract",
+ "novarocks-expression-types",
  "novarocks-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
- "novarocks-proto-models",
+ "novarocks-proto",
  "novarocks-sql",
  "novarocks-sql-testkit",
  "novarocks-type-contract",
@@ -4489,8 +4489,8 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures",
- "novarocks-connector-iceberg",
  "novarocks-fs",
+ "novarocks-iceberg",
  "novarocks-server-application",
  "novarocks-spi",
  "parquet",
@@ -4505,7 +4505,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-trino-adapter"
+name = "novarocks-trino-http"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -4516,14 +4516,14 @@ dependencies = [
  "hyper",
  "hyper-util",
  "novarocks-execution-contract",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-http-access",
- "novarocks-parser",
- "novarocks-query-application",
- "novarocks-result-contract",
+ "novarocks-query",
  "novarocks-result-render",
+ "novarocks-result-types",
  "novarocks-spi",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-types",
  "novarocks-user-error",
  "novarocks-workload-control",
@@ -4543,8 +4543,8 @@ version = "0.1.0"
 dependencies = [
  "arrow-schema",
  "icu_properties",
- "novarocks-failure-contract",
- "novarocks-result-contract",
+ "novarocks-failure-types",
+ "novarocks-result-types",
  "num-bigint 0.5.1",
 ]
 
@@ -4558,7 +4558,7 @@ dependencies = [
  "arrow-schema",
  "chrono",
  "novarocks-connector-contract",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-type-contract",
  "serde",
@@ -4580,7 +4580,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-data",
  "arrow-schema",
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-type-contract",
 ]
 
@@ -4604,12 +4604,12 @@ dependencies = [
  "novarocks-memory",
  "novarocks-memory-failure",
  "novarocks-physical-plan",
- "novarocks-result-contract",
+ "novarocks-result-types",
  "novarocks-spi",
  "novarocks-task-codec",
  "novarocks-type-contract",
  "novarocks-types",
- "novarocks-worker-protocol",
+ "novarocks-worker-decisions",
  "prost 0.13.5",
  "sha2 0.10.9",
  "tokio",
@@ -4618,7 +4618,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-worker-protocol"
+name = "novarocks-worker-decisions"
 version = "0.1.0"
 dependencies = [
  "novarocks-control-runtime-core",
@@ -4630,7 +4630,7 @@ dependencies = [
 name = "novarocks-workload-control"
 version = "0.1.0"
 dependencies = [
- "novarocks-failure-contract",
+ "novarocks-failure-types",
  "novarocks-resource-contract",
  "tokio",
  "url",

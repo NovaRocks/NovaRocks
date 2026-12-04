@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::codec::KeyspaceCodec;
 use super::txn::Mutation;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Direction, Key, RangePage, RangeRequest, StateRecord, StateStoreError, StateStoreErrorKind,
     Value, VersionToken,
 };
@@ -269,7 +269,7 @@ mod tests {
 
     use super::*;
     use crate::codec::ATTEMPT_TAG_BYTES;
-    use novarocks_state_store_api::{KeyRange, Precondition};
+    use novarocks_state_store::{KeyRange, Precondition};
 
     fn key(value: &'static [u8]) -> Key {
         Key::try_from(Bytes::from_static(value)).expect("key")

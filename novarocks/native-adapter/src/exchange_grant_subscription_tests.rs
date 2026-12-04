@@ -435,7 +435,7 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port, None).unwrap();
     // More than the former observation-layer limit; physical connection
-    // admission belongs to the existing Native transport owner.
+    // admission belongs to the existing RPC transport owner.
     let feeds = (0..33)
         .map(|_| {
             let mut request = subscription(base, 1);
@@ -585,7 +585,7 @@ fn well_formed_dataloss_details_preserve_remote_failure_without_a_second_byte_li
         .is_none()
     );
     let mut details = novarocks_task_codec::status::encode_failure_fact(fact).encode_to_vec();
-    // Unknown protobuf fields remain governed by the existing Native metadata
+    // Unknown protobuf fields remain governed by the existing RPC metadata
     // limit, rather than an additional observation-layer 4096-byte quota.
     prost::encoding::encode_key(
         127,
@@ -608,7 +608,7 @@ fn installed_plane(
     stream: ExchangeStreamIdentity,
     port: Arc<TestPort>,
 ) -> (
-    crate::exchange_data_plane::NativeExchangeDataPlane,
+    crate::exchange_data_plane::RpcExchangeDataPlane,
     Arc<novarocks_worker::TaskInboundCapabilities>,
 ) {
     use novarocks_execution_contract::{
@@ -637,7 +637,7 @@ fn installed_plane(
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(Arc::new(descriptor)).unwrap();
     (
-        crate::exchange_data_plane::NativeExchangeDataPlane::new(
+        crate::exchange_data_plane::RpcExchangeDataPlane::new(
             port,
             capabilities.clone(),
             stream.destination().backend_process_id(),
@@ -748,7 +748,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     let base = base_stream();
     let sender = base.source().task().backend_process_id();
     let port = Arc::new(TestPort::default());
-    let plane = crate::exchange_data_plane::NativeExchangeDataPlane::new(
+    let plane = crate::exchange_data_plane::RpcExchangeDataPlane::new(
         port,
         novarocks_worker::TaskInboundCapabilities::new(),
         base.destination().backend_process_id(),
@@ -772,7 +772,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
             .code(),
         Code::InvalidArgument
     );
-    let unavailable = crate::exchange_data_plane::NativeExchangeDataPlane::new(
+    let unavailable = crate::exchange_data_plane::RpcExchangeDataPlane::new(
         Arc::new(UnavailableExchangeReceiverPort),
         novarocks_worker::TaskInboundCapabilities::new(),
         base.destination().backend_process_id(),
@@ -789,22 +789,22 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
 
 #[test]
 fn caller_projection_requires_verified_backend_extension() {
-    use novarocks_native_trust::{
-        DeploymentId, NativeCallerSubject, NativeProcessIdentity, NativeServerAdmission,
-        NativeTransportMode, NativeTrust, ValidatedSharedSecret,
+    use novarocks_rpc_trust::{
+        DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission, RpcTransportMode,
+        RpcTrust, ValidatedSharedSecret,
     };
     let process = BackendProcessId::new_v7();
-    let trust = NativeTrust::new(
+    let trust = RpcTrust::new(
         DeploymentId::parse("unit-test").unwrap(),
         ValidatedSharedSecret::new(novarocks_secret::SecretValue::new(
             "0123456789abcdef0123456789abcdef",
         ))
         .unwrap(),
-        NativeCallerSubject::parse("be@127.0.0.1:9090").unwrap(),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("be@127.0.0.1:9090").unwrap(),
+        RpcTransportMode::Disabled,
     );
     trust
-        .bind_process_identity(NativeProcessIdentity::Backend(process))
+        .bind_process_identity(RpcProcessIdentity::Backend(process))
         .unwrap();
     let mut request = tonic::Request::new(());
     assert_eq!(
@@ -816,7 +816,7 @@ fn caller_projection_requires_verified_backend_extension() {
     trust
         .apply_client_authorization(request.metadata_mut())
         .unwrap();
-    let caller = NativeServerAdmission::new(trust)
+    let caller = RpcServerAdmission::new(trust)
         .admit_metadata(request.metadata())
         .unwrap();
     request.extensions_mut().insert(caller);
@@ -846,7 +846,7 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
         &self,
         _: wire::ApplyTaskOperationsRequest,
         _: crate::task_protocol::TaskIngressTiming,
-        _: Arc<NativeIngressOwnership>,
+        _: Arc<RpcIngressOwnership>,
     ) -> Result<wire::ApplyTaskOperationsResponse, Status> {
         unreachable!()
     }
@@ -860,7 +860,7 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
         &self,
         _: wire::ApplyTaskControlOperationsRequest,
         _: crate::task_protocol::TaskIngressTiming,
-        _: Arc<NativeIngressOwnership>,
+        _: Arc<RpcIngressOwnership>,
     ) -> Result<wire::ApplyTaskOperationsResponse, Status> {
         unreachable!()
     }
@@ -868,7 +868,7 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
         &self,
         _: wire::SubscribeTaskStatusRequest,
         _: std::time::Instant,
-        _: Arc<NativeIngressOwnership>,
+        _: Arc<RpcIngressOwnership>,
     ) -> Result<crate::task_protocol::TaskStatusEventStream, Status> {
         unreachable!()
     }
@@ -898,7 +898,7 @@ impl crate::catalog_prune_rpc::CatalogReachabilityAuthority for UnusedIngress {
 impl crate::runtime_filter_rpc::BackendRuntimeFilterEnvelopeIngress for UnusedIngress {
     fn accept(
         &self,
-        _: crate::runtime_filter_rpc::BackendNativeRuntimeFilterEnvelope,
+        _: crate::runtime_filter_rpc::BackendRuntimeFilterEnvelope,
     ) -> novarocks_worker::runtime_filter::domain::BackendIngressResult {
         unreachable!()
     }
@@ -911,12 +911,12 @@ impl novarocks_worker::WorkerAdmissionEpochAuthority for UnusedIngress {
 
 #[tokio::test]
 async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_methods() {
-    use crate::native_transport_admission::{NativeTransportAdmission, TransportClass};
+    use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_execution_contract::ordered_retained_stream::exchange::{
         ExchangeUnitDemand, ExchangeUnitItem,
     };
-    use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity};
-    use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
+    use novarocks_proto_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     use std::alloc::{GlobalAlloc, Layout, System};
 
     let authority = crate::backend_test_support::test_memory_authority();
@@ -938,15 +938,15 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     .unwrap();
     let port = Arc::new(TestPort::default());
     let (_, capabilities) = installed_plane(stream, port.clone());
-    let trust = crate::backend_test_support::test_backend_native_trust();
+    let trust = crate::backend_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(NativeProcessIdentity::Backend(
+        .bind_process_identity(RpcProcessIdentity::Backend(
             stream.source().task().backend_process_id(),
         ))
         .unwrap();
-    let receiver_trust = crate::backend_test_support::test_backend_native_trust();
+    let receiver_trust = crate::backend_test_support::test_backend_rpc_trust();
     receiver_trust
-        .bind_process_identity(NativeProcessIdentity::Backend(
+        .bind_process_identity(RpcProcessIdentity::Backend(
             stream.destination().backend_process_id(),
         ))
         .unwrap();
@@ -972,22 +972,22 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             Arc::new(UnusedIngress),
         ),
     );
-    let mut server = crate::NativeRpcListener::start_with_admission(
+    let mut server = crate::RpcListener::start_with_admission(
         "127.0.0.1",
         0,
         service,
         receiver_trust,
-        NativeIncomingAdapter::plaintext(),
+        RpcIncomingAdapter::plaintext(),
         "exchange-unit-test",
-        NativeEndpointDomain::BackendData,
+        RpcEndpointDomain::BackendData,
         "exchange-unit-test",
         || {},
         || {},
-        crate::native_server::NativeIngressConfig {
+        crate::rpc_server::RpcIngressConfig {
             worker_threads: 2,
             ..Default::default()
         },
-        NativeTransportAdmission::new().unwrap(),
+        RpcTransportAdmission::new().unwrap(),
         TransportClass::Data,
         None,
     )
@@ -995,14 +995,14 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     let runtime = BackendDataRuntime::new(
         tokio::runtime::Handle::current(),
         trust,
-        crate::BackendNativeTransport::Plaintext,
+        crate::BackendRpcTransport::Plaintext,
         crate::TransportMessageLimits::DEFAULT,
     )
     .with_transport_memory_observation(peer_observation);
-    let client = NativeRpcClient::new_backend_endpoint(
+    let client = RpcClient::new_backend_endpoint(
         runtime.clone(),
         RuntimeEndpoint::from_socket_addr(server.bound_addr())
-            .native_endpoint()
+            .rpc_endpoint()
             .clone(),
         stream.destination().backend_process_id(),
     );
@@ -1060,7 +1060,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         let cancelled = CancellationToken::new(); cancelled.cancel();
         assert!(matches!(client.deliver_exchange_unit_async(codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream, sender_count: 1, sender_id: 0, backend_number: 0, item: ExchangeUnitItem::End(ExchangeUnitSequence::try_new(2).unwrap()), payload: Bytes::new(), next_demand: None,
-        }), Duration::from_secs(2), cancelled).await, Err(crate::native_client::ExchangeRpcFailure::NotProcessed(_))));
+        }), Duration::from_secs(2), cancelled).await, Err(crate::rpc_client::ExchangeRpcFailure::NotProcessed(_))));
         // The remote handler is definitely executing before the local deadline.
         // Its blocking owner survives the caller's Unknown notification.
         let hold = Arc::new(DeliveryHold::default());
@@ -1087,7 +1087,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         exit_rx.await.unwrap();
 
         // Retained Worker close facts answer late data, End and demand on the
-        // real authenticated Native service without reentering the live port.
+        // real authenticated RPC service without reentering the live port.
         use novarocks_execution_contract::{
             ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeInbound,
             ExchangeStreamClose, ExchangeTopology, TaskDescriptor, TaskIdentity,
@@ -1157,26 +1157,25 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
 
     }).await;
     server.stop().unwrap();
-    result.expect("native unit fixture exceeded its failure watchdog");
+    result.expect("unit fixture exceeded its failure watchdog");
 }
 
 #[test]
 fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
-    use crate::native_channel_identity::InlineNativeChannelIdentity;
-    use crate::native_connection_key_capacity::NativeConnectionKeyCapacity;
-    use novarocks_proto_codec::native_rpc::NativeRpcMethod;
+    use crate::rpc_channel_identity::InlineRpcChannelIdentity;
+    use crate::rpc_connection_key_capacity::RpcConnectionKeyCapacity;
+    use novarocks_proto_codec::rpc::RpcMethod;
     let peer = BackendProcessId::new_v7();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
     let identity = |method| {
-        InlineNativeChannelIdentity::from_parts(Some(peer), endpoint.native_endpoint(), method)
-            .unwrap()
+        InlineRpcChannelIdentity::from_parts(Some(peer), endpoint.rpc_endpoint(), method).unwrap()
     };
-    let deliver = identity(NativeRpcMethod::DeliverExchangeUnit);
-    let register = identity(NativeRpcMethod::RegisterExchangeDemand);
-    let subscribe = identity(NativeRpcMethod::SubscribeExchangeGrants);
+    let deliver = identity(RpcMethod::DeliverExchangeUnit);
+    let register = identity(RpcMethod::RegisterExchangeDemand);
+    let subscribe = identity(RpcMethod::SubscribeExchangeGrants);
     assert_eq!(deliver, register);
     assert_eq!(register, subscribe);
-    let capacity = NativeConnectionKeyCapacity::new().unwrap();
+    let capacity = RpcConnectionKeyCapacity::new().unwrap();
     let first = capacity.claim(deliver).unwrap();
     assert_eq!(
         capacity.claim(register).unwrap_err().kind(),
@@ -1272,7 +1271,7 @@ struct RealUnitReceiverFixture {
     key: ExchangeReceiverKey,
     registry_key: novarocks_execution::runtime::exchange::ExchangeKey,
     descriptor: Arc<novarocks_execution_contract::TaskDescriptor>,
-    _preparation: crate::backend_task_execution::node_test_support::NativeNodePreparation,
+    _preparation: crate::backend_task_execution::node_test_support::RpcNodePreparation,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -1318,7 +1317,7 @@ fn real_unit_receiver_fixture(
         )
         .unwrap(),
     );
-    let preparation = crate::backend_task_execution::node_test_support::NativeNodePreparation::new(
+    let preparation = crate::backend_task_execution::node_test_support::RpcNodePreparation::new(
         stream.destination(),
     );
     let owner = Arc::new(
@@ -1329,7 +1328,7 @@ fn real_unit_receiver_fixture(
     let failure = Arc::new(RuntimeErrorState::for_task(owner.clone()));
     let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("real native receiver decoder"), failure.clone(),
+        MemTracker::new_root("real receiver decoder"), failure.clone(),
     ).unwrap();
     let port = Arc::new(ExecutionRuntimeExchangeReceiverPort::new(execution.clone()));
     let key = ExchangeReceiverKey {
@@ -1395,24 +1394,24 @@ fn start_real_unit_receiver_service(
     port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
     descriptor: Arc<novarocks_execution_contract::TaskDescriptor>,
 ) -> (
-    crate::NativeRpcListener,
-    Arc<NativeRpcClient>,
+    crate::RpcListener,
+    Arc<RpcClient>,
     Arc<novarocks_worker::TaskInboundCapabilities>,
 ) {
-    use crate::native_transport_admission::{NativeTransportAdmission, TransportClass};
-    use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity};
-    use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
+    use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
+    use novarocks_proto_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(descriptor).unwrap();
-    let trust = crate::backend_test_support::test_backend_native_trust();
+    let trust = crate::backend_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(NativeProcessIdentity::Backend(
+        .bind_process_identity(RpcProcessIdentity::Backend(
             stream.source().task().backend_process_id(),
         ))
         .unwrap();
-    let receiver_trust = crate::backend_test_support::test_backend_native_trust();
+    let receiver_trust = crate::backend_test_support::test_backend_rpc_trust();
     receiver_trust
-        .bind_process_identity(NativeProcessIdentity::Backend(
+        .bind_process_identity(RpcProcessIdentity::Backend(
             stream.destination().backend_process_id(),
         ))
         .unwrap();
@@ -1438,22 +1437,22 @@ fn start_real_unit_receiver_service(
             Arc::new(UnusedIngress),
         ),
     );
-    let server = crate::NativeRpcListener::start_with_admission(
+    let server = crate::RpcListener::start_with_admission(
         "127.0.0.1",
         0,
         service,
         receiver_trust,
-        NativeIncomingAdapter::plaintext(),
+        RpcIncomingAdapter::plaintext(),
         "real-exchange-unit-test",
-        NativeEndpointDomain::BackendData,
+        RpcEndpointDomain::BackendData,
         "real-exchange-unit-test",
         || {},
         || {},
-        crate::native_server::NativeIngressConfig {
+        crate::rpc_server::RpcIngressConfig {
             worker_threads: 2,
             ..Default::default()
         },
-        NativeTransportAdmission::new().unwrap(),
+        RpcTransportAdmission::new().unwrap(),
         TransportClass::Data,
         None,
     )
@@ -1461,13 +1460,13 @@ fn start_real_unit_receiver_service(
     let runtime = BackendDataRuntime::new(
         tokio::runtime::Handle::current(),
         trust,
-        crate::BackendNativeTransport::Plaintext,
+        crate::BackendRpcTransport::Plaintext,
         crate::TransportMessageLimits::DEFAULT,
     );
-    let client = Arc::new(NativeRpcClient::new_backend_endpoint(
+    let client = Arc::new(RpcClient::new_backend_endpoint(
         runtime,
         RuntimeEndpoint::from_socket_addr(server.bound_addr())
-            .native_endpoint()
+            .rpc_endpoint()
             .clone(),
         stream.destination().backend_process_id(),
     ));
@@ -1487,7 +1486,7 @@ async fn authenticated_tonic_unknown_reply_and_decoding_replay_preserve_real_dec
     use novarocks_execution_contract::{ExchangeCloseDisposition, ExchangeDeliveryRequirement};
 
     // If an assertion unwinds, release the actual blocking handler before the
-    // Native server's own Drop joins it. This does not author receiver closure.
+    // RPC server's own Drop joins it. This does not author receiver closure.
     struct ReleaseDecode(Arc<DeliveryHold>);
     impl Drop for ReleaseDecode {
         fn drop(&mut self) {
@@ -1561,7 +1560,7 @@ async fn authenticated_tonic_unknown_reply_and_decoding_replay_preserve_real_dec
             first_client.deliver_exchange_unit_async(first_frame, Duration::from_millis(150), CancellationToken::new()).await
         });
         observation.hold.entered.notified().await;
-        assert!(matches!(first.await.unwrap(), Err(crate::native_client::ExchangeRpcFailure::Unknown(_))));
+        assert!(matches!(first.await.unwrap(), Err(crate::rpc_client::ExchangeRpcFailure::Unknown(_))));
         assert!(owner.accepted().is_none());
         // This request must return while the original still owns Decoding.
         // Its response is custody0, rather than a false admission/consumption.
@@ -1591,7 +1590,7 @@ async fn authenticated_tonic_unknown_reply_and_decoding_replay_preserve_real_dec
     drop(release_on_exit);
     port.cancel(key);
     server.stop().unwrap();
-    result.expect("real native decoder regression exceeded its failure watchdog");
+    result.expect("real decoder regression exceeded its failure watchdog");
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -1607,7 +1606,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
     };
 
     async fn demand(
-        client: &NativeRpcClient,
+        client: &RpcClient,
         stream: ExchangeStreamIdentity,
         operation: codec::ExchangeDemandOperation,
     ) -> Result<ExchangeStreamFacts, FailureFact> {
@@ -1713,18 +1712,18 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
     }).await;
     fixture.port.cancel(fixture.key);
     server.stop().unwrap();
-    result.expect("real native stop-before-demand regression exceeded its failure watchdog");
+    result.expect("real stop-before-demand regression exceeded its failure watchdog");
 }
 
 #[tokio::test]
 async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiver_at_demand() {
-    use crate::native_transport_admission::{NativeTransportAdmission, TransportClass};
+    use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_execution_contract::failure::FailureProjection;
     use novarocks_execution_contract::ordered_retained_stream::exchange::{
         ExchangeReceiptError, ExchangeUnitDemand, ExchangeUnitItem,
     };
-    use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity};
-    use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
+    use novarocks_proto_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let wide = 96 * 1024 * 1024;
     let payload_len = 65 * 1024 * 1024;
     let base = base_stream();
@@ -1738,15 +1737,15 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
     let port = Arc::new(TestPort::default());
     port.grantable.store(wide as u64, Ordering::Relaxed);
     let (_, capabilities) = installed_plane(stream, port.clone());
-    let trust = crate::backend_test_support::test_backend_native_trust();
+    let trust = crate::backend_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(NativeProcessIdentity::Backend(
+        .bind_process_identity(RpcProcessIdentity::Backend(
             stream.source().task().backend_process_id(),
         ))
         .unwrap();
-    let receiver_trust = crate::backend_test_support::test_backend_native_trust();
+    let receiver_trust = crate::backend_test_support::test_backend_rpc_trust();
     receiver_trust
-        .bind_process_identity(NativeProcessIdentity::Backend(
+        .bind_process_identity(RpcProcessIdentity::Backend(
             stream.destination().backend_process_id(),
         ))
         .unwrap();
@@ -1772,25 +1771,25 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
             Arc::new(UnusedIngress),
         ),
     );
-    let mut server = crate::NativeRpcListener::start_with_admission(
+    let mut server = crate::RpcListener::start_with_admission(
         "127.0.0.1",
         0,
         service,
         receiver_trust,
-        NativeIncomingAdapter::plaintext(),
+        RpcIncomingAdapter::plaintext(),
         "exchange-wide-unit-test",
-        NativeEndpointDomain::BackendData,
+        RpcEndpointDomain::BackendData,
         "exchange-wide-unit-test",
         || {},
         || {},
-        crate::native_server::NativeIngressConfig {
+        crate::rpc_server::RpcIngressConfig {
             worker_threads: 2,
             ordinary_request_max_bytes: wide,
             ordinary_response_max_bytes: wide,
             control_response_max_bytes: wide,
             ..Default::default()
         },
-        NativeTransportAdmission::new().unwrap(),
+        RpcTransportAdmission::new().unwrap(),
         TransportClass::Data,
         None,
     )
@@ -1798,7 +1797,7 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
     let runtime = BackendDataRuntime::new(
         tokio::runtime::Handle::current(),
         trust,
-        crate::BackendNativeTransport::Plaintext,
+        crate::BackendRpcTransport::Plaintext,
         crate::TransportMessageLimits {
             ordinary_request_max_bytes: wide,
             ordinary_response_max_bytes: wide,
@@ -1806,10 +1805,10 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
             control_response_max_bytes: wide,
         },
     );
-    let client = NativeRpcClient::new_backend_endpoint(
+    let client = RpcClient::new_backend_endpoint(
         runtime,
         RuntimeEndpoint::from_socket_addr(server.bound_addr())
-            .native_endpoint()
+            .rpc_endpoint()
             .clone(),
         stream.destination().backend_process_id(),
     );

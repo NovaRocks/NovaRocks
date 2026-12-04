@@ -236,7 +236,7 @@ fn missing_pool_and_bad_ordinal_return_exact_errors_and_observed_ordinary_tails(
         })
         .unwrap_err();
         assert_eq!(error, expected);
-        use novarocks_failure_contract::{FailureClass, FailureProjection, domain};
+        use novarocks_failure_types::{FailureClass, FailureProjection, domain};
         assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
         assert_eq!(
             error.failure_fact().reason().domain(),

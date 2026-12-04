@@ -1,0 +1,199 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Ordered kind projection after the caller admits resources and binds source IDs.
+//! This leaf neither authors namespaces nor clones type or binding definitions.
+
+use super::{ExpressionCodecError, PreparedExpressionIds};
+use crate::allocation_exit_v2::reserve_exit;
+use novarocks_expression_types::{ExprKind, ExprNode, ValueAddress};
+use novarocks_physical_plan::{
+    ExprId, WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
+};
+use novarocks_proto::{physical_control_v2, physical_package_v2 as wire};
+use novarocks_type_contract::CompileCheckpoints;
+
+pub(super) fn encode_kind(
+    node: &ExprNode,
+    authored: &PreparedExpressionIds<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<wire::expression_definition::Kind, ExpressionCodecError> {
+    use wire::expression_definition::Kind;
+    // The borrowed variant has been visited; children are observed separately.
+    work.step()?;
+    Ok(match &node.kind {
+        ExprKind::Value(ValueAddress::Input(value)) => Kind::ValueId(value.get()),
+        ExprKind::Value(ValueAddress::Local(binding)) => Kind::LocalValueExprId(binding.get()),
+        ExprKind::Let { value, body } => Kind::LetExpression(wire::LetExpression {
+            value_expr_id: Some(value.get()),
+            body_expr_id: Some(body.get()),
+        }),
+        ExprKind::LambdaParameter { lambda, ordinal } => {
+            Kind::LambdaParameter(wire::LambdaParameter {
+                lambda_expr_id: Some(lambda.get()),
+                ordinal: *ordinal,
+            })
+        }
+        ExprKind::Constant(reference) => Kind::Constant(wire::ConstantReference {
+            pool_id: Some(reference.pool.get()),
+            row_ordinal: reference.ordinal,
+        }),
+
+        ExprKind::Conjunction { args } => Kind::Conjunction(wire::ExpressionIds {
+            expr_ids: expression_ids(args, work)?,
+        }),
+        ExprKind::Disjunction { args } => Kind::Disjunction(wire::ExpressionIds {
+            expr_ids: expression_ids(args, work)?,
+        }),
+        ExprKind::FunctionCall { args, .. } => {
+            let binding = required_binding(authored.function_binding_id)?;
+            Kind::FunctionCall(wire::FunctionCall {
+                function_binding_id: Some(binding),
+                argument_expr_ids: expression_ids(args, work)?,
+            })
+        }
+        ExprKind::Lambda {
+            parameter_types,
+            body,
+        } => {
+            let count_matches = parameter_types.len() == authored.lambda_parameter_type_ids.len();
+            work.step()?;
+            if !count_matches {
+                return Err(ExpressionCodecError::InvalidShape(
+                    "lambda parameter type IDs do not match its parameters",
+                ));
+            }
+            Kind::Lambda(wire::LambdaExpression {
+                parameter_value_type_ids: project(
+                    authored.lambda_parameter_type_ids,
+                    work,
+                    |id| *id,
+                )?,
+                body_expr_id: Some(body.get()),
+            })
+        }
+        ExprKind::Cast {
+            expr, cast_mode, ..
+        } => Kind::Cast(wire::CastExpression {
+            expr_id: Some(expr.get()),
+            target_carrier_type_id: Some(authored.root_carrier_type_id.ok_or(
+                ExpressionCodecError::InvalidShape("cast is missing its authored root carrier ID"),
+            )?),
+            cast_mode: super::encode_trino_cast_mode(*cast_mode),
+        }),
+        ExprKind::IsNull { expr, negated } => Kind::IsNull(wire::IsNullExpression {
+            expr_id: Some(expr.get()),
+            negated: *negated,
+        }),
+        ExprKind::Case {
+            ieee_float_equality,
+            operand,
+            when_then,
+            else_expr,
+        } => Kind::CaseExpression(wire::CaseExpression {
+            ieee_float_equality: Some(*ieee_float_equality),
+            operand_expr_id: operand.map(ExprId::get),
+            arms: project(when_then, work, |(when, then)| wire::WhenThen {
+                when_expr_id: Some(when.get()),
+                then_expr_id: Some(then.get()),
+            })?,
+            else_expr_id: else_expr.map(ExprId::get),
+        }),
+    })
+}
+
+fn required_binding(id: Option<u32>) -> Result<u32, ExpressionCodecError> {
+    id.ok_or(ExpressionCodecError::InvalidShape(
+        "function call is missing its authored binding ID",
+    ))
+}
+
+fn expression_ids(
+    ids: &[ExprId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<u32>, ExpressionCodecError> {
+    project(ids, work, |id| id.get())
+}
+
+fn project<T, U>(
+    items: &[T],
+    work: &mut CompileCheckpoints<'_>,
+    mut map: impl FnMut(&T) -> U,
+) -> Result<Vec<U>, ExpressionCodecError> {
+    let mut output = Vec::new();
+    // Allocation requests were admitted by the caller. Reserve is opaque;
+    // preserve original control precedence on both success and refusal.
+    work.flush()?;
+    let reserved = output.try_reserve_exact(items.len());
+    reserve_exit::<ExpressionCodecError>(reserved, work)?;
+    for item in items {
+        output.push(map(item));
+        work.step()?;
+    }
+    Ok(output)
+}
+
+pub(crate) fn window_frame(
+    frame: &WindowFrame,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<wire::WindowFrame, ExpressionCodecError> {
+    let units = match frame.units {
+        WindowFrameUnits::Rows => wire::WindowFrameUnits::Rows,
+        WindowFrameUnits::Range => wire::WindowFrameUnits::Range,
+        WindowFrameUnits::Groups => wire::WindowFrameUnits::Groups,
+    } as i32;
+    let exclusion = match frame.exclusion {
+        WindowFrameExclusion::NoOthers => wire::WindowFrameExclusion::NoOthers,
+        WindowFrameExclusion::CurrentRow => wire::WindowFrameExclusion::CurrentRow,
+        WindowFrameExclusion::Group => wire::WindowFrameExclusion::Group,
+        WindowFrameExclusion::Ties => wire::WindowFrameExclusion::Ties,
+    } as i32;
+    work.step()?;
+    Ok(wire::WindowFrame {
+        units,
+        start: Some(window_bound(frame.start, work)?),
+        end: Some(window_bound(frame.end, work)?),
+        exclusion,
+    })
+}
+
+fn window_bound(
+    bound: WindowBound,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<wire::WindowBound, ExpressionCodecError> {
+    use wire::window_bound::Kind;
+    let kind = match bound {
+        WindowBound::UnboundedPreceding => Kind::UnboundedPreceding(physical_control_v2::Empty {}),
+        WindowBound::Preceding(expr) => Kind::Preceding(wire::ConstantReference {
+            pool_id: Some(expr.pool.get()),
+            row_ordinal: expr.ordinal,
+        }),
+        WindowBound::CurrentRow => Kind::CurrentRow(physical_control_v2::Empty {}),
+        WindowBound::Following(expr) => Kind::Following(wire::ConstantReference {
+            pool_id: Some(expr.pool.get()),
+            row_ordinal: expr.ordinal,
+        }),
+        WindowBound::UnboundedFollowing => Kind::UnboundedFollowing(physical_control_v2::Empty {}),
+    };
+    work.step()?;
+    Ok(wire::WindowBound { kind: Some(kind) })
+}
+
+#[cfg(test)]
+mod tests {
+    include!("kind_tests.rs");
+}

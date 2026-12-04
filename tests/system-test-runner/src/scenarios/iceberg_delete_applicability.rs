@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native verification of independently generated Iceberg delete fixtures.
+//! Verification of independently generated Iceberg delete fixtures.
 
 use super::connector::{
     await_resource_convergence, connector_reader_environment, require_three_backends,
@@ -202,7 +202,7 @@ fn row_bag(case: &Value) -> Result<Vec<ExpectedRow>> {
 async fn immutable_artifacts(
     rest: &IsolatedIcebergRestFixture,
     input: &PreparedInput,
-) -> Result<novarocks_connector_iceberg::iceberg::io::FileIO> {
+) -> Result<novarocks_iceberg::iceberg::io::FileIO> {
     use novarocks_fs::{
         FileCancellation, FileIdentity, FileReadRange, FsAccessResolver, ObjectStoreAccessContext,
         ObjectStoreConfig, ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, SecretValue,
@@ -210,7 +210,7 @@ async fn immutable_artifacts(
     use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
     let identity = rest.static_s3_identity();
     let endpoint = &rest.endpoints().minio_endpoint;
-    let io = novarocks_connector_iceberg::iceberg::io::FileIO::new_with_memory();
+    let io = novarocks_iceberg::iceberg::io::FileIO::new_with_memory();
     let provider_pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
     let config = ObjectStoreConfig {
         endpoint: endpoint.clone(),
@@ -399,12 +399,12 @@ impl Scenario for IcebergDeleteApplicability {
             expected.sort();
             ensure!(
                 actual == expected,
-                "native row bag differs from independent oracle for {}: actual={actual:?}, expected={expected:?}",
+                "row bag differs from independent oracle for {}: actual={actual:?}, expected={expected:?}",
                 case["case"]
             );
             observations.push(json!({"case":case["case"],"snapshot":snapshot,"metadata":case["metadata"],"row_bag":actual}));
         }
-        await_resource_convergence(context, &baseline, "native delete applicability reads")?;
+        await_resource_convergence(context, &baseline, "delete applicability reads")?;
         let events = input.proxy.take_event_log()?.into_iter().map(|e| json!({"kind":format!("{:?}",e.kind),"request_id":e.request_id,"connection_id":e.connection_id,"elapsed_ms":e.elapsed_millis,"method":e.method.as_str(),"object_id":e.object_id,"range":e.range,"bytes":e.bytes})).collect::<Vec<_>>();
         ensure!(
             input.proxy.snapshot().event_overflow == 0,

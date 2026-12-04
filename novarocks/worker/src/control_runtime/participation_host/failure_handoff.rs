@@ -481,7 +481,7 @@ impl ParticipationHostRecord {
             .drained()
             .map_err(ParticipationIoHandoffError::Failure)?;
         if let WorkerAction::Participation(
-            novarocks_worker_protocol::participation::ParticipationEffect::LoadInput {
+            novarocks_worker_decisions::participation::ParticipationEffect::LoadInput {
                 task,
                 payload,
                 ..
@@ -581,8 +581,8 @@ impl ParticipationHostRecord {
         if matches!(
             &ticket.effect,
             WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::RetireTask { .. }
-                    | novarocks_worker_protocol::participation::ParticipationEffect::FinalizeTaskExecution { .. }
+                novarocks_worker_decisions::participation::ParticipationEffect::RetireTask { .. }
+                    | novarocks_worker_decisions::participation::ParticipationEffect::FinalizeTaskExecution { .. }
             )
         ) {
             return match self.retain_failed_retirement_ticket(ticket) {
@@ -603,14 +603,14 @@ impl ParticipationHostRecord {
         let result = match &ticket.effect {
             WorkerAction::Reply(_) => self.finish_failed_reply_effect(&stage, ticket),
             WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::Subscribe { .. },
+                novarocks_worker_decisions::participation::ParticipationEffect::Subscribe { .. },
             ) => self.settle_failed_subscribe(&stage, ticket),
             // A refused mechanical read preparation never ran a getter.
             // Its reply was superseded by this real failure session; any
             // already-installed Ready pin remains with the original R cell.
             // The Started ticket could not have released its dependent reply.
             WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::PrepareReadPayload { .. },
+                novarocks_worker_decisions::participation::ParticipationEffect::PrepareReadPayload { .. },
             ) => self.complete_host_effect(ticket).map_err(|refusal| {
                 (
                     crate::control_runtime::participation_host::requests::ParticipationRequestError::ActorTurn(
@@ -624,13 +624,13 @@ impl ParticipationHostRecord {
             // metadata handlers own no foreign body; original Source custody
             // remains in the Task and is independently drained above.
             WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::PublishTask { .. }
-                | novarocks_worker_protocol::participation::ParticipationEffect::PublishMetrics { .. }
-                | novarocks_worker_protocol::participation::ParticipationEffect::PublishTaskConvergence {
+                novarocks_worker_decisions::participation::ParticipationEffect::PublishTask { .. }
+                | novarocks_worker_decisions::participation::ParticipationEffect::PublishMetrics { .. }
+                | novarocks_worker_decisions::participation::ParticipationEffect::PublishTaskConvergence {
                     ..
                 }
-                | novarocks_worker_protocol::participation::ParticipationEffect::PublishConclusion { .. }
-                | novarocks_worker_protocol::participation::ParticipationEffect::PublishParticipationConvergence {
+                | novarocks_worker_decisions::participation::ParticipationEffect::PublishConclusion { .. }
+                | novarocks_worker_decisions::participation::ParticipationEffect::PublishParticipationConvergence {
                     ..
                 },
             ) => self.complete_host_effect(ticket).map_err(|refusal| {

@@ -763,7 +763,7 @@ mod tests {
 
     #[test]
     fn canonical_field_clone_requests_preserve_every_original_caller_refusal_prefix() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         for changed in [false, true] {
             let (result, trace) = field_clone_case(changed, None);
             assert!(result.is_ok());

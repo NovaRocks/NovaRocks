@@ -288,7 +288,7 @@ impl FailureArtifactRecorder {
                 "header": &execution.header, "rows": &execution.rows,
                 "complete":complete,"result_statements":&execution.result_statements,
                 // Preserve only identities already carried by client results.
-                // These neither identify Native Tasks nor infer a failed request.
+                // These neither identify Tasks nor infer a failed request.
                 "client_result_query_ids": execution.typed_results.iter()
                     .map(|result| result.query_id.as_str()).collect::<Vec<_>>(),
             }))?,

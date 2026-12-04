@@ -24,7 +24,7 @@ use crate::catalog_control::add_files::{
 use crate::commit::fast_append::CompactFastAppendPreparer;
 use crate::commit::filter_delete::FilterDeletePreparer;
 use crate::iceberg::{TableUpdate, spec::Operation};
-use novarocks_failure_contract::FailureProjection;
+use novarocks_failure_types::FailureProjection;
 
 mod registration_checks;
 #[cfg(test)]

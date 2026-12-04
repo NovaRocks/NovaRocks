@@ -16,7 +16,7 @@
 // under the License.
 
 use mysql_async::{DriverError, Error, IoError, TlsError};
-use novarocks_state_store_api::{StateStoreError, StateStoreErrorKind};
+use novarocks_state_store::{StateStoreError, StateStoreErrorKind};
 
 #[derive(Clone, Copy)]
 enum MysqlTlsErrorClass {
@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn native_lock_errors_preserve_transaction_disposition() {
+    fn lock_errors_preserve_transaction_disposition() {
         assert_eq!(
             classify_server_transaction_disposition(1205),
             MysqlTransactionDisposition::RollbackRequired

@@ -25,8 +25,8 @@ use super::{
 use crate::scenarios::{
     connector::{connector_launch_config, create_catalog, create_warehouse},
     exchange_flow::{self, ExplainedReceiver, explain_with_settings, file_geometry, retain},
-    native_sql_controls::SelectedStatement,
     query_lifecycle::{await_resource_convergence, resource_snapshot},
+    sql_execution_controls::SelectedStatement,
     writer_statement_actor::combine,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -55,7 +55,7 @@ const WITNESS_BACKENDS: usize = 3;
 const MATCH_PROBES: i64 = 48;
 const MATCH_BUILDS: i64 = 12;
 const GROUP_ROWS_PER_FILE: i64 = 4096;
-const HASH_V1: &str = "algorithm=novarocks.native-exchange.v1";
+const HASH_V1: &str = "algorithm=novarocks.exchange.v1";
 
 #[derive(Default)]
 pub(super) struct JsonRelationalKeys {
@@ -138,16 +138,17 @@ impl Scenario for JsonRelationalKeys {
             super::super::declarations::for_module("query_lifecycle", self.name(), true);
         declaration.impact.paths.extend(
             [
-                "novarocks/sql/**",
-                "novarocks/execution/**",
-                "novarocks/functions/src/json_canonical*.rs",
-                "novarocks/functions/src/builtin/json_canonical*.rs",
-                "novarocks/functions/src/builtin/aggregate_any_value*.rs",
+                "novarocks/sql/planner/**",
+                "novarocks/sql/testkit/**",
+                "novarocks/execution/kernel/**",
+                "novarocks/scalar/functions/src/json_canonical*.rs",
+                "novarocks/scalar/functions/src/builtin/json_canonical*.rs",
+                "novarocks/scalar/functions/src/builtin/aggregate_any_value*.rs",
                 "novarocks/type-contract/**",
-                "novarocks/local-compiler/**",
-                "novarocks/local-program/**",
-                "novarocks/physical-plan/**",
-                "novarocks/plan-codec/**",
+                "novarocks/execution/local-compiler/**",
+                "novarocks/execution/local-program/**",
+                "novarocks/execution/physical-plan/**",
+                "novarocks/execution/plan-codec/**",
                 "novarocks/failpoint/**",
                 "idl/novarocks/physical_package_v2.proto",
                 "tests/system-test-runner/src/scenarios/json_membership.rs",
@@ -158,7 +159,7 @@ impl Scenario for JsonRelationalKeys {
             .map(str::to_owned),
         );
         declaration.basis = Some(
-            "Fresh native FE+3BE and private Hadoop Iceberg splits. Independently differing raw key routes and actual nonempty exchange handoffs tie each result to the original Tasks and backend processes.",
+            "Fresh FE+3BE and private Hadoop Iceberg splits. Independently differing raw key routes and actual nonempty exchange handoffs tie each result to the original Tasks and backend processes.",
         );
         declaration
     }
@@ -189,7 +190,7 @@ impl Scenario for JsonRelationalKeys {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
             cluster_size == WITNESS_BACKENDS,
-            "JSON relation witnesses require native 1FE+3BE"
+            "JSON relation witnesses require 1FE+3BE"
         );
         let specs = Phase::ALL.into_iter().map(|phase| StatementSpec {
             sql: phase.sql(),
@@ -216,7 +217,7 @@ impl Scenario for JsonRelationalKeys {
         let backend_count = context.handle().be_count();
         ensure!(
             backend_count == WITNESS_BACKENDS,
-            "JSON relation witnesses require native 1FE+3BE"
+            "JSON relation witnesses require 1FE+3BE"
         );
         context.recheck_live_process_launch_identities()?;
         let pair = RawPair::choose(backend_count)?;
@@ -345,25 +346,25 @@ impl JsonWork for FixtureWork {
 struct RawPair {
     left: &'static str,
     right: &'static str,
-    left_native: Vec<u8>,
-    right_native: Vec<u8>,
+    left_json: Vec<u8>,
+    right_json: Vec<u8>,
 }
 
 impl RawPair {
     fn choose(backends: usize) -> Result<Self> {
         let left = "1";
-        let left_native = parse(left, &mut FixtureWork).context("encode original JSON probe")?;
+        let left_json = parse(left, &mut FixtureWork).context("encode original JSON probe")?;
         for right in ["1.0", "1.00", "1.000", "1.0000", "1.00000", "1.000000"] {
-            let right_native =
+            let right_json =
                 parse(right, &mut FixtureWork).context("encode original JSON build")?;
             if (2..=backends)
-                .all(|count| raw_route(&left_native, count) != raw_route(&right_native, count))
+                .all(|count| raw_route(&left_json, count) != raw_route(&right_json, count))
             {
                 return Ok(Self {
                     left,
                     right,
-                    left_native,
-                    right_native,
+                    left_json,
+                    right_json,
                 });
             }
         }
@@ -375,21 +376,21 @@ impl RawPair {
             actual_count > 1,
             "counterexample needs an actual distributed destination count"
         );
-        let left = raw_route(&self.left_native, actual_count);
-        let right = raw_route(&self.right_native, actual_count);
+        let left = raw_route(&self.left_json, actual_count);
+        let right = raw_route(&self.right_json, actual_count);
         ensure!(
-            self.left_native != self.right_native && left != right,
+            self.left_json != self.right_json && left != right,
             "the original representations would not distinguish actual {actual_count}-way routing"
         );
         Ok(json!({
             "destination_count":actual_count, "algorithm":HASH_V1,
-            "left":{"text":self.left,"native":self.left_native,"raw_partition":left},
-            "right":{"text":self.right,"native":self.right_native,"raw_partition":right},
+            "left":{"text":self.left,"native":self.left_json,"raw_partition":left},
+            "right":{"text":self.right,"native":self.right_json,"raw_partition":right},
         }))
     }
 }
 
-// Independent NativeExchangeV1 calculation for one ordinary byte-array key:
+// Independent ExchangeV1 calculation for one ordinary byte-array key:
 // its leaf byte hash, its byte carrier field hash, then the row combine.
 fn raw_route(value: &[u8], destinations: usize) -> usize {
     const SEED: u64 = 0xcbf29ce484222325;

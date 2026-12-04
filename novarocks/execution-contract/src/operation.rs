@@ -26,7 +26,7 @@
 //! success.
 //!
 //! Endpoint retry, dispatch, admission, and resource policy belongs to the
-//! query application, Worker, or Native adapter rather than this contract.
+//! query application, Worker, or RPC adapter rather than this contract.
 
 use std::fmt;
 use std::time::Duration;

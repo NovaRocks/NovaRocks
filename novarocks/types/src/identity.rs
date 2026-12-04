@@ -211,7 +211,7 @@ impl QueryId {
     }
 
     /// Returns the process attribution carried by a query id allocated by the
-    /// native frontend allocator.  A non-positive low half is not an
+    /// frontend allocator.  A non-positive low half is not an
     /// attributable local sequence and is therefore rejected rather than
     /// guessed.
     pub const fn process_attribution(self) -> Option<QueryIdAttribution> {
@@ -225,7 +225,7 @@ impl fmt::Display for QueryId {
     }
 }
 
-/// Transport-neutral validation failure for a native execution identity.
+/// Transport-neutral validation failure for an execution identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionIdentityError {
     ZeroAttemptId,
@@ -362,7 +362,7 @@ impl fmt::Display for TaskId {
     }
 }
 
-/// Process-local, high-entropy namespace carried in the high half of a native
+/// Process-local, high-entropy namespace carried in the high half of a
 /// query identity.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct QueryProcessNamespace(u64);
@@ -419,7 +419,7 @@ impl fmt::Display for LocalQuerySequence {
 }
 
 /// Typed diagnostic view of the process namespace and local sequence embedded
-/// in a native query id.
+/// in a query id.
 // Design: ADR-0092 (docs/adr/ADR-0092-process-scoped-query-execution-attribution.md)
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct QueryIdAttribution {

@@ -11,7 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-failure-contract.workspace = true
+novarocks-failure-types.workspace = true
 arrow-schema.workspace = true
 bytes.workspace = true
 novarocks-type-contract.workspace = true

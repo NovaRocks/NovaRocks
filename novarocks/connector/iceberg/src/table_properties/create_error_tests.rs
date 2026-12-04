@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
-use novarocks_failure_contract::FailureProjection;
+use novarocks_failure_types::FailureProjection;
 use novarocks_spi::connector::{
     ConnectorErrorKind, ConnectorOperationControl, DdlPropertyChange, InvalidTableProperty,
 };
@@ -92,7 +92,7 @@ fn create_typed_integer_and_data_size_values_keep_actual_property_causes() {
         .source_error()
         .source()
         .unwrap()
-        .downcast_ref::<novarocks_failure_contract::SharedFailureCause>()
+        .downcast_ref::<novarocks_failure_types::SharedFailureCause>()
         .unwrap()
         .downcast_ref::<DataSizePropertyFailure>()
         .unwrap();
@@ -128,7 +128,7 @@ fn partition_missing_actual_schema_source_and_grammar_are_property_data() {
 }
 #[test]
 fn property_control_capability_and_internal_paths_are_not_reclassified() {
-    let source = novarocks_failure_contract::SharedFailureCause::new(ConnectorError::new(
+    let source = novarocks_failure_types::SharedFailureCause::new(ConnectorError::new(
         ConnectorErrorKind::InvalidRequest,
         "original Source data",
     ));

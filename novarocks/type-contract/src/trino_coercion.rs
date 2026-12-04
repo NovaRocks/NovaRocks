@@ -15,7 +15,7 @@
 // limitations under the License.
 
 use arrow_schema::{DataType, Field, FieldRef};
-use novarocks_result_contract::{CharacterKind, CharacterType};
+use novarocks_result_types::{CharacterKind, CharacterType};
 use std::{alloc::Layout, sync::Arc};
 
 use crate::{

@@ -14,11 +14,11 @@ G1a 对签名相同的列逐值比较：JSON 数字用十进制解析，字符�
 
 探针只消费入口传入的 `--trino-image` 精确 image ID 与（JDBC）`--trino-jdbc-jar` 宿主路径，不查候选镜像或核对版本。脱离 runner 手工运行时，先以 `docker/fixture-inputs/provision.sh --consumer image:trino --result <file>` 取得引用；驱动按声明的 artifact 取得。缺少引用或驱动直接报错。探针的 Docker 客户端与 Linux host 网络条件继续保留 BLOCKED / 退出 75；实际客户端操作的失败与清理失败保留原始失败。
 
-外部资源在首个副作用前由原生 `resource_registration` 登记。Python 作者保留原 RunBudget、命名空间和 exact container ID；私有原期限 guard 随容器运行。CLI SIGINT 发到作者在 exec 前记录的原 PID，不发给 PID 1 的期限 guard，不猜 JVM PID。清理先移除 Catalog 表，再删除原命名空间的对象前缀并复查为空，最后等待 exact-ID 容器实际消失。未知创建结果不能按可变名称删除。Native teardown 可用原期限重试清理，原失败报告保留为 `prior-*`。
+外部资源在首个副作用前由 System runner 的 `resource_registration` 登记。Python 作者保留原 RunBudget、命名空间和 exact container ID；私有原期限 guard 随容器运行。CLI SIGINT 发到作者在 exec 前记录的原 PID，不发给 PID 1 的期限 guard，不猜 JVM PID。清理先移除 Catalog 表，再删除原命名空间的对象前缀并复查为空，最后等待 exact-ID 容器实际消失。未知创建结果不能按可变名称删除。System runner 的 teardown 可用原期限重试清理，原失败报告保留为 `prior-*`。
 
 维护 owner 为 Trino 协议/结果呈现模块。相关编码、类型冻结、会话效果或官方客户端接线变化时显式复跑；成本为额外 Trino 镜像、Spark 和 REST fixture，不进常规准入。测试输入和环境由本模块的原生声明及 Cargo runtime-inputs 公布。
 
-运行方式（需先准备原生程序与已有 fixture；selector 由原生 System CLI 消费）：
+运行方式（需先准备 Server 与 System runner 程序及已有 fixture；selector 由 System CLI 消费）：
 
 ```text
 --only trino-interop/encoding-conformance

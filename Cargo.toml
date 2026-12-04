@@ -22,8 +22,8 @@
 # `novarocks-server/` (executable is still `novarocks`).
 [workspace]
 resolver = "2"
-members = ["novarocks/logical-execution-protocol", "novarocks/attempt-protocol", "novarocks/control-runtime-core", "novarocks/control-runtime", "novarocks/worker-protocol", "novarocks-server", "novarocks-server/library", "novarocks/arrow-ipc-frame", "novarocks/arrow-batch-codec", "novarocks/catalog-application", "novarocks/config-value", "novarocks/connector-contract", "novarocks/coordination-contract", "novarocks/connector/iceberg", "novarocks/connector/iceberg-functions", "novarocks/connector/paimon", "novarocks/connector/starrocks", "novarocks/constant-contract", "novarocks/expression-contract", "novarocks/expression", "novarocks/execution", "novarocks/execution-contract", "novarocks/failpoint", "novarocks/failure-contract", "novarocks/frontend-application", "novarocks/fs", "novarocks/function-contract", "novarocks/functions", "novarocks/json-value-format", "novarocks/local-compiler", "novarocks/local-program", "novarocks/memory", "novarocks/memory-failure", "novarocks/mv-application", "novarocks/trino-adapter", "novarocks/http-access", "novarocks/native-adapter", "novarocks/native-trust", "novarocks/parser", "novarocks/physical-plan", "novarocks/plan-codec", "novarocks/proto-codec", "novarocks/proto-models", "novarocks/query-application", "novarocks/resource-contract", "novarocks/result-contract", "novarocks/result-render", "novarocks/secret", "novarocks/spi", "novarocks/sql", "novarocks/state-store/api", "novarocks/state-store/foundationdb", "novarocks/state-store/mysql", "novarocks/state-store/runtime", "novarocks/state-store/sqlite", "novarocks/state-store/testkit", "novarocks/table-maintenance", "novarocks/task-codec", "novarocks/transport-io", "novarocks/type-contract", "novarocks/value-arrays", "novarocks/types", "novarocks/user-error", "novarocks/worker", "novarocks/workload-control", "tests/cluster-harness", "tests/datasketches-tck", "tests/sql/runner", "tests/sql/runner/library", "tests/system-test-runner", "tests/system-test-runner/cli", "tests/test-support", "tests/trino-client", "tools", "tools/error-manifest", "novarocks/sql/testkit", "tests/compile-to-execute"]
-# Native development defaults to the server package.
+members = ["novarocks/coordination/logical-execution", "novarocks/coordination/attempt", "novarocks/control-runtime-core", "novarocks/control-runtime", "novarocks/coordination/worker-decisions", "novarocks-server", "novarocks-server/library", "novarocks/arrow/ipc-frame", "novarocks/arrow/batch-codec", "novarocks/catalog/service", "novarocks/config/value", "novarocks/connector-contract", "novarocks/coordination/types", "novarocks/connector/iceberg", "novarocks/connector/iceberg-functions", "novarocks/connector/paimon", "novarocks/connector/starrocks", "novarocks/constant-contract", "novarocks/scalar/expression-types", "novarocks/scalar/expression", "novarocks/execution/kernel", "novarocks/execution-contract", "novarocks/failpoint", "novarocks/failure/types", "novarocks/server/frontend", "novarocks/storage/fs", "novarocks/scalar/function-types", "novarocks/scalar/functions", "novarocks/scalar/json-value-format", "novarocks/execution/local-compiler", "novarocks/execution/local-program", "novarocks/resource/memory", "novarocks/resource/memory-failure", "novarocks/maintenance/mv", "novarocks/query/trino-http", "novarocks/http-access", "novarocks/native-adapter", "novarocks/rpc/trust", "novarocks/sql/parser", "novarocks/execution/physical-plan", "novarocks/execution/plan-codec", "novarocks/proto-codec", "novarocks/rpc/proto", "novarocks/query/statements", "novarocks/resource-contract", "novarocks/result/types", "novarocks/result/render", "novarocks/config/secret", "novarocks/spi", "novarocks/sql/planner", "novarocks/state-store/api", "novarocks/state-store/foundationdb", "novarocks/state-store/mysql", "novarocks/state-store/runtime", "novarocks/state-store/sqlite", "novarocks/state-store/testkit", "novarocks/maintenance/tables", "novarocks/task-codec", "novarocks/rpc/transport-io", "novarocks/type-contract", "novarocks/scalar/value-arrays", "novarocks/types", "novarocks/failure/user-error", "novarocks/worker", "novarocks/resource/workload-control", "tests/cluster-harness", "tests/datasketches-tck", "tests/sql/runner", "tests/sql/runner/library", "tests/system-test-runner", "tests/system-test-runner/cli", "tests/test-support", "tests/trino-client", "tools", "tools/error-manifest", "novarocks/sql/testkit", "tests/compile-to-execute"]
+# Development defaults to the server package.
 default-members = ["novarocks-server"]
 # Vendored upstream packages keep their own workspace and lock authority.
 exclude = ["vendor"]
@@ -47,15 +47,15 @@ result_large_err = "allow"
 
 [workspace.dependencies]
 recursive = "=0.1.1"
-novarocks-expression-contract = { path = "novarocks/expression-contract", version = "0.1.0" }
-novarocks-expression = { path = "novarocks/expression", version = "0.1.0" }
-novarocks-logical-execution-protocol = { path = "novarocks/logical-execution-protocol", version = "0.1.0" }
+novarocks-expression-types = { path = "novarocks/scalar/expression-types", version = "0.1.0" }
+novarocks-expression = { path = "novarocks/scalar/expression", version = "0.1.0" }
+novarocks-logical-execution = { path = "novarocks/coordination/logical-execution", version = "0.1.0" }
 novarocks-test-compile-to-execute = { path = "tests/compile-to-execute", version = "0.1.0" }
 novarocks-sql-testkit = { path = "novarocks/sql/testkit", version = "0.1.0" }
-novarocks-attempt-protocol = { path = "novarocks/attempt-protocol", version = "0.1.0" }
+novarocks-attempt = { path = "novarocks/coordination/attempt", version = "0.1.0" }
 novarocks-control-runtime-core = { path = "novarocks/control-runtime-core", version = "0.1.0" }
 novarocks-control-runtime = { path = "novarocks/control-runtime", version = "0.1.0" }
-novarocks-worker-protocol = { path = "novarocks/worker-protocol", version = "0.1.0" }
+novarocks-worker-decisions = { path = "novarocks/coordination/worker-decisions", version = "0.1.0" }
 allocator-api2 = "0.2"
 anyhow = "1"
 apache-avro = "0.21"
@@ -135,66 +135,66 @@ xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 
 # Internal dependency identities are rooted here; consumers retain dependency
 # kind, target, optionality, and feature selection.
-novarocks-arrow-batch-codec = { path = "novarocks/arrow-batch-codec", version = "0.1.0" }
-novarocks-arrow-ipc-frame = { path = "novarocks/arrow-ipc-frame", version = "0.1.0" }
-novarocks-catalog-application = { path = "novarocks/catalog-application", version = "0.1.0" }
+novarocks-arrow-batch-codec = { path = "novarocks/arrow/batch-codec", version = "0.1.0" }
+novarocks-arrow-ipc-frame = { path = "novarocks/arrow/ipc-frame", version = "0.1.0" }
+novarocks-catalog = { path = "novarocks/catalog/service", version = "0.1.0" }
 novarocks-cluster-harness = { path = "tests/cluster-harness", version = "0.1.0" }
-novarocks-config-value = { path = "novarocks/config-value", version = "0.1.0" }
+novarocks-config-value = { path = "novarocks/config/value", version = "0.1.0" }
 novarocks-connector-contract = { path = "novarocks/connector-contract", version = "0.1.0" }
 novarocks-constant-contract = { path = "novarocks/constant-contract", version = "0.1.0" }
-novarocks-connector-iceberg = { path = "novarocks/connector/iceberg", version = "0.1.0" }
-novarocks-connector-iceberg-functions = { path = "novarocks/connector/iceberg-functions", version = "0.1.0" }
-novarocks-connector-paimon = { path = "novarocks/connector/paimon", version = "0.1.0" }
-novarocks-connector-starrocks = { path = "novarocks/connector/starrocks", version = "0.1.0" }
-novarocks-execution = { path = "novarocks/execution", version = "0.1.0" }
+novarocks-iceberg = { path = "novarocks/connector/iceberg", version = "0.1.0" }
+novarocks-iceberg-functions = { path = "novarocks/connector/iceberg-functions", version = "0.1.0" }
+novarocks-paimon = { path = "novarocks/connector/paimon", version = "0.1.0" }
+novarocks-starrocks = { path = "novarocks/connector/starrocks", version = "0.1.0" }
+novarocks-execution = { path = "novarocks/execution/kernel", version = "0.1.0" }
 novarocks-execution-contract = { path = "novarocks/execution-contract", version = "0.1.0" }
-novarocks-failure-contract = { path = "novarocks/failure-contract", version = "0.1.0" }
+novarocks-failure-types = { path = "novarocks/failure/types", version = "0.1.0" }
 novarocks-failpoint = { path = "novarocks/failpoint", version = "0.1.0", default-features = false }
-novarocks-frontend-application = { path = "novarocks/frontend-application", version = "0.1.0" }
-novarocks-fs = { path = "novarocks/fs", version = "0.1.0" }
-novarocks-memory = { path = "novarocks/memory", version = "0.1.0" }
-novarocks-memory-failure = { path = "novarocks/memory-failure", version = "0.1.0" }
+novarocks-frontend = { path = "novarocks/server/frontend", version = "0.1.0" }
+novarocks-fs = { path = "novarocks/storage/fs", version = "0.1.0" }
+novarocks-memory = { path = "novarocks/resource/memory", version = "0.1.0" }
+novarocks-memory-failure = { path = "novarocks/resource/memory-failure", version = "0.1.0" }
 novarocks-http-access = { path = "novarocks/http-access", version = "0.1.0" }
-novarocks-trino-adapter = { path = "novarocks/trino-adapter", version = "0.1.0" }
+novarocks-trino-http = { path = "novarocks/query/trino-http", version = "0.1.0" }
 novarocks-native-adapter = { path = "novarocks/native-adapter", version = "0.1.0" }
-novarocks-function-contract = { path = "novarocks/function-contract", version = "0.1.0" }
-novarocks-functions = { path = "novarocks/functions", version = "0.1.0" }
-novarocks-json-value-format = { path = "novarocks/json-value-format", version = "0.1.0" }
-novarocks-local-compiler = { path = "novarocks/local-compiler", version = "0.1.0" }
-novarocks-local-program = { path = "novarocks/local-program", version = "0.1.0" }
-novarocks-native-trust = { path = "novarocks/native-trust", version = "0.1.0" }
-novarocks-parser = { path = "novarocks/parser", version = "0.1.0" }
-novarocks-physical-plan = { path = "novarocks/physical-plan", version = "0.1.0" }
-novarocks-plan-codec = { path = "novarocks/plan-codec", version = "0.1.0" }
+novarocks-function-types = { path = "novarocks/scalar/function-types", version = "0.1.0" }
+novarocks-functions = { path = "novarocks/scalar/functions", version = "0.1.0" }
+novarocks-json-value-format = { path = "novarocks/scalar/json-value-format", version = "0.1.0" }
+novarocks-local-compiler = { path = "novarocks/execution/local-compiler", version = "0.1.0" }
+novarocks-local-program = { path = "novarocks/execution/local-program", version = "0.1.0" }
+novarocks-rpc-trust = { path = "novarocks/rpc/trust", version = "0.1.0" }
+novarocks-sql-parser = { path = "novarocks/sql/parser", version = "0.1.0" }
+novarocks-physical-plan = { path = "novarocks/execution/physical-plan", version = "0.1.0" }
+novarocks-plan-codec = { path = "novarocks/execution/plan-codec", version = "0.1.0" }
 novarocks-proto-codec = { path = "novarocks/proto-codec", version = "0.1.0" }
-novarocks-proto-models = { path = "novarocks/proto-models", version = "0.1.0" }
-novarocks-coordination-contract = { path = "novarocks/coordination-contract", version = "0.1.0" }
-novarocks-query-application = { path = "novarocks/query-application", version = "0.1.0" }
-novarocks-result-contract = { path = "novarocks/result-contract", version = "0.1.0" }
-novarocks-result-render = { path = "novarocks/result-render", version = "0.1.0" }
-novarocks-secret = { path = "novarocks/secret", version = "0.1.0" }
+novarocks-proto = { path = "novarocks/rpc/proto", version = "0.1.0" }
+novarocks-coordination-types = { path = "novarocks/coordination/types", version = "0.1.0" }
+novarocks-query = { path = "novarocks/query/statements", version = "0.1.0" }
+novarocks-result-types = { path = "novarocks/result/types", version = "0.1.0" }
+novarocks-result-render = { path = "novarocks/result/render", version = "0.1.0" }
+novarocks-secret = { path = "novarocks/config/secret", version = "0.1.0" }
 novarocks-server-application = { path = "novarocks-server/library", version = "0.1.0", default-features = false }
 novarocks-spi = { path = "novarocks/spi", version = "0.1.0" }
-novarocks-sql = { path = "novarocks/sql", version = "0.1.0" }
-novarocks-mv-application = { path = "novarocks/mv-application", version = "0.1.0" }
-novarocks-state-store-api = { path = "novarocks/state-store/api", version = "0.1.0" }
-novarocks-table-maintenance = { path = "novarocks/table-maintenance", version = "0.1.0" }
+novarocks-sql = { path = "novarocks/sql/planner", version = "0.1.0" }
+novarocks-mv = { path = "novarocks/maintenance/mv", version = "0.1.0" }
+novarocks-state-store = { path = "novarocks/state-store/api", version = "0.1.0" }
+novarocks-table-maintenance = { path = "novarocks/maintenance/tables", version = "0.1.0" }
 novarocks-state-store-runtime = { path = "novarocks/state-store/runtime", version = "0.1.0" }
 novarocks-state-store-sqlite = { path = "novarocks/state-store/sqlite", version = "0.1.0" }
 novarocks-state-store-testkit = { path = "novarocks/state-store/testkit", version = "0.1.0" }
 novarocks-task-codec = { path = "novarocks/task-codec", version = "0.1.0" }
 novarocks-test-support = { path = "tests/test-support", version = "0.1.0" }
 novarocks-test-trino-client = { path = "tests/trino-client", version = "0.1.0" }
-novarocks-transport-io = { path = "novarocks/transport-io", version = "0.1.0" }
+novarocks-transport-io = { path = "novarocks/rpc/transport-io", version = "0.1.0" }
 novarocks-type-contract = { path = "novarocks/type-contract", version = "0.1.0" }
 novarocks-types = { path = "novarocks/types", version = "0.1.0" }
-novarocks-value-arrays = { path = "novarocks/value-arrays", version = "0.1.0" }
-novarocks-user-error = { path = "novarocks/user-error", version = "0.1.0" }
+novarocks-value-arrays = { path = "novarocks/scalar/value-arrays", version = "0.1.0" }
+novarocks-user-error = { path = "novarocks/failure/user-error", version = "0.1.0" }
 novarocks-worker = { path = "novarocks/worker", version = "0.1.0" }
 novarocks-resource-contract = { path = "novarocks/resource-contract", version = "0.1.0" }
-novarocks-workload-control = { path = "novarocks/workload-control", version = "0.1.0" }
+novarocks-workload-control = { path = "novarocks/resource/workload-control", version = "0.1.0" }
 
-# One development configuration for native tests, tools, and role binaries.
+# One development configuration for tests, tools, and role binaries.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native projections of task-protocol shared facts.
+//! RPC projections of task-protocol shared facts.
 //!
 //! Worker owns the lifecycle verdict and role products consume the typed
 //! result.  This adapter is the sole place that recovers generated payloads
@@ -28,10 +28,10 @@ use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_contract::task_execution::domain::{CodecOwnedContent, ContentFingerprint};
 use novarocks_execution_contract::task_execution::operation::CredentialUpdate;
 use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_proto::novarocks as proto;
 #[cfg(test)]
 use novarocks_proto_codec::catalog::CatalogSet;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_proto_models::novarocks as proto;
 #[cfg(test)]
 use novarocks_spi::connector::CatalogProperties;
 use novarocks_task_codec::domain::{WireCredential, stored_credential, stored_message};
@@ -49,7 +49,7 @@ const RELEASE_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG: &[u8] =
 pub fn catalog_bindings(
     payload: &dyn CodecOwnedContent,
 ) -> Result<Vec<CatalogProperties>, HostRejection> {
-    let raw = stored_message::<novarocks_proto_models::catalog::CatalogSet>(payload)
+    let raw = stored_message::<novarocks_proto::catalog::CatalogSet>(payload)
         .ok_or_else(|| carrier_mismatch(SharedFactCarrier::Catalog))?;
     CatalogSet::parse(raw.clone())
         .and_then(|catalog_set| catalog_set.catalogs())
@@ -136,7 +136,7 @@ impl std::fmt::Display for SharedFactCarrier {
             Self::Catalog => "catalog binding payload is not a catalog set",
             Self::RuntimeFilter => "runtime filter payload is not a participant contribution",
             Self::Terminal => "release runtime-filter evidence is not terminal telemetry",
-            Self::QueryOptions => "query options payload is not a native query options message",
+            Self::QueryOptions => "query options payload is not a query options message",
             Self::Credential => "credential payload is not a decoded credential rotation",
         })
     }
@@ -155,7 +155,7 @@ impl novarocks_execution_contract::failure::FailureProjection for SharedFactCarr
         };
         FailureFact::new(
             FailureClass::Invariant,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
@@ -174,8 +174,8 @@ mod tests {
         CodecOwnedContent, CredentialDomainId, CredentialEpoch,
     };
     use novarocks_execution_contract::task_execution::operation::CredentialUpdate;
+    use novarocks_proto::{catalog, filter, novarocks as proto};
     use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_models::{catalog, filter, novarocks as proto};
     use novarocks_task_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::{
         FrozenCodecContent, ReleasedParticipationEvidence, RuntimeFilterReleaseObservation,

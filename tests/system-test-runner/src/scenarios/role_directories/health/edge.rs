@@ -56,8 +56,8 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
     fs::create_dir(&etc)?;
     fs::create_dir(&data)?;
 
-    let native_data = ReservedTcpPort::new()?;
-    let native_control = ReservedTcpPort::new()?;
+    let data_port = ReservedTcpPort::new()?;
+    let control_port = ReservedTcpPort::new()?;
     let inactive_frontend = ReservedTcpPort::new()?;
     let bind: Ipv4Addr = prepared.deployment.advertise_host.parse()?;
     let source = prepared.nova_role_mount.join("roles/be0");
@@ -87,13 +87,10 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
             (
                 "novarocks.properties",
                 &[
-                    (
-                        "novarocks.native.port",
-                        Some(&native_data.port().to_string()),
-                    ),
+                    ("novarocks.native.port", Some(&data_port.port().to_string())),
                     (
                         "novarocks.native.control-port",
-                        Some(&native_control.port().to_string()),
+                        Some(&control_port.port().to_string()),
                     ),
                     (
                         "novarocks.native.frontend-endpoint",
@@ -115,8 +112,8 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
             "http_bind_ip": bind.to_string(),
             "allow_insecure_over_http": false,
             "node_id": null,
-            "native_data_port": native_data.port(),
-            "native_control_port": native_control.port(),
+            "native_data_port": data_port.port(),
+            "native_control_port": control_port.port(),
         }),
     )?;
 
@@ -131,8 +128,8 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
         .env("NOVA_TRINO_NODE_ADDRESS", bind.to_string())
         .current_dir(&root)
         .terminate_at(prepared.budget.work_deadline(), prepared.budget.deadline());
-    native_data.release();
-    native_control.release();
+    data_port.release();
+    control_port.release();
     let mut process = ManagedProcess::spawn(
         "cfg-3f restricted BE".to_owned(),
         command,

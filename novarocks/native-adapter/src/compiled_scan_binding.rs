@@ -77,7 +77,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) runtime: &'a TypedScanRuntime,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
-        Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,
@@ -263,7 +263,7 @@ impl novarocks_execution_contract::failure::FailureProjection for ScanBindingCon
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }

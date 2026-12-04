@@ -2863,7 +2863,7 @@ fn mv_refresh_intent(
 #[tokio::test]
 async fn mv_full_refresh_retries_both_stages_with_round_main_and_original_writer() {
     use super::super::model::MvRefreshMode;
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureProjection, connector_reason::COMMIT_TRANSACTION_CONFLICT,
     };
 
@@ -2958,7 +2958,7 @@ async fn mv_full_refresh_retries_both_stages_with_round_main_and_original_writer
 #[tokio::test]
 async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
     use super::super::model::MvRefreshMode;
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };
 
@@ -3033,7 +3033,7 @@ async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
 async fn mv_full_refresh_rejects_same_value_configuration_from_another_writer() {
     use super::super::model::{MvRefreshDependencies, MvRefreshMode};
     use crate::document_storage::keyed::{envelope::encode_slot, keys::slot_key};
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };
     use novarocks_spi::connector::{

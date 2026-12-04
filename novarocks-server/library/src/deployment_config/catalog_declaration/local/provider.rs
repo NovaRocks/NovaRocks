@@ -17,7 +17,7 @@
 
 use anyhow::{Result, anyhow};
 use novarocks_config_value::parse_boolean;
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogDeploymentSettings, IcebergCatalogKind,
     IcebergOAuth2DeploymentInput, IcebergRestDeploymentAuthentication,
     IcebergRestDeploymentHeaders, IcebergRestDeploymentInput, PreparedIcebergRestDeployment,
@@ -35,7 +35,7 @@ const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
 
 impl IcebergRoleInputs {
     pub fn parquet_use_column_index(&self) -> Result<bool> {
-        self.optional_boolean(novarocks_connector_iceberg::catalog_config::PARQUET_USE_COLUMN_INDEX)
+        self.optional_boolean(novarocks_iceberg::catalog_config::PARQUET_USE_COLUMN_INDEX)
             .map(|enabled| enabled.unwrap_or(true))
     }
 

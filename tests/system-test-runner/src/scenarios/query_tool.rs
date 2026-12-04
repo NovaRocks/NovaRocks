@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Receipt-bound repository tools on the ordinary native topology.
+//! Receipt-bound repository tools on the ordinary topology.
 use crate::scenario::{Scenario, ScenarioContext};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
@@ -41,7 +41,7 @@ impl Scenario for QueryTool {
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,
-            "Trino query tool requires the ordinary fault-scenario native launch profile"
+            "Trino query tool requires the ordinary fault-scenario launch profile"
         );
         receipt()?;
         Ok(())
@@ -49,7 +49,7 @@ impl Scenario for QueryTool {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "Trino query tool requires native 1FE+3BE"
+            "Trino query tool requires 1FE+3BE"
         );
         let epoch = Instant::now();
         super::result_delivery_support::await_idle(context, "trino", "query-tool-before", epoch)?;
@@ -82,19 +82,19 @@ impl Scenario for QueryTool {
             result?;
             Ok(outcome)
         })();
-        // A failed external client does not replace the original native
+        // A failed external client does not replace the original
         // convergence oracle or skip actual role cleanup by the runner.
         let convergence =
             super::result_delivery_support::await_idle(context, "trino", "query-tool-after", epoch);
         let outcome = match (outcome, convergence) {
             (Ok(outcome), Ok(())) => outcome,
             (Err(primary), Err(cleanup)) => {
-                anyhow::bail!("{primary:#}; native convergence: {cleanup:#}");
+                anyhow::bail!("{primary:#}; convergence: {cleanup:#}");
             }
             (Err(error), _) | (_, Err(error)) => return Err(error),
         };
         outcome.release_diagnostics()?;
-        context.action("receipt-bound plan helpers and Trino query tool verified finite tableless EXPLAIN, integer5050 and complete4MiB text on native1FE+3BE; external StarRocks comparison NOT_RUN");
+        context.action("receipt-bound plan helpers and Trino query tool verified finite tableless EXPLAIN, integer5050 and complete4MiB text on 1FE+3BE; external StarRocks comparison NOT_RUN");
         Ok(())
     }
 }

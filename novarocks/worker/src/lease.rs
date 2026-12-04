@@ -17,4 +17,4 @@
 
 //! The pure protocol owns lease policy.
 
-pub use novarocks_worker_protocol::lease::*;
+pub use novarocks_worker_decisions::lease::*;

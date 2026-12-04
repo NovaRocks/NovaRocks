@@ -1461,7 +1461,7 @@ fn captured_work_expiry_keeps_actual_group_exit_and_complete_output() {
     )
     .unwrap();
     assert!(Instant::now() < complete);
-    // A cooperative native exit zero cannot erase the expired work clock.
+    // A cooperative exit zero cannot erase the expired work clock.
     assert!(outcome.output.status.success());
     assert!(outcome.timed_out);
     assert!(outcome.failures.iter().any(|failure| {

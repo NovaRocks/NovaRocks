@@ -36,7 +36,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_proto_models::connector_write as dto;
+use novarocks_proto::connector_write as dto;
 use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, ConnectorWriterHandle};
 use novarocks_spi::connector::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorWriteFragmentWireDecoder,

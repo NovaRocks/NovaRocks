@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! ScalarValueV1 container records (List, Map, Struct) from one Native row.
+//! ScalarValueV1 container records (List, Map, Struct) from one RPC row.
 //!
 //! The whole typed record -- every nested child with its presence, length and
 //! count bytes -- is written into one record buffer whose capacity the caller
-//! prepaid ([`NativeScalarContainerEncoder::scratch_capacity_bytes`]). The
+//! prepaid ([`RpcScalarContainerEncoder::scratch_capacity_bytes`]). The
 //! 64 KiB complete-record ceiling is checked before each append, so an oversized value
 //! is refused before its next byte is written and the buffer never grows. The
 //! walk visits at most one node per payload byte, so its work is bounded by
@@ -27,23 +27,23 @@
 
 use arrow::array::{Array, ListArray, MapArray, StructArray};
 use novarocks_execution::exec::chunk::Chunk;
-use novarocks_result_contract::{
+use novarocks_result_render::{RenderTurn, RenderTurnStatus};
+use novarocks_result_types::{
     BorrowedScalarLeaf, RootProfileV1, SCALAR_RECORD_MAX_BYTES, ScalarField, ScalarLeafCursor,
     ScalarRecordWriter, ScalarSchema, ScalarValueType,
 };
-use novarocks_result_render::{RenderTurn, RenderTurnStatus};
 use novarocks_type_contract::result_scalar_type::{
     scalar_field_matches_binding, scalar_field_matches_carrier,
 };
 
-use crate::root_scalar_leaf_codec::{NativeScalarLeafError, borrow_leaf_at};
+use crate::root_scalar_leaf_codec::{RpcScalarLeafError, borrow_leaf_at};
 
-pub struct NativeScalarContainerEncoder {
+pub struct RpcScalarContainerEncoder {
     record: Vec<u8>,
     position: usize,
 }
 
-impl NativeScalarContainerEncoder {
+impl RpcScalarContainerEncoder {
     /// The record buffer plus the cursor itself, prepaid by the caller.
     pub const fn scratch_capacity_bytes() -> usize {
         SCALAR_RECORD_MAX_BYTES + size_of::<Self>()
@@ -56,26 +56,26 @@ impl NativeScalarContainerEncoder {
         chunk: &Chunk,
         schema: &ScalarSchema,
         prepaid_scratch_capacity: usize,
-    ) -> Result<Self, NativeScalarLeafError> {
+    ) -> Result<Self, RpcScalarLeafError> {
         if !is_container(schema.field()) {
-            return Err(NativeScalarLeafError::Type);
+            return Err(RpcScalarLeafError::Type);
         }
         let batch = chunk.record_batch();
         if batch.num_columns() != 1
             || batch.schema_ref().fields().len() != 1
             || chunk.chunk_schema().slots().len() != 1
         {
-            return Err(NativeScalarLeafError::Shape);
+            return Err(RpcScalarLeafError::Shape);
         }
         if batch.num_rows() == 0 {
-            return Err(NativeScalarLeafError::EmptyInput);
+            return Err(RpcScalarLeafError::EmptyInput);
         }
         if batch.num_rows() != 1 {
-            return Err(NativeScalarLeafError::Shape);
+            return Err(RpcScalarLeafError::Shape);
         }
         Self::validate_schema(chunk, schema)?;
         if Self::scratch_capacity_bytes() > prepaid_scratch_capacity {
-            return Err(NativeScalarLeafError::ScratchLimit);
+            return Err(RpcScalarLeafError::ScratchLimit);
         }
         let mut record = Vec::with_capacity(SCALAR_RECORD_MAX_BYTES);
         let column = batch.column(0).as_ref();
@@ -96,12 +96,9 @@ impl NativeScalarContainerEncoder {
 
     /// Schema-only validation of an empty one-column container input. Emits
     /// nothing; absence is decided by the root owner at its sealed End.
-    pub fn validate_empty(
-        chunk: &Chunk,
-        schema: &ScalarSchema,
-    ) -> Result<(), NativeScalarLeafError> {
+    pub fn validate_empty(chunk: &Chunk, schema: &ScalarSchema) -> Result<(), RpcScalarLeafError> {
         if !is_container(schema.field()) {
-            return Err(NativeScalarLeafError::Type);
+            return Err(RpcScalarLeafError::Type);
         }
         let batch = chunk.record_batch();
         if batch.num_columns() != 1
@@ -109,21 +106,21 @@ impl NativeScalarContainerEncoder {
             || chunk.chunk_schema().slots().len() != 1
             || batch.num_rows() != 0
         {
-            return Err(NativeScalarLeafError::Shape);
+            return Err(RpcScalarLeafError::Shape);
         }
         Self::validate_schema(chunk, schema)
     }
 
-    fn validate_schema(chunk: &Chunk, schema: &ScalarSchema) -> Result<(), NativeScalarLeafError> {
+    fn validate_schema(chunk: &Chunk, schema: &ScalarSchema) -> Result<(), RpcScalarLeafError> {
         let slot = &chunk.chunk_schema().slots()[0];
         if schema.source_slot() != Some(slot.slot_id().as_u32()) {
-            return Err(NativeScalarLeafError::Slot);
+            return Err(RpcScalarLeafError::Slot);
         }
         let batch_field = &chunk.record_batch().schema_ref().fields()[0];
         for field in [slot.field(), batch_field.as_ref()] {
             if !scalar_field_matches_carrier(schema.field(), field.data_type(), field.is_nullable())
             {
-                return Err(NativeScalarLeafError::Type);
+                return Err(RpcScalarLeafError::Type);
             }
         }
         if !scalar_field_matches_carrier(
@@ -131,10 +128,10 @@ impl NativeScalarContainerEncoder {
             chunk.record_batch().column(0).data_type(),
             schema.field().nullable,
         ) {
-            return Err(NativeScalarLeafError::Type);
+            return Err(RpcScalarLeafError::Type);
         }
         if !scalar_field_matches_binding(schema.field(), slot.typed_binding()) {
-            return Err(NativeScalarLeafError::LogicalMetadata);
+            return Err(RpcScalarLeafError::LogicalMetadata);
         }
         Ok(())
     }
@@ -174,11 +171,11 @@ pub(crate) fn is_container(field: &ScalarField) -> bool {
     )
 }
 
-fn exact<T: Array + 'static>(array: &dyn Array) -> Result<&T, NativeScalarLeafError> {
+fn exact<T: Array + 'static>(array: &dyn Array) -> Result<&T, RpcScalarLeafError> {
     array
         .as_any()
         .downcast_ref::<T>()
-        .ok_or(NativeScalarLeafError::Type)
+        .ok_or(RpcScalarLeafError::Type)
 }
 
 fn encode_node(
@@ -187,7 +184,7 @@ fn encode_node(
     array: &dyn Array,
     index: usize,
     depth: usize,
-) -> Result<(), NativeScalarLeafError> {
+) -> Result<(), RpcScalarLeafError> {
     if !is_container(field) {
         // A leaf's absence is decided by its selected value, not only the
         // outer validity bit, so both facts come from one selection.
@@ -213,9 +210,9 @@ fn encode_body(
     array: &dyn Array,
     index: usize,
     depth: usize,
-) -> Result<(), NativeScalarLeafError> {
+) -> Result<(), RpcScalarLeafError> {
     if depth > RootProfileV1::MAX_DEPTH {
-        return Err(NativeScalarLeafError::Type);
+        return Err(RpcScalarLeafError::Type);
     }
     match &field.value_type {
         ScalarValueType::List(element) => {
@@ -245,7 +242,7 @@ fn encode_body(
         ScalarValueType::Struct(fields) => {
             let structure = exact::<StructArray>(array)?;
             if structure.num_columns() != fields.len() {
-                return Err(NativeScalarLeafError::Type);
+                return Err(RpcScalarLeafError::Type);
             }
             for (named, child) in fields.iter().zip(structure.columns()) {
                 encode_node(writer, &named.field, child.as_ref(), index, depth + 1)?;
@@ -253,6 +250,6 @@ fn encode_body(
             Ok(())
         }
         // Leaves are always reached through encode_node.
-        _ => Err(NativeScalarLeafError::Type),
+        _ => Err(RpcScalarLeafError::Type),
     }
 }

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_proto_models::connector_read as dto;
+use novarocks_proto::connector_read as dto;
 use novarocks_spi::connector::read_stack::{
     Bound, ConnectorExpression, ConnectorFunctionName, ConnectorValueType, Domain, Range,
     TupleDomain, ValueSet,

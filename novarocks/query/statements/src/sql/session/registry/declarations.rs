@@ -1,0 +1,549 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Each public system name occurs once, beside its type, default and projection.
+use super::super::SessionExecutionSettings;
+use super::*;
+use novarocks_sql::{
+    compiler::SessionOptimizerSettings,
+    sql_mode::{SqlMode, SqlSemanticSettings},
+};
+
+#[derive(Clone, Copy)]
+enum Constraint {
+    Any,
+    NonNegative,
+    Positive,
+    PlatformCount,
+    ExplainDetail,
+}
+fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), String> {
+    use SessionPropertyValue as V;
+    let accepted = match constraint {
+        Constraint::Any => true,
+        Constraint::NonNegative => match value {
+            V::Integer(v) => *v >= 0,
+            V::Bigint(v) => *v >= 0,
+            _ => false,
+        },
+        Constraint::Positive => match value {
+            V::Integer(v) => *v > 0,
+            V::Bigint(v) => *v > 0,
+            _ => false,
+        },
+        Constraint::PlatformCount => matches!(value, V::Bigint(v) if usize::try_from(*v).is_ok()),
+        Constraint::ExplainDetail => {
+            matches!(value, V::Varchar(v) if super::super::ExplainDetail::from_sql_value(v).is_some())
+        }
+    };
+    if accepted {
+        Ok(())
+    } else {
+        Err(match constraint {
+            Constraint::Positive => "Value must be positive",
+            Constraint::ExplainDetail => "Expected NORMAL, VERBOSE, COSTS, CONTRACT, LOGICAL, LOGICAL_VERBOSE, or LOGICAL_COSTS",
+            Constraint::PlatformCount => "Value must be a non-negative platform count",
+            _ => "Value must be non-negative",
+        }
+        .into())
+    }
+}
+fn bigint_u64(value: Option<u64>) -> Result<Option<SessionPropertyValue>, SessionPropertyError> {
+    value
+        .map(|v| {
+            i64::try_from(v)
+                .map(SessionPropertyValue::Bigint)
+                .map_err(|_| SessionPropertyError::InvalidDeclaration {
+                    detail: "Default exceeds SQL bigint",
+                })
+        })
+        .transpose()
+}
+fn bigint_usize(
+    value: Option<usize>,
+) -> Result<Option<SessionPropertyValue>, SessionPropertyError> {
+    value
+        .map(|v| {
+            i64::try_from(v)
+                .map(SessionPropertyValue::Bigint)
+                .map_err(|_| SessionPropertyError::InvalidDeclaration {
+                    detail: "Default exceeds SQL bigint",
+                })
+        })
+        .transpose()
+}
+
+// Design: ADR-0298 (docs/adr/ADR-0298-bind-trino-session-properties-to-role-and-query-owners.md)
+pub(super) fn system_declarations(
+    baseline: &SessionPropertyBaseline,
+) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
+    use SessionPropertyDefaultSource as Source;
+    use SessionPropertyValue as V;
+    let execution = SessionExecutionSettings::default();
+    let semantics = SqlSemanticSettings::default();
+    // Metadata only: never install these defaults as explicit overrides.
+    let optimizer = SessionOptimizerSettings::declaration_defaults();
+    let mut values = Vec::new();
+    macro_rules! declaration {
+        ($name:literal, $kind:ident, $default:expr, $description:literal, $constraint:ident, |$state:ident, $value:ident| $project:block) => {{
+            values.push(PropertyDeclaration {
+                name: $name.into(), value_type: SessionPropertyType::$kind,
+                default: $default, description: $description.into(), hidden: false,
+                validate: Arc::new(|value, _| check(Constraint::$constraint, value)),
+                project: Some(|$state, typed, _| {
+                    let V::$kind($value) = typed else { return Err(SessionPropertyError::ProjectionInvariant); };
+                    $project
+                    Ok(())
+                }),
+                decoder: PropertyDecoder::Sql,
+                support: SessionPropertySupport::Applied,
+                check_support: None,
+                default_visibility: SessionPropertyDefaultVisibility::Public,
+                default_source: SessionPropertyDefaultSource::Product,
+            });
+        }};
+    }
+    values.push(PropertyDeclaration {
+        name: TIME_ZONE_ID.into(),
+        value_type: SessionPropertyType::Varchar,
+        default: None,
+        description: "Time Zone Id for the current session".into(),
+        hidden: true,
+        validate: Arc::new(|value, _| match value {
+            V::Varchar(zone) if novarocks_type_contract::TimeZoneKey::parse(zone).is_some() => {
+                Ok(())
+            }
+            _ => Err("Expected a supported time zone".into()),
+        }),
+        project: Some(|state, value, _| {
+            let V::Varchar(zone) = value else {
+                return Err(SessionPropertyError::ProjectionInvariant);
+            };
+            let key = novarocks_type_contract::TimeZoneKey::parse(zone)
+                .ok_or(SessionPropertyError::ProjectionInvariant)?;
+            state.time_zone_override = Some(key);
+            Ok(())
+        }),
+        decoder: PropertyDecoder::Sql,
+        support: SessionPropertySupport::Applied,
+        check_support: None,
+        default_visibility: SessionPropertyDefaultVisibility::Public,
+        default_source: SessionPropertyDefaultSource::Product,
+    });
+    declaration!(
+        "novarocks_sql_mode",
+        Varchar,
+        Some(V::Varchar(semantics.sql_mode().assignment().into())),
+        "SQL semantic modes",
+        Any,
+        |state, value| {
+            state.sql_semantics = state
+                .sql_semantics
+                .clone()
+                .with_sql_mode(SqlMode::from_assignment(value));
+        }
+    );
+    declaration!(
+        "novarocks_explain_detail",
+        Varchar,
+        Some(V::Varchar(execution.explain_detail().sql_value().into())),
+        "Plan detail used by EXPLAIN",
+        ExplainDetail,
+        |state, value| {
+            state.execution_settings.explain_detail =
+                super::super::ExplainDetail::from_sql_value(value)
+                    .ok_or(SessionPropertyError::ProjectionInvariant)?;
+        }
+    );
+    declaration!(
+        "novarocks_pipeline_dop",
+        Integer,
+        execution.pipeline_dop().map(V::Integer),
+        "Pipeline parallelism; non-positive values select automatic parallelism",
+        Any,
+        |state, value| {
+            state.execution_settings.set_pipeline_dop(*value);
+        }
+    );
+    declaration!(
+        "novarocks_runtime_filter_scan_wait_time",
+        Bigint,
+        execution.runtime_filter_scan_wait_time_ms().map(V::Bigint),
+        "Runtime filter scan wait in milliseconds",
+        NonNegative,
+        |state, value| {
+            state
+                .execution_settings
+                .set_runtime_filter_scan_wait_time_ms(*value)
+                .map_err(SessionPropertyError::SettingProjection)?;
+        }
+    );
+    declaration!(
+        "novarocks_global_runtime_filter_wait_timeout",
+        Integer,
+        execution.runtime_filter_wait_timeout_ms().map(V::Integer),
+        "Global runtime filter wait in milliseconds",
+        NonNegative,
+        |state, value| {
+            state
+                .execution_settings
+                .set_runtime_filter_wait_timeout_ms(*value)
+                .map_err(SessionPropertyError::SettingProjection)?;
+        }
+    );
+    declaration!(
+        "novarocks_enable_scan_datacache",
+        Boolean,
+        Some(V::Boolean(execution.enable_scan_datacache())),
+        "Read from the scan data cache",
+        Any,
+        |state, value| {
+            state.execution_settings.set_enable_scan_datacache(*value);
+        }
+    );
+    declaration!(
+        "novarocks_enable_populate_datacache",
+        Boolean,
+        Some(V::Boolean(execution.enable_populate_datacache())),
+        "Populate the scan data cache",
+        Any,
+        |state, value| {
+            state
+                .execution_settings
+                .set_enable_populate_datacache(*value);
+        }
+    );
+    declaration!(
+        "novarocks_disable_optimizer_rules",
+        Varchar,
+        Some(V::Varchar(optimizer.disabled_rules.join(","))),
+        "Comma-separated optimizer rules to disable",
+        Any,
+        |state, value| {
+            state.optimizer_settings.set_disabled_rules(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|rule| !rule.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+    );
+    declaration!(
+        "novarocks_enable_eliminate_agg",
+        Boolean,
+        Some(V::Boolean(optimizer.enable_eliminate_agg)),
+        "Eliminate redundant aggregation",
+        Any,
+        |state, value| {
+            state.optimizer_settings.set_enable_eliminate_agg(*value);
+        }
+    );
+    declaration!(
+        "novarocks_enable_ukfk_opt",
+        Boolean,
+        Some(V::Boolean(optimizer.enable_ukfk_opt)),
+        "Use unique and foreign key optimization",
+        Any,
+        |state, value| {
+            state.optimizer_settings.set_enable_ukfk_opt(*value);
+        }
+    );
+    declaration!(
+        "novarocks_cbo_broadcast_backend_count",
+        Double,
+        optimizer.cbo_broadcast_backend_count.map(V::Double),
+        "Override broadcast backend count; absent uses the frozen topology",
+        Any,
+        |state, value| {
+            state.optimizer_settings.set_broadcast_backend_count(*value);
+        }
+    );
+    declaration!(
+        "novarocks_cbo_broadcast_node_mem_budget_bytes",
+        Double,
+        optimizer.cbo_broadcast_node_mem_budget_bytes.map(V::Double),
+        "Override per-node broadcast memory; absent uses the original resource profile",
+        Any,
+        |state, value| {
+            state.optimizer_settings.cbo_broadcast_node_mem_budget_bytes = Some(*value);
+        }
+    );
+    declaration!(
+        "novarocks_global_runtime_filter_build_max_size",
+        Bigint,
+        bigint_u64(optimizer.rf_build_max_bytes)?,
+        "Runtime filter build maximum size in bytes",
+        NonNegative,
+        |state, value| {
+            state.optimizer_settings.rf_build_max_bytes =
+                Some(u64::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?);
+        }
+    );
+    declaration!(
+        "novarocks_global_runtime_filter_build_min_size",
+        Bigint,
+        bigint_u64(optimizer.rf_build_min_bytes)?,
+        "Runtime filter build minimum size in bytes",
+        NonNegative,
+        |state, value| {
+            state.optimizer_settings.rf_build_min_bytes =
+                Some(u64::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?);
+        }
+    );
+    declaration!(
+        "novarocks_global_runtime_filter_probe_min_size",
+        Bigint,
+        bigint_u64(optimizer.rf_probe_min_bytes)?,
+        "Runtime filter probe minimum size in bytes",
+        NonNegative,
+        |state, value| {
+            state.optimizer_settings.rf_probe_min_bytes =
+                Some(u64::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?);
+        }
+    );
+    declaration!(
+        "novarocks_global_runtime_filter_probe_min_selectivity",
+        Double,
+        optimizer.rf_probe_min_selectivity.map(V::Double),
+        "Runtime filter minimum probe selectivity",
+        Any,
+        |state, value| {
+            state.optimizer_settings.rf_probe_min_selectivity = Some(*value);
+        }
+    );
+    declaration!(
+        "novarocks_cbo_max_reorder_node_use_exhaustive",
+        Bigint,
+        bigint_usize(optimizer.max_reorder_node_use_exhaustive)?,
+        "Maximum join count for exhaustive reordering",
+        PlatformCount,
+        |state, value| {
+            state.optimizer_settings.max_reorder_node_use_exhaustive = Some(
+                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "novarocks_cbo_max_reorder_node_use_dp",
+        Bigint,
+        bigint_usize(optimizer.max_reorder_node_use_dp)?,
+        "Maximum join count for dynamic programming reordering",
+        PlatformCount,
+        |state, value| {
+            state.optimizer_settings.max_reorder_node_use_dp = Some(
+                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "novarocks_cbo_max_reorder_node_use_greedy",
+        Bigint,
+        bigint_usize(optimizer.max_reorder_node_use_greedy)?,
+        "Maximum join count for greedy reordering",
+        PlatformCount,
+        |state, value| {
+            state.optimizer_settings.max_reorder_node_use_greedy = Some(
+                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "novarocks_cbo_max_reorder_node",
+        Bigint,
+        bigint_usize(optimizer.max_reorder_node)?,
+        "Maximum join count to reorder",
+        PlatformCount,
+        |state, value| {
+            state.optimizer_settings.max_reorder_node = Some(
+                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "novarocks_enable_query_rewrite_table_prune",
+        Boolean,
+        Some(V::Boolean(optimizer.enable_query_rewrite_table_prune)),
+        "Prune tables during query rewrite",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_query_rewrite_table_prune = *value;
+        }
+    );
+    declaration!(
+        "novarocks_enable_cbo_table_prune",
+        Boolean,
+        Some(V::Boolean(optimizer.enable_cbo_table_prune)),
+        "Prune tables during cost optimization",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_cbo_table_prune = *value;
+        }
+    );
+    declaration!(
+        "novarocks_enable_table_prune_on_update",
+        Boolean,
+        Some(V::Boolean(optimizer.enable_table_prune_on_update)),
+        "Prune tables during UPDATE planning",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_table_prune_on_update = *value;
+        }
+    );
+    declaration!(
+        "novarocks_enable_common_subexpr_reuse",
+        Boolean,
+        optimizer.enable_common_subexpr_reuse.map(V::Boolean),
+        "Reuse common subexpressions",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_common_subexpr_reuse = Some(*value);
+        }
+    );
+    declaration!(
+        "enable_dynamic_filtering",
+        Boolean,
+        Some(V::Boolean(baseline.enable_dynamic_filtering)),
+        "Enable global runtime filters",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_global_runtime_filter = Some(*value);
+        }
+    );
+    declaration!(
+        "novarocks_enable_materialized_view_rewrite",
+        Boolean,
+        optimizer.enable_materialized_view_rewrite.map(V::Boolean),
+        "Enable transparent materialized view rewrite",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_materialized_view_rewrite = Some(*value);
+        }
+    );
+    declaration!(
+        "novarocks_enable_connector_static_predicate_pushdown",
+        Boolean,
+        optimizer
+            .enable_connector_static_predicate_pushdown
+            .map(V::Boolean),
+        "Offer static predicates to connectors",
+        Any,
+        |state, value| {
+            state
+                .optimizer_settings
+                .enable_connector_static_predicate_pushdown = Some(*value);
+        }
+    );
+    declaration!(
+        "novarocks_cbo_enable_dp_join_reorder",
+        Boolean,
+        optimizer.enable_dp_join_reorder.map(V::Boolean),
+        "Enable dynamic programming join reordering",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_dp_join_reorder = Some(*value);
+        }
+    );
+    declaration!(
+        "novarocks_cbo_enable_greedy_join_reorder",
+        Boolean,
+        optimizer.enable_greedy_join_reorder.map(V::Boolean),
+        "Enable greedy join reordering",
+        Any,
+        |state, value| {
+            state.optimizer_settings.enable_greedy_join_reorder = Some(*value);
+        }
+    );
+    declaration!(
+        "novarocks_enable_global_runtime_filter_cross_exchange",
+        Boolean,
+        optimizer.allow_cross_exchange_rf.map(V::Boolean),
+        "Place runtime filters across exchange boundaries",
+        Any,
+        |state, value| {
+            state.optimizer_settings.allow_cross_exchange_rf = Some(*value);
+        }
+    );
+    declaration!(
+        "max_recursion_depth",
+        Integer,
+        Some(V::Integer(baseline.max_recursion_depth)),
+        "Maximum recursive CTE expansion depth",
+        Positive,
+        |state, value| {
+            state.sql_semantics = state
+                .sql_semantics
+                .clone()
+                .with_recursive_cte_max_depth(*value);
+        }
+    );
+    for property in &mut values {
+        match property.name.as_str() {
+            "max_recursion_depth" => {
+                property.default_visibility = baseline.max_recursion_depth_visibility;
+                property.default_source = Source::Deployment("max-recursion-depth");
+            }
+            "enable_dynamic_filtering" => {
+                property.default_visibility = baseline.enable_dynamic_filtering_visibility;
+                property.default_source = Source::Deployment("enable-dynamic-filtering");
+            }
+            _ => {}
+        }
+    }
+    let mut run_time = PropertyDeclaration::catalog(
+        "query_max_run_time",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.query_max_run_time_display.clone())),
+        "Maximum run time of a query, including queueing",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment("query.max-run-time"))
+    .with_default_visibility(baseline.query_max_run_time_visibility);
+    run_time.decoder = PropertyDecoder::Duration;
+    run_time.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::Duration(duration) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state.execution_settings.set_query_max_run_time(duration);
+        Ok(())
+    });
+    let mut memory = PropertyDeclaration::catalog(
+        "query_max_memory_per_node",
+        SessionPropertyType::Varchar,
+        None,
+        "Maximum user memory a query may use on each execution node",
+        true,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::ExecutionNode("query.max-memory-per-node"))
+    .with_default_visibility(SessionPropertyDefaultVisibility::ExecutionNode);
+    memory.decoder = PropertyDecoder::DataSize;
+    memory.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::DataSize(bytes) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state
+            .execution_settings
+            .set_query_mem_limit_bytes(bytes)
+            .map_err(SessionPropertyError::SettingProjection)
+    });
+    values.extend([run_time, memory]);
+    super::trino_484::append_system_properties(&mut values);
+    Ok(values)
+}

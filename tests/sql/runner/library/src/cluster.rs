@@ -84,7 +84,7 @@ pub(crate) fn launch_server(
                 startup_timeout: startup_timeout(),
                 child_environment,
                 config_overlay,
-                native_trust_fixture: Default::default(),
+                rpc_trust_fixture: Default::default(),
             };
             let cluster = CrossProcessCluster::launch_with_fixture_budget(
                 options,

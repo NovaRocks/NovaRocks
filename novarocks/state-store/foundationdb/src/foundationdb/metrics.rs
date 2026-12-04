@@ -27,7 +27,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use novarocks_state_store_api::StateStoreProviderId;
+use novarocks_state_store::StateStoreProviderId;
 
 pub(super) const OPERATION_COUNT: usize = 6;
 pub(super) const OUTCOME_COUNT: usize = 6;

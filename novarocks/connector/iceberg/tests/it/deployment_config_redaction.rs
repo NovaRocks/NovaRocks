@@ -17,7 +17,7 @@
 
 use std::error::Error;
 
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_iceberg::catalog_config::{
     IcebergDeploymentText, IcebergRestDeploymentError, prepare_rest_deployment_configuration,
 };
 

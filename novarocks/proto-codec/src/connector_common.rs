@@ -18,7 +18,7 @@
 //! Strict outer codec for provider-owned connector payloads.
 
 use bytes::Bytes;
-use novarocks_proto_models::{catalog as catalog_dto, connector_common as dto};
+use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
 use novarocks_spi::connector::{
     CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorCodecCategory,
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision, ConnectorDecodeLedger,

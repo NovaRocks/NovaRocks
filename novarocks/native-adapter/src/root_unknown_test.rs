@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CHILD_CASE: &str = "NOVAROCKS_NATIVE_ROOT_UNKNOWN_CHILD";
+const CHILD_CASE: &str = "NOVAROCKS_RPC_ROOT_UNKNOWN_CHILD";
 const RECEIPT: &str = "NOVAROCKS_ROOT_UNKNOWN_ASSERTIONS_COMPLETED";
 
 /// Returns true only in the independently monitored exact child case.

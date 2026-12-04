@@ -456,7 +456,7 @@ impl IcebergVendedS3LoadTableScope {
 /// FE-local source for refreshing one already-admitted REST vended scope.
 /// It retains the generation's REST endpoints, which share the session that
 /// observed the initial response, and the explicit runtime; no Backend, table
-/// cache, or native message can recover either capability.
+/// cache, or RPC message can recover either capability.
 pub(crate) struct IcebergRestVendedS3LeaseRefresher {
     endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
     runtime: crate::resources::IcebergCatalogRuntime,

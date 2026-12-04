@@ -39,8 +39,8 @@ pub struct NodeGeometryInputs {
     pub preparing_tasks: NonZeroUsize,
     pub preparing_bytes: NonZeroUsize,
     pub policy: ControlRuntimePolicy,
-    /// Supplied by the actual Native result geometry.
-    pub native_root_data_holders: NonZeroUsize,
+    /// Supplied by the actual result geometry.
+    pub rpc_root_data_holders: NonZeroUsize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,7 +65,7 @@ impl std::fmt::Display for NodeGeometryError {
                 f.write_str("Node policy differs from its actual ingress manifest")
             }
             Self::RootHolderMismatch => {
-                f.write_str("Node Root data positions differ from Native geometry")
+                f.write_str("Node Root data positions differ from geometry")
             }
             Self::InvalidBootstrapManifest => {
                 f.write_str("Node bootstrap differs from its original owner manifest")
@@ -116,7 +116,7 @@ impl NodeGeometry {
         if actual != policy {
             return Err(NodeGeometryError::PolicyMismatch);
         }
-        if policy.ingress.root_read_holders != inputs.native_root_data_holders.get() {
+        if policy.ingress.root_read_holders != inputs.rpc_root_data_holders.get() {
             return Err(NodeGeometryError::RootHolderMismatch);
         }
         let request_positions =

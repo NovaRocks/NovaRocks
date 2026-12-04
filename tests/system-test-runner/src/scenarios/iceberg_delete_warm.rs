@@ -239,7 +239,7 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             }))?,
         )?;
         with_cleanup(private_operation, exit)?;
-        context.action("warm concurrent equality, position and DV reads matched independent producer rows and native owners exited");
+        context.action("warm concurrent equality, position and DV reads matched independent producer rows and owners exited");
         Ok(())
     }
     fn teardown(&self) -> Result<()> {

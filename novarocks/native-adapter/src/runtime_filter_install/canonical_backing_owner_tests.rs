@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::native_type_construction::{NativeFactoryScope, NativeTypeScope};
+use crate::type_construction::{BackendFactoryScope, TypeScope};
 use novarocks_plan_codec::execution_type_table::decode_execution_type_table_with_factory_in;
 use novarocks_type_contract::{
     ValueLayout, ValueSchemaCreationFactory, ValueSchemaCreationScope,
@@ -44,19 +44,19 @@ impl ScopeQuote {
 // Observe the actual factory body; no request or source invoice is invented.
 // These fixture traces own no construction scope or returned storage marker.
 struct RecordedFactory<'source, 'control> {
-    actual: NativeTypeFactory<'source, 'control>,
+    actual: TypeFactory<'source, 'control>,
     quotes: RefCell<Vec<ScopeQuote>>,
 }
 struct RecordedScope<'borrow> {
-    actual: NativeFactoryScope<'borrow>,
+    actual: BackendFactoryScope<'borrow>,
     quotes: &'borrow RefCell<Vec<ScopeQuote>>,
     id: usize,
 }
-impl ValueSchemaCreationScope<NativeTypeConstructionError> for RecordedScope<'_> {
+impl ValueSchemaCreationScope<TypeConstructionError> for RecordedScope<'_> {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
         self.actual.storage_lifetime()
     }
-    fn request_layout(&mut self, layout: Layout) -> Result<(), NativeTypeConstructionError> {
+    fn request_layout(&mut self, layout: Layout) -> Result<(), TypeConstructionError> {
         self.actual.request_layout(layout)?;
         self.quotes.borrow_mut()[self.id].requests.push(layout);
         Ok(())
@@ -64,19 +64,19 @@ impl ValueSchemaCreationScope<NativeTypeConstructionError> for RecordedScope<'_>
     fn observe_opaque_upper_bound(
         &mut self,
         bytes: usize,
-    ) -> Result<(), NativeTypeConstructionError> {
+    ) -> Result<(), TypeConstructionError> {
         self.actual.observe_opaque_upper_bound(bytes)?;
         self.quotes.borrow_mut()[self.id].opaque.push(bytes);
         Ok(())
     }
 }
-impl ValueSchemaCreationFactory<NativeTypeConstructionError> for RecordedFactory<'_, '_> {
+impl ValueSchemaCreationFactory<TypeConstructionError> for RecordedFactory<'_, '_> {
     type Scope<'a>
         = RecordedScope<'a>
     where
         Self: 'a;
 
-    fn begin_scope(&self) -> Result<Self::Scope<'_>, NativeTypeConstructionError> {
+    fn begin_scope(&self) -> Result<Self::Scope<'_>, TypeConstructionError> {
         let mut observe = |_: Layout| Ok::<_, Infallible>(());
         self.begin_scope_observed(&mut observe)
             .map_err(|cause| match cause {
@@ -87,7 +87,7 @@ impl ValueSchemaCreationFactory<NativeTypeConstructionError> for RecordedFactory
     fn begin_scope_observed<O>(
         &self,
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
-    ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, NativeTypeConstructionError>> {
+    ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, TypeConstructionError>> {
         let mut header = None;
         let actual = self.actual.begin_scope_observed(&mut |layout| {
             observe(layout)?;
@@ -128,12 +128,12 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
         let stop = ConnectorStopOwner::new();
         let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
-        let mut resources = NativeTypeDecodeResources::try_new(&creation).unwrap();
+        let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         let main_layout = Layout::array::<u8>(unrelated_main_bytes).unwrap();
         creation.request_layout(main_layout).unwrap();
         let unrelated_main = vec![23u8; unrelated_main_bytes];
         let factory = RecordedFactory {
-            actual: NativeTypeFactory::new(&creation),
+            actual: TypeFactory::new(&creation),
             quotes: RefCell::new(Vec::new()),
         };
         let table = wire
@@ -157,13 +157,13 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
                 resources
                     .work
                     .step()
-                    .map_err(NativeTypeConstructionError::Control)
+                    .map_err(TypeConstructionError::Control)
             })
             .unwrap();
         let own = creation.begin_scope().unwrap();
         let mut canonical_requests = Vec::new();
         let contract = RuntimeFilterMembershipSchema::new_value_typed_with_storage_observed::<
-            NativeTypeDecodeError,
+            TypeDecodeError,
         >(
             source,
             RuntimeFilterNullSemantics::NeverMatches,
@@ -178,7 +178,7 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
                     resources
                         .work
                         .step()
-                        .map_err(NativeTypeConstructionError::Control)?;
+                        .map_err(TypeConstructionError::Control)?;
                 }
                 Ok(())
             },
@@ -223,7 +223,7 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
             .iter()
             .map(Layout::size)
             .try_fold(
-                NativeTypeScope::reservation_allocation_layout()
+                TypeScope::reservation_allocation_layout()
                     .unwrap()
                     .size(),
                 usize::checked_add,

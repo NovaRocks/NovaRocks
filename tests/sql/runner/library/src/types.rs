@@ -427,7 +427,7 @@ pub struct QueryMeta {
     pub imv_equivalence_check: Option<String>,
     /// After the step SQL executes (verify mode), assert that the named MV
     /// can be rebuilt statelessly at the requested fidelity level (default
-    /// `Package`) — i.e. its lake-native metadata is sufficient to reproduce
+    /// `Package`) — i.e. its lake-metadata is sufficient to reproduce
     /// current contents without relying on in-process incremental state.
     pub imv_stateless_rebuild: Option<ImvStatelessDirective>,
     /// Test-only destructive Accelerator wipe followed immediately by a
@@ -443,10 +443,10 @@ pub struct QueryMeta {
     /// retained publication resolves B/D/L in current properties; count carried
     /// slot snapshots separately and reject document sidecar objects.
     pub mv_rest_document_graph: Option<String>,
-    /// Explicit finite logical attempt ordinals authorized for Native observation.
+    /// Explicit finite logical attempt ordinals authorized for Execution observation.
     /// None preserves the single first-actual observation grant. These slots
     /// neither authorize faults nor change the query's recovery policy/budget.
-    pub native_observation_attempts: Option<Vec<u64>>,
+    pub execution_observation_attempts: Option<Vec<u64>>,
     /// Require a substring to occur in at least one runner-owned BE log.
     pub iceberg_dictionary_output: Option<bool>,
     pub be_log_contains: Vec<String>,

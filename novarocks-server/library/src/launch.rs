@@ -32,9 +32,8 @@ use crate::{
     app_config::{NovaRocksConfig, role_settings::apply_runtime_and_state},
     deployment_config::{EffectiveReport, RoleDirectory},
     logging::LoggingSettings,
-    native_trust::{
-        NativeTrustSnapshot, build_directory_native_trust_snapshot,
-        ensure_all_in_one_trust_homogeneous,
+    rpc_trust::{
+        RpcTrustSnapshot, build_directory_rpc_trust_snapshot, ensure_all_in_one_trust_homogeneous,
     },
 };
 pub(crate) use role_inputs::RoleHttpConfig;
@@ -135,7 +134,10 @@ pub fn parse_standalone_launch_args(
                 let value = args.get(index).ok_or("missing value for --test-session")?;
                 let path = PathBuf::from(value);
                 if test_session_paths.contains(&path) || test_session_paths.len() == 2 {
-                    return Err("test-session declarations must be distinct and bounded by the two native roles".into());
+                    return Err(
+                        "test-session declarations must be distinct and bounded by the two roles"
+                            .into(),
+                    );
                 }
                 test_session_paths.push(path);
             }
@@ -191,7 +193,7 @@ pub struct RoleConfig {
     pub role: ClusterRole,
     pub path: PathBuf,
     pub config: NovaRocksConfig,
-    pub native_trust: NativeTrustSnapshot,
+    pub rpc_trust: RpcTrustSnapshot,
     pub(crate) http: RoleHttpConfig,
     pub(crate) logging: LoggingSettings,
     pub(crate) report: EffectiveReport,
@@ -271,7 +273,7 @@ fn assign_test_sessions(resolved: &mut ResolvedServerLaunch, paths: Vec<PathBuf>
                 | (ResolvedServerLaunch::AllInOne { .. }, _)
         );
         if !valid {
-            bail!("test-session declaration does not match the selected native role");
+            bail!("test-session declaration does not match the selected role");
         }
         declarations.push((path, declaration.role));
     }
@@ -315,39 +317,39 @@ fn load_role_config(mode: ServerLaunchMode, path: PathBuf) -> Result<RoleConfig>
     apply_runtime_and_state(&mut input, &mut config)?;
     let logging = LoggingSettings::prepare(&mut input)?;
     ensure_no_endpoint_overlap(&endpoints, &[])?;
-    // The frozen Native transport geometry is refused before any startup
+    // The frozen RPC transport geometry is refused before any startup
     // side effect if its counts and sizes are inconsistent or overflow.
-    crate::app_config::validate_native_transport_geometry(
-        &novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1,
+    crate::app_config::validate_rpc_transport_geometry(
+        &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
     )
     .with_context(|| {
         format!(
-            "validate {mode:?} Native transport geometry: {}",
+            "validate {mode:?} RPC transport geometry: {}",
             path.display()
         )
     })?;
     // Observe the operational limit before any logging/runtime/listener startup.
     // This check neither reserves descriptors nor advertises result support.
-    novarocks_native_adapter::native_fd_capacity::verify_native_file_descriptor_capacity_for_role(
+    novarocks_native_adapter::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
         expected,
     )
     .with_context(|| {
         format!(
-            "verify {mode:?} Native descriptor baseline: {}",
+            "verify {mode:?} RPC file descriptor baseline: {}",
             path.display()
         )
     })?;
-    let native_trust = build_directory_native_trust_snapshot(
+    let rpc_trust = build_directory_rpc_trust_snapshot(
         expected,
         config
             .native_trust
             .as_ref()
-            .expect("prepared Native trust inputs"),
-        &role_addresses.native,
+            .expect("prepared RPC trust inputs"),
+        &role_addresses.rpc,
         role_addresses.control.as_ref(),
         &role_addresses.pem_sources,
     )
-    .with_context(|| format!("prepare {mode:?} Native trust for {}", path.display()))?;
+    .with_context(|| format!("prepare {mode:?} RPC trust for {}", path.display()))?;
     config.prepared_catalogs = Some(crate::deployment_config::prepare_role_catalogs(&mut input)?);
     let report = input.finish()?;
     let process = ProcessCompatibilityProjection::from_config(&config)?;
@@ -356,7 +358,7 @@ fn load_role_config(mode: ServerLaunchMode, path: PathBuf) -> Result<RoleConfig>
         path,
         process,
         config,
-        native_trust,
+        rpc_trust,
         http: role_addresses.http,
         logging,
         report,
@@ -447,16 +449,16 @@ fn role_bind_endpoints(
     config: &NovaRocksConfig,
     http_bind: IpAddr,
 ) -> Result<Vec<BindEndpoint>> {
-    let native_bind = config
+    let rpc_bind = config
         .server
         .host
         .parse::<IpAddr>()
-        .context("the prepared Native bind must be an IP literal")?;
+        .context("the prepared RPC bind must be an IP literal")?;
     let mut endpoints = vec![
         BindEndpoint::observe(
             role,
-            "Native gRPC",
-            SocketAddr::new(native_bind, config.server.grpc_port),
+            "gRPC",
+            SocketAddr::new(rpc_bind, config.server.grpc_port),
         )?,
         BindEndpoint::observe(
             role,
@@ -467,8 +469,8 @@ fn role_bind_endpoints(
     if let Some(port) = config.server.control_grpc_port {
         endpoints.push(BindEndpoint::observe(
             role,
-            "Native Control gRPC",
-            SocketAddr::new(native_bind, port),
+            "Control gRPC",
+            SocketAddr::new(rpc_bind, port),
         )?);
     }
     if let Some(local) = &config.standalone_server {
@@ -529,7 +531,7 @@ mod tests {
         public: &str,
         sidecar: &str,
     ) {
-        let (native, primary, secondary) = ports;
+        let (rpc_port, primary, secondary) = ports;
         fs::create_dir_all(path).unwrap();
         fs::write(
             path.join("node.properties"),
@@ -550,7 +552,7 @@ mod tests {
         };
         fs::write(
             path.join("novarocks.properties"),
-            format!("novarocks.native.port={native}\n{role}\n{sidecar}"),
+            format!("novarocks.native.port={rpc_port}\n{role}\n{sidecar}"),
         )
         .unwrap();
     }
@@ -645,7 +647,7 @@ mod tests {
         write_config(&be, false, "127.0.0.1", (19081, 18041, 19080), "", "");
         let message = launch_error(pair(&fe, &be));
         assert!(
-            message.contains("bind endpoint conflict") && message.contains("Native Control"),
+            message.contains("bind endpoint conflict") && message.contains("Control"),
             "{message}"
         );
 

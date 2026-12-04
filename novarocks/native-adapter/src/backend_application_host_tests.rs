@@ -4,21 +4,21 @@ use std::time::Duration;
 
 use super::{BackendApplicationHost, BackendServerConfig};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_native_adapter::{BackendDataRuntime, BackendNativeTransport};
-use novarocks_native_trust::{
-    DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
+use novarocks_native_adapter::{BackendDataRuntime, BackendRpcTransport};
+use novarocks_rpc_trust::{
+    DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
 use novarocks_types::AdvertiseEndpoint;
 use novarocks_worker::WorkerResultRetainedLimits;
 
-fn test_native_trust() -> Arc<NativeTrust> {
-    Arc::new(NativeTrust::new(
+fn test_rpc_trust() -> Arc<RpcTrust> {
+    Arc::new(RpcTrust::new(
         DeploymentId::parse("backend-test").expect("valid deployment"),
         ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
             .expect("valid secret"),
-        NativeCallerSubject::parse("be@127.0.0.1:9070").expect("valid subject"),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("be@127.0.0.1:9070").expect("valid subject"),
+        RpcTransportMode::Disabled,
     ))
 }
 
@@ -65,7 +65,7 @@ fn backend_config(grpc_port: u16, advertise_port: u16) -> BackendServerConfig {
         ),
         installation_id: "backend_test".into(),
         environment: "test".into(),
-        native_ingress: crate::native_server::NativeIngressConfig::default(),
+        rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
         advertise_endpoint: AdvertiseEndpoint {
             host: "127.0.0.1".to_string(),
             port: advertise_port,
@@ -74,24 +74,21 @@ fn backend_config(grpc_port: u16, advertise_port: u16) -> BackendServerConfig {
             host: "127.0.0.1".to_string(),
             port: control_grpc_port,
         },
-        native_trust: test_native_trust(),
+        native_trust: test_rpc_trust(),
         node_version: novarocks_execution_contract::membership::NodeVersion::try_new(
             "novarocks-test",
         )
         .unwrap(),
         function_set: test_execution_function_set(),
-        native_transport: BackendNativeTransport::Plaintext,
-        frontend_endpoint: novarocks_types::NativeEndpoint::from_host_port(
-            "127.0.0.1",
-            unused_port(),
-        )
-        .expect("valid frontend endpoint"),
+        rpc_transport: BackendRpcTransport::Plaintext,
+        frontend_endpoint: novarocks_types::RpcEndpoint::from_host_port("127.0.0.1", unused_port())
+            .expect("valid frontend endpoint"),
         announce_interval: Duration::from_secs(60),
         announce_initial_backoff: Duration::from_millis(100),
         announce_max_backoff: Duration::from_secs(2),
         result_retained_limits: WorkerResultRetainedLimits::try_new(
             16 * 1024 * 1024,
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
+            novarocks_execution_contract::result_support::ResultSupportGeometry::V1
                 .root_joint_retained_bytes_per_process as usize,
         )
         .expect("valid test result retained-byte limits"),
@@ -138,8 +135,8 @@ fn host_accepts_an_empty_sealed_execution_role_binding_factory_set() {
         backend_config(grpc_port, grpc_port),
         BackendDataRuntime::new(
             runtime.handle().clone(),
-            test_native_trust(),
-            BackendNativeTransport::Plaintext,
+            test_rpc_trust(),
+            BackendRpcTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         ),
         None,

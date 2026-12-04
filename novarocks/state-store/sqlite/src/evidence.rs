@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitReceipt, InDoubtAdjudicator, StateStoreError,
     StateStoreErrorKind,
 };
@@ -149,7 +149,7 @@ impl ConnectionCustody {
 
 pub(super) struct SqliteCommitEvidence {
     original: Weak<Self>,
-    original_scope: OnceLock<novarocks_state_store_api::InstanceScope>,
+    original_scope: OnceLock<novarocks_state_store::InstanceScope>,
     /// A dedicated connection, so adjudicating and releasing never wait on
     /// opening a database file and never borrow a live transaction's
     /// connection.
@@ -189,7 +189,7 @@ impl SqliteCommitEvidence {
 
     pub(super) fn initialize_original_scope(
         &self,
-        scope: novarocks_state_store_api::InstanceScope,
+        scope: novarocks_state_store::InstanceScope,
     ) -> Result<(), StateStoreError> {
         self.original_scope
             .set(scope)
@@ -198,16 +198,14 @@ impl SqliteCommitEvidence {
     pub(super) fn original_scope(
         &self,
     ) -> Result<
-        novarocks_state_store_api::InstanceScope,
-        novarocks_state_store_api::StateStoreExecutionFailure,
+        novarocks_state_store::InstanceScope,
+        novarocks_state_store::StateStoreExecutionFailure,
     > {
         self.original_scope.get().copied().ok_or_else(|| {
             internal("SQLite evidence original scope is not initialized").into_original_failure()
         })
     }
-    fn original_arc(
-        &self,
-    ) -> Result<Arc<Self>, novarocks_state_store_api::StateStoreExecutionFailure> {
+    fn original_arc(&self) -> Result<Arc<Self>, novarocks_state_store::StateStoreExecutionFailure> {
         self.original.upgrade().ok_or_else(|| {
             internal("SQLite evidence original owner is unavailable").into_original_failure()
         })
@@ -431,7 +429,7 @@ fn delete_evidence_blocking(
 
 /// Releases an attempt's evidence from the path that witnessed its terminal.
 ///
-/// [`novarocks_state_store_api::AttemptSupervisor::drain_abandoned_attempts`]
+/// [`novarocks_state_store::AttemptSupervisor::drain_abandoned_attempts`]
 /// only covers attempts nobody is left to settle, so a provider that waits for
 /// it accumulates one row per commit for the life of the instance. Every
 /// witnessed terminal releases here instead, immediately after the outcome is
@@ -453,15 +451,15 @@ impl InDoubtAdjudicator for SqliteCommitEvidence {
     async fn adjudicate_in(
         &self,
         attempt: AttemptId,
-        execution: &novarocks_state_store_api::StateStoreExecutionContext,
-    ) -> Result<AttemptOutcome, novarocks_state_store_api::StateStoreExecutionFailure> {
+        execution: &novarocks_state_store::StateStoreExecutionContext,
+    ) -> Result<AttemptOutcome, novarocks_state_store::StateStoreExecutionFailure> {
         super::original::adjudicate_evidence_in(self.original_arc()?, attempt, execution).await
     }
     async fn release_evidence_in(
         &self,
         attempt: AttemptId,
-        execution: &novarocks_state_store_api::StateStoreExecutionContext,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        execution: &novarocks_state_store::StateStoreExecutionContext,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         super::original::release_evidence_in(self.original_arc()?, attempt, execution).await
     }
     async fn adjudicate(&self, attempt: AttemptId) -> Result<AttemptOutcome, StateStoreError> {
@@ -518,7 +516,7 @@ pub(super) const ATTEMPT_KEY_BYTES: usize = AttemptId::STORAGE_KEY_BYTES;
 
 /// The durable key for one attempt.
 ///
-/// [`novarocks_state_store_api::InstanceScope`] is deliberately opaque, so the
+/// [`novarocks_state_store::InstanceScope`] is deliberately opaque, so the
 /// contract's own fixed-width rendering is the key. Deriving one from `Display`
 /// instead would bet on UUID formatting never changing and would produce a
 /// variable-width key, which this provider cannot afford.

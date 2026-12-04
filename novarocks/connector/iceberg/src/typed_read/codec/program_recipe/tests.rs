@@ -654,7 +654,7 @@ fn codec_legal_table_function_and_merge_remain_unsupported_as_complete_static_re
             metadata: None,
         };
         assert!(!bytes.is_empty());
-        use novarocks_failure_contract::{FailureClass, FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         let original = iceberg_final_static_facts(&fixture.relation).unwrap_err();
         assert_eq!(original.kind(), ConnectorErrorKind::Unsupported);
         let Err(ConnectorReadProgramCompileError::Provider(actual)) =
@@ -1064,7 +1064,7 @@ fn complete_read_actual_wide_source_or_wire_work_refuses_first_256_without_reche
 
 #[test]
 fn complete_read_success_tail_and_ordinary_error_prefix_preserve_three_causes() {
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
     let success = Fixture::table().build();
     let mut wrong = Fixture::table();
     wrong.fields[1] = Arc::new(wrong.fields[1].as_ref().clone().with_nullable(true));
@@ -1466,12 +1466,12 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
         .with_fields(vec![
             Arc::new(NestedField::optional(
                 1,
-                "native_hll",
+                "hll",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(
                 2,
-                "native_bitmap",
+                "bitmap",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(

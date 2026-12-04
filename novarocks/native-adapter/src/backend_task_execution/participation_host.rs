@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The native backend participation side of execution.
+//! The backend participation side of execution.
 //!
 //! One establish installs four shared facts on this backend — query options,
 //! catalog runtimes, a runtime-filter participant, and the query's vended
-//! credentials — and establishes their native execution resources under the
+//! credentials — and establishes their RPC execution resources under the
 //! same query options. One release takes the shared facts back and retires idle
 //! resources; live fragments and independent type holders retain their own
 //! actual responsibilities. This is the only place that owns that
@@ -63,9 +63,9 @@ use novarocks_execution_contract::task_execution::domain::ContentFingerprint;
 use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate;
 use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::QueryTerminationReason;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_proto_models::novarocks as proto;
 use novarocks_spi::connector::{
     CatalogProperties, ConnectorExecutionRoleBinding, ConnectorStorageResolver,
 };
@@ -183,7 +183,7 @@ impl InstalledParticipation {
 
     /// A record for a participation the owner released before it was materialized.
     ///
-    /// See [`NativeParticipationHost::release`] for why this exists.
+    /// See [`RpcParticipationHost::release`] for why this exists.
     fn released() -> Self {
         Self {
             instance_owned: false,
@@ -267,8 +267,8 @@ impl HostParticipations {
 }
 
 /// The backend's real [`ParticipationHost`].
-pub struct NativeParticipationHost {
-    queries: crate::native_query_context::NativeQueryContextRuntime,
+pub struct RpcParticipationHost {
+    queries: crate::rpc_query_context::RpcQueryContextRuntime,
     execution_runtime: Weak<ExecutionRuntime>,
     catalog_manager: Arc<CatalogManager<ConnectorExecutionRoleBinding>>,
     catalog_management_mode: Option<CatalogManagementMode>,
@@ -278,14 +278,14 @@ pub struct NativeParticipationHost {
     participations: Mutex<HostParticipations>,
     catalog_metrics_publish: Mutex<()>,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     replacement_memory: replacement_memory::ReplacementMemory,
     #[cfg(novarocks_dev_controls)]
-    observations: Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+    observations: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
 }
 
-impl BackendRuntimeFilterParticipantAuthority for NativeParticipationHost {
+impl BackendRuntimeFilterParticipantAuthority for RpcParticipationHost {
     fn authority_name(&self) -> &'static str {
         "the task participation host"
     }
@@ -298,7 +298,7 @@ impl BackendRuntimeFilterParticipantAuthority for NativeParticipationHost {
     }
 }
 
-impl fmt::Debug for NativeParticipationHost {
+impl fmt::Debug for RpcParticipationHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Only the count. Naming a participation's credential slot here would put a
         // secret one derived `Debug` away, and the slot redacts itself anyway.
@@ -307,7 +307,7 @@ impl fmt::Debug for NativeParticipationHost {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         formatter
-            .debug_struct("NativeParticipationHost")
+            .debug_struct("RpcParticipationHost")
             .field(
                 "installed_participations",
                 &participations.by_reference.len(),
@@ -317,14 +317,14 @@ impl fmt::Debug for NativeParticipationHost {
     }
 }
 
-/// Snapshot sampled from the original Native instance records.
+/// Snapshot sampled from the original RPC instance records.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct NativeQueryExecutionResourceSnapshot {
+pub struct RpcQueryExecutionResourceSnapshot {
     pub active_contexts: usize,
     pub active_fragments: usize,
 }
 
-impl NativeParticipationHost {
+impl RpcParticipationHost {
     pub(crate) fn shorten_query_deadline(
         &self,
         participation: ParticipationRef,
@@ -348,12 +348,12 @@ impl NativeParticipationHost {
         }
     }
 
-    pub fn query_resource_snapshot(&self) -> NativeQueryExecutionResourceSnapshot {
+    pub fn query_resource_snapshot(&self) -> RpcQueryExecutionResourceSnapshot {
         let records = self
             .participations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let mut snapshot = NativeQueryExecutionResourceSnapshot::default();
+        let mut snapshot = RpcQueryExecutionResourceSnapshot::default();
         for installed in records.by_reference.values() {
             let context = installed
                 .query_context
@@ -368,9 +368,9 @@ impl NativeParticipationHost {
     }
 
     /// Crate-private because only this process's composition can install a
-    /// Native runtime-filter participant around a Worker participant.
+    /// RPC runtime-filter participant around a Worker participant.
     pub(crate) fn new(
-        queries: crate::native_query_context::NativeQueryContextRuntime,
+        queries: crate::rpc_query_context::RpcQueryContextRuntime,
         catalog_manager: Arc<CatalogManager<ConnectorExecutionRoleBinding>>,
         execution_role_binding_factories: Arc<ConnectorExecutionRoleBindingFactorySet>,
         runtime_filter_installer: Arc<RuntimeFilterParticipantInstaller>,
@@ -399,7 +399,7 @@ impl NativeParticipationHost {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_test_controls(
         mut self,
-        controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+        controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     ) -> Self {
         self.test_controls = controls;
         self
@@ -407,7 +407,7 @@ impl NativeParticipationHost {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_observation_controls(
         mut self,
-        controls: Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+        controls: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
     ) -> Self {
         self.observations = controls;
         self
@@ -834,9 +834,7 @@ impl NativeParticipationHost {
                 })?;
             (
                 context,
-                crate::native_query_context::NativeQueryMemoryRequest::from(
-                    options.runtime().as_ref(),
-                ),
+                crate::rpc_query_context::QueryMemoryRequest::from(options.runtime().as_ref()),
             )
         };
         let tracker = self
@@ -852,10 +850,9 @@ impl NativeParticipationHost {
                     )
                 }
             })?;
-        let creator = crate::native_type_construction::NativeTypeConstruction::try_with_control(
-            tracker, &control,
-        )
-        .map_err(|cause| participation_type_construction_rejection(&cause))?;
+        let creator =
+            crate::type_construction::TypeConstruction::try_with_control(tracker, &control)
+                .map_err(|cause| participation_type_construction_rejection(&cause))?;
         decoded_contribution(participation.query_execution_id(), contribution, &creator)
     }
 
@@ -1022,7 +1019,7 @@ impl NativeParticipationHost {
     }
 }
 
-impl NativeParticipationHost {
+impl RpcParticipationHost {
     /// Takes a released marker without installing anything.
     ///
     /// A marker exists only between a release that arrived before its
@@ -1044,8 +1041,8 @@ impl NativeParticipationHost {
 
 /// The one admitted Participation incarnation. Directory retention follows this
 /// capability, including every actual in-flight call clone held by its owner.
-struct NativeParticipationInstance {
-    host: ManuallyDrop<Arc<NativeParticipationHost>>,
+struct RpcParticipationInstance {
+    host: ManuallyDrop<Arc<RpcParticipationHost>>,
     participation: ParticipationRef,
     installed: ManuallyDrop<Arc<InstalledParticipation>>,
     issuer: ManuallyDrop<InstanceWorkIssuer>,
@@ -1055,7 +1052,7 @@ struct NativeParticipationInstance {
     release_completed: AtomicBool,
 }
 
-impl ParticipationHostFactory for NativeParticipationHost {
+impl ParticipationHostFactory for RpcParticipationHost {
     fn create_instance(
         self: Arc<Self>,
         participation: ParticipationRef,
@@ -1098,7 +1095,7 @@ impl ParticipationHostFactory for NativeParticipationHost {
             participations.insert(participation, Arc::clone(&installed));
             (installed, work, issuer)
         };
-        Ok(Arc::new(NativeParticipationInstance {
+        Ok(Arc::new(RpcParticipationInstance {
             host: ManuallyDrop::new(self),
             participation,
             installed: ManuallyDrop::new(installed),
@@ -1111,7 +1108,7 @@ impl ParticipationHostFactory for NativeParticipationHost {
     }
 }
 
-impl ParticipationHostInstance for NativeParticipationInstance {
+impl ParticipationHostInstance for RpcParticipationInstance {
     fn participation(&self) -> ParticipationRef {
         self.participation
     }
@@ -1192,7 +1189,7 @@ impl ParticipationHostInstance for NativeParticipationInstance {
     }
 }
 
-impl Drop for NativeParticipationInstance {
+impl Drop for RpcParticipationInstance {
     fn drop(&mut self) {
         let released = self.release_completed.load(Ordering::Acquire);
         if released {
@@ -1229,7 +1226,7 @@ impl Drop for NativeParticipationInstance {
 /// A cold install can take some leases and then refuse, so the gauge has to
 /// be republished on the refusal path too; a guard states that once instead
 /// of at every `?`.
-struct RepublishCatalogGaugesOnExit<'host>(&'host NativeParticipationHost);
+struct RepublishCatalogGaugesOnExit<'host>(&'host RpcParticipationHost);
 
 impl Drop for RepublishCatalogGaugesOnExit<'_> {
     fn drop(&mut self) {
@@ -1241,7 +1238,7 @@ impl Drop for RepublishCatalogGaugesOnExit<'_> {
 /// catalog lease owner: it takes the leases on establish and drops them on
 /// release, so it is the only owner that can decide what is still needed.
 impl novarocks_native_adapter::catalog_prune_rpc::CatalogReachabilityAuthority
-    for NativeParticipationHost
+    for RpcParticipationHost
 {
     fn prune_unreachable_catalogs(
         &self,
@@ -1254,7 +1251,7 @@ impl novarocks_native_adapter::catalog_prune_rpc::CatalogReachabilityAuthority
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
-impl ParticipationHost for NativeParticipationHost {
+impl ParticipationHost for RpcParticipationHost {
     fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
         let released = self
             .participations
@@ -1352,7 +1349,7 @@ impl ParticipationHost for NativeParticipationHost {
     }
 }
 
-impl NativeParticipationHost {
+impl RpcParticipationHost {
     fn apply_shared_domain(
         &self,
         participation: ParticipationRef,
@@ -1438,7 +1435,7 @@ impl NativeParticipationHost {
 fn decoded_contribution(
     execution_id: QueryExecutionId,
     contribution: &proto::RuntimeFilterContribution,
-    creator: &crate::native_type_construction::NativeTypeConstruction<'_>,
+    creator: &crate::type_construction::TypeConstruction<'_>,
 ) -> Result<Option<DecodedRuntimeFilterContribution>, HostRejection> {
     if contribution.participant_id == 0 {
         if contribution.lifecycle.is_some() || contribution.install.is_some() {
@@ -1456,7 +1453,7 @@ fn decoded_contribution(
 }
 
 fn participation_type_construction_rejection(
-    cause: &crate::native_type_construction::NativeTypeConstructionError,
+    cause: &crate::type_construction::TypeConstructionError,
 ) -> HostRejection {
     HostRejection::from_domain(
         super::execution_host::failure_category(cause),
@@ -1637,7 +1634,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RetiredPartici
     fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
         use novarocks_execution_contract::failure::*;
         FailureFact::stop_observation(FailureReason::new(
-            domain::NATIVE,
+            domain::RPC,
             std::num::NonZeroU16::new(810).unwrap(),
         ))
     }
@@ -1700,7 +1697,7 @@ impl novarocks_execution_contract::failure::FailureProjection for ParticipationF
             Self::Unavailable(_) => (FailureClass::Dependency, 9001),
             Self::Released => {
                 return FailureFact::stop_observation(FailureReason::new(
-                    domain::NATIVE,
+                    domain::RPC,
                     std::num::NonZeroU16::new(9002).unwrap(),
                 ));
             }
@@ -1720,7 +1717,7 @@ impl novarocks_execution_contract::failure::FailureProjection for ParticipationF
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
@@ -1775,7 +1772,7 @@ impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterN
         // prove Task cancellation, a capacity quantity, or recovery authority.
         FailureFact::new(
             FailureClass::Dependency,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(9541).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9541).unwrap()),
         )
     }
 }
@@ -1792,7 +1789,7 @@ impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterN
 use novarocks_execution::runtime::task::io::{TaskEvent, TaskEventSink};
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_execution_contract::task_execution::domain::{CodecOwnedContent, DomainVersion};
-use novarocks_proto_models::filter;
+use novarocks_proto::filter;
 use novarocks_types::UniqueId;
 
 use crate::backend_task_execution::execution_host::TaskParticipationFacts;
@@ -1800,7 +1797,7 @@ use novarocks_spi::connector::{
     CatalogHandle, ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding,
 };
 
-impl TaskParticipationFacts for NativeParticipationHost {
+impl TaskParticipationFacts for RpcParticipationHost {
     fn validate_task_catalogs(
         &self,
         execution: QueryExecutionId,
@@ -2167,7 +2164,7 @@ impl TaskEventSink for ParticipationRuntimeFilterEventSink {
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeParticipationHost, NativeQueryExecutionResourceSnapshot};
+    use super::{RpcParticipationHost, RpcQueryExecutionResourceSnapshot};
 
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2182,10 +2179,10 @@ mod tests {
         CredentialUpdate, ParticipationDomainUpdate,
     };
     use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+    use novarocks_proto::{filter, novarocks as proto};
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::catalog::CatalogSet;
     use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
-    use novarocks_proto_models::{filter, novarocks as proto};
     use novarocks_spi::connector::{
         CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
         CredentialLeaseDescriptor, CredentialLeaseProvider, StorageAccessDomainId,
@@ -2203,13 +2200,13 @@ mod tests {
 
     use super::super::execution_host::TaskParticipationFacts;
     use crate::backend_task_execution::tests::node_fixture::{
-        NativeNodePreparation, ParticipationContents,
+        ParticipationContents, RpcNodePreparation,
     };
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
     use novarocks_native_adapter::backend_test_support::test_backend_data_runtime;
     use novarocks_native_adapter::runtime_filter_install::DecodedRuntimeFilterContribution;
     use novarocks_native_adapter::runtime_filter_participant::{
-        NativeRuntimeFilterParticipantFactory, RuntimeFilterParticipant,
+        BackendRuntimeFilterParticipantFactory, RuntimeFilterParticipant,
     };
     use novarocks_native_adapter::task_shared_facts::release_runtime_filter_telemetry;
     use novarocks_worker::SharedFactsRequest;
@@ -2391,7 +2388,7 @@ mod tests {
             work: novarocks_worker::RuntimeFilterSenderWork,
         ) -> Result<Arc<RuntimeFilterParticipant>, RuntimeFilterContractError> {
             self.ledger.installs.fetch_add(1, Ordering::SeqCst);
-            let participant = NativeRuntimeFilterParticipantFactory::new(
+            let participant = BackendRuntimeFilterParticipantFactory::new(
                 test_backend_data_runtime(),
             )
             .install(execution_id, contribution, work)?;
@@ -2478,7 +2475,7 @@ mod tests {
     // ------------------------------------------------------------------- fixture
 
     struct Fixture {
-        host: Arc<NativeParticipationHost>,
+        host: Arc<RpcParticipationHost>,
         catalog_manager: Arc<CatalogManager<ConnectorExecutionRoleBinding>>,
         catalog_factory: Arc<ScriptedFactory>,
         filter_factory: Arc<RecordingFilterFactory>,
@@ -2511,8 +2508,8 @@ mod tests {
                 .expect("legal factory set"),
             );
             let filter_installer = Arc::clone(&filter_factory);
-            let host = Arc::new(NativeParticipationHost::new(
-                crate::native_query_context::NativeQueryContextRuntime::new(
+            let host = Arc::new(RpcParticipationHost::new(
+                crate::rpc_query_context::RpcQueryContextRuntime::new(
                     crate::backend_test_support::test_memory_authority(),
                 )
                 .with_query_work_limit(work_limit),
@@ -3002,21 +2999,17 @@ mod tests {
             .expect("the first task can borrow the already-established tracker");
         let installed = fixture.host.active_participation(participation).unwrap();
         let control = super::ParticipationTypeConstructionControl(&installed);
-        let creator = crate::native_type_construction::NativeTypeConstruction::try_with_control(
-            tracker.clone(),
-            &control,
-        )
-        .unwrap();
+        let creator =
+            crate::type_construction::TypeConstruction::try_with_control(tracker.clone(), &control)
+                .unwrap();
         let held = tracker.current();
         assert!(held > 0);
         fixture.release(participation);
         assert!(matches!(
             creator.request_layout(std::alloc::Layout::new::<u64>()),
-            Err(
-                crate::native_type_construction::NativeTypeConstructionError::Control(
-                    novarocks_type_contract::CompileControlError::Cancelled,
-                )
-            )
+            Err(crate::type_construction::TypeConstructionError::Control(
+                novarocks_type_contract::CompileControlError::Cancelled,
+            ))
         ));
         assert_eq!(
             tracker.current(),
@@ -3040,7 +3033,7 @@ mod tests {
         let execution = participation.query_execution_id();
         assert_eq!(
             fixture.host.query_resource_snapshot(),
-            NativeQueryExecutionResourceSnapshot::default()
+            RpcQueryExecutionResourceSnapshot::default()
         );
         fixture
             .establish_with_options(
@@ -3064,7 +3057,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             fixture.host.query_resource_snapshot(),
-            NativeQueryExecutionResourceSnapshot {
+            RpcQueryExecutionResourceSnapshot {
                 active_contexts: 1,
                 active_fragments: 1,
             }
@@ -3108,7 +3101,7 @@ mod tests {
         fixture.release(participation);
         assert_eq!(
             fixture.host.query_resource_snapshot(),
-            NativeQueryExecutionResourceSnapshot::default()
+            RpcQueryExecutionResourceSnapshot::default()
         );
         assert!(fixture.host.query_context(execution).is_err());
         assert!(
@@ -3247,7 +3240,7 @@ mod tests {
         let mut fixture = Fixture::new();
         Arc::get_mut(&mut fixture.host)
             .expect("fixture has not shared its host")
-            .queries = crate::native_query_context::NativeQueryContextRuntime::new(
+            .queries = crate::rpc_query_context::RpcQueryContextRuntime::new(
             crate::backend_test_support::test_memory_authority(),
         )
         .with_query_work_limit(std::num::NonZeroU64::new(64 << 20));
@@ -3594,7 +3587,7 @@ mod tests {
             };
             let expected = FailureFact::new(
                 FailureClass::Dependency,
-                FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(9012).unwrap()),
+                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9012).unwrap()),
             );
             assert_eq!(refusal.category(), TaskFailureCategory::Execution);
             assert_eq!(refusal.failure_fact(), expected);
@@ -4181,7 +4174,7 @@ mod tests {
         let first = task_identity(participation, 1);
         let second = task_identity(participation, 2);
         let execution = participation.query_execution_id();
-        let original = NativeNodePreparation::with_participation_each(
+        let original = RpcNodePreparation::with_participation_each(
             participation,
             fixture.host.clone(),
             ParticipationContents {
@@ -4228,7 +4221,7 @@ mod tests {
         );
         // Releasing the participation drops the only strong reference to the sink,
         // so a late publication finds nothing to publish through.
-        NativeNodePreparation::release_participation(&original);
+        RpcNodePreparation::release_participation(&original);
         assert_eq!(fixture.host.feedback_carrier(execution), None);
     }
 
@@ -4238,7 +4231,7 @@ mod tests {
         let fixture = Fixture::new();
         let participation = participation(1);
         let task = task_identity(participation, 1);
-        let original = NativeNodePreparation::with_participation(
+        let original = RpcNodePreparation::with_participation(
             participation,
             fixture.host.clone(),
             ParticipationContents {
@@ -4261,7 +4254,7 @@ mod tests {
             "there is no channel that could ever reduce, so there is nothing to carry"
         );
         assert_eq!(fixture.host.feedback_carrier(execution), None);
-        NativeNodePreparation::release_participation(&original);
+        RpcNodePreparation::release_participation(&original);
     }
 
     /// One task of a participation, on the exact backend process that participation names.

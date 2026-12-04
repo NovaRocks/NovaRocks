@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Explicit publication properties exercised through native SQL and a real Java catalog.
+//! Explicit publication properties exercised through SQL and a real Java catalog.
 //! The fixture observes exact service phases; the scenario owns every actor to actual exit.
 
 use super::mv_uea7::{
@@ -31,7 +31,7 @@ use novarocks_cluster_harness::{
     TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
-use novarocks_connector_iceberg::catalog_config::PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
+use novarocks_iceberg::catalog_config::PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use novarocks_test_trino_client::{CancelHandle, PendingStatement, TrinoError};
 use serde_json::{Value, json};
 use std::fs;
@@ -178,7 +178,7 @@ impl Scenario for PublicationScenario {
         if !matches!(self.property, Property::ExpiryConcurrency) {
             return Ok(None);
         }
-        ensure!(size == 3, "publication observation requires native 1FE+3BE");
+        ensure!(size == 3, "publication observation requires 1FE+3BE");
         let mut observer = self
             .statement_observer
             .lock()
@@ -192,10 +192,7 @@ impl Scenario for PublicationScenario {
             vec![grant],
             vec![
                 ("novarocks-server".into(), "test-controls".into()),
-                (
-                    "novarocks-frontend-application".into(),
-                    "test-controls".into(),
-                ),
+                ("novarocks-frontend".into(), "test-controls".into()),
             ],
         )?;
         for index in 0..size {
@@ -208,7 +205,7 @@ impl Scenario for PublicationScenario {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "publication scenarios require native 1FE+3BE"
+            "publication scenarios require 1FE+3BE"
         );
         let fixture = self
             .fixture

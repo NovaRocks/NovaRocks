@@ -162,9 +162,9 @@ impl fmt::Display for ConnectorSourceFailure {
     }
 }
 impl std::error::Error for ConnectorSourceFailure {}
-impl novarocks_failure_contract::FailureProjection for ConnectorSourceFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for ConnectorSourceFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let (class, code) = match self {
             Self::ReceiverAlreadyClaimed => (FailureClass::Invariant, 180),
             Self::StopCallbackPanicked => (FailureClass::Unexpected, 181),
@@ -750,7 +750,7 @@ mod author_tests {
         let child = root.child().unwrap();
         let mut events = root.claim_failure_receiver().unwrap();
         let duplicate = root.claim_failure_receiver().err().unwrap();
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             duplicate.failure_fact(),
             ConnectorSourceFailure::ReceiverAlreadyClaimed.failure_fact()
@@ -829,7 +829,7 @@ mod author_tests {
         else {
             panic!("stop panic is never an originating work failure");
         };
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             cleanup.failure_fact(),
             ConnectorSourceFailure::StopCallbackPanicked.failure_fact()
@@ -902,7 +902,7 @@ mod author_tests {
         else {
             panic!("closure owner Drop is cleanup, not work");
         };
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             cause.failure_fact(),
             ConnectorSourceFailure::StopCallbackDropPanicked.failure_fact()
@@ -934,7 +934,7 @@ mod author_tests {
         else {
             panic!("a child cleanup fault reaches the original root immediately");
         };
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             cleanup.failure_fact(),
             ConnectorSourceFailure::StopCallbackPanicked.failure_fact()

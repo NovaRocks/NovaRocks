@@ -17,8 +17,8 @@
 
 //! Root purpose projection. Unknown kinds and profiles have no fallback.
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::result as wire;
-use novarocks_result_contract::{
+use novarocks_proto::result as wire;
+use novarocks_result_types::{
     CharacterKind, CharacterType, InternalResultDomain, RootOutputKind, RootProfileId,
 };
 fn invalid(path: FieldPath, message: &str) -> ProtocolError {
@@ -122,10 +122,9 @@ mod tests {
     }
 }
 
-use novarocks_result_contract::{
-    ClientPresentationFamily, ClientRenderSchema, NamedRenderField, NativeRenderType,
-    OpaqueRenderType, RenderColumn, RenderField, RenderPresentation, RenderTimeUnit, RootProfileV1,
-    TrinoJsonFacts,
+use novarocks_result_types::{
+    ClientPresentationFamily, ClientRenderSchema, NamedRenderField, OpaqueRenderType, RenderColumn,
+    RenderField, RenderPresentation, RenderTimeUnit, RenderType, RootProfileV1, TrinoJsonFacts,
 };
 use prost::Message;
 
@@ -163,36 +162,33 @@ fn encode_field(field: &RenderField, nodes: &mut Vec<wire::RenderField>) -> u32 
     let presentation = match field.presentation {
         RenderPresentation::TrinoValue => wire::RenderPresentation::TrinoValue,
     };
-    let native_type = encode_type(&field.native_type, nodes);
+    let render_type = encode_type(&field.render_type, nodes);
     nodes[id as usize - 1] = wire::RenderField {
         nullable: field.nullable,
-        native_type: Some(native_type),
+        render_type: Some(render_type),
         presentation: presentation as i32,
     };
     id
 }
-fn encode_type(
-    ty: &NativeRenderType,
-    nodes: &mut Vec<wire::RenderField>,
-) -> wire::NativeRenderType {
+fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::RenderType {
     use wire::RenderTypeKind as K;
-    let mut out = wire::NativeRenderType::default();
+    let mut out = wire::RenderType::default();
     let kind = match ty {
-        NativeRenderType::Null => K::NullValue,
-        NativeRenderType::Boolean => K::Boolean,
-        NativeRenderType::SignedInteger(bits) => {
+        RenderType::Null => K::NullValue,
+        RenderType::Boolean => K::Boolean,
+        RenderType::SignedInteger(bits) => {
             out.bits = u32::from(*bits);
             K::SignedInteger
         }
-        NativeRenderType::UnsignedInteger(bits) => {
+        RenderType::UnsignedInteger(bits) => {
             out.bits = u32::from(*bits);
             K::UnsignedInteger
         }
-        NativeRenderType::LargeInt => K::LargeInt,
-        NativeRenderType::Float32 => K::Float32,
-        NativeRenderType::Float64 => K::Float64,
-        NativeRenderType::Number => K::Number,
-        NativeRenderType::Decimal {
+        RenderType::LargeInt => K::LargeInt,
+        RenderType::Float32 => K::Float32,
+        RenderType::Float64 => K::Float64,
+        RenderType::Number => K::Number,
+        RenderType::Decimal {
             bits,
             precision,
             scale,
@@ -202,36 +198,36 @@ fn encode_type(
             out.scale = i32::from(*scale);
             K::Decimal
         }
-        NativeRenderType::String => K::String,
-        NativeRenderType::BoundedCharacter(character) => {
+        RenderType::String => K::String,
+        RenderType::BoundedCharacter(character) => {
             out.character_length = Some(character.length());
             match character.kind() {
                 CharacterKind::Char => K::Char,
                 CharacterKind::Varchar => K::Varchar,
             }
         }
-        NativeRenderType::Binary => K::Binary,
-        NativeRenderType::Uuid => K::Uuid,
-        NativeRenderType::Date => K::Date,
-        NativeRenderType::Temporal(temporal) => {
+        RenderType::Binary => K::Binary,
+        RenderType::Uuid => K::Uuid,
+        RenderType::Date => K::Date,
+        RenderType::Temporal(temporal) => {
             let temporal = (*temporal)
                 .try_into()
                 .expect("the frozen client schema checked the temporal declaration");
             out.temporal_type = Some(crate::temporal_type::encode(temporal));
             K::Temporal
         }
-        NativeRenderType::Time { unit } => {
+        RenderType::Time { unit } => {
             out.time_unit = encode_time_unit(*unit);
             K::Time
         }
-        NativeRenderType::Timestamp { unit, timezone } => {
+        RenderType::Timestamp { unit, timezone } => {
             out.time_unit = encode_time_unit(*unit);
             out.time_zone = timezone.clone();
             K::Timestamp
         }
-        NativeRenderType::Json => K::NativeJson,
-        NativeRenderType::Variant => K::Variant,
-        NativeRenderType::Opaque(kind) => {
+        RenderType::Json => K::JsonValue,
+        RenderType::Variant => K::Variant,
+        RenderType::Opaque(kind) => {
             out.opaque_kind = match kind {
                 OpaqueRenderType::Hll => wire::OpaqueKind::Hll,
                 OpaqueRenderType::Bitmap => wire::OpaqueKind::Bitmap,
@@ -240,14 +236,14 @@ fn encode_type(
             } as i32;
             K::Opaque
         }
-        NativeRenderType::List(child) => {
+        RenderType::List(child) => {
             out.children.push(wire::NamedRenderField {
                 name: "item".into(),
                 field_node_id: encode_field(child, nodes),
             });
             K::List
         }
-        NativeRenderType::Map { key, value } => {
+        RenderType::Map { key, value } => {
             out.children = vec![
                 wire::NamedRenderField {
                     name: "key".into(),
@@ -260,7 +256,7 @@ fn encode_type(
             ];
             K::Map
         }
-        NativeRenderType::Struct(fields) => {
+        RenderType::Struct(fields) => {
             out.children = fields
                 .iter()
                 .map(|child| wire::NamedRenderField {
@@ -355,9 +351,9 @@ pub fn decode_client_schema(
     }
     for field in &src.field_nodes {
         let ty = field
-            .native_type
+            .render_type
             .as_ref()
-            .ok_or_else(|| invalid(path.clone(), "render field requires native type"))?;
+            .ok_or_else(|| invalid(path.clone(), "render field requires a render type"))?;
         if ty.children.len() > RootProfileV1::MAX_COLUMNS {
             return Err(invalid(path, "render child count exceeds profile"));
         }
@@ -455,9 +451,9 @@ fn visit_field(
     }
     *visited = true;
     let ty = node
-        .native_type
+        .render_type
         .as_ref()
-        .ok_or_else(|| invalid(path.clone(), "render field requires native type"))?;
+        .ok_or_else(|| invalid(path.clone(), "render field requires a render type"))?;
     for child in &ty.children {
         visit_field(schema, child.field_node_id, depth + 1, seen, path.clone())?;
     }
@@ -478,22 +474,22 @@ fn decode_field(
         _ => return Err(invalid(path, "render presentation is required and closed")),
     };
     let ty = src
-        .native_type
+        .render_type
         .as_ref()
-        .ok_or_else(|| invalid(path.clone(), "render native type is required"))?;
-    let native_type = decode_type(schema, ty, depth, path.clone())?;
+        .ok_or_else(|| invalid(path.clone(), "render type is required"))?;
+    let render_type = decode_type(schema, ty, depth, path.clone())?;
     Ok(RenderField {
         presentation,
         nullable: src.nullable,
-        native_type,
+        render_type,
     })
 }
 fn decode_type(
     schema: &wire::ClientRenderSchema,
-    src: &wire::NativeRenderType,
+    src: &wire::RenderType,
     depth: usize,
     path: FieldPath,
-) -> Result<NativeRenderType, ProtocolError> {
+) -> Result<RenderType, ProtocolError> {
     use wire::RenderTypeKind as K;
     let bits =
         || u16::try_from(src.bits).map_err(|_| invalid(path.clone(), "render width overflow"));
@@ -530,22 +526,22 @@ fn decode_type(
         ));
     }
     let ty = match kind {
-        K::NullValue => NativeRenderType::Null,
-        K::Boolean => NativeRenderType::Boolean,
-        K::SignedInteger => NativeRenderType::SignedInteger(bits()?),
-        K::UnsignedInteger => NativeRenderType::UnsignedInteger(bits()?),
-        K::LargeInt => NativeRenderType::LargeInt,
-        K::Float32 => NativeRenderType::Float32,
-        K::Float64 => NativeRenderType::Float64,
-        K::Number => NativeRenderType::Number,
-        K::Decimal => NativeRenderType::Decimal {
+        K::NullValue => RenderType::Null,
+        K::Boolean => RenderType::Boolean,
+        K::SignedInteger => RenderType::SignedInteger(bits()?),
+        K::UnsignedInteger => RenderType::UnsignedInteger(bits()?),
+        K::LargeInt => RenderType::LargeInt,
+        K::Float32 => RenderType::Float32,
+        K::Float64 => RenderType::Float64,
+        K::Number => RenderType::Number,
+        K::Decimal => RenderType::Decimal {
             bits: bits()?,
             precision: u8::try_from(src.precision)
                 .map_err(|_| invalid(path.clone(), "render precision overflow"))?,
             scale: i8::try_from(src.scale)
                 .map_err(|_| invalid(path.clone(), "render scale overflow"))?,
         },
-        K::String => NativeRenderType::String,
+        K::String => RenderType::String,
         K::Char | K::Varchar => {
             let character_kind = if kind == K::Char {
                 CharacterKind::Char
@@ -556,34 +552,34 @@ fn decode_type(
                 .character_length
                 .and_then(|length| CharacterType::new(character_kind, length))
                 .ok_or_else(|| invalid(path.clone(), "invalid render character length"))?;
-            NativeRenderType::BoundedCharacter(character)
+            RenderType::BoundedCharacter(character)
         }
-        K::Binary => NativeRenderType::Binary,
-        K::Uuid => NativeRenderType::Uuid,
-        K::Date => NativeRenderType::Date,
-        K::Temporal => NativeRenderType::Temporal(
+        K::Binary => RenderType::Binary,
+        K::Uuid => RenderType::Uuid,
+        K::Date => RenderType::Date,
+        K::Temporal => RenderType::Temporal(
             crate::temporal_type::decode(src.temporal_type.as_ref().expect("validated presence"))
                 .map_err(|message| invalid(path.clone(), message))?
                 .into(),
         ),
-        K::Time => NativeRenderType::Time {
+        K::Time => RenderType::Time {
             unit: decode_time_unit(src.time_unit, path.clone())?,
         },
-        K::Timestamp => NativeRenderType::Timestamp {
+        K::Timestamp => RenderType::Timestamp {
             unit: decode_time_unit(src.time_unit, path.clone())?,
             timezone: src.time_zone.clone(),
         },
-        K::NativeJson => NativeRenderType::Json,
-        K::Variant => NativeRenderType::Variant,
-        K::Opaque => NativeRenderType::Opaque(match wire::OpaqueKind::try_from(src.opaque_kind) {
+        K::JsonValue => RenderType::Json,
+        K::Variant => RenderType::Variant,
+        K::Opaque => RenderType::Opaque(match wire::OpaqueKind::try_from(src.opaque_kind) {
             Ok(wire::OpaqueKind::Hll) => OpaqueRenderType::Hll,
             Ok(wire::OpaqueKind::Bitmap) => OpaqueRenderType::Bitmap,
             Ok(wire::OpaqueKind::Object) => OpaqueRenderType::Object,
             Ok(wire::OpaqueKind::Percentile) => OpaqueRenderType::Percentile,
             _ => return Err(invalid(path, "unknown opaque render kind")),
         }),
-        K::List => NativeRenderType::List(Box::new(child(0)?)),
-        K::Map => NativeRenderType::Map {
+        K::List => RenderType::List(Box::new(child(0)?)),
+        K::Map => RenderType::Map {
             key: Box::new(child(0)?),
             value: Box::new(child(1)?),
         },
@@ -598,9 +594,9 @@ fn decode_type(
                     field: child(index)?,
                 });
             }
-            NativeRenderType::Struct(fields)
+            RenderType::Struct(fields)
         }
-        K::Unspecified => return Err(invalid(path, "render native type is unspecified")),
+        K::Unspecified => return Err(invalid(path, "render type is unspecified")),
     };
     Ok(ty)
 }
@@ -610,7 +606,7 @@ mod schema_tests {
     use super::*;
     fn col(
         source_ordinal: u32,
-        native_type: NativeRenderType,
+        render_type: RenderType,
         presentation: RenderPresentation,
     ) -> RenderColumn {
         RenderColumn {
@@ -619,7 +615,7 @@ mod schema_tests {
             name: "duplicate".into(),
             field: RenderField {
                 nullable: true,
-                native_type,
+                render_type,
                 presentation,
             },
         }
@@ -628,7 +624,7 @@ mod schema_tests {
     #[test]
     fn bounded_character_render_length_has_explicit_wire_presence() {
         for kind in [CharacterKind::Char, CharacterKind::Varchar] {
-            let ty = NativeRenderType::BoundedCharacter(CharacterType::new(kind, 0).unwrap());
+            let ty = RenderType::BoundedCharacter(CharacterType::new(kind, 0).unwrap());
             let schema = ClientRenderSchema::try_new(
                 ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
                 vec![col(0, ty, RenderPresentation::TrinoValue)],
@@ -639,7 +635,7 @@ mod schema_tests {
             let path = || FieldPath::root("schema");
             assert_eq!(decode_client_schema(&encoded, 1, path()).unwrap(), schema);
             encoded.field_nodes[0]
-                .native_type
+                .render_type
                 .as_mut()
                 .unwrap()
                 .character_length = None;
@@ -648,32 +644,28 @@ mod schema_tests {
     }
 
     #[test]
-    fn native_json_uses_its_own_render_kind() {
+    fn json_value_uses_its_own_render_kind() {
         let schema = ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
-            vec![col(
-                0,
-                NativeRenderType::Json,
-                RenderPresentation::TrinoValue,
-            )],
+            vec![col(0, RenderType::Json, RenderPresentation::TrinoValue)],
             1,
         )
         .unwrap();
         let mut encoded = encode_client_schema(&schema);
         let path = || FieldPath::root("schema");
         assert_eq!(
-            encoded.field_nodes[0].native_type.as_ref().unwrap().kind,
-            wire::RenderTypeKind::NativeJson as i32
+            encoded.field_nodes[0].render_type.as_ref().unwrap().kind,
+            wire::RenderTypeKind::JsonValue as i32
         );
         assert_eq!(decode_client_schema(&encoded, 1, path()).unwrap(), schema);
-        encoded.field_nodes[0].native_type.as_mut().unwrap().kind = 14;
+        encoded.field_nodes[0].render_type.as_mut().unwrap().kind = 14;
         assert!(decode_client_schema(&encoded, 1, path()).is_err());
     }
     #[test]
     fn number_render_schema_is_frozen_in_both_client_capability_modes() {
-        let ty = NativeRenderType::List(Box::new(RenderField {
+        let ty = RenderType::List(Box::new(RenderField {
             nullable: true,
-            native_type: NativeRenderType::Number,
+            render_type: RenderType::Number,
             presentation: RenderPresentation::TrinoValue,
         }));
         for number in [false, true] {
@@ -689,14 +681,14 @@ mod schema_tests {
             let mut encoded = encode_client_schema(&schema);
             let path = || FieldPath::root("schema");
             assert_eq!(
-                encoded.field_nodes[1].native_type.as_ref().unwrap().kind,
+                encoded.field_nodes[1].render_type.as_ref().unwrap().kind,
                 wire::RenderTypeKind::Number as i32
             );
             let bytes = encoded.encode_to_vec();
             let decoded = wire::ClientRenderSchema::decode(bytes.as_slice()).unwrap();
             assert_eq!(decode_client_schema(&decoded, 1, path()).unwrap(), schema);
             encoded.field_nodes[1]
-                .native_type
+                .render_type
                 .as_mut()
                 .unwrap()
                 .precision = 38;
@@ -716,11 +708,7 @@ mod schema_tests {
             };
             let schema = ClientRenderSchema::try_new(
                 ClientPresentationFamily::TrinoJson(facts),
-                vec![col(
-                    0,
-                    NativeRenderType::String,
-                    RenderPresentation::TrinoValue,
-                )],
+                vec![col(0, RenderType::String, RenderPresentation::TrinoValue)],
                 1,
             )
             .unwrap();
@@ -753,12 +741,12 @@ mod schema_tests {
         let columns = vec![
             col(
                 0,
-                NativeRenderType::SignedInteger(64),
+                RenderType::SignedInteger(64),
                 RenderPresentation::TrinoValue,
             ),
             col(
                 1,
-                NativeRenderType::Decimal {
+                RenderType::Decimal {
                     bits: 256,
                     precision: 38,
                     scale: 9,
@@ -767,14 +755,14 @@ mod schema_tests {
             ),
             col(
                 2,
-                NativeRenderType::Timestamp {
+                RenderType::Timestamp {
                     unit: RenderTimeUnit::Nanosecond,
                     timezone: Some("UTC".into()),
                 },
                 RenderPresentation::TrinoValue,
             ),
-            col(3, NativeRenderType::Variant, RenderPresentation::TrinoValue),
-            col(4, NativeRenderType::Binary, RenderPresentation::TrinoValue),
+            col(3, RenderType::Variant, RenderPresentation::TrinoValue),
+            col(4, RenderType::Binary, RenderPresentation::TrinoValue),
         ];
         let schema = ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
@@ -791,7 +779,7 @@ mod schema_tests {
         let encoded = encode_client_schema(&schema);
         assert_eq!(encoded.columns[0].source_slot, Some(10));
         let decimal = encoded.field_nodes[encoded.columns[1].field_node_id as usize - 1]
-            .native_type
+            .render_type
             .as_ref()
             .unwrap();
         assert_eq!(
@@ -804,7 +792,7 @@ mod schema_tests {
         );
     }
     #[test]
-    fn nested_trino_fields_preserve_native_timezone_and_capabilities() {
+    fn nested_trino_fields_preserve_rpc_timezone_and_capabilities() {
         let schema = ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
                 parametric_datetime: true,
@@ -815,12 +803,12 @@ mod schema_tests {
             }),
             vec![col(
                 0,
-                NativeRenderType::Struct(vec![
+                RenderType::Struct(vec![
                     NamedRenderField {
                         name: "variant".into(),
                         field: RenderField {
                             nullable: true,
-                            native_type: NativeRenderType::Variant,
+                            render_type: RenderType::Variant,
                             presentation: RenderPresentation::TrinoValue,
                         },
                     },
@@ -828,7 +816,7 @@ mod schema_tests {
                         name: "timestamp".into(),
                         field: RenderField {
                             nullable: true,
-                            native_type: NativeRenderType::Timestamp {
+                            render_type: RenderType::Timestamp {
                                 unit: RenderTimeUnit::Nanosecond,
                                 timezone: Some("UTC".into()),
                             },
@@ -860,10 +848,10 @@ mod schema_tests {
 
     #[test]
     fn nested_exact_temporal_declarations_are_independent_of_client_capabilities() {
-        use novarocks_result_contract::{RenderIntervalField as F, RenderTemporalType as T};
+        use novarocks_result_types::{RenderIntervalField as F, RenderTemporalType as T};
         let leaf = |ty| RenderField {
             nullable: false,
-            native_type: NativeRenderType::Temporal(ty),
+            render_type: RenderType::Temporal(ty),
             presentation: RenderPresentation::TrinoValue,
         };
         let schema = ClientRenderSchema::try_new(
@@ -871,7 +859,7 @@ mod schema_tests {
             vec![
                 col(
                     0,
-                    NativeRenderType::Map {
+                    RenderType::Map {
                         key: Box::new(leaf(T::TimestampWithTimeZone(12))),
                         value: Box::new(leaf(T::Interval {
                             start: F::Hour,
@@ -884,7 +872,7 @@ mod schema_tests {
                 ),
                 col(
                     1,
-                    NativeRenderType::BoundedCharacter(
+                    RenderType::BoundedCharacter(
                         CharacterType::new(CharacterKind::Char, 4).unwrap(),
                     ),
                     RenderPresentation::TrinoValue,
@@ -905,7 +893,7 @@ mod schema_tests {
         let leaf = missing
             .field_nodes
             .iter_mut()
-            .filter_map(|field| field.native_type.as_mut())
+            .filter_map(|field| field.render_type.as_mut())
             .find(|ty| ty.temporal_type.is_some())
             .unwrap();
         leaf.temporal_type = None;
@@ -915,7 +903,7 @@ mod schema_tests {
         let leaf = foreign
             .field_nodes
             .iter_mut()
-            .filter_map(|field| field.native_type.as_mut())
+            .filter_map(|field| field.render_type.as_mut())
             .find(|ty| ty.temporal_type.is_some())
             .unwrap();
         leaf.character_length = Some(4);
@@ -926,11 +914,7 @@ mod schema_tests {
     fn missing_extra_or_conflicting_semantics_fail_before_binding() {
         let schema = ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
-            vec![col(
-                0,
-                NativeRenderType::String,
-                RenderPresentation::TrinoValue,
-            )],
+            vec![col(0, RenderType::String, RenderPresentation::TrinoValue)],
             1,
         )
         .unwrap();
@@ -939,7 +923,7 @@ mod schema_tests {
         wire.columns[0].field_node_id = 0;
         assert!(decode_client_schema(&wire, 1, FieldPath::root("schema")).is_err());
         let mut wire = base.clone();
-        wire.field_nodes[0].native_type.as_mut().unwrap().precision = 10;
+        wire.field_nodes[0].render_type.as_mut().unwrap().precision = 10;
         assert!(decode_client_schema(&wire, 1, FieldPath::root("schema")).is_err());
         let mut wire = base.clone();
         wire.field_nodes[0].presentation = 0;
@@ -955,13 +939,13 @@ mod schema_tests {
     fn flat_schema_supports_64_semantic_levels_through_real_prost() {
         let mut field = RenderField {
             nullable: true,
-            native_type: NativeRenderType::String,
+            render_type: RenderType::String,
             presentation: RenderPresentation::TrinoValue,
         };
         for _ in 1..RootProfileV1::MAX_DEPTH {
             field = RenderField {
                 nullable: true,
-                native_type: NativeRenderType::List(Box::new(field)),
+                render_type: RenderType::List(Box::new(field)),
                 presentation: RenderPresentation::TrinoValue,
             };
         }
@@ -994,7 +978,7 @@ mod schema_tests {
         too_deep.field_nodes[leaf] = wire::RenderField {
             nullable: true,
             presentation: wire::RenderPresentation::TrinoValue as i32,
-            native_type: Some(wire::NativeRenderType {
+            render_type: Some(wire::RenderType {
                 kind: wire::RenderTypeKind::List as i32,
                 children: vec![wire::NamedRenderField {
                     name: "item".into(),
@@ -1009,11 +993,7 @@ mod schema_tests {
     fn flat_schema_rejects_graph_expansion_cycles_and_unused_nodes() {
         let schema = ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
-            vec![col(
-                0,
-                NativeRenderType::String,
-                RenderPresentation::TrinoValue,
-            )],
+            vec![col(0, RenderType::String, RenderPresentation::TrinoValue)],
             1,
         )
         .unwrap();
@@ -1030,7 +1010,7 @@ mod schema_tests {
         unused.field_nodes.push(unused.field_nodes[0].clone());
         assert!(decode_client_schema(&unused, 1, FieldPath::root("schema")).is_err());
         let mut cycle = base;
-        cycle.field_nodes[0].native_type = Some(wire::NativeRenderType {
+        cycle.field_nodes[0].render_type = Some(wire::RenderType {
             kind: wire::RenderTypeKind::List as i32,
             children: vec![wire::NamedRenderField {
                 name: "item".into(),
@@ -1042,7 +1022,7 @@ mod schema_tests {
     }
 }
 
-use novarocks_result_contract::{FrozenRootOutput, RootOutputContract};
+use novarocks_result_types::{FrozenRootOutput, RootOutputContract};
 pub fn encode_root_contract(value: &RootOutputContract) -> wire::RootOutputContract {
     wire::RootOutputContract {
         profile_id: value.profile().get(),
@@ -1073,7 +1053,7 @@ pub fn decode_root_contract(
 }
 
 /// Decode the task-independent package declaration. Local compilation supplies
-/// the sole physical source slot; native transport retains its strict decoder.
+/// the sole physical source slot; RPC transport retains its strict decoder.
 pub fn decode_semantic_root_contract(
     value: &wire::RootOutputContract,
     input_columns: usize,
@@ -1095,7 +1075,7 @@ fn decode_root_contract_with_scalar_decoder(
         &wire::ScalarSchema,
         usize,
         FieldPath,
-    ) -> Result<novarocks_result_contract::ScalarSchema, ProtocolError>,
+    ) -> Result<novarocks_result_types::ScalarSchema, ProtocolError>,
 ) -> Result<RootOutputContract, ProtocolError> {
     let profile = decode_profile(value.profile_id, path.clone().field("profile_id"))?;
     let kind = decode_kind(
@@ -1141,7 +1121,7 @@ fn decode_root_contract_with_scalar_decoder(
 #[cfg(test)]
 mod root_contract_binding_tests {
     use super::*;
-    use novarocks_result_contract::{ScalarField, ScalarSchema, ScalarValueType};
+    use novarocks_result_types::{ScalarField, ScalarSchema, ScalarValueType};
 
     fn scalar() -> RootOutputContract {
         RootOutputContract::new(
@@ -1157,7 +1137,7 @@ mod root_contract_binding_tests {
     }
 
     #[test]
-    fn package_root_defers_scalar_slot_binding_and_native_transport_requires_it() {
+    fn package_root_defers_scalar_slot_binding_and_rpc_transport_requires_it() {
         let expected = scalar();
         let unbound = encode_root_contract(&expected);
         let path = FieldPath::root("root");
@@ -1171,7 +1151,7 @@ mod root_contract_binding_tests {
         };
         let bound = RootOutputContract::new(
             RootProfileId::V1,
-            FrozenRootOutput::ScalarValue(schema.clone().bind_native_slots(&[37]).unwrap()),
+            FrozenRootOutput::ScalarValue(schema.clone().bind_slots(&[37]).unwrap()),
         );
         let encoded = encode_root_contract(&bound);
         assert_eq!(

@@ -458,7 +458,7 @@ fn missing_planned_truncate_target_preserves_operation_specific_failure() {
     use crate::catalog::admission_test_support::publish_catalog_fixture;
     use crate::catalog::catalog_request::CatalogPublicationRequest;
     use crate::catalog::error::CatalogOutcome;
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
 
     for main_truncate in [true, false] {
         let (executor, _warehouse, provider) = exact_provider_with_empty_table();
@@ -1188,7 +1188,7 @@ fn registration_version_precedes_readable_format_admission() {
 
 #[test]
 fn registration_switch_and_required_arguments_are_admitted_in_order_without_io() {
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
 
     for (enabled, location, message, reason) in [
         (

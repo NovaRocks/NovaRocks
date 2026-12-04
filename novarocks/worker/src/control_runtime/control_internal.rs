@@ -43,8 +43,8 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_worker_protocol::control::{ControlCore, ControlEffect, ControlInput};
-use novarocks_worker_protocol::retention::ParticipationRetirementIdentity;
+use novarocks_worker_decisions::control::{ControlCore, ControlEffect, ControlInput};
+use novarocks_worker_decisions::retention::ParticipationRetirementIdentity;
 use std::collections::VecDeque;
 
 pub(crate) const CONTROL_INTERNAL_STORAGE: StorageNeed = StorageNeed {

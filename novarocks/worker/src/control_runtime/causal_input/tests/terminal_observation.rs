@@ -22,7 +22,7 @@ use super::*;
 use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
 use novarocks_execution_contract::{OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState};
 use novarocks_types::UniqueId;
-use novarocks_worker_protocol::participation::ParticipationCommand;
+use novarocks_worker_decisions::participation::ParticipationCommand;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn observation() -> crate::TaskTerminalObservation {
@@ -113,7 +113,7 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
         .iter()
         .find_map(|effect| match effect {
             WorkerAction::Reply(reply) => match reply.body.as_ref() {
-                novarocks_worker_protocol::participation::ParticipationReplyBody::FinalInfo(
+                novarocks_worker_decisions::participation::ParticipationReplyBody::FinalInfo(
                     info,
                 ) => Some(info.clone()),
                 _ => None,

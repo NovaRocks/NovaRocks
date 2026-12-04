@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native multi-file and short-range reads through scenario-owned Iceberg and S3.
+//! Multi-file and short-range reads through scenario-owned Iceberg and S3.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::mv_uea7::{
@@ -98,7 +98,7 @@ fn seed_source(
     fs::write(&source, source_sql(rows, file_count, value))?;
     let spark_defaults = root.join("range-source.spark.conf");
     // The Spark task partition count fixes the fixture files. One worker
-    // processes those small tasks without competing with the native cluster.
+    // processes those small tasks without competing with the cluster.
     fs::write(&spark_defaults, "spark.master local[1]\n")?;
     let program =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-sql.sh");
@@ -217,7 +217,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     ]
 }
 
-/// Native range reads and cancellation against scenario-owned Iceberg data.
+/// Range reads and cancellation against scenario-owned Iceberg data.
 #[derive(Default)]
 struct RangeFunctional {
     fixture: Mutex<Option<LiveFixture>>,
@@ -460,7 +460,7 @@ impl Scenario for RangeFunctional {
             cleanup.push(error.context("persist original range exit evidence"));
         }
         finish_provider_operation(operation, cleanup)?;
-        context.action("cancelled a real held Parquet read and observed native resource drain");
+        context.action("cancelled a real held Parquet read and observed resource drain");
 
         let mut followup =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;

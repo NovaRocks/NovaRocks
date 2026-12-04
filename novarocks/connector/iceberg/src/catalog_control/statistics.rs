@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use arrow::datatypes::DataType;
 use bytes::Bytes;
-use novarocks_connector_iceberg_functions::{
+use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, estimate_compact_theta, supports_theta_input_type,
     validate_compact_theta,
 };

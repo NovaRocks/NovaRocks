@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::native_rpc::{
-    HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until,
-};
+use super::rpc::{HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until};
 use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
@@ -11,11 +9,11 @@ use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirecto
 use novarocks_execution_contract::{
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
-use novarocks_native_trust::NativeEndpointConnector;
+use novarocks_proto::{catalog, novarocks as proto};
 use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
-use novarocks_proto_models::{catalog, novarocks as proto};
+use novarocks_rpc_trust::RpcEndpointConnector;
 use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -41,12 +39,12 @@ impl Scenario for CatalogManifestPages {
             super::declarations::for_module("backend_membership", self.name(), true);
         declaration.impact.paths.extend([
             "novarocks/execution-contract/src/membership/catalog_manifest.rs".into(),
-            "novarocks/frontend-application/src/topology/catalog_manifest/**".into(),
-            "novarocks/frontend-application/src/topology/catalog_manifest.rs".into(),
+            "novarocks/server/frontend/src/topology/catalog_manifest/**".into(),
+            "novarocks/server/frontend/src/topology/catalog_manifest.rs".into(),
             "novarocks/native-adapter/src/backend_catalog_manifest.rs".into(),
             "novarocks/proto-codec/src/catalog_manifest.rs".into(),
             "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_rpc.rs".into(),
+            "tests/system-test-runner/src/scenarios/rpc.rs".into(),
         ]);
         declaration.basis = Some("Fresh role configuration and isolated Hadoop warehouse");
         declaration
@@ -87,7 +85,7 @@ impl Scenario for CatalogManifestPages {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "manifest scenario requires native 1FE+3BE"
+            "manifest scenario requires 1FE+3BE"
         );
         let deadline = context.deadline();
         let exact = context.handle().launched_backend_topology()?;
@@ -174,17 +172,17 @@ impl Scenario for CatalogManifestPages {
 }
 
 struct ManifestProbe {
-    connector: NativeEndpointConnector,
+    connector: RpcEndpointConnector,
     authorization: String,
 }
 
 impl ManifestProbe {
     fn new(context: &mut ScenarioContext, index: usize) -> Result<Self> {
         let handle = context.handle();
-        let trust = handle.native_probe_trust()?;
-        let connector = handle.native_probe_connector(
-            handle.native_be_control_endpoint(index)?,
-            handle.native_trust_mode(),
+        let trust = handle.rpc_probe_trust()?;
+        let connector = handle.rpc_probe_connector(
+            handle.rpc_be_control_endpoint(index)?,
+            handle.rpc_trust_mode(),
         )?;
         Ok(Self {
             connector,

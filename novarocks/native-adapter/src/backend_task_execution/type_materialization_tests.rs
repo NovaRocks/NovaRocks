@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::backend_task_execution::tests::node_fixture::NativeNodePreparation;
+use crate::backend_task_execution::tests::node_fixture::RpcNodePreparation;
 use arrow::datatypes::DataType;
 use novarocks_execution::runtime::kernel_memory::{
     KernelMemoryRequest, request, request_complete_operation,
@@ -25,7 +25,7 @@ use novarocks_memory::{
     Account, AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, OWNER_METADATA_BYTES,
 };
 use novarocks_plan_codec::physical_package_v2::test_support::types_projection_limits;
-use novarocks_proto_models::{
+use novarocks_proto::{
     physical_package_v2 as package, physical_type_v2 as wire, plan, value_type as logical,
 };
 use novarocks_type_contract::{
@@ -240,7 +240,7 @@ fn type_materialization_real_pending_requalifies_without_replaying_the_original_
         }],
         ..Default::default()
     };
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let calls = Cell::new(0);
     let mut journal = TypeMaterializationJournal::default();

@@ -17,7 +17,7 @@
 
 //! Validation of the provider-neutral commit-fragment carrier.
 
-use novarocks_proto_models::connector_write as dto;
+use novarocks_proto::connector_write as dto;
 use novarocks_spi::connector::{
     ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorPayloadRetentionGuard,
 };

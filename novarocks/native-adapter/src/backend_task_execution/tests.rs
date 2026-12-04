@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual Native host fixtures use the production Worker Node and its roles.
+//! Actual RPC host fixtures use the production Worker Node and its roles.
 //!
 //! Registry/Reporter decision algorithms are tested by their canonical pure
 //! Worker protocol owners. This module supplies no alternate acceptance domain.

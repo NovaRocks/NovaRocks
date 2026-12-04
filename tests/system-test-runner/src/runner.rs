@@ -282,13 +282,13 @@ fn run_one_inner(
         startup_timeout: config.timeout,
         child_environment: launch_config.child_environment,
         config_overlay: launch_config.config_overlay,
-        native_trust_fixture: launch_config.native_trust_fixture,
+        rpc_trust_fixture: launch_config.rpc_trust_fixture,
     };
     if bounded_original
         && test_sessions.is_none()
-        && (launch_config.native_root_reply_fault.is_some()
+        && (launch_config.rpc_root_reply_fault.is_some()
             || !launch_config
-                .native_fault_proxies
+                .fault_proxies
                 .backend_retained_byte_limits
                 .is_empty())
     {
@@ -316,13 +316,13 @@ fn run_one_inner(
     let handle = CrossProcessCluster::launch_with_fixture_budget(
         cluster_options,
         test_sessions,
-        launch_config.native_fault_proxies,
-        launch_config.native_root_reply_fault,
+        launch_config.fault_proxies,
+        launch_config.rpc_root_reply_fault,
         Some(&prepared_check),
         None,
         scenario_budget.clone().with_work_deadline_limit(
             launch_config
-                .native_startup_deadline
+                .startup_deadline
                 .map_or(original_deadline, |deadline| {
                     deadline.min(original_deadline)
                 }),
@@ -481,7 +481,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declarations_cover_native_registry_flags_and_all_explicit_reasons() {
+    fn declarations_cover_registry_flags_and_all_explicit_reasons() {
         let scenarios = crate::scenarios::all();
         let document = scenario_declarations(&scenarios, &[]).unwrap();
         let entries = document["scenarios"].as_array().unwrap();

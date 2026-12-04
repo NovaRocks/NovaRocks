@@ -19,7 +19,7 @@
 
 use std::num::NonZeroUsize;
 
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     DEFAULT_MAX_OUTSTANDING_ATTEMPTS, DEFAULT_TRANSACTION_DEADLINE, MAX_PAGE_SIZE, StateStoreError,
     StateStoreErrorKind, StateStoreLimits,
 };

@@ -188,7 +188,7 @@ impl TaskCreationInput {
     }
 
     /// Owned preparation input bytes. Production freezing owners provide independent
-    /// encoded allocations, including the Native boundary's isolated copy.
+    /// encoded allocations, including the boundary's isolated copy.
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             .saturating_add(self.static_fragment.len())

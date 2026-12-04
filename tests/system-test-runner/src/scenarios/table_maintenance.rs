@@ -1,5 +1,5 @@
 use super::mv_uea7::{ManagedMvRestFixture, require_preconfigured_catalog};
-use super::native_sql_controls::SelectedStatement;
+use super::sql_execution_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -76,10 +76,7 @@ impl Scenario for OptimizeTargetReplacement {
         cluster_size: usize,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        ensure!(
-            cluster_size == 3,
-            "maintenance race requires native 1FE+3BE"
-        );
+        ensure!(cluster_size == 3, "maintenance race requires 1FE+3BE");
         let mut intent = self
             .intent
             .lock()
@@ -118,10 +115,7 @@ impl Scenario for OptimizeTargetReplacement {
             grants,
             vec![
                 ("novarocks-server".into(), "test-controls".into()),
-                (
-                    "novarocks-frontend-application".into(),
-                    "test-controls".into(),
-                ),
+                ("novarocks-frontend".into(), "test-controls".into()),
             ],
         )?;
         *intent = Some(MaintenanceIntent {
@@ -224,12 +218,12 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let be_count = context.handle().be_count();
     if be_count != 3 {
         bail!(
-            "{} requires native 1FE+3BE, but runner launched {} BE(s)",
+            "{} requires 1FE+3BE, but runner launched {} BE(s)",
             context.name(),
             be_count
         );
     }
-    context.action("confirmed native 1FE+3BE topology");
+    context.action("confirmed 1FE+3BE topology");
     Ok(())
 }
 

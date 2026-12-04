@@ -1,0 +1,1773 @@
+[
+  {
+    "path": ".github/workflows/admission.yml",
+    "token": "native",
+    "context": "# A fresh checkout owns only this job's native attempts. Preserve them",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": ".github/workflows/admission.yml",
+    "token": "native",
+    "context": "# Leave time for the always-run material upload after a native timeout.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": ".github/workflows/admission.yml",
+    "token": "native",
+    "context": "# Save before native validation so later test failures cannot prevent it.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": ".github/workflows/admission.yml",
+    "token": "native",
+    "context": "# report and native materials remain unchanged for artifact upload.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "AGENTS.md",
+    "token": "native",
+    "context": "nextest entry with native filters for formal graph coverage. The packages",
+    "category": "generic",
+    "reason": "ordinary Cargo or nextest tooling terminology"
+  },
+  {
+    "path": "docker/iceberg-rest/aliyun-credentials/README.md",
+    "token": "native",
+    "context": "the native OSS SDK with a synchronous official ECS role provider. Its config",
+    "category": "generic",
+    "reason": "The phrase refers to the Aliyun OSS SDK rather than a NovaRocks role."
+  },
+  {
+    "path": "docker/iceberg-rest/fixture_run.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"ContainerCleanupFailed\", \"Spark native CLI and actual worker exit disagree\")",
+    "category": "generic",
+    "reason": "The Spark fixture preserves its external CLI exit code."
+  },
+  {
+    "path": "docker/iceberg-rest/machine_operation.py",
+    "token": "native",
+    "context": "# pgid/status as its initial native uint32 fields; SZOMB=5.",
+    "category": "generic",
+    "reason": "The machine probe calls the operating system's process-group API and reads its C types."
+  },
+  {
+    "path": "docker/iceberg-rest/machine_operation.py",
+    "token": "native",
+    "context": "list_pids = native.proc_listpids",
+    "category": "generic",
+    "reason": "The machine probe calls the operating system's process-group API and reads its C types."
+  },
+  {
+    "path": "docker/iceberg-rest/machine_operation.py",
+    "token": "native",
+    "context": "native = ctypes.CDLL(None, use_errno=True)",
+    "category": "generic",
+    "reason": "The machine probe calls the operating system's process-group API and reads its C types."
+  },
+  {
+    "path": "docker/iceberg-rest/machine_operation.py",
+    "token": "native",
+    "context": "pid_info = native.proc_pidinfo",
+    "category": "generic",
+    "reason": "The machine probe calls the operating system's process-group API and reads its C types."
+  },
+  {
+    "path": "docker/iceberg-rest/machine_operation.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"ProcessGroupUnobserved\", \"invalid native group enumeration\")",
+    "category": "generic",
+    "reason": "The machine probe calls the operating system's process-group API and reads its C types."
+  },
+  {
+    "path": "docker/iceberg-rest/machine_operation.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"ProcessGroupUnobserved\", \"native group enumeration exceeds bound\")",
+    "category": "generic",
+    "reason": "The machine probe calls the operating system's process-group API and reads its C types."
+  },
+  {
+    "path": "docker/iceberg-rest/machine_operation.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"ProcessGroupUnobserved\", \"native group observation is unavailable\")",
+    "category": "generic",
+    "reason": "The machine probe calls the operating system's process-group API and reads its C types."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "Native",
+    "context": "# Native diagnostics may contain signed URLs or request credentials.",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "\"\"\"Compare native IAM set representations without changing their grants.",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "# Explicit native bindings remain usable after a failed",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "# Preserve every validated candidate as well as explicit native",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "# native error objects before it still take precedence.",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "code = native.get(\"Code\") if isinstance(native, dict) else None",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "native = cause.get(\"error\") if isinstance(cause, dict) else None",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidMcResponse\", \"exact IAM absence needs its native missing response\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidMcResponse\", \"invalid native policyInfo shape\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidMcResponse\", \"missing native mc exit\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidScratchScope\", \"invalid native IAM condition key\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidScratchScope\", \"invalid native IAM condition predicates\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidScratchScope\", \"invalid native IAM condition\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidScratchScope\", \"invalid native IAM policy shape\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidScratchScope\", \"invalid native IAM string set\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/iceberg-rest/scratch.py",
+    "token": "native",
+    "context": "raise runtime.RuntimeFailure(\"InvalidScratchScope\", \"unsupported native IAM statement\")",
+    "category": "generic",
+    "reason": "The tool refers to the MinIO CLI, provider IAM policy objects and original provider bindings."
+  },
+  {
+    "path": "docker/paimon-read/tests/test_runtime_binding.py",
+    "token": "native",
+    "context": "raise fixture.FixtureError(\"native sweep failure\")",
+    "category": "fixture",
+    "reason": "The exact mock message is shared by the external fixture sweep and its assertion."
+  },
+  {
+    "path": "docker/paimon-read/tests/test_runtime_binding.py",
+    "token": "native",
+    "context": "with self.assertRaisesRegex(fixture.FixtureError, \"native sweep failure\"):",
+    "category": "fixture",
+    "reason": "The exact mock message is shared by the external fixture sweep and its assertion."
+  },
+  {
+    "path": "docs/guides/development/baseline-unit-test-repair-status.md",
+    "token": "native",
+    "context": "- Thirteen native system scenes remain discoverable as DISABLED and refuse",
+    "category": "historical",
+    "reason": "historical verification or repair record"
+  },
+  {
+    "path": "docs/guides/development/baseline-unit-test-repair-status.md",
+    "token": "native",
+    "context": "No full CI, release matrix, dataset SQL or native end-to-end result is claimed",
+    "category": "historical",
+    "reason": "historical verification or repair record"
+  },
+  {
+    "path": "docs/guides/development/baseline-unit-test-repair-status.md",
+    "token": "native",
+    "context": "long-timezone error tests, one native hash binding/admission test and seven SQL",
+    "category": "historical",
+    "reason": "historical verification or repair record"
+  },
+  {
+    "path": "docs/guides/development/baseline-unit-test-repair-status.md",
+    "token": "native",
+    "context": "nullability from the final value, preserving its semantic type, native slot,",
+    "category": "historical",
+    "reason": "historical verification or repair record"
+  },
+  {
+    "path": "novarocks-server/library/src/app_config/role_settings.rs",
+    "token": "native_ingress",
+    "context": "runtime.native_ingress,",
+    "category": "exception",
+    "reason": "The existing runtime configuration owns this serialized field."
+  },
+  {
+    "path": "novarocks-server/library/src/launch/role_inputs.rs",
+    "token": "native_trust",
+    "context": "config.native_trust =",
+    "category": "exception",
+    "reason": "The existing runtime configuration owns this serialized field."
+  },
+  {
+    "path": "novarocks-server/library/tests/it/role_state_store.rs",
+    "token": "native_trust",
+    "context": "loaded?.native_trust.unwrap()",
+    "category": "exception",
+    "reason": "The existing runtime configuration owns this serialized field."
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/catalog_config.rs",
+    "token": "native",
+    "context": "return Err(\"Hadoop test catalogs do not support HDFS: complete native conditional installation is unavailable\".into());",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/catalog_control/staged_create/existing_layout.rs",
+    "token": "native",
+    "context": "\"native partitioning display uses the declared array\"",
+    "category": "generic",
+    "reason": "Iceberg owns the provider-specific partitioning representation."
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/catalog_control/staged_create/existing_layout.rs",
+    "token": "native",
+    "context": "\"native partitioning uses the declared array\"",
+    "category": "generic",
+    "reason": "Iceberg owns the provider-specific partitioning representation."
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/delete_file.rs",
+    "token": "native",
+    "context": "/// provider's native partition value representation.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/document_storage/create.rs",
+    "token": "native",
+    "context": "\"document admission must not contact the native metastore\",",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/hadoop_catalog/create_publication.rs",
+    "token": "native",
+    "context": "\"Hadoop catalog storage lacks native conditional install\",",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
+    "token": "native",
+    "context": "\"Hadoop storage lacks native conditional install\",",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/table_properties/partitioning_binding.rs",
+    "token": "native",
+    "context": "/// resolution stays with Schema; stored names/IDs stay with the native author.",
+    "category": "generic",
+    "reason": "underlying Iceberg provider name or declaration owner"
+  },
+  {
+    "path": "novarocks/connector/iceberg/src/typed_read/system_page_source.rs",
+    "token": "Native",
+    "context": "// Native name, so its exact declaration survives a JSON round trip.",
+    "category": "generic",
+    "reason": "underlying Iceberg provider name or declaration owner"
+  },
+  {
+    "path": "novarocks/connector/iceberg/tests/hadoop_catalog_fencing.rs",
+    "token": "native",
+    "context": "\"storage must advertise native create-if-absent for {metadata_location}\"",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/constant-contract/src/scalar_factory_tests.rs",
+    "token": "native",
+    "context": "assert_eq!(native.days, value.1);",
+    "category": "generic",
+    "reason": "These assertions inspect the concrete Arrow interval primitive representation."
+  },
+  {
+    "path": "novarocks/constant-contract/src/scalar_factory_tests.rs",
+    "token": "native",
+    "context": "assert_eq!(native.months, value.0);",
+    "category": "generic",
+    "reason": "These assertions inspect the concrete Arrow interval primitive representation."
+  },
+  {
+    "path": "novarocks/constant-contract/src/scalar_factory_tests.rs",
+    "token": "native",
+    "context": "assert_eq!(native.nanoseconds, value.2);",
+    "category": "generic",
+    "reason": "These assertions inspect the concrete Arrow interval primitive representation."
+  },
+  {
+    "path": "novarocks/constant-contract/src/scalar_factory_tests.rs",
+    "token": "native",
+    "context": "let native = cv",
+    "category": "generic",
+    "reason": "These assertions inspect the concrete Arrow interval primitive representation."
+  },
+  {
+    "path": "novarocks/execution-contract/src/descriptor.rs",
+    "token": "natively",
+    "context": "//! A descriptor owns its facts natively — identity, the complete push exchange",
+    "category": "generic",
+    "reason": "upstream implementation capability"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/dict_encode.rs",
+    "token": "native",
+    "context": "\"native starrocks dict encode expects ListArray for output column '{}' (slot_id={}), got {:?}\",",
+    "category": "generic",
+    "reason": "StarRocks retained source or external format terminology"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/dict_encode.rs",
+    "token": "native",
+    "context": "\"native starrocks dict encode expects Utf8 source column: slot_id={}, output_column={}, source_type={:?}\",",
+    "category": "generic",
+    "reason": "StarRocks retained source or external format terminology"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/dict_encode.rs",
+    "token": "native",
+    "context": "\"native starrocks dict encode output column mismatch: scan_columns={}, output_columns={}\",",
+    "category": "generic",
+    "reason": "StarRocks retained source or external format terminology"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/dict_encode.rs",
+    "token": "native",
+    "context": "\"output schema/chunk schema length mismatch while dict-encoding native batch: fields={} slots={}\",",
+    "category": "generic",
+    "reason": "StarRocks retained source or external format terminology"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/dict_encode.rs",
+    "token": "native",
+    "context": "\"starrocks native dict scan type rewrite skipped: field={} slot_id={:?} output_type={:?}\",",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/dict_encode.rs",
+    "token": "native",
+    "context": "\"starrocks native dict scan type rewrite: field={} slot_id={:?} output_type={:?} scan_type={:?}\",",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/dict_encode.rs",
+    "token": "native",
+    "context": ".map_err(|e| format!(\"build dict-encoded native starrocks batch failed: {e}\"))",
+    "category": "generic",
+    "reason": "StarRocks retained source or external format terminology"
+  },
+  {
+    "path": "novarocks/execution/kernel/src/exec/hash_table/key_index/direct_int_tests.rs",
+    "token": "native",
+    "context": "// One row allocates and partially fills the native Vec under alpha.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/maintenance/mv/src/aggregate_refresh.rs",
+    "token": "native_data_version",
+    "context": "native_data_version: data_version",
+    "category": "evidence",
+    "reason": "The persisted PublicationInput schema owns this field."
+  },
+  {
+    "path": "novarocks/maintenance/mv/src/persistence/identity/mod.rs",
+    "token": "native",
+    "context": "opaque_identity!(NativeDataVersion, \"provider native data version\");",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/native-adapter/src/backend_test_session.rs",
+    "token": "native",
+    "context": "\"native\",",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/backend_test_session.rs",
+    "token": "native",
+    "context": "scope.grants_for(\"native\"),",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "\"domain\": \"native\",",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "Arc::new(RpcTestControls::from_grants(role.scope().grants_for(\"native\")).unwrap());",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "domain: \"native\".into(),",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "domain: \"native\".into(), grant_id: format!(\"bind-{i}\"),",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "grants.extend(second.role.scope().grants_for(\"native\"));",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "if handle.domain() != \"native\" {",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "let controls = RpcTestControls::from_grants(role.scope().grants_for(\"native\")).unwrap();",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "let controls = RpcTestControls::from_grants(role.scope().grants_for(\"native\"));",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "let declaration=SessionDeclaration{schema_version:1,session_id:\"first-fe\".into(),launch_id:frontend.to_string(),role:SessionRole::Fe,lifetime_millis:10_000,liveness_socket:directory.path().join(\"fe.sock\"),handshake_secret:\"01234567890123456789012345678901\".into(),domain_grants:[\"bind-create-task-ack-drop\",\"bind-lease-renewal-ack-drop\"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:\"native\".into(),grant_id:format!(\"bind-{index}\"),parameters:serde_json::json!({\"action\":action,\"root\":directory.path(),\"backend_index\":23,\"statement_run_token\":token,\"target_session_id\":\"future-be\",\"target_process_receipt\":directory.path().join(\"not-started.process.json\")})}).collect()};",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "let grants = role.scope().grants_for(\"native\");",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "let mut grants = first.role.scope().grants_for(\"native\");",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_controls.rs",
+    "token": "native",
+    "context": "|| value[\"domain\"] != \"native\"",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/native-adapter/src/test_observation_controls.rs",
+    "token": "native",
+    "context": "grant_id: format!(\"native-{i}\"),",
+    "category": "exception",
+    "reason": "literal key, format binding, fixture label, or qualified name"
+  },
+  {
+    "path": "novarocks/rpc/trust/src/transport.rs",
+    "token": "native",
+    "context": ".uri(\"/native\")",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/rpc/trust/src/transport.rs",
+    "token": "native",
+    "context": "assert_eq!(request.uri().path(), \"/native\");",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/scalar/expression/src/evaluator/tests/cast/float_identity.rs",
+    "token": "native",
+    "context": "_ => panic!(\"exact native float source\"),",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/expression/src/testkit/numeric_fixtures.rs",
+    "token": "native",
+    "context": "&(b\"native producer\".to_vec().into_boxed_slice()),",
+    "category": "exception",
+    "reason": "fixture bytes and expected binary values"
+  },
+  {
+    "path": "novarocks/scalar/expression/src/testkit/numeric_fixtures.rs",
+    "token": "native",
+    "context": "&(b\"native\\0producer\".to_vec().into_boxed_slice()),",
+    "category": "exception",
+    "reason": "fixture bytes and expected binary values"
+  },
+  {
+    "path": "novarocks/scalar/expression/tests/it/cast/float_identity.rs",
+    "token": "native",
+    "context": "_ => panic!(\"exact native float source\"),",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/functions/src/builtin/aggregate_count_distinct_core.rs",
+    "token": "native",
+    "context": "/// Exact scalar or packed-Struct v1 key. Primitive raw keys use native endian.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/functions/src/builtin/aggregate_extrema_tests.rs",
+    "token": "native",
+    "context": "// Original F32 state is F64: signaling NaN is quieted by native casts.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/functions/src/builtin/aggregate_top_k.rs",
+    "token": "native",
+    "context": "/// children that have no buffer; Boolean bits expand to native scalar slots.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/functions/src/largeint_text.rs",
+    "token": "native",
+    "context": "/// Same original signed big-endian reader and native i128 text conversion.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/functions/src/scalar_resources.rs",
+    "token": "native",
+    "context": "// Arrow 60 unary_opt's values come from an exact native Vec.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/functions/src/scalar_resources.rs",
+    "token": "native",
+    "context": "// Separate Option Vec and TrustedLen native Vec coexist. Lazy validity",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/scalar/functions/src/selected_copy/take_host.rs",
+    "token": "native",
+    "context": "// u64 has the largest installed dictionary native key width/alignment.",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/server/frontend/src/control_runtime/installed_subscription_tests.rs",
+    "token": "native",
+    "context": "\"original failed-owner physical cleanup remains unproven: ap_exit={}, runtime_empty={}, host_empty={}, ledger_empty={}, lp={:?}, ap={:?}, native={}, owner_error={original_owner_error:?}, release={}, unresolved={:?}, lp_pending={:?}, ap_pending={:?}, ap_inputs={:?}\",",
+    "category": "exception",
+    "reason": "literal key, format binding, fixture label, or qualified name"
+  },
+  {
+    "path": "novarocks/server/frontend/src/control_runtime/installed_subscription_tests/statistics_recipe.rs",
+    "token": "native",
+    "context": "\"actual statistics QA exit did not arrive: now={:?}, next={:?}, lp={:?}, ap={:?}, abort={}, ap_exit={}, native={}\",",
+    "category": "exception",
+    "reason": "literal key, format binding, fixture label, or qualified name"
+  },
+  {
+    "path": "novarocks/server/frontend/src/control_runtime/installed_subscription_tests/statistics_recipe.rs",
+    "token": "native",
+    "context": "\"original statistics End pending: plan={:?}, activation={:?}, root={:?}, end={:?}, checked={:?}, stream_failure={:?}, protocol={:?}, peer_progress={:?}, cpu_health_retained={}, capacity={:?}, lp={:?}, ap={:?}, lp_pending={:?}, ap_pending={:?}, native={}\",",
+    "category": "exception",
+    "reason": "literal key, format binding, fixture label, or qualified name"
+  },
+  {
+    "path": "novarocks/server/frontend/src/control_runtime/installed_subscription_tests/statistics_recipe.rs",
+    "token": "native",
+    "context": "\"original statistics cleanup did not issue Abort through its healthy actual AP before clock advancement: abort={}, ap={:?}, next={:?}, native={}\",",
+    "category": "exception",
+    "reason": "literal key, format binding, fixture label, or qualified name"
+  },
+  {
+    "path": "novarocks/server/frontend/src/query_execution/assembly.rs",
+    "token": "native",
+    "context": "\"native\",",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/server/frontend/src/query_execution/internal_consumer/write/tests.rs",
+    "token": "native",
+    "context": "\"original write QA exit did not arrive: now={:?}, next={:?}, lp={:?}, ap={:?}, abort={}, release={}, ap_exit={}, native={}\",",
+    "category": "exception",
+    "reason": "literal key, format binding, fixture label, or qualified name"
+  },
+  {
+    "path": "novarocks/server/frontend/src/query_execution/internal_consumer/write/tests.rs",
+    "token": "native",
+    "context": "\"the same registered consumer waits before original input: original_error={:?}, unexpected_ready={}, peer_progress={:?}, p1={:?}, native={}, protocol_progress={:?}, peer_operations={:?}\",",
+    "category": "exception",
+    "reason": "literal key, format binding, fixture label, or qualified name"
+  },
+  {
+    "path": "novarocks/server/frontend/src/server.rs",
+    "token": "native",
+    "context": ".all(|event| event.domain != \"native\"),",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/server/frontend/src/server.rs",
+    "token": "native",
+    "context": "domain: \"native\".into(),",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/server/frontend/src/test_session.rs",
+    "token": "native",
+    "context": "\"native\",",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/server/frontend/src/test_session.rs",
+    "token": "native",
+    "context": "scope.grants_for(\"native\"),",
+    "category": "exception",
+    "reason": "existing development-control domain or fixture route"
+  },
+  {
+    "path": "novarocks/sql/planner/src/analyzer/helpers.rs",
+    "token": "native",
+    "context": "panic!(\"expected native cast expression\");",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/sql/planner/src/optimizer/derive/hash_join.rs",
+    "token": "natively",
+    "context": "// join's output satisfy the parent natively; if not, the enforcer is",
+    "category": "generic",
+    "reason": "upstream implementation capability"
+  },
+  {
+    "path": "novarocks/sql/planner/src/optimizer/derive/hash_join.rs",
+    "token": "natively",
+    "context": "// the join's output satisfy the parent natively; if not,",
+    "category": "generic",
+    "reason": "upstream implementation capability"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/commit.rs",
+    "token": "Native",
+    "context": "/// Native commit that is already in flight, and it is the owner -- not the",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/commit.rs",
+    "token": "native",
+    "context": "\"FoundationDB auxiliary transaction returned an unclassified native error\",",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/commit.rs",
+    "token": "native",
+    "context": "\"FoundationDB commit-state native error\"",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/commit.rs",
+    "token": "native",
+    "context": "// Dispatch is recorded before the native commit can leave any trace a later",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/provider.rs",
+    "token": "native",
+    "context": "// A terminal stop/join failure can retain a live native network thread whose",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/runtime.rs",
+    "token": "native",
+    "context": "// uses that same mutex before entering the native loop, so it has already",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/test_support.rs",
+    "token": "native",
+    "context": "/// Test-only control for the two native commit boundaries that the binding exposes.",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/foundationdb/txn.rs",
+    "token": "native",
+    "context": "// Preparation happens strictly before the native commit, so the write",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/lib.rs",
+    "token": "Native",
+    "context": "// Native FDB limits apply to physical keys/values. The unchanged codec prefixes",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/lib.rs",
+    "token": "native",
+    "context": "Ok(_) => panic!(\"default FoundationDB package must not create a native factory\"),",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/foundationdb/src/lib.rs",
+    "token": "native",
+    "context": "StateStoreError::new(kind, \"FoundationDB native read failed\")",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/commit.rs",
+    "token": "native",
+    "context": "\"MySQL native commit outcome is unknown\",",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/error.rs",
+    "token": "Native",
+    "context": "Native(MysqlNativeError),",
+    "category": "generic",
+    "reason": "This identifier refers to the underlying MySQL driver error."
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/provider.rs",
+    "token": "native",
+    "context": ".expect_err(\"first disconnect must surface its native error\");",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/range.rs",
+    "token": "Native",
+    "context": "Ok(Err(error)) => Err(MysqlReadStatementError::Native(MysqlNativeError::from(",
+    "category": "generic",
+    "reason": "This identifier refers to the underlying MySQL driver error."
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/runtime.rs",
+    "token": "native",
+    "context": "if let Err(native) = disconnect {",
+    "category": "generic",
+    "reason": "This identifier refers to the underlying MySQL driver error."
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/runtime.rs",
+    "token": "native",
+    "context": "return Err(native.into_public());",
+    "category": "generic",
+    "reason": "This identifier refers to the underlying MySQL driver error."
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/txn.rs",
+    "token": "Native",
+    "context": "MysqlReadStatementError::Native(error) => match error.transaction_disposition() {",
+    "category": "generic",
+    "reason": "This identifier refers to the underlying MySQL driver error."
+  },
+  {
+    "path": "novarocks/state-store/mysql/src/txn.rs",
+    "token": "Native",
+    "context": "return Err(MysqlReadStatementError::Native(MysqlNativeError::from(",
+    "category": "generic",
+    "reason": "This identifier refers to the underlying MySQL driver error."
+  },
+  {
+    "path": "novarocks/state-store/mysql/tests/state_store_mysql.rs",
+    "token": "native",
+    "context": ".expect(\"rollback active auxiliary transaction after native error\");",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/state-store/mysql/tests/state_store_mysql.rs",
+    "token": "natively",
+    "context": "/// MySQL has one natively, so the fixture hands back the provider's own store",
+    "category": "generic",
+    "reason": "underlying StateStore provider types, errors and commit contracts"
+  },
+  {
+    "path": "novarocks/storage/fs/src/access.rs",
+    "token": "native",
+    "context": "\"filesystem does not support native conditional create\",",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "novarocks/storage/fs/src/access.rs",
+    "token": "native",
+    "context": "/// Design: ADR-0077 makes native conditional storage creation the publication",
+    "category": "generic",
+    "reason": "upstream, provider, platform, or native physical representation"
+  },
+  {
+    "path": "tests/cluster-harness/src/lib.rs",
+    "token": "native",
+    "context": "let subject = RpcCallerSubject::parse(\"system-test-probe@native\")",
+    "category": "fixture",
+    "reason": "Exact evidence schema field, persisted fixture input, or fixed test fixture identity."
+  },
+  {
+    "path": "tests/cluster-harness/src/lib.rs",
+    "token": "native_control_port",
+    "context": "native_control_port: (role",
+    "category": "evidence",
+    "reason": "The existing role readiness receipt owns this serialized key."
+  },
+  {
+    "path": "tests/cluster-harness/src/lib.rs",
+    "token": "native_control_port",
+    "context": "ready.native_data_port.zip(ready.native_control_port)",
+    "category": "evidence",
+    "reason": "The existing role readiness receipt owns this serialized key."
+  },
+  {
+    "path": "tests/cluster-harness/src/lib.rs",
+    "token": "native_data_port",
+    "context": "native_data_port: (role",
+    "category": "evidence",
+    "reason": "The existing role readiness receipt owns this serialized key."
+  },
+  {
+    "path": "tests/cluster-harness/src/lib.rs",
+    "token": "native_data_port",
+    "context": "ready.native_data_port.zip(ready.native_control_port)",
+    "category": "evidence",
+    "reason": "The existing role readiness receipt owns this serialized key."
+  },
+  {
+    "path": "tests/cluster-harness/src/process_resources.rs",
+    "token": "native_control_port",
+    "context": "pub native_control_port:",
+    "category": "evidence",
+    "reason": "The existing role readiness receipt owns this serialized key."
+  },
+  {
+    "path": "tests/cluster-harness/src/process_resources.rs",
+    "token": "native_data_port",
+    "context": "pub native_data_port:",
+    "category": "evidence",
+    "reason": "The existing role readiness receipt owns this serialized key."
+  },
+  {
+    "path": "tests/cluster-harness/src/role_directory.rs",
+    "token": "native_trust",
+    "context": "table(&rendered, \"native_trust\")",
+    "category": "exception",
+    "reason": "The existing runtime configuration owns this serialized field."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "&& hit[\"domain\"] == \"native\"",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": ".domain_secret(RoleSlot::Backend(1), \"native\", \"statement_run_token\")",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "domain: \"native\".into(),",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "domain:\"native\".into(),grant_id:format!(\"be-{index}-{ordinal}\"),",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "grant.domain == \"native\"",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "let binary = executable(directory.path(), &format!(\"printf '%s' '{}'\", native));",
+    "category": "generic",
+    "reason": "Raw subprocess build-info output and its local capture variable, as distinct from planned build facts."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "let native = info(\"normal-build\", vec![]).to_string();",
+    "category": "generic",
+    "reason": "Raw subprocess build-info output and its local capture variable, as distinct from planned build facts."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "let native = info(\"test-controls\", vec![\"test-controls\"]).to_string();",
+    "category": "generic",
+    "reason": "Raw subprocess build-info output and its local capture variable, as distinct from planned build facts."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "let retirement = serde_json::json!({\"schema_version\":1,\"event\":\"grant-retired\",\"domain\":\"native\",",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "let value: Value = serde_json::from_slice(&bytes).context(\"decode native build-info\")?;",
+    "category": "generic",
+    "reason": "Raw subprocess build-info output and its local capture variable, as distinct from planned build facts."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "native,",
+    "category": "generic",
+    "reason": "Raw subprocess build-info output and its local capture variable, as distinct from planned build facts."
+  },
+  {
+    "path": "tests/cluster-harness/src/test_sessions.rs",
+    "token": "native",
+    "context": "std::io::Write::write_all(stdout.as_file_mut(), native.as_bytes()).unwrap();",
+    "category": "generic",
+    "reason": "Raw subprocess build-info output and its local capture variable, as distinct from planned build facts."
+  },
+  {
+    "path": "tests/compile-to-execute/tests/it/signed_cast_nullability.rs",
+    "token": "native",
+    "context": "($array:ty,$native:ty) => {",
+    "category": "generic",
+    "reason": "The macro type parameter is the Arrow carrier's native Rust type."
+  },
+  {
+    "path": "tests/compile-to-execute/tests/it/signed_cast_nullability.rs",
+    "token": "native",
+    "context": ".map(|value| value.map(|v| <$native>::try_from(v).unwrap()))",
+    "category": "generic",
+    "reason": "The macro type parameter is the Arrow carrier's native Rust type."
+  },
+  {
+    "path": "tests/sql/correctness/README.md",
+    "token": "native",
+    "context": "| `iceberg-dml` | `novarocks/connector/iceberg/**`<br>`novarocks/storage/fs/src/read.rs`<br>`novarocks/storage/fs/src/physical_reader/**`<br>`novarocks/scalar/value-arrays/src/measure/**`<br>`novarocks/execution/kernel/src/exec/operators/table_writer.rs`<br>`novarocks/server/frontend/src/query_execution/dml/mutation_flow.rs`<br>`novarocks/server/frontend/src/query/delete_action.rs`<br>`novarocks/server/frontend/src/query/delete_action/**`<br>`novarocks/server/frontend/src/query_execution/dml/delete/**`<br>`novarocks/server/frontend/src/dml/delete/**`<br>`novarocks/sql/planner/src/analyzer/write_assignment.rs`<br>`novarocks/sql/planner/src/compiler/write_assignment.rs`<br>`novarocks/server/frontend/src/query_execution/planning/write_sink.rs`<br>`novarocks/execution/kernel/src/exec/operators/compiled_writer.rs`<br>`novarocks/execution/kernel/src/exec/operators/compiled_change_events.rs`<br>`novarocks/type-contract/src/write_input_projection.rs`<br>`novarocks/scalar/value-arrays/src/hydrate/**`<br>`novarocks/sql/planner/src/analyzer/declaration_widening.rs`<br>`novarocks/scalar/functions/src/evaluation.rs`<br>`novarocks/scalar/functions/src/kernel_input.rs`<br>`novarocks/scalar/expression-types/**`<br>`novarocks/scalar/expression/**`<br>`novarocks/scalar/functions/src/cast.rs`<br>`novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant.rs`<br>`novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant/**`<br>`novarocks/scalar/functions/src/array_projection.rs`<br>`novarocks/scalar/functions/src/selected_copy.rs`<br>`novarocks/scalar/functions/src/selected_copy/guarded_nested.rs`<br>`novarocks/scalar/functions/src/arrow_result_custody.rs`<br>`novarocks/scalar/functions/src/array_backing_geometry.rs`<br>`novarocks/scalar/functions/src/source_custody_resources.rs`<br>`novarocks/scalar/functions/src/cast/**`<br>`novarocks/scalar/functions/src/builtin/value_conversion*.rs`<br>`novarocks/scalar/functions/src/builtin/value_conversion/**`<br>`novarocks/scalar/functions/src/builtin/value_conversion_kernel/**`<br>`novarocks/scalar/functions/src/list_cast*.rs`<br>`novarocks/scalar/functions/src/integral_decimal128.rs`<br>`novarocks/scalar/functions/src/float_decimal128.rs`<br>`novarocks/scalar/functions/src/decimal*.rs`<br>`novarocks/scalar/functions/src/calendar_numeric.rs`<br>`novarocks/scalar/functions/src/datetime_value.rs`<br>`novarocks/scalar/functions/src/carrier_text.rs`<br>`novarocks/scalar/functions/src/binary_text.rs`<br>`novarocks/scalar/functions/src/largeint_text.rs`<br>`novarocks/scalar/functions/src/date_float_cast.rs`<br>`novarocks/scalar/functions/src/float_date_cast.rs`<br>`novarocks/scalar/functions/src/time*_cast.rs`<br>`novarocks/scalar/functions/src/temporal_carrier.rs`<br>`novarocks/sql/planner/src/compiler/mod.rs`<br>`novarocks/sql/planner/src/compiler/completion_driver.rs`<br>`novarocks/sql/planner/src/compiler/materialized_values.rs`<br>`novarocks/server/frontend/src/query_execution/internal_consumer/write.rs`<br>`novarocks/server/frontend/src/query/statement_computation.rs`<br>`novarocks/query/statements/src/coordination/executor/native.rs`<br>`novarocks/server/frontend/src/query_execution/internal_result_cpu.rs`<br>`novarocks/result/types/**`<br>`novarocks/execution/kernel/src/exec/operators/logical_change_summary.rs`<br>`novarocks/execution/kernel/src/exec/operators/compiled_change_router.rs`<br>`novarocks/execution/kernel/src/exec/operators/table_finish.rs`<br>`novarocks/execution/kernel/src/exec/operators/table_finish/**`<br>`novarocks/execution/kernel/src/runtime/task/sink.rs`<br>`novarocks/spi/src/connector/write_stack/**`<br>`novarocks/native-adapter/src/root_write_commit_codec.rs`<br>`novarocks/native-adapter/src/compiled_writer_binding.rs`<br>`novarocks/server/frontend/src/query_execution/write_result.rs`<br>`novarocks/server/frontend/src/task_execution/completion.rs`<br>`novarocks/server/frontend/src/task_execution/protocol_facts.rs`<br>`novarocks/server/frontend/src/task_execution/manifest_projection.rs`<br>`tests/sql/runner/**`<br>`tests/trino-client/**`<br>`tests/cluster-harness/**`<br>`tests/test-support/**`<br>`novarocks/failpoint/**` | admission | suite; undeclared |",
+    "category": "exception",
+    "reason": "CPA-10 Cargo package or path is retained"
+  },
+  {
+    "path": "tests/sql/correctness/README.md",
+    "token": "native",
+    "context": "| `iceberg` | `novarocks/maintenance/tables/**`<br>`novarocks/server/frontend/src/query_execution/maintenance/**`<br>`novarocks/server/frontend/src/table_maintenance/**`<br>`tests/sql/fixtures/iceberg-read-policy/**`<br>`novarocks/connector/iceberg/**`<br>`novarocks/storage/fs/src/read.rs`<br>`novarocks/storage/fs/src/cache/parquet_cache.rs`<br>`novarocks/storage/fs/src/physical_reader/**`<br>`novarocks/scalar/value-arrays/src/measure/**`<br>`novarocks/server/frontend/src/query_execution/provider_read_facts.rs`<br>`novarocks/server/frontend/src/query_execution/package_reads.rs`<br>`novarocks/execution/kernel/src/connector/page_adapter.rs`<br>`novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`<br>`novarocks/worker/src/typed_connector_runtime/stream.rs`<br>`novarocks/server/frontend/src/query_execution/dml/mutation_flow.rs`<br>`novarocks/sql/planner/src/analyzer/write_assignment.rs`<br>`novarocks/sql/planner/src/compiler/write_assignment.rs`<br>`novarocks/server/frontend/src/query_execution/planning/write_sink.rs`<br>`novarocks/execution/kernel/src/exec/operators/compiled_writer.rs`<br>`novarocks/execution/kernel/src/exec/operators/compiled_change_events.rs`<br>`novarocks/type-contract/src/write_input_projection.rs`<br>`novarocks/scalar/value-arrays/src/hydrate/**`<br>`novarocks/sql/planner/src/analyzer/declaration_widening.rs`<br>`novarocks/scalar/functions/src/evaluation.rs`<br>`novarocks/scalar/functions/src/kernel_input.rs`<br>`novarocks/scalar/expression-types/**`<br>`novarocks/scalar/expression/**`<br>`novarocks/scalar/functions/src/cast.rs`<br>`novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant.rs`<br>`novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant/**`<br>`novarocks/scalar/functions/src/array_projection.rs`<br>`novarocks/scalar/functions/src/selected_copy.rs`<br>`novarocks/scalar/functions/src/selected_copy/guarded_nested.rs`<br>`novarocks/scalar/functions/src/arrow_result_custody.rs`<br>`novarocks/scalar/functions/src/array_backing_geometry.rs`<br>`novarocks/scalar/functions/src/source_custody_resources.rs`<br>`novarocks/scalar/functions/src/cast/**`<br>`novarocks/scalar/functions/src/builtin/value_conversion*.rs`<br>`novarocks/scalar/functions/src/builtin/value_conversion/**`<br>`novarocks/scalar/functions/src/builtin/value_conversion_kernel/**`<br>`novarocks/scalar/functions/src/list_cast*.rs`<br>`novarocks/scalar/functions/src/integral_decimal128.rs`<br>`novarocks/scalar/functions/src/float_decimal128.rs`<br>`novarocks/scalar/functions/src/decimal*.rs`<br>`novarocks/scalar/functions/src/calendar_numeric.rs`<br>`novarocks/scalar/functions/src/datetime_value.rs`<br>`novarocks/scalar/functions/src/carrier_text.rs`<br>`novarocks/scalar/functions/src/binary_text.rs`<br>`novarocks/scalar/functions/src/largeint_text.rs`<br>`novarocks/scalar/functions/src/date_float_cast.rs`<br>`novarocks/scalar/functions/src/float_date_cast.rs`<br>`novarocks/scalar/functions/src/time*_cast.rs`<br>`novarocks/scalar/functions/src/temporal_carrier.rs`<br>`novarocks/sql/planner/src/compiler/mod.rs`<br>`novarocks/sql/planner/src/compiler/completion_driver.rs`<br>`novarocks/sql/planner/src/compiler/materialized_values.rs`<br>`novarocks/server/frontend/src/query_execution/internal_consumer/write.rs`<br>`novarocks/server/frontend/src/query/statement_computation.rs`<br>`novarocks/query/statements/src/coordination/executor/native.rs`<br>`novarocks/server/frontend/src/query_execution/internal_result_cpu.rs`<br>`novarocks/result/types/**`<br>`novarocks/execution/kernel/src/exec/operators/logical_change_summary.rs`<br>`novarocks/execution/kernel/src/exec/operators/compiled_change_router.rs`<br>`novarocks/execution/kernel/src/exec/operators/table_finish.rs`<br>`novarocks/execution/kernel/src/exec/operators/table_finish/**`<br>`novarocks/execution/kernel/src/runtime/task/sink.rs`<br>`novarocks/spi/src/connector/write_stack/**`<br>`novarocks/native-adapter/src/root_write_commit_codec.rs`<br>`novarocks/native-adapter/src/compiled_writer_binding.rs`<br>`novarocks/server/frontend/src/query_execution/write_result.rs`<br>`novarocks/server/frontend/src/task_execution/completion.rs`<br>`novarocks/server/frontend/src/task_execution/protocol_facts.rs`<br>`novarocks/server/frontend/src/task_execution/manifest_projection.rs`<br>`tests/sql/runner/**`<br>`tests/trino-client/**`<br>`tests/cluster-harness/**`<br>`tests/test-support/**`<br>`novarocks/failpoint/**` | admission | suite; undeclared |",
+    "category": "exception",
+    "reason": "CPA-10 Cargo package or path is retained"
+  },
+  {
+    "path": "tests/sql/runner/library/Cargo.toml",
+    "token": "Native",
+    "context": "# Native runner tests read the checked-in SQL corpus at runtime.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/catalog_symbol.rs",
+    "token": "native",
+    "context": "// A hermetic syntax input is not an SDK fact or a native readiness claim.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/control_plan.rs",
+    "token": "native",
+    "context": "add(refs.get_mut(&be_key).unwrap(), \"native\", apply);",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/sql/runner/library/src/control_plan.rs",
+    "token": "native",
+    "context": "add(refs.get_mut(&fe_key).unwrap(), \"native\", bind);",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/sql/runner/library/src/control_plan.rs",
+    "token": "native",
+    "context": "assert!(grants.iter().all(|grant| grant[\"domain\"] != \"native\"));",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/sql/runner/library/src/control_plan.rs",
+    "token": "native",
+    "context": "if !matches!(grant.domain.as_str(), \"native\" | \"execution-observation\") {",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/sql/runner/library/src/fixture_context.rs",
+    "token": "native",
+    "context": "/// Resolve case selectors against native source identities before fixture admission.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/golden_conversion.rs",
+    "token": "native",
+    "context": "// These canonical bytes come from retained native artifacts. The test",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/lib.rs",
+    "token": "native",
+    "context": ".expect(\"canonical native selection\");",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/lib.rs",
+    "token": "native",
+    "context": "// The native parser re-admits it on every refresh, so it is safe to re-run.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/lib.rs",
+    "token": "native",
+    "context": "/// Print native impact and lifecycle declarations as JSON without starting resources.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/mv_rest_document_graph/wire.rs",
+    "token": "native",
+    "context": "//! bug. MV owns this correctness oracle; native suites consume it serially on",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "// Detect case-level sequential flags from the native runner metadata and",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "// from one, exactly as in the native loader's original line framing.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "/// One native section, including metadata-only and shell sections.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "/// Source fields from the native case definition, before runtime name preparation.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "/// The native case framing shared by execution and source-position consumers.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "/// handling as the native loader; it is not a contiguous source range or a",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "Some(\"native syntax\")",
+    "category": "fixture",
+    "reason": "Fixed test extension label paired with an equality assertion."
+  },
+  {
+    "path": "tests/sql/runner/library/src/parser.rs",
+    "token": "native",
+    "context": "nova_extension: Some(\"native syntax\".to_string()),",
+    "category": "fixture",
+    "reason": "Fixed test extension label paired with an equality assertion."
+  },
+  {
+    "path": "tests/sql/runner/library/src/results_record.rs",
+    "token": "native",
+    "context": "\"native projection must not mutate the suite's own declaration\"",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/results_record.rs",
+    "token": "native",
+    "context": "/// Every requirement comes from the parsed native case, independent of CLI policy.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/runner.rs",
+    "token": "native",
+    "context": "/// position clause.  The accepted spellings cover the native user-error",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/shell.rs",
+    "token": "native",
+    "context": "// must never be adopted by later tests in the same native invocation.",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/suite_manifest.rs",
+    "token": "Native",
+    "context": "/// Native static suite facts. Dataset inputs are resolved only when running;",
+    "category": "generic",
+    "reason": "The SQL runner's source grammar, canonical listing, or raw command output owns this term."
+  },
+  {
+    "path": "tests/sql/runner/library/src/suite_manifest.rs",
+    "token": "native",
+    "context": "heavy = { reason = \"cost\", detail = \"Exhaustive native matrix\" }",
+    "category": "fixture",
+    "reason": "Fixed TOML parser input; the string names a sample, unrelated to FE/BE topology."
+  },
+  {
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/real-rest-cl-producer-template-v1.json",
+    "token": "native",
+    "context": "\"scope\": \"external-producer-only; native/SQL deadlines remain independent\"",
+    "category": "fixture",
+    "reason": "The published real-REST fixture keeps its original evidence contract."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
+    "token": "native",
+    "context": "\"native\",",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/direct_execution_controls.rs",
+    "token": "native",
+    "context": "domain: \"native\".into(),",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/frontend_lifecycle/management_response_drain.rs",
+    "token": "native",
+    "context": "native socket option",
+    "category": "generic",
+    "reason": "Operating-system socket option terminology."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/json_membership/relational.rs",
+    "token": "native",
+    "context": "\"left\":{\"text\":self.left,\"native\":self.left_json,\"raw_partition\":left},",
+    "category": "evidence",
+    "reason": "Exact evidence schema field, persisted fixture input, or fixed test fixture identity."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/json_membership/relational.rs",
+    "token": "native",
+    "context": "\"right\":{\"text\":self.right,\"native\":self.right_json,\"raw_partition\":right},",
+    "category": "evidence",
+    "reason": "Exact evidence schema field, persisted fixture input, or fixed test fixture identity."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/listing_real_rest.rs",
+    "token": "native",
+    "context": ".join(format!(\"native-{phase}-idle.json\")),",
+    "category": "evidence",
+    "reason": "These filenames belong to the existing real-REST phase evidence."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/listing_real_rest.rs",
+    "token": "native",
+    "context": ".join(format!(\"native-{phase}-immediate.json\")),",
+    "category": "evidence",
+    "reason": "These filenames belong to the existing real-REST phase evidence."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/listing_real_rest.rs",
+    "token": "native",
+    "context": ".join(format!(\"native-{phase}-prequiescent.json\")),",
+    "category": "evidence",
+    "reason": "These filenames belong to the existing real-REST phase evidence."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/listing_real_rest.rs",
+    "token": "native",
+    "context": ".join(format!(\"native-{phase}-quiescent.json\")),",
+    "category": "evidence",
+    "reason": "These filenames belong to the existing real-REST phase evidence."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/mv_control_plan.rs",
+    "token": "native",
+    "context": "domain: \"native\".into(),",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/paimon.rs",
+    "token": "native",
+    "context": "assert!(!grants.iter().any(|grant| grant[\"domain\"] == \"native\"));",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/rpc_trust.rs",
+    "token": "native",
+    "context": "Some(\"Bearer invalid.native.token\"),",
+    "category": "fixture",
+    "reason": "Exact evidence schema field, persisted fixture input, or fixed test fixture identity."
+  },
+  {
+    "path": "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
+    "token": "native",
+    "context": "\"native\",",
+    "category": "exception",
+    "reason": "Fixed test-session grant domain in FE/BE configuration and schema-versioned grant/hit evidence; do not rename one side."
+  },
+  {
+    "path": "tests/system-test-runner/tools/prepare_real_rest_cl.py",
+    "token": "native",
+    "context": "\"acceptance_scope\": \"external preparation only; no native/provider CL acceptance\"}",
+    "category": "fixture",
+    "reason": "The real-REST script produces and consumes the exact versioned scope values."
+  },
+  {
+    "path": "tests/system-test-runner/tools/prepare_real_rest_cl.py",
+    "token": "native",
+    "context": "\"scope\": \"external-producer-only; native/SQL deadlines remain independent\"}",
+    "category": "fixture",
+    "reason": "The real-REST script produces and consumes the exact versioned scope values."
+  },
+  {
+    "path": "tests/system-test-runner/tools/prepare_real_rest_cl.py",
+    "token": "native",
+    "context": "need(freeze[\"scope\"] == \"external-producer-only; native/SQL deadlines remain independent\",",
+    "category": "fixture",
+    "reason": "The real-REST script produces and consumes the exact versioned scope values."
+  },
+  {
+    "path": "tests/system-test-runner/tools/prepare_real_rest_cl.py",
+    "token": "native",
+    "context": "need(previous[\"acceptance_scope\"] == \"external preparation only; no native/provider CL acceptance\"",
+    "category": "fixture",
+    "reason": "The real-REST script produces and consumes the exact versioned scope values."
+  },
+  {
+    "path": "tests/test-support/build.rs",
+    "token": "native",
+    "context": "\"test monitor delivery supports native targets only\"",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/monitor/client.rs",
+    "token": "native",
+    "context": "/// A payload request whose native command is the monitor from construction.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/monitor/client.rs",
+    "token": "native",
+    "context": "let mut pending = serde_json::json!({\"schema\":1,\"event\":\"Pending\",\"label\":label,\"payload_os_hex\":payload_hex,\"native\":native,\"stdout\":\"stdout.log\",\"stderr\":\"stderr.log\",\"deadline_ns\":absolute,\"lifetime_ns\":lifetime});",
+    "category": "evidence",
+    "reason": "Exact evidence schema field, persisted fixture input, or fixed test fixture identity."
+  },
+  {
+    "path": "tests/test-support/src/monitor/client.rs",
+    "token": "native",
+    "context": "let native = [",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/run_retention.rs",
+    "token": "Native",
+    "context": "// Native Ready remains exclusively owned by the retention guard.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/run_retention.rs",
+    "token": "native",
+    "context": "if native.is_none() && !created && !process_ready(&context.root, &context.directory)? {",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/run_retention.rs",
+    "token": "native",
+    "context": "if native.is_none() && created {",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/run_retention.rs",
+    "token": "native",
+    "context": "if native.is_some() {",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/run_retention.rs",
+    "token": "native",
+    "context": "let native = identity()?;",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/run_retention.rs",
+    "token": "native",
+    "context": "let root = if let Some(run) = &native {",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/run_retention.rs",
+    "token": "native",
+    "context": "return Err(unix::error(\"invalid native nextest run ID\"));",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "Native",
+    "context": "// Native fstatfs writes at most 2168 bytes on Darwin and 120 on the two",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "native",
+    "context": "\"invalid monitor control version, length or native clock\",",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "native",
+    "context": "// SAFETY: pidfd_open syscall number 434 on native x86_64 and aarch64;",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "native",
+    "context": "// SAFETY: storage is writable, 8-byte aligned and larger than native statfs.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "native",
+    "context": "// SAFETY: value has the native 64-bit timespec layout.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "native",
+    "context": "// invented cross-platform statfs struct; only documented native fields are read.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "native",
+    "context": "/// this protocol, and the native monotonic clock is explicit.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/mod.rs",
+    "token": "native",
+    "context": "compile_error!(\"test monitors require native 64-bit macOS or Linux x86_64/aarch64\");",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/process_group.rs",
+    "token": "native",
+    "context": "// Darwin proc_bsdshortinfo from sys/proc_info.h. All fields have native",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/src/unix/process_group.rs",
+    "token": "native",
+    "context": "// SAFETY: writable aligned storage matches the native declared ABI.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/tests/process_monitor.rs",
+    "token": "native",
+    "context": "\"a cooperative native exit0 cannot erase expiration\"",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/tests/process_monitor.rs",
+    "token": "native",
+    "context": "// This target runs through both ordinary native invocations and formal",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tests/test-support/tests/process_retention.rs",
+    "token": "native",
+    "context": "\"ordinary helper must not inherit a native run identity\"",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "Native",
+    "context": "Native batch checkpoints",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "Native",
+    "context": "Native units and scopes selected",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "**at least 0.9.148**, using the native `nextest-version.required` configuration.",
+    "category": "generic",
+    "reason": "ordinary Cargo or nextest tooling terminology"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "Preparation saves native Cargo metadata, native nextest binaries metadata, the",
+    "category": "generic",
+    "reason": "ordinary Cargo or nextest tooling terminology"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "The original preparation retains Cargo and build-info observations. The native",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "`package()`, `binary()`, `test()` and `rdeps()` retain nextest's native meaning.",
+    "category": "generic",
+    "reason": "ordinary Cargo or nextest tooling terminology"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "executes native nextest in the foreground. Nextest owns per-test processes,",
+    "category": "generic",
+    "reason": "ordinary Cargo or nextest tooling terminology"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "from `local-full-ci.sh --list-stages`. Rust selection uses native `rdeps()`;",
+    "category": "generic",
+    "reason": "ordinary Cargo or nextest tooling terminology"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "native Cargo and nextest",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "native Cargo/rustdoc",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "native wait status/exit",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "preserved, and native Cargo `-j` / `--jobs` keeps its usual precedence. Set",
+    "category": "generic",
+    "reason": "ordinary Cargo or nextest tooling terminology"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "references `monitor/<launch>/record.jsonl`, stdout/stderr, the original `native`",
+    "category": "evidence",
+    "reason": "exact process-monitor schema 1 field preserved"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "remain native producer facts",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "the native host and checks hashes again immediately before execution. List and",
+    "category": "generic",
+    "reason": "host platform validated by nextest preparation"
+  },
+  {
+    "path": "tools/ci/README.md",
+    "token": "native",
+    "context": "write its conclusions into native results",
+    "category": "generic",
+    "reason": "Describes the verification tool's original producer output."
+  },
+  {
+    "path": "tools/ci/cargo-artifacts.py",
+    "token": "native",
+    "context": "\"\"\"Validate native nextest facts against the last joint Cargo build.\"\"\"",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/cargo-artifacts.py",
+    "token": "native",
+    "context": "raise ValueError(\"inconsistent native binary identity\")",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/cargo-artifacts.py",
+    "token": "native",
+    "context": "raise ValueError(\"last joint Cargo build did not report native test binary: \" + identity)",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/cargo-artifacts.py",
+    "token": "native",
+    "context": "raise ValueError(\"native binaries metadata is empty\")",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/control-runtime-model-checks.sh",
+    "token": "native",
+    "context": "# family. Counts come from the actual native libtest run, never from source.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/control-runtime-model-checks.sh",
+    "token": "native",
+    "context": "print('ERROR: Loom target failed or lacked a complete nonempty native run: ' + target, file=sys.stderr)",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/dev-test.sh",
+    "token": "Native",
+    "context": "# Keep metadata as generated target-local cache. Native nextest remains the",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/lib/build_capabilities.sh",
+    "token": "Native",
+    "context": "# Native Cargo remains the build and test owner. Paths are bound from its JSON.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/lib/program_receipt.py",
+    "token": "native",
+    "context": "native preparation",
+    "category": "generic",
+    "reason": "Describes preparation by the original Cargo producer."
+  },
+  {
+    "path": "tools/ci/lib/system_scenarios.sh",
+    "token": "native",
+    "context": "# fully observed, safely cleaned-up native failures; raw results remain unchanged.",
+    "category": "generic",
+    "reason": "The upstream Cargo/nextest/libtest, operating-system process, or producer-owned raw evidence contract supplies this terminology."
+  },
+  {
+    "path": "tools/ci/tests/system-scenarios-stage-test.sh",
+    "token": "native-compatibility",
+    "context": "'native-compatibility'",
+    "category": "historical",
+    "reason": "The stage test checks that the stage retired by ADR-0295 is absent."
+  },
+  {
+    "path": "tools/dev/README.md",
+    "token": "native",
+    "context": "`install_user` 必须是现有系统账户；工具从 passwd 记录取得 home，不猜 `SUDO_USER`。prepare 的薄 shell 在 Python 主体运行前补齐 Python、CA、curl、git，随后准备 native 编译依赖、libclang、protoc、OpenSSL、Rust、nextest、Docker/Compose/Buildx 和 locale。调用者须具备系统安装权限，源码目录须可由目标账户使用。",
+    "category": "generic",
+    "reason": "The developer setup text refers to host packages and the host Rust toolchain."
+  },
+  {
+    "path": "tools/dev/README.md",
+    "token": "native",
+    "context": "`prepare`、`check`、`env` 必须显式选择 `--tools-only` 或 `--fixture iceberg-rest`。工具模式只处理 native 包、locale、Rust、nextest 与账户环境；拒绝 fixture、Docker 和对象存储配置。测试 owner 为 Linux 准备入口维护者，低成本命令适配器测试随入口变更运行，冷机验收独立记录。",
+    "category": "generic",
+    "reason": "The developer setup text refers to host packages and the host Rust toolchain."
+  },
+  {
+    "path": "tools/dev/README.md",
+    "token": "native",
+    "context": "这些标准库功能测试维护安装、账户与幂等合同；命令适配器不证明冷系统安装。实际部署还应检查 native 编译、nextest、Docker 拉取/构建/Compose 网络、fixture 创建/status/attach 和最小 Spark SQL。专门验证首次创建的独立空白机器应从无旧镜像、运行状态和 target 开始，成功后用相同配置复执行，对比 daemon 启动时间和 machine generation。已安装机器复验只证明当前条件。",
+    "category": "generic",
+    "reason": "The developer setup text refers to host packages and the host Rust toolchain."
+  },
+  {
+    "path": "tools/dev/tests/test_linux_env.py",
+    "token": "native",
+    "context": "with self.assertRaisesRegex(linux.EnvironmentFailure, \"missing native packages\"):",
+    "category": "generic",
+    "reason": "These are expected diagnostics for the host package and architecture checks."
+  },
+  {
+    "path": "tools/dev/tests/test_linux_env.py",
+    "token": "native",
+    "context": "with self.assertRaisesRegex(linux.EnvironmentFailure, \"must be native\"):",
+    "category": "generic",
+    "reason": "These are expected diagnostics for the host package and architecture checks."
+  }
+]

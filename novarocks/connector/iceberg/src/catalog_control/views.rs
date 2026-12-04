@@ -1891,7 +1891,7 @@ mod tests {
 
     #[test]
     fn selected_view_listing_error_keeps_original_source_before_later_stop() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
 
         let (_executor, _warehouse, runtime) = hadoop_runtime();
         let provider = view_provider(runtime);
@@ -1919,7 +1919,7 @@ mod tests {
         assert_eq!(actual.failure_fact(), expected_fact);
         let preserved = std::error::Error::source(&actual)
             .unwrap()
-            .downcast_ref::<novarocks_failure_contract::SharedFailureCause>()
+            .downcast_ref::<novarocks_failure_types::SharedFailureCause>()
             .unwrap()
             .downcast_ref::<novarocks_type_contract::CompileControlError>();
         assert_eq!(preserved, Some(&original_source));
@@ -2007,7 +2007,7 @@ mod declaration_tests {
 
     #[test]
     fn view_schema_preserves_the_typed_row_name_rejections() {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
         let declared = |name: &str| {
             let fields = ["Entry", name]
                 .into_iter()
@@ -2028,7 +2028,7 @@ mod declaration_tests {
             duplicate.failure_fact(),
             FailureFact::new(
                 FailureClass::Data,
-                novarocks_failure_contract::connector_reason::ICEBERG_DUPLICATE_ROW_FIELD_NAME,
+                novarocks_failure_types::connector_reason::ICEBERG_DUPLICATE_ROW_FIELD_NAME,
             ),
         );
         assert!(prepare_definition(&declared("other"), None, &[], &context).is_ok());

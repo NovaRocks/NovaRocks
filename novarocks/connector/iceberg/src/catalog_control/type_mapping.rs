@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection, connector_reason};
+use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, connector_reason};
 use novarocks_spi::connector::{
     ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue, ConnectorError,
     ConnectorErrorKind,

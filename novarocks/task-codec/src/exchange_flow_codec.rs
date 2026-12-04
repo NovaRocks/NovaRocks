@@ -21,8 +21,8 @@ use novarocks_execution_contract::exchange_flow::{
     ExchangeCloseDisposition, ExchangeFrameSequence, ExchangeStreamClose, ExchangeStreamIdentity,
 };
 use novarocks_execution_contract::{ExchangeSource, FragmentNodeId};
+use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_proto_models::novarocks as wire;
 use novarocks_types::UniqueId;
 
 use crate::identity::{decode_task_identity, encode_task_identity};

@@ -24,8 +24,8 @@ use novarocks_cluster_harness::vended_rest_catalog::{
     VendedS3Credential, VendedTableCommitResponseBehavior,
 };
 use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, CrossProcessConfigOverlay, NativeTrustFixture,
-    QueryExecutionResourceSnapshot, TestClusterOwner,
+    CrossProcessChildEnvironment, CrossProcessConfigOverlay, QueryExecutionResourceSnapshot,
+    RpcTrustFixture, TestClusterOwner,
 };
 use novarocks_secret::SecretValue;
 use serde::Serialize;
@@ -727,7 +727,7 @@ impl Scenario for DistributedReaderKillConnection {
                     context.remaining("await KILL CONNECTION target query termination")?,
                 )?;
                 // The old socket non-reentry property retires with MySQL in P08.
-                // DELETE proves cancellation; original Native reader exit and
+                // DELETE proves cancellation; original reader exit and
                 // resource convergence below remain independent obligations.
 
                 Ok(())
@@ -910,7 +910,7 @@ impl Scenario for CatalogReadyLifecycle {
                 // withholds the interrupt until the statement generation is released,
                 // so that the probe below can reuse this connection
                 // (`cancellation_requires_statement_fence` in
-                // `novarocks/frontend-application/src/query.rs`). By this line the abort has
+                // `novarocks/server/frontend/src/query.rs`). By this line the abort has
                 // already reached every installing Backend, so anything other than a
                 // prompt USER_CANCELED is the frontend failing to report an interrupt it owes,
                 // never the expectation being wrong.
@@ -1191,7 +1191,7 @@ impl Scenario for CatalogReadyLifecycle {
                     .iter()
                     .any(|backend| !backend.process_running)
             {
-                bail!("catalog ready lifecycle lost a native process: {final_resources:?}");
+                bail!("catalog ready lifecycle lost a process: {final_resources:?}");
             }
             Ok(())
         })()
@@ -1447,7 +1447,7 @@ impl Scenario for VendedRestReadWritePem {
         let mut config = connector_control_plan::launch_config();
         configure_connector_vended_callers(&mut config);
         // Keep this scenario on its independent PEM transport profile.
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -1483,7 +1483,7 @@ impl Scenario for VendedRestReadWritePem {
             const CTAS: &str = "vended_rest_ctas";
             require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
             context.action("observe the preconfigured vended REST catalog");
-            context.action("write three vended REST data files through the native 1FE+3BE path");
+            context.action("write three vended REST data files through the 1FE+3BE path");
             // Three committed files give the three-backend read enough independent
             // work to prove that every Backend uses the vended data-plane lease.
             for range in ["1, 1000", "1001, 2000", "2001, 3000"] {
@@ -1667,7 +1667,7 @@ impl Scenario for VendedRestWriteOutcomePem {
 
         let mut config = connector_control_plan::launch_config();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -1963,7 +1963,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
 
         let mut config = connector_launch_config();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -2296,7 +2296,7 @@ impl Scenario for VendedRestRefreshPem {
         // Preserve normal credentials/config while removing inherited marker activation.
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -2825,7 +2825,7 @@ impl Scenario for VendedCredentialFaultPem {
         // Preserve normal credentials/config while removing inherited marker activation.
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &catalogs)?;
         Ok(config)
     }
@@ -3403,7 +3403,7 @@ impl Scenario for CatalogFeRestartCache {
                 )?;
                 // P08 retires the old same-socket reentry assertion. A fresh
                 // HTTP POST can reach the restored FE and is not that socket.
-                // Original in-flight failure, real FE exit and all Native/data
+                // Original in-flight failure, real FE exit and all RPC data
                 // restoration oracles remain independently checked.
 
                 release_connector_read(target)?;
@@ -3473,7 +3473,7 @@ struct StaticCredentialGeneration {
     controls: connector_control_plan::Owner,
 }
 
-/// Exercises the cache key boundary on the same native topology as static
+/// Exercises the cache key boundary on the same topology as static
 /// credentials, but is independently selectable by the M1 acceptance gate.
 #[derive(Default)]
 struct AccessDomainCacheIsolation {
@@ -4907,7 +4907,7 @@ pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()
     let count = context.handle().be_count();
     if count != 3 {
         bail!(
-            "{} requires the native acceptance topology 1FE+3BE, received 1FE+{count}BE",
+            "{} requires the acceptance topology 1FE+3BE, received 1FE+{count}BE",
             context.name()
         );
     }

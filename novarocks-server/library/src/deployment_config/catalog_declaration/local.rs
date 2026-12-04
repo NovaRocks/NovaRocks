@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use anyhow::{Result, anyhow};
 use novarocks_config_value::{parse_boolean, parse_enum};
-use novarocks_connector_iceberg::catalog_config::{IcebergCatalogKind, IcebergDeploymentText};
+use novarocks_iceberg::catalog_config::{IcebergCatalogKind, IcebergDeploymentText};
 use novarocks_types::ClusterRole;
 
 use super::*;

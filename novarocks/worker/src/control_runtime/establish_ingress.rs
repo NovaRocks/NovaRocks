@@ -40,8 +40,8 @@ use novarocks_execution_contract::{
     AdmissionTicketId, CodecOwnedContent, CredentialUpdate, EstablishParticipation,
     EstablishParticipationParts, LeaseValidFor, ParticipationRef, TaskOperationId,
 };
-use novarocks_worker_protocol::participation::ParticipationEstablishment;
-use novarocks_worker_protocol::{control::EstablishSemanticFacts, creation::PayloadId};
+use novarocks_worker_decisions::participation::ParticipationEstablishment;
+use novarocks_worker_decisions::{control::EstablishSemanticFacts, creation::PayloadId};
 use std::{
     any::Any,
     mem::ManuallyDrop,
@@ -247,7 +247,7 @@ pub(crate) struct ValidatedMaterializationSource {
     root: ActorId,
     generation: Generation,
     establishment: ParticipationEstablishment,
-    request: novarocks_worker_protocol::creation::RequestReplyTag,
+    request: novarocks_worker_decisions::creation::RequestReplyTag,
     loan: EstablishMaterializationLoan,
 }
 impl ValidatedMaterializationSource {
@@ -256,7 +256,7 @@ impl ValidatedMaterializationSource {
         root: ActorId,
         generation: Generation,
         establishment: ParticipationEstablishment,
-        request: novarocks_worker_protocol::creation::RequestReplyTag,
+        request: novarocks_worker_decisions::creation::RequestReplyTag,
         loan: EstablishMaterializationLoan,
     ) -> Self {
         Self {
@@ -271,7 +271,7 @@ impl ValidatedMaterializationSource {
     pub(crate) fn shared_facts(&self) -> crate::SharedFactsRequest<'_> {
         self.loan.shared_facts()
     }
-    pub(super) fn request(&self) -> novarocks_worker_protocol::creation::RequestReplyTag {
+    pub(super) fn request(&self) -> novarocks_worker_decisions::creation::RequestReplyTag {
         self.request
     }
     pub(super) fn matches(
