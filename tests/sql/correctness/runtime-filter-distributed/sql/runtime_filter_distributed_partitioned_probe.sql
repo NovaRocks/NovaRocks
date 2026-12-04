@@ -70,11 +70,11 @@ ANALYZE ${case_db}.rf_dist_part_build;
 -- expensive, and relax the RF build-size/selectivity gates so the M2 probe
 -- placement is exercised deterministically regardless of ANALYZE stats
 -- shape (mirrors tests/sql/correctness/optimizer/sql/runtime_filter_cross_fragment_shuffle.sql).
-SET SESSION global_runtime_filter_build_max_size = 10737418240;
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'partitioned_probe' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_part_probe p
 JOIN ${case_db}.rf_dist_part_build b ON p.k = b.k
@@ -89,7 +89,7 @@ FROM ${case_db}.rf_dist_part_probe p
 JOIN ${case_db}.rf_dist_part_build b ON p.k = b.k
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_contains=HASH_PARTITIONED (p.k)
 -- @explain_contains=HASH_PARTITIONED (b.k)
@@ -124,7 +124,7 @@ WHERE b.flag = 'Y';
 -- The preceding @explain_contains directives already assert this plan shape.
 -- Do not golden unstable query-local runtime-filter channel/binding ids.
 -- @skip_result_check=true
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT 'partitioned_probe' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_part_probe p
 JOIN ${case_db}.rf_dist_part_build b ON p.k = b.k
@@ -142,7 +142,7 @@ INSERT INTO ${case_db}.rf_dist_part_build VALUES
 ANALYZE ${case_db}.rf_dist_part_probe;
 ANALYZE ${case_db}.rf_dist_part_build;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 -- @result_contains=partitioned_null_safe_ok
 SELECT CASE
          WHEN COUNT(*) = 2 AND COALESCE(SUM(p.id), 0) = 4003
@@ -153,7 +153,7 @@ FROM ${case_db}.rf_dist_part_probe p
 JOIN ${case_db}.rf_dist_part_build b ON p.k  IS NOT DISTINCT FROM  b.k
 WHERE p.id >= 2001 AND b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @result_contains=partitioned_null_safe_ok
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_contains=HASH_PARTITIONED (p.k)
@@ -183,7 +183,7 @@ WHERE p.id >= 2001 AND b.flag = 'Y';
 -- @skip_result_check=true
 -- @result_contains=SINK multicast
 -- @result_contains=BlockingSnapshot
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared AS (
     SELECT k FROM ${case_db}.rf_dist_part_probe
 ),
@@ -213,13 +213,13 @@ FROM grouped g
 JOIN small_build b ON g.k = b.k;
 
 -- Preserve the nested join order so the full producer/scan wait remains visible.
-SET SESSION disable_optimizer_rules = 'JoinCommutativity,JoinAssociativity,MultiJoinReorder';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity,JoinAssociativity,MultiJoinReorder';
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast
 -- @result_contains=BlockingSnapshot
 -- @result_contains=StartUnfilteredThenApplyComplete
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared AS (
     SELECT k FROM ${case_db}.rf_dist_part_probe
 ),

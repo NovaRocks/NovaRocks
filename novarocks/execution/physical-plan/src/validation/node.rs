@@ -1921,6 +1921,14 @@ pub(crate) fn validate_node_semantics(
                         ));
                     }
                 }
+                crate::RowCountAssertionSpec::RecursionProbe { max_depth } => {
+                    if i32::try_from(max_depth.get()).is_err() {
+                        errors.push(ValidationError::new(
+                            path,
+                            "recursion probe depth exceeds the SQL INTEGER domain",
+                        ));
+                    }
+                }
                 crate::RowCountAssertionSpec::PerKeyAtMostOne {
                     keys,
                     labels,

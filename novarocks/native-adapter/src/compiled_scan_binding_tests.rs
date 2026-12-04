@@ -603,7 +603,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         )
     );
     runtime
-        .install_connector_resource_tracker(MemTracker::new_root("admitted-fragment"))
+        .install_connector_resource_binding(MemTracker::new_root("admitted-fragment"), None)
         .expect("admission installs the fragment tracker");
     source
         .bind(BoundScanRanges::None)

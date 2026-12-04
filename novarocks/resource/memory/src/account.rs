@@ -365,6 +365,10 @@ impl Account {
     pub fn id(&self) -> AccountId {
         self.0.id
     }
+    /// Compare the original account, including its capacity authority.
+    pub fn is_same_account(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub fn kind(&self) -> AccountKind {
         self.0.kind
     }
@@ -417,16 +421,25 @@ impl Account {
         external: ExternalRef,
         limit: std::num::NonZeroU64,
         ordinary_slots: usize,
+        quota: Option<Arc<crate::node_query::NodeQueryQuota>>,
     ) -> Result<Self, CapacityError> {
         let _assembly = self.0.shared.assembly.lock().unwrap();
-        self.create_child_with_budget(AccountKind::Work, external, Some((limit, ordinary_slots)))
+        self.create_child_with_budget(
+            AccountKind::Work,
+            external,
+            Some(work::WorkBudgetConfig {
+                limit,
+                ordinary_slots,
+                quota,
+            }),
+        )
     }
 
     fn create_child_with_budget(
         &self,
         kind: AccountKind,
         external: ExternalRef,
-        work: Option<(std::num::NonZeroU64, usize)>,
+        work: Option<work::WorkBudgetConfig>,
     ) -> Result<Self, CapacityError> {
         if kind == AccountKind::Process || Path::new(self).len == MAX_DEPTH {
             return Err(CapacityError::Invalid {
@@ -437,7 +450,7 @@ impl Account {
         // while the parent lifecycle gate prevents closing underneath it.
         let id = AccountId::new(self.0.shared.next_identity()?);
         let work = work
-            .map(|(limit, slots)| WorkBudget::new(id, &self.0.shared, limit, slots))
+            .map(|config| WorkBudget::new(id, &self.0.shared, config))
             .transpose()?;
         let child = Self(Arc::new(AccountState {
             work,
@@ -542,7 +555,7 @@ impl Account {
             s.closed = true;
             s.revision += 1;
             if let Some(work) = &self.0.work {
-                work.close(self.id());
+                work.close(self);
             }
             self.0.closed.store(1, Ordering::Release);
         }
@@ -568,7 +581,7 @@ impl Account {
             let mut s = account.0.ledger.lock().unwrap();
             s.closed = true;
             if let Some(work) = &account.0.work {
-                work.close(account.id());
+                work.close(account);
             }
             account.0.closed.store(1, Ordering::Release);
         }

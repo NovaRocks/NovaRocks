@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE edges (
   id BIGINT NOT NULL, k BIGINT, next_key BIGINT, label VARCHAR, unused_payload VARCHAR
 )

@@ -60,6 +60,11 @@ const ADMIT_INVALID_SESSION_PROPERTY: ErrorCodeDescriptor = ErrorCodeDescriptor 
     phase: ErrorPhase::Admit,
     status: ErrorCodeStatus::Active,
 };
+const ADMIT_UNSUPPORTED_SESSION_PROPERTY: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.admit.unsupported_session_property"),
+    phase: ErrorPhase::Admit,
+    status: ErrorCodeStatus::Active,
+};
 const ADMIT_SESSION_CATALOG_NOT_FOUND: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.admit.session_catalog_not_found"),
     phase: ErrorPhase::Admit,
@@ -85,6 +90,7 @@ pub const SESSION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     ADMIT_PERSISTED_DEFINITION_SEMANTICS_UNSUPPORTED,
     ADMIT_CLIENT_TYPE_UNSUPPORTED,
     ADMIT_INVALID_SESSION_PROPERTY,
+    ADMIT_UNSUPPORTED_SESSION_PROPERTY,
     ADMIT_SESSION_CATALOG_NOT_FOUND,
 ];
 
@@ -92,6 +98,7 @@ pub const SESSION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionAdmitError {
     InvalidSessionProperty,
+    UnsupportedSessionProperty,
     CatalogNotFound,
     PersistedDefinitionSemanticsUnsupported,
 }
@@ -100,6 +107,7 @@ impl SessionAdmitError {
     const fn descriptor(self) -> ErrorCodeDescriptor {
         match self {
             Self::InvalidSessionProperty => ADMIT_INVALID_SESSION_PROPERTY,
+            Self::UnsupportedSessionProperty => ADMIT_UNSUPPORTED_SESSION_PROPERTY,
             Self::CatalogNotFound => ADMIT_SESSION_CATALOG_NOT_FOUND,
             Self::PersistedDefinitionSemanticsUnsupported => {
                 ADMIT_PERSISTED_DEFINITION_SEMANTICS_UNSUPPORTED
@@ -175,7 +183,7 @@ mod tests {
             ),
         ] {
             let error = kind.to_user_error(
-                "SET SESSION query_timeout = 1",
+                "SET SESSION max_recursion_depth = 1",
                 Span::new(4, 10),
                 "session capability is not supported",
             );

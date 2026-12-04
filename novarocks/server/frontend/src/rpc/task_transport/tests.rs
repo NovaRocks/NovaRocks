@@ -356,7 +356,7 @@ fn released_batch(backend: BackendProcessId, intents: Vec<OperationIntent>) -> D
 fn an_establish_encodes_the_query_options_owned_by_its_intent() {
     let backend = BackendProcessId::new_v7();
     let expected = proto::QueryOptions {
-        query_mem_limit: 4096,
+        node_query_memory_limit_bytes: Some(4096),
         pipeline_dop: 3,
         ..proto::QueryOptions::default()
     };

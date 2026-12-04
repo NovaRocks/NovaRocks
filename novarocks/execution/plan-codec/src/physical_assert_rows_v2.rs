@@ -34,7 +34,14 @@ use crate::{
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use std::num::NonZeroU32;
 type Error = AssertRowsNodeCodecError;
+
+fn recursion_depth(depth: u32) -> Result<NonZeroU32, Error> {
+    NonZeroU32::new(depth)
+        .filter(|depth| depth.get() <= i32::MAX as u32)
+        .ok_or_else(|| invalid("recursion probe depth is outside the positive SQL INTEGER domain"))
+}
 
 fn encode_declared_violation(
     reason: Option<novarocks_failure_types::FailureReason>,
@@ -98,7 +105,8 @@ fn physical_outer(
 ) -> Result<usize, Error> {
     let header = add(input.required_inputs.len(), input.output.columns.len())?;
     match assertion {
-        p::RowCountAssertionSpec::Global { .. } => Ok(header),
+        p::RowCountAssertionSpec::Global { .. }
+        | p::RowCountAssertionSpec::RecursionProbe { .. } => Ok(header),
         p::RowCountAssertionSpec::PerKeyAtMostOne {
             keys,
             labels,
@@ -124,7 +132,8 @@ fn wire_outer(
 ) -> Result<usize, Error> {
     let header = add(input.required_inputs.len(), port.value_ids.len())?;
     match assertion {
-        wire::row_count_assertion_node::Kind::Global(_) => Ok(header),
+        wire::row_count_assertion_node::Kind::Global(_)
+        | wire::row_count_assertion_node::Kind::RecursionProbe(_) => Ok(header),
         wire::row_count_assertion_node::Kind::PerKeyAtMostOne(v) => add(
             header,
             add(
@@ -171,6 +180,7 @@ fn prepare_encode(
         known,
         match assertion {
             p::RowCountAssertionSpec::Global { subject, .. } => subject.len(),
+            p::RowCountAssertionSpec::RecursionProbe { .. } => 0,
             p::RowCountAssertionSpec::PerKeyAtMostOne {
                 keys,
                 labels,
@@ -196,6 +206,9 @@ fn prepare_encode(
     match assertion {
         p::RowCountAssertionSpec::Global { subject, .. } => {
             model.request::<u8>(subject.len(), 1)?;
+        }
+        p::RowCountAssertionSpec::RecursionProbe { max_depth } => {
+            recursion_depth(max_depth.get())?;
         }
         p::RowCountAssertionSpec::PerKeyAtMostOne {
             keys,
@@ -342,6 +355,7 @@ fn prepare_decode(
         known,
         match assertion {
             wire::row_count_assertion_node::Kind::Global(v) => v.subject.capacity(),
+            wire::row_count_assertion_node::Kind::RecursionProbe(_) => 0,
             wire::row_count_assertion_node::Kind::PerKeyAtMostOne(v) => add(
                 bytes::<u32>(v.key_value_ids.capacity())?,
                 add(bytes::<String>(v.labels.capacity())?, v.message.capacity())?,
@@ -362,6 +376,9 @@ fn prepare_decode(
     match assertion {
         wire::row_count_assertion_node::Kind::Global(v) => {
             model.request::<u8>(v.subject.len(), 2)?;
+        }
+        wire::row_count_assertion_node::Kind::RecursionProbe(v) => {
+            recursion_depth(v.max_depth)?;
         }
         wire::row_count_assertion_node::Kind::PerKeyAtMostOne(v) => {
             model.refs = add(
@@ -512,6 +529,11 @@ fn emit_encode(
             desired_rows: *desired_rows,
             comparison: encode_comparison(*comparison) as i32,
         }),
+        p::RowCountAssertionSpec::RecursionProbe { max_depth } => {
+            wire::row_count_assertion_node::Kind::RecursionProbe(wire::RecursionProbeAssertion {
+                max_depth: max_depth.get(),
+            })
+        }
         p::RowCountAssertionSpec::PerKeyAtMostOne {
             keys,
             labels,
@@ -582,6 +604,11 @@ fn emit_decode(
             desired_rows: v.desired_rows,
             comparison: decode_comparison(v.comparison)?,
         },
+        wire::row_count_assertion_node::Kind::RecursionProbe(v) => {
+            p::RowCountAssertionSpec::RecursionProbe {
+                max_depth: recursion_depth(v.max_depth)?,
+            }
+        }
         wire::row_count_assertion_node::Kind::PerKeyAtMostOne(v) => {
             let keys = decode_ids(&v.key_value_ids, work)?;
             let mut labels = reserve(v.labels.len(), work)?;

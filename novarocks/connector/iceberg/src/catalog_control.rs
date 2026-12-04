@@ -227,6 +227,7 @@ mod tests {
             read: Default::default(),
             add_files_enabled: false,
             maintenance: Default::default(),
+            session: Default::default(),
             deployment_sensitivity: Default::default(),
         });
 
@@ -255,6 +256,7 @@ mod tests {
                 read: Default::default(),
                 add_files_enabled: false,
                 maintenance: Default::default(),
+                session: Default::default(),
                 deployment_sensitivity: Default::default(),
             })
         };

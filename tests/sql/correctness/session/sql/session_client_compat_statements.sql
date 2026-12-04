@@ -66,7 +66,7 @@ SELECT 1;
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 -- The retired @@ target rejects the complete statement before assignment.
 -- @skip_result_check=true
-SET SESSION query_timeout = 60, LOCAL pipeline_dop = 1, @@session.query_timeout = 0;
+SET SESSION query_max_run_time = '60s', LOCAL pipeline_dop = 1, @@session.query_timeout = 0;
 
 -- query 11
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
@@ -100,7 +100,7 @@ SET GLOBAL sqlp9_unknown_scope_probe=1, query_timeout=1;
 
 -- query 17
 -- @skip_result_check=true
-SET SESSION query_timeout = 0;
+RESET SESSION query_max_run_time;
 
 -- query 18
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR

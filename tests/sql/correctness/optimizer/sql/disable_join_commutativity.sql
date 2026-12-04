@@ -41,23 +41,23 @@ ANALYZE ${case_db}.date_dim;
 
 -- Baseline: keep query-rewrite join reorder off, but allow Cascades
 -- JoinCommutativity.
-SET SESSION disable_optimizer_rules = 'JoinReorder';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder';
 
 -- Expected: CBO swaps to lineorder LEFT + date_dim RIGHT (BROADCAST, INNER).
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT lo.lo_orderkey, d.d_year
 FROM ${case_db}.date_dim d
 INNER JOIN ${case_db}.lineorder lo ON d.d_datekey = lo.lo_datekey;
 
 -- Disable JoinCommutativity for the next query.
-SET SESSION disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
 
 -- Without commutativity: cannot swap, date_dim stays LEFT and lineorder
 -- remains on the original right side.
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT lo.lo_orderkey, d.d_year
 FROM ${case_db}.date_dim d
 INNER JOIN ${case_db}.lineorder lo ON d.d_datekey = lo.lo_datekey;
 
 -- Restore.
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

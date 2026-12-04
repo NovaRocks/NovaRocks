@@ -219,7 +219,7 @@ fn publish_cases(
     source_snapshot: i64,
     created: &mut Vec<CreatedView>,
 ) -> Result<Vec<StateWrite>> {
-    sql.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    sql.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     CASES
         .into_iter()
         .map(|(test_case, query)| {

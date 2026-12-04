@@ -407,7 +407,9 @@ impl CatalogApplicationService {
                 // lock. A replacement in between cannot lend its new live
                 // binding to the old configuration snapshot.
                 match self.control.observe_configuration_binding(instance_id) {
-                    Ok((current, control_runtime_id)) if current == binding_key => {
+                    Ok((current, control_runtime_id, session_defaults))
+                        if current == binding_key =>
+                    {
                         CatalogConfigurationAdmission::Ready(CatalogConfigurationObservation {
                             runtime: CatalogRuntimeObservation {
                                 attachment_id,
@@ -417,6 +419,7 @@ impl CatalogApplicationService {
                             },
                             control_runtime_id,
                             configuration,
+                            session_defaults,
                             binding_key,
                         })
                     }

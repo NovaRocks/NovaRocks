@@ -484,6 +484,7 @@ fn run_arm(
         lake,
         arm.name(),
         true,
+        None,
         |context, peer, conn, cold_proxy, objects| {
             ensure!(peer.be_count() == 3);
             let erased = context.handle().stopped_fe_state_store_files()?;
@@ -584,7 +585,7 @@ fn run_arm(
                 &format!("SELECT region, orders, total FROM {VIEW} ORDER BY region"),
                 "read the final visible MV bag",
             )?;
-            conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let oracle = query(
                 context,
                 conn,

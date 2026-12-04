@@ -844,7 +844,7 @@ impl PipelineDriver {
     }
 
     pub fn process(&mut self, time_slice: Duration) -> DriverState {
-        if let Some(error) = self.runtime_state.error() {
+        if let Some(error) = self.active_failure() {
             return self.finish_with_state(DriverState::Failed(error));
         }
         let Some(memory) = self.query_memory.clone() else {
@@ -856,6 +856,14 @@ impl PipelineDriver {
                 self.finish_with_state(DriverState::Failed(super::driver_step::work_failure(cause)))
             }
         }
+    }
+
+    fn active_failure(&self) -> Option<ExecutionFailure> {
+        self.runtime_state.error().or_else(|| {
+            self.runtime_state
+                .query_options()
+                .and_then(|options| options.elapsed_query_failure())
+        })
     }
 
     fn process_in_scope(&mut self, time_slice: Duration) -> DriverState {
@@ -930,7 +938,7 @@ impl PipelineDriver {
         self.state = DriverState::Running;
 
         loop {
-            if let Some(err) = self.runtime_state.error() {
+            if let Some(err) = self.active_failure() {
                 return self.finish_with_state(DriverState::Failed(err));
             }
             // Sample before `is_finished`: an early finish published after this

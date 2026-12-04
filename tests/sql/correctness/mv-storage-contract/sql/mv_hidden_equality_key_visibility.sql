@@ -17,7 +17,7 @@ bash "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run-name-mappin
 
 -- query 2
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 CREATE MATERIALIZED VIEW ice_rest.${case_db}.mapping_count AS
 SELECT count(*) AS entries FROM ice_rest.${case_db}.mapping_source;
 

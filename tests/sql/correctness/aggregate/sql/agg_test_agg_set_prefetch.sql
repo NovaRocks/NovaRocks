@@ -41,7 +41,7 @@ insert into t0 SELECT CAST(generate_series AS VARCHAR), CAST(generate_series AS 
 -- query 4
 -- @skip_result_check=true
 USE ${case_db};
-SET SESSION pipeline_dop = 1;
+SET SESSION novarocks_pipeline_dop = 1;
 
 -- query 5
 USE ${case_db};

@@ -26,7 +26,7 @@ import subprocess
 import sys
 
 
-VERBOSE_EXPLAIN = "EXPLAIN WITH SESSION explain_detail = 'VERBOSE'"
+VERBOSE_EXPLAIN = "EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'"
 
 
 def bound_tool(receipt: str | Path | None) -> str:

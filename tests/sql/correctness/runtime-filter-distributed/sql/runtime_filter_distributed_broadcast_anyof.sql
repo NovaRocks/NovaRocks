@@ -44,11 +44,11 @@ FROM TABLE(sequence(1, 600)) AS generate_series(generate_series);
 ANALYZE ${case_db}.rf_dist_broadcast_probe;
 ANALYZE ${case_db}.rf_dist_broadcast_build;
 
-SET SESSION global_runtime_filter_build_max_size = 10737418240;
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 10737418240;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 10737418240;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'broadcast_anyof' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_broadcast_probe p
 JOIN ${case_db}.rf_dist_broadcast_build b ON p.k = b.k
@@ -63,7 +63,7 @@ FROM ${case_db}.rf_dist_broadcast_probe p
 JOIN ${case_db}.rf_dist_broadcast_build b ON p.k = b.k
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (BROADCAST
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding

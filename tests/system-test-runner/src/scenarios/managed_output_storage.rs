@@ -926,7 +926,7 @@ fn writes(
     let mut sql = SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
     require_preconfigured_catalog(&mut sql, CATALOG, context.deadline())?;
     sql.execute(format!("CREATE SCHEMA {CATALOG}.managed_objects"))?;
-    sql.execute("SET SESSION pipeline_dop = 1")?;
+    sql.execute("SET SESSION novarocks_pipeline_dop = 1")?;
     let table = format!("{CATALOG}.{SOURCE}");
     sql.execute(format!("CREATE TABLE {table} (id BIGINT) WITH (format_version = 3, extra_properties = MAP(ARRAY['write.row-lineage', 'novarocks.update.mode'], ARRAY['true', 'merge-on-read']))"))?;
     sql::expect_update_count(

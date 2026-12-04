@@ -545,6 +545,7 @@ mod tests {
             runtime: current.clone(),
             control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId::new(),
             configuration: Arc::clone(&configuration),
+            session_defaults: Arc::default(),
             binding_key: novarocks_spi::connector::ConnectorProviderBindingKey {
                 instance_id: current.instance_id.clone(),
                 incarnation: novarocks_spi::connector::ProviderBindingEpoch::from_bytes([7; 16]),

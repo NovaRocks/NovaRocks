@@ -117,7 +117,7 @@ impl Scenario for WarehouseAdmission {
             context.name(),
             SAMPLE_INTERVAL,
         )?;
-        let result = run_tier(context, &monitor, CONCURRENCY_LIMIT + 1);
+        let result = run_tier(context, &monitor, CONCURRENCY_LIMIT + 1, true);
         let resource_path = context.scenario_root().join("process-resources.json");
         let _resources = monitor.finish(&resource_path)?;
         result?;
@@ -521,7 +521,7 @@ impl Scenario for QueryConcurrency {
         let execution = (|| {
             let mut windows = Vec::with_capacity(TIERS.len());
             for tier in TIERS {
-                windows.push(run_tier(context, &monitor, tier)?);
+                windows.push(run_tier(context, &monitor, tier, false)?);
                 ensure!(
                     sql::single_integer(&control.execute("SELECT 1")?)? == 1,
                     "control query did not return 1 after tier {tier}"
@@ -611,6 +611,7 @@ fn run_tier(
     context: &mut ScenarioContext,
     monitor: &ProcessResourceMonitor,
     tier: usize,
+    verify_zero_timeout: bool,
 ) -> Result<TierWindow> {
     let timeout = bounded_io_timeout(context, "connect held query clients")?;
     let runtime = bounded_client_runtime()?;
@@ -629,6 +630,9 @@ fn run_tier(
             "tier {tier} reached exact root admission with execution={} waiting={} peak_waiting={} result_window_positions={:?}",
             observed.execution, observed.waiting_records, observed.peak_waiting_records, observed.result_window_positions
         ));
+        if verify_zero_timeout {
+            verify_zero_timeout_with_occupied_permits(context, &runtime, &readers, tier)?;
+        }
         Ok(())
     });
     let outcomes = runtime.block_on(read_timeout_outcomes(readers));
@@ -666,6 +670,68 @@ fn run_tier(
         start_millis,
         end_millis: monitor.elapsed_millis(),
     })
+}
+
+fn verify_zero_timeout_with_occupied_permits(
+    context: &mut ScenarioContext,
+    runtime: &TokioRuntime,
+    readers: &[TierReader],
+    tier: usize,
+) -> Result<()> {
+    let queue_occupied = |state: &FrontendState| {
+        state.workload.active.statement == tier
+            && state.workload.governance.admitted_queries == CONCURRENCY_LIMIT
+            && state.workload.governance.waiting_records == tier - CONCURRENCY_LIMIT
+    };
+    let reader_exited = || readers.iter().any(|reader| reader.is_finished());
+    let await_queue = |context: &mut ScenarioContext, operation| {
+        await_frontend_state(context, operation, |state| {
+            queue_occupied(state) || reader_exited()
+        })
+    };
+    let before = await_queue(context, "observe the occupied warehouse query queue")?;
+    ensure!(
+        queue_occupied(&before) && !reader_exited(),
+        "the original queries did not hold the warehouse queue before the zero-timeout probe: {}",
+        before.diagnostic()
+    );
+
+    let timeout = bounded_io_timeout(context, "submit the explicit zero-timeout query")?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(timeout)
+        .build()?;
+    let mut actor = TierClient::new(
+        client,
+        context.trino_port(),
+        context.sql_user().to_owned(),
+        timeout,
+        context.deadline(),
+        context.scenario_root().join("queued-zero-timeout-http"),
+    )?;
+    let result = runtime.block_on(async {
+        let result = actor.run_timeout("SELECT 1", 0).await;
+        settle_tier_actor(&mut actor, result).await
+    });
+    super::paimon::scan_statement_actor::combine(result, actor.persist())?;
+
+    let after = await_queue(
+        context,
+        "observe zero-timeout exit while permits remain occupied",
+    )?;
+    ensure!(
+        queue_occupied(&after) && !reader_exited(),
+        "the original queries did not hold the warehouse queue through the zero-timeout terminal: {}",
+        after.diagnostic()
+    );
+    context.action(format!(
+        "explicit HTTP 0s returned EXCEEDED_TIME_LIMIT with all permits occupied (before: {}; after: {})",
+        before.diagnostic(),
+        after.diagnostic()
+    ));
+    Ok(())
 }
 
 fn bounded_client_runtime() -> Result<TokioRuntime> {
@@ -1087,7 +1153,7 @@ fn start_timed_hold(
     let deadline = context.deadline();
     let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
     let completion = session.execute(format!(
-        "SET SESSION query_timeout = {TERMINAL_TIMEOUT_SECONDS}"
+        "SET SESSION query_max_run_time = '{TERMINAL_TIMEOUT_SECONDS}s'"
     ))?;
     ensure!(
         completion.update_type.as_deref() == Some("SET SESSION")
@@ -1097,9 +1163,9 @@ fn start_timed_hold(
             && session
                 .session()
                 .properties
-                .get("query_timeout")
-                .is_some_and(|value| value == &TERMINAL_TIMEOUT_SECONDS.to_string(),),
-        "timed hold omitted its exact query_timeout SessionEffect"
+                .get("query_max_run_time")
+                .is_some_and(|value| value == &format!("{TERMINAL_TIMEOUT_SECONDS}s"),),
+        "timed hold omitted its exact query_max_run_time SessionEffect"
     );
     let pending = session.submit(HELD_QUERY)?;
     let (pending, observation) = selected.arm_pending(context, pending, HELD_QUERY)?;

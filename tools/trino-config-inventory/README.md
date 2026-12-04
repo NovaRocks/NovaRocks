@@ -63,3 +63,16 @@ python3 "$cfg_tool" verify-readers --image "$cfg_image" --output "$cfg_attempt/r
 `generate` 独立观察实际绑定，并在相邻的 `.evidence` 目录保留执行和差异记录。它可以生成标为未完整的数据，用于分析未核实的域。`verify-coverage` 在声明与观察不一致时失败，输出缺少和多出的完整身份。`--verify-missing-group` 从独立清单的副本移除整组 `worker-info`，复用同一次实际观察，核对有该组的 coordinator profile 全部失去完整资格。它也验证把该组错误加入 worker 会产生多项差异。用 `generate --observed` 可对同一次捕获重生成原清单和缺组副本。
 
 Launcher 差分核对 coordinator/worker 的 `catalog.store`、S3 开关下的 `s3.region`、REST/NONE 与 REST/OAUTH2 的 token 键，以及默认 HMS 和 REST 对 `hive.metastore.uri` 的处理。12 次配置校验退出均保留原始错误。双读取器探针将相同字节分别交给 Airlift `ConfigurationLoader` 和 Launcher 321，从 JVM 系统属性观察节点值，并独立确认 Launcher 实际以该节点值选择数据目录。材料保留输入字节、配置、镜像身份、日志与每个容器的退出及清理状态。
+
+## 会话属性
+
+用同一个固定镜像生成 `trino_484_session_reference.json`。探针从原版 Server 实际装配的 `SessionPropertyManager` 读取名称、公开 SQL 类型、hidden、枚举域与验证结果。系统 profile 分别在关闭与开启 spooling 时采集。Iceberg profile 启动真实静态 Connector，按实际 catalog handle 读取该实例安装的属性。样本使用 `SessionPropertyManager` 的实际校验入口；输出同时保存 spooling 改变的基础属性值域。
+
+```bash
+python3 "$cfg_tool" capture-sessions --source "$cfg_source" --image "$cfg_image" \
+  --output "$cfg_attempt/trino_484_session_reference.json"
+cmp "$cfg_attempt/trino_484_session_reference.json" \
+  tools/trino-config-inventory/trino_484_session_reference.json
+```
+
+NovaRocks 的类型、规则和处置由 Query Application 声明。其对账测试比较上游安装结果和取值样本。CFG-3e 对毫秒期限和 JSON 字符串数组执行产品输入约束。Trino 参考值和安装条件不会成为 NovaRocks 的部署缺省。

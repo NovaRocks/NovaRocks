@@ -39,7 +39,7 @@ fn original_establish_quote_counts_nonempty_query_options_and_all_original_field
             },
         )],
         QueryOptions {
-            query_mem_limit: 4096,
+            node_query_memory_limit_bytes: Some(4096),
             pipeline_dop: 3,
             ..Default::default()
         },
@@ -113,7 +113,7 @@ fn original_establish_quote_counts_nonempty_query_options_and_all_original_field
         original.initial_credential.material()
     ));
     let decoded = stored_message::<QueryOptions>(request.query_options().as_ref()).unwrap();
-    assert_eq!(decoded.query_mem_limit, 4096);
+    assert_eq!(decoded.node_query_memory_limit_bytes, Some(4096));
     assert_eq!(decoded.pipeline_dop, 3);
     let rich = crate::task_execution::intent::OperationIntent::EstablishParticipation(request);
     assert_eq!(rich.queued_bytes(), expected);

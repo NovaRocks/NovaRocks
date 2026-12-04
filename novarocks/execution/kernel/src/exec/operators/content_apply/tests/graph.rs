@@ -499,7 +499,7 @@ fn state() -> RuntimeState {
     });
     RuntimeState::for_local_execution(
         Some(crate::runtime::query_options::QueryOptions {
-            query_timeout: Some(15),
+            query_max_run_time_ms: Some(15_000),
             ..Default::default()
         }),
         None,

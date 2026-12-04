@@ -73,6 +73,9 @@ pub enum AssertRowsMode {
         assertion: RowAssertion,
         subquery_string: Option<Arc<str>>,
     },
+    RecursionProbe {
+        max_depth: std::num::NonZeroU32,
+    },
     PerKeyAtMostOne {
         applicability: ProgramAssertionApplicability,
         declared_violation: Option<novarocks_failure_types::FailureReason>,

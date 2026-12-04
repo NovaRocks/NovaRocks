@@ -234,7 +234,7 @@ impl Scenario for RoleLocalRestMv {
             "refresh changed the original storage UUID"
         );
 
-        session.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+        session.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
         let actual = connector_control_plan::query(
             context,
             &self.controls.take(0)?,
@@ -271,7 +271,7 @@ impl Scenario for RoleLocalRestMv {
             "a role was replaced during role-local catalog verification"
         );
 
-        session.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        session.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let oracle = session.execute(format!("SELECT region, count(*) AS entries, sum(amount) AS total FROM {SOURCE} FOR VERSION AS OF {endpoint} GROUP BY region ORDER BY region"))?;
         let expected = [("east", 2, 30), ("west", 2, 17)];
         let expected_rows: Vec<_> = expected

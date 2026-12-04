@@ -59,7 +59,7 @@ WHERE user_id IN (1, 2, 3, 4);
 -- @result_contains=min-max stats
 -- @result_contains=predicates: user_id IN (1, 2, 3, 4, 5, 6, 7, 16, 32)
 USE ice_hadoop.iceberg_part_db_${uuid0};
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(*), SUM(score)
 FROM test_users_bucketed
 WHERE user_id IN (1, 2, 3, 4, 5, 6, 7, 16, 32);
@@ -68,7 +68,7 @@ WHERE user_id IN (1, 2, 3, 4, 5, 6, 7, 16, 32);
 -- @result_contains=min-max stats
 -- @result_contains=predicates: user_id IN (1, 2, 3, 4)
 USE ice_hadoop.iceberg_part_db_${uuid0};
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(*), SUM(score)
 FROM test_users_bucketed
 WHERE user_id IN (1, 2, 3, 4);

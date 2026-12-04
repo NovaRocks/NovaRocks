@@ -395,7 +395,7 @@ impl IcebergDataStackWriter {
             adapter: execution.adapter.clone(),
             writer: StreamingStagedDataFileWriter::new(context, &staged_paths)
                 .map_err(stage_data_error)?
-                .with_aggregate_state_sort(
+                .with_execution_resources(
                     recipe.aggregate_state_sort_fields(),
                     resources.clone(),
                 )?,
@@ -568,6 +568,7 @@ struct IcebergEqualityDeleteStackWriter {
     file_io: crate::iceberg::io::FileIO,
     staging_dir: String,
     target: super::equality_schema::EqualityDeleteFileTarget,
+    resources: Option<ConnectorExecutionResources>,
     equality_field_ids: Vec<i32>,
     partition: IcebergArtifactPartition,
     fragments: Vec<ConnectorCommitFragment>,
@@ -621,6 +622,7 @@ impl IcebergEqualityDeleteStackWriter {
             file_io,
             staging_dir,
             target,
+            resources: request.resources,
             equality_field_ids,
             partition,
             fragments: Vec::new(),
@@ -649,6 +651,7 @@ impl ConnectorBatchWriter for IcebergEqualityDeleteStackWriter {
             self.target.clone(),
             batch,
             &self.staged_paths,
+            self.resources.as_ref(),
         )
         .await
         .map_err(crate::commit::write_adaptation::WriteAdaptationError::into_connector_error)?;

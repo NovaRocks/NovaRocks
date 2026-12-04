@@ -68,19 +68,19 @@ ANALYZE ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION global_runtime_filter_build_max_size = 10737418240;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 
 -- query 10
 -- @skip_result_check=true
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 
 -- query 11
 -- @skip_result_check=true
-SET SESSION runtime_filter_scan_wait_time = 10000;
+SET SESSION novarocks_runtime_filter_scan_wait_time = 10000;
 
 -- query 12
 -- @skip_result_check=true
-SET SESSION global_runtime_filter_wait_timeout = 10000;
+SET SESSION novarocks_global_runtime_filter_wait_timeout = 10000;
 
 -- query 13
 SELECT p.k1, p.payload

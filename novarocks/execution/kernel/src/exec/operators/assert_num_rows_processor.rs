@@ -33,11 +33,15 @@ use novarocks_failure_types::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, ResourceDimension, ResourceFacts,
     ResourceScope,
 };
+use std::num::NonZeroU32;
 #[derive(Debug)]
 enum AssertRowsFailure {
     Contract(BoundedDetail),
     Mismatch {
         detail: BoundedDetail,
+    },
+    RecursionDepthExceeded {
+        max_depth: NonZeroU32,
     },
     DuplicateKey {
         detail: BoundedDetail,
@@ -54,6 +58,10 @@ impl std::fmt::Display for AssertRowsFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Contract(detail) | Self::Mismatch { detail, .. } => detail.fmt(f),
+            Self::RecursionDepthExceeded { max_depth } => write!(
+                f,
+                "Recursion depth limit exceeded ({max_depth}). Use the 'max_recursion_depth' session property to modify the limit."
+            ),
             Self::DuplicateKey {
                 detail,
                 declared_violation,
@@ -91,6 +99,12 @@ impl FailureProjection for AssertRowsFailure {
         let (class, reason) = match self {
             Self::Contract(_) => (FailureClass::Invariant, ExecutionReason::AssertRowsContract),
             Self::Mismatch { .. } => (FailureClass::Data, ExecutionReason::AssertRowsMismatch),
+            Self::RecursionDepthExceeded { .. } => {
+                return FailureFact::new(
+                    FailureClass::Unsupported,
+                    novarocks_failure_types::execution_reason::RECURSION_DEPTH_EXCEEDED,
+                );
+            }
             Self::DuplicateKey {
                 declared_violation, ..
             } => {
@@ -287,6 +301,9 @@ enum RuntimeAssertNumRowsMode {
         rows_seen: u64,
         done: bool,
     },
+    RecursionProbe {
+        max_depth: NonZeroU32,
+    },
     PerKeyAtMostOne {
         declared_violation: Option<novarocks_failure_types::FailureReason>,
         key_slots: Vec<SlotId>,
@@ -311,6 +328,9 @@ impl RuntimeAssertNumRowsMode {
                 subquery_string: subquery_string.clone(),
                 rows_seen: 0,
                 done: false,
+            },
+            AssertNumRowsMode::RecursionProbe { max_depth } => Self::RecursionProbe {
+                max_depth: *max_depth,
             },
             AssertNumRowsMode::PerKeyAtMostOne {
                 declared_violation,
@@ -426,6 +446,16 @@ impl RuntimeAssertNumRowsMode {
                     subquery_string.as_ref(),
                     *rows_seen,
                 )
+            }
+            Self::RecursionProbe { max_depth } => {
+                if chunk.is_empty() {
+                    return Ok(());
+                }
+                Err(ExecutionFailure::from_domain(
+                    AssertRowsFailure::RecursionDepthExceeded {
+                        max_depth: *max_depth,
+                    },
+                ))
             }
             Self::PerKeyAtMostOne { .. } => Err(assert_contract(
                 "keyed assertion requires its installed state owner",
@@ -870,7 +900,9 @@ impl TransformKernel for AssertNumRowsProcessorKernel {
         let chunk = input.into_uncovered_chunk()?;
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         self.observe_keyed(&chunk, ctx)?;
-        Ok(StepResult::new(Some(chunk), NextStep::NeedInput, rows))
+        let output = (!matches!(self.mode, RuntimeAssertNumRowsMode::RecursionProbe { .. }))
+            .then_some(chunk);
+        Ok(StepResult::new(output, NextStep::NeedInput, rows))
     }
     fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.mode.check_final()?;
@@ -948,6 +980,33 @@ mod tests {
         calls.signal_eos()?;
         let _ = calls.collect_until_finished()?;
         Ok(())
+    }
+
+    #[test]
+    fn recursion_probe_returns_no_rows_and_rejects_the_first_witness_after_empty_input() {
+        let runtime = RuntimeState::default();
+        let factory = AssertNumRowsProcessorFactory::new(
+            1,
+            AssertNumRowsMode::RecursionProbe {
+                max_depth: NonZeroU32::new(2).unwrap(),
+            },
+        )
+        .unwrap();
+        let mut empty = factory.create(1, 0);
+        let mut driver = TestDriver::new(empty.as_mut(), &runtime);
+        assert!(driver.input_and_collect(make_chunk(0)).unwrap().is_empty());
+        driver.signal_eos().unwrap();
+        assert!(driver.collect_until_finished().unwrap().is_empty());
+
+        let mut nonempty = factory.create(1, 0);
+        let mut driver = TestDriver::new(nonempty.as_mut(), &runtime);
+        assert!(driver.input_and_collect(make_chunk(0)).unwrap().is_empty());
+        let error = driver.input_and_collect(make_chunk(1)).unwrap_err();
+        assert_eq!(
+            error.failure_fact().reason(),
+            novarocks_failure_types::execution_reason::RECURSION_DEPTH_EXCEEDED
+        );
+        assert!(error.detail().contains("limit exceeded (2)"));
     }
 
     fn run_err(

@@ -132,34 +132,45 @@ mod tests {
         let registry = SessionPropertyRegistry::new().unwrap();
         let mut effects = SessionEffects::property(
             registry
-                .prepare_sql("pipeline_dop", SessionPropertyValue::Integer(-2))
+                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(-2))
                 .unwrap(),
         );
         effects.append(SessionEffects::property(
             registry
-                .prepare_sql("query_timeout", SessionPropertyValue::Bigint(7))
+                .prepare_sql(
+                    "query_max_run_time",
+                    SessionPropertyValue::Varchar("7s".into()),
+                )
                 .unwrap(),
         ));
         effects.append(SessionEffects::property(
             registry
-                .prepare_sql("query_timeout", SessionPropertyValue::Bigint(11))
+                .prepare_sql(
+                    "query_max_run_time",
+                    SessionPropertyValue::Varchar("11s".into()),
+                )
                 .unwrap(),
         ));
         assert_eq!(
             effects.set_properties().collect::<Vec<_>>(),
             [
-                ("pipeline_dop".into(), "-2".into()),
-                ("query_timeout".into(), "7".into()),
-                ("query_timeout".into(), "11".into())
+                ("novarocks_pipeline_dop".into(), "-2".into()),
+                ("query_max_run_time".into(), "7s".into()),
+                ("query_max_run_time".into(), "11s".into())
             ]
         );
         let mut state = SessionSqlState::default();
         state.apply_effects(&effects).unwrap();
         assert_eq!(
-            state.render_session_property("pipeline_dop").as_deref(),
+            state
+                .render_session_property("novarocks_pipeline_dop")
+                .as_deref(),
             Some("-2")
         );
         assert_eq!(state.execution_settings().pipeline_dop(), None);
-        assert_eq!(state.execution_settings().query_timeout_secs(), Some(11));
+        assert_eq!(
+            state.execution_settings().query_max_run_time(),
+            Some(std::time::Duration::from_secs(11))
+        );
     }
 }

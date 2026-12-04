@@ -3959,6 +3959,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-constant-contract",
  "novarocks-coordination-types",

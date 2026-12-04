@@ -70,7 +70,7 @@ SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 COMMENT ON COLUMN ice_rest.mv_reads_${uuid0}.receipt_count.entries IS 'publication receipt';
 
 -- query 10

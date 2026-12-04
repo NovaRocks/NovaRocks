@@ -31,12 +31,12 @@ INSERT INTO build_wide_unanalyzed
 ANALYZE probe_1m_exact;
 -- build_wide_unanalyzed intentionally not analyzed: Fallback + empty colstats
 -- is treated as uninformative and rejected by broadcast feasibility.
-SET SESSION cbo_broadcast_backend_count = 3;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 268435456;
+SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_not_contains=BROADCAST, INNER
 -- @explain_not_contains=memory=inf
 SELECT COUNT() AS cnt FROM probe_1m_exact p JOIN build_wide_unanalyzed b ON p.k = b.k;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT() AS cnt FROM probe_1m_exact p JOIN build_wide_unanalyzed b ON p.k = b.k;

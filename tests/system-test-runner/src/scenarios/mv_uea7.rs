@@ -141,6 +141,23 @@ impl ManagedMvRestFixture {
         rest_uri: &str,
         object_store_endpoint: &str,
     ) -> Result<ScenarioLaunchConfig> {
+        self.static_launch_with_properties(
+            declaration_root,
+            catalog,
+            rest_uri,
+            object_store_endpoint,
+            BTreeMap::new(),
+        )
+    }
+
+    pub(super) fn static_launch_with_properties(
+        &self,
+        declaration_root: &Path,
+        catalog: &str,
+        rest_uri: &str,
+        object_store_endpoint: &str,
+        properties: BTreeMap<String, String>,
+    ) -> Result<ScenarioLaunchConfig> {
         let endpoints = self.rest.endpoints();
         let warehouse = if self.view_storage {
             &endpoints.rest_mv_warehouse
@@ -153,7 +170,7 @@ impl ManagedMvRestFixture {
             warehouse,
             object_store_endpoint,
             (ACCESS_KEY_ENV, SECRET_KEY_ENV),
-            BTreeMap::new(),
+            properties,
         );
         definition.extension = self.view_storage.then(|| {
             BTreeMap::from([(

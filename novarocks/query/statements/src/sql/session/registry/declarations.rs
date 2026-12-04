@@ -20,7 +20,7 @@ use super::super::SessionExecutionSettings;
 use super::*;
 use novarocks_sql::{
     compiler::SessionOptimizerSettings,
-    sql_mode::{DEFAULT_RECURSIVE_CTE_MAX_DEPTH, SqlMode, SqlSemanticSettings},
+    sql_mode::{SqlMode, SqlSemanticSettings},
 };
 
 #[derive(Clone, Copy)]
@@ -87,7 +87,11 @@ fn bigint_usize(
         .transpose()
 }
 
-pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
+// Design: ADR-0298 (docs/adr/ADR-0298-bind-trino-session-properties-to-role-and-query-owners.md)
+pub(super) fn system_declarations(
+    baseline: &SessionPropertyBaseline,
+) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
+    use SessionPropertyDefaultSource as Source;
     use SessionPropertyValue as V;
     let execution = SessionExecutionSettings::default();
     let semantics = SqlSemanticSettings::default();
@@ -99,12 +103,17 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
             values.push(PropertyDeclaration {
                 name: $name.into(), value_type: SessionPropertyType::$kind,
                 default: $default, description: $description.into(), hidden: false,
-                validate: Arc::new(|value| check(Constraint::$constraint, value)),
-                project: Some(|$state, typed| {
+                validate: Arc::new(|value, _| check(Constraint::$constraint, value)),
+                project: Some(|$state, typed, _| {
                     let V::$kind($value) = typed else { return Err(SessionPropertyError::ProjectionInvariant); };
                     $project
                     Ok(())
                 }),
+                decoder: PropertyDecoder::Sql,
+                support: SessionPropertySupport::Applied,
+                check_support: None,
+                default_visibility: SessionPropertyDefaultVisibility::Public,
+                default_source: SessionPropertyDefaultSource::Product,
             });
         }};
     }
@@ -114,13 +123,13 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         default: None,
         description: "Time Zone Id for the current session".into(),
         hidden: true,
-        validate: Arc::new(|value| match value {
+        validate: Arc::new(|value, _| match value {
             V::Varchar(zone) if novarocks_type_contract::TimeZoneKey::parse(zone).is_some() => {
                 Ok(())
             }
             _ => Err("Expected a supported time zone".into()),
         }),
-        project: Some(|state, value| {
+        project: Some(|state, value, _| {
             let V::Varchar(zone) = value else {
                 return Err(SessionPropertyError::ProjectionInvariant);
             };
@@ -129,9 +138,14 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
             state.time_zone_override = Some(key);
             Ok(())
         }),
+        decoder: PropertyDecoder::Sql,
+        support: SessionPropertySupport::Applied,
+        check_support: None,
+        default_visibility: SessionPropertyDefaultVisibility::Public,
+        default_source: SessionPropertyDefaultSource::Product,
     });
     declaration!(
-        "sql_mode",
+        "novarocks_sql_mode",
         Varchar,
         Some(V::Varchar(semantics.sql_mode().assignment().into())),
         "SQL semantic modes",
@@ -144,7 +158,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "explain_detail",
+        "novarocks_explain_detail",
         Varchar,
         Some(V::Varchar(execution.explain_detail().sql_value().into())),
         "Plan detail used by EXPLAIN",
@@ -156,19 +170,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "query_timeout",
-        Bigint,
-        bigint_u64(execution.query_timeout_secs())?,
-        "Query timeout in seconds; zero adds no session deadline",
-        NonNegative,
-        |state, value| {
-            state.execution_settings.set_query_timeout_secs(
-                u64::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
-        "pipeline_dop",
+        "novarocks_pipeline_dop",
         Integer,
         execution.pipeline_dop().map(V::Integer),
         "Pipeline parallelism; non-positive values select automatic parallelism",
@@ -178,7 +180,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "runtime_filter_scan_wait_time",
+        "novarocks_runtime_filter_scan_wait_time",
         Bigint,
         execution.runtime_filter_scan_wait_time_ms().map(V::Bigint),
         "Runtime filter scan wait in milliseconds",
@@ -191,7 +193,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "global_runtime_filter_wait_timeout",
+        "novarocks_global_runtime_filter_wait_timeout",
         Integer,
         execution.runtime_filter_wait_timeout_ms().map(V::Integer),
         "Global runtime filter wait in milliseconds",
@@ -204,19 +206,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_parquet_reader_page_index",
-        Boolean,
-        Some(V::Boolean(execution.enable_parquet_reader_page_index())),
-        "Use Parquet page indexes",
-        Any,
-        |state, value| {
-            state
-                .execution_settings
-                .set_enable_parquet_reader_page_index(*value);
-        }
-    );
-    declaration!(
-        "enable_scan_datacache",
+        "novarocks_enable_scan_datacache",
         Boolean,
         Some(V::Boolean(execution.enable_scan_datacache())),
         "Read from the scan data cache",
@@ -226,7 +216,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_populate_datacache",
+        "novarocks_enable_populate_datacache",
         Boolean,
         Some(V::Boolean(execution.enable_populate_datacache())),
         "Populate the scan data cache",
@@ -238,7 +228,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "disable_optimizer_rules",
+        "novarocks_disable_optimizer_rules",
         Varchar,
         Some(V::Varchar(optimizer.disabled_rules.join(","))),
         "Comma-separated optimizer rules to disable",
@@ -255,7 +245,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_eliminate_agg",
+        "novarocks_enable_eliminate_agg",
         Boolean,
         Some(V::Boolean(optimizer.enable_eliminate_agg)),
         "Eliminate redundant aggregation",
@@ -265,7 +255,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_ukfk_opt",
+        "novarocks_enable_ukfk_opt",
         Boolean,
         Some(V::Boolean(optimizer.enable_ukfk_opt)),
         "Use unique and foreign key optimization",
@@ -275,7 +265,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_broadcast_backend_count",
+        "novarocks_cbo_broadcast_backend_count",
         Double,
         optimizer.cbo_broadcast_backend_count.map(V::Double),
         "Override broadcast backend count; absent uses the frozen topology",
@@ -285,7 +275,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_broadcast_node_mem_budget_bytes",
+        "novarocks_cbo_broadcast_node_mem_budget_bytes",
         Double,
         optimizer.cbo_broadcast_node_mem_budget_bytes.map(V::Double),
         "Override per-node broadcast memory; absent uses the original resource profile",
@@ -295,7 +285,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "global_runtime_filter_build_max_size",
+        "novarocks_global_runtime_filter_build_max_size",
         Bigint,
         bigint_u64(optimizer.rf_build_max_bytes)?,
         "Runtime filter build maximum size in bytes",
@@ -306,7 +296,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "global_runtime_filter_build_min_size",
+        "novarocks_global_runtime_filter_build_min_size",
         Bigint,
         bigint_u64(optimizer.rf_build_min_bytes)?,
         "Runtime filter build minimum size in bytes",
@@ -317,7 +307,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "global_runtime_filter_probe_min_size",
+        "novarocks_global_runtime_filter_probe_min_size",
         Bigint,
         bigint_u64(optimizer.rf_probe_min_bytes)?,
         "Runtime filter probe minimum size in bytes",
@@ -328,7 +318,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "global_runtime_filter_probe_min_selectivity",
+        "novarocks_global_runtime_filter_probe_min_selectivity",
         Double,
         optimizer.rf_probe_min_selectivity.map(V::Double),
         "Runtime filter minimum probe selectivity",
@@ -338,7 +328,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_max_reorder_node_use_exhaustive",
+        "novarocks_cbo_max_reorder_node_use_exhaustive",
         Bigint,
         bigint_usize(optimizer.max_reorder_node_use_exhaustive)?,
         "Maximum join count for exhaustive reordering",
@@ -350,7 +340,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_max_reorder_node_use_dp",
+        "novarocks_cbo_max_reorder_node_use_dp",
         Bigint,
         bigint_usize(optimizer.max_reorder_node_use_dp)?,
         "Maximum join count for dynamic programming reordering",
@@ -362,7 +352,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_max_reorder_node_use_greedy",
+        "novarocks_cbo_max_reorder_node_use_greedy",
         Bigint,
         bigint_usize(optimizer.max_reorder_node_use_greedy)?,
         "Maximum join count for greedy reordering",
@@ -374,7 +364,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_max_reorder_node",
+        "novarocks_cbo_max_reorder_node",
         Bigint,
         bigint_usize(optimizer.max_reorder_node)?,
         "Maximum join count to reorder",
@@ -386,7 +376,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_query_rewrite_table_prune",
+        "novarocks_enable_query_rewrite_table_prune",
         Boolean,
         Some(V::Boolean(optimizer.enable_query_rewrite_table_prune)),
         "Prune tables during query rewrite",
@@ -396,7 +386,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_cbo_table_prune",
+        "novarocks_enable_cbo_table_prune",
         Boolean,
         Some(V::Boolean(optimizer.enable_cbo_table_prune)),
         "Prune tables during cost optimization",
@@ -406,7 +396,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_table_prune_on_update",
+        "novarocks_enable_table_prune_on_update",
         Boolean,
         Some(V::Boolean(optimizer.enable_table_prune_on_update)),
         "Prune tables during UPDATE planning",
@@ -416,7 +406,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_common_subexpr_reuse",
+        "novarocks_enable_common_subexpr_reuse",
         Boolean,
         optimizer.enable_common_subexpr_reuse.map(V::Boolean),
         "Reuse common subexpressions",
@@ -426,9 +416,9 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_global_runtime_filter",
+        "enable_dynamic_filtering",
         Boolean,
-        optimizer.enable_global_runtime_filter.map(V::Boolean),
+        Some(V::Boolean(baseline.enable_dynamic_filtering)),
         "Enable global runtime filters",
         Any,
         |state, value| {
@@ -436,7 +426,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_materialized_view_rewrite",
+        "novarocks_enable_materialized_view_rewrite",
         Boolean,
         optimizer.enable_materialized_view_rewrite.map(V::Boolean),
         "Enable transparent materialized view rewrite",
@@ -446,7 +436,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_connector_static_predicate_pushdown",
+        "novarocks_enable_connector_static_predicate_pushdown",
         Boolean,
         optimizer
             .enable_connector_static_predicate_pushdown
@@ -460,7 +450,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_enable_dp_join_reorder",
+        "novarocks_cbo_enable_dp_join_reorder",
         Boolean,
         optimizer.enable_dp_join_reorder.map(V::Boolean),
         "Enable dynamic programming join reordering",
@@ -470,7 +460,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "cbo_enable_greedy_join_reorder",
+        "novarocks_cbo_enable_greedy_join_reorder",
         Boolean,
         optimizer.enable_greedy_join_reorder.map(V::Boolean),
         "Enable greedy join reordering",
@@ -480,7 +470,7 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "enable_global_runtime_filter_cross_exchange",
+        "novarocks_enable_global_runtime_filter_cross_exchange",
         Boolean,
         optimizer.allow_cross_exchange_rf.map(V::Boolean),
         "Place runtime filters across exchange boundaries",
@@ -490,22 +480,9 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
         }
     );
     declaration!(
-        "query_mem_limit",
-        Bigint,
-        execution.query_mem_limit_bytes().map(V::Bigint),
-        "Session query memory limit in bytes",
-        Positive,
-        |state, value| {
-            state
-                .execution_settings
-                .set_query_mem_limit_bytes(*value)
-                .map_err(SessionPropertyError::SettingProjection)?;
-        }
-    );
-    declaration!(
-        "recursive_cte_max_depth",
+        "max_recursion_depth",
         Integer,
-        Some(V::Integer(DEFAULT_RECURSIVE_CTE_MAX_DEPTH)),
+        Some(V::Integer(baseline.max_recursion_depth)),
         "Maximum recursive CTE expansion depth",
         Positive,
         |state, value| {
@@ -515,5 +492,58 @@ pub(super) fn system_declarations() -> Result<Vec<PropertyDeclaration>, SessionP
                 .with_recursive_cte_max_depth(*value);
         }
     );
+    for property in &mut values {
+        match property.name.as_str() {
+            "max_recursion_depth" => {
+                property.default_visibility = baseline.max_recursion_depth_visibility;
+                property.default_source = Source::Deployment("max-recursion-depth");
+            }
+            "enable_dynamic_filtering" => {
+                property.default_visibility = baseline.enable_dynamic_filtering_visibility;
+                property.default_source = Source::Deployment("enable-dynamic-filtering");
+            }
+            _ => {}
+        }
+    }
+    let mut run_time = PropertyDeclaration::catalog(
+        "query_max_run_time",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.query_max_run_time_display.clone())),
+        "Maximum run time of a query, including queueing",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment("query.max-run-time"))
+    .with_default_visibility(baseline.query_max_run_time_visibility);
+    run_time.decoder = PropertyDecoder::Duration;
+    run_time.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::Duration(duration) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state.execution_settings.set_query_max_run_time(duration);
+        Ok(())
+    });
+    let mut memory = PropertyDeclaration::catalog(
+        "query_max_memory_per_node",
+        SessionPropertyType::Varchar,
+        None,
+        "Maximum user memory a query may use on each execution node",
+        true,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::ExecutionNode("query.max-memory-per-node"))
+    .with_default_visibility(SessionPropertyDefaultVisibility::ExecutionNode);
+    memory.decoder = PropertyDecoder::DataSize;
+    memory.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::DataSize(bytes) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state
+            .execution_settings
+            .set_query_mem_limit_bytes(bytes)
+            .map_err(SessionPropertyError::SettingProjection)
+    });
+    values.extend([run_time, memory]);
+    super::trino_484::append_system_properties(&mut values);
     Ok(values)
 }

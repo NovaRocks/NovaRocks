@@ -1561,7 +1561,7 @@ pub(super) mod tests {
         for during_prepare in [false, true] {
             let finishes = Arc::new(AtomicUsize::new(0));
             let stop = novarocks_spi::connector::ConnectorStopOwner::new();
-            let context = crate::connector::connector_request_context(None, stop.view()).unwrap();
+            let context = crate::connector::connector_request_context(stop.view()).unwrap();
             let slot = Arc::new(tokio::sync::Mutex::new(SessionSlot {
                 session: Some(Box::new(EmptyCollectionSession {
                     descriptor: ConnectorInstanceDescriptor {

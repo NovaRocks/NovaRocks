@@ -92,13 +92,13 @@ ANALYZE ${case_db}.rf_dist_bi_t3;
 -- tests/sql/correctness/optimizer/sql/runtime_filter_cross_fragment_shuffle.sql for the
 -- single-join case). JoinAssociativity/JoinCommutativity are disabled below
 -- (both legs) to pin the join order to the literal left-deep chain written.
-SET SESSION global_runtime_filter_build_max_size = 10737418240;
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
-SET SESSION cbo_enable_dp_join_reorder = false;
-SET SESSION cbo_enable_greedy_join_reorder = false;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_cbo_enable_dp_join_reorder = false;
+SET SESSION novarocks_cbo_enable_greedy_join_reorder = false;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown,JoinAssociativity,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown,JoinAssociativity,JoinCommutativity';
 SELECT 'bilateral_probe' AS scenario, COUNT(*) AS row_count,
        COALESCE(SUM(t1.v), 0) AS t1_sum, COALESCE(SUM(t2.v), 0) AS t2_sum
 FROM ${case_db}.rf_dist_bi_t1 t1
@@ -106,7 +106,7 @@ JOIN ${case_db}.rf_dist_bi_t2 t2 ON t1.k = t2.k
 JOIN ${case_db}.rf_dist_bi_t3 t3 ON t2.k = t3.k
 WHERE t3.v <= 150;
 
-SET SESSION disable_optimizer_rules = 'JoinAssociativity,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinAssociativity,JoinCommutativity';
 -- The transitive filter is the one BUILT on t3.k (the top join's build side).
 -- Proving IT (not J_ab's own local t1.k=t2.k filter) lands on TWO scans is
 -- the bilateral/transitive M3 claim: the filter built on t3.k must appear as
@@ -135,7 +135,7 @@ WHERE t3.v <= 150;
 -- The preceding @explain_contains directives already assert both channels and
 -- bilateral probe placement. Do not golden query-local allocator identities.
 -- @skip_result_check=true
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT 'bilateral_probe' AS scenario, COUNT(*) AS row_count,
        COALESCE(SUM(t1.v), 0) AS t1_sum, COALESCE(SUM(t2.v), 0) AS t2_sum
 FROM ${case_db}.rf_dist_bi_t1 t1

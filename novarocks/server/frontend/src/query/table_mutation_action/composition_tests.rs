@@ -232,7 +232,6 @@ impl Fixture {
         let query_cancellation = QueryCancellationView::governed(cancellation.clone(), None);
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
             &runtime,
-            None,
             query_cancellation.clone(),
         )
         .unwrap();

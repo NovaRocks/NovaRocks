@@ -65,10 +65,11 @@ pub(crate) fn select_fragment_pipeline_dop(
 /// deliberately does not own runtime defaults or execution types.
 pub(crate) fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
     wire::QueryOptions {
-        query_timeout: src.query_timeout.unwrap_or_default(),
+        query_max_run_time_ms: src.query_max_run_time_ms,
         enable_profile: src.enable_profile,
         pipeline_dop: src.pipeline_dop.unwrap_or_default(),
-        query_mem_limit: src.exec_mem_limit.unwrap_or_default(),
+        node_query_memory_limit_bytes: src.node_query_memory_limit_bytes,
+        work_memory_limit_bytes: src.exec_mem_limit,
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 
@@ -90,6 +91,5 @@ pub(crate) fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
         orc_use_column_names: src.orc_use_column_names,
         enable_file_metacache: src.enable_file_metacache,
         enable_file_pagecache: src.enable_file_pagecache,
-        enable_parquet_reader_page_index: src.enable_parquet_reader_page_index,
     }
 }

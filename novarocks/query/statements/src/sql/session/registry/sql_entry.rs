@@ -39,6 +39,22 @@ impl ResolvedSqlSessionProperty {
     pub fn qualified_name(&self) -> String {
         self.scope.qualified_name(self.name())
     }
+    /// SET and RESET communicate the exact name in an unescaped Trino header.
+    /// WITH SESSION does not need to round-trip through a client connection.
+    pub fn require_connection_replay(&self) -> Result<(), SessionPropertyError> {
+        let name = self.qualified_name();
+        if name.trim() == name
+            && name
+                .bytes()
+                .all(|byte| matches!(byte, b' '..=b'~') && !matches!(byte, b',' | b'='))
+        {
+            return Ok(());
+        }
+        Err(SessionPropertyError::UnsupportedValue {
+            name,
+            detail: "The property name cannot be replayed in Trino session headers".into(),
+        })
+    }
     pub const fn scope(&self) -> &SessionPropertyScope {
         &self.scope
     }
@@ -217,6 +233,9 @@ pub fn sql_session_property_error_at(
         SessionPropertyError::UnknownProperty { .. }
         | SessionPropertyError::InvalidValue { .. }
         | SessionPropertyError::NullValue { .. } => SessionAdmitError::InvalidSessionProperty,
+        SessionPropertyError::UnsupportedValue { .. } => {
+            SessionAdmitError::UnsupportedSessionProperty
+        }
         SessionPropertyError::CatalogNotFound { .. } => SessionAdmitError::CatalogNotFound,
         _ => return session_property_error(error),
     };

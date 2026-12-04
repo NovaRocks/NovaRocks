@@ -70,5 +70,5 @@ EXPLAIN SELECT k1 FROM ${case_db}.t_limit_global OFFSET 5 LIMIT 10;
 -- @skip_result_check=true
 -- @result_contains=LOCAL LIMIT (limit=15)
 -- @result_contains=limit=10, offset=5
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
   SELECT k1 FROM ${case_db}.t_limit_global OFFSET 5 LIMIT 10;

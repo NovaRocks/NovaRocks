@@ -196,6 +196,7 @@ enum Code {
     CatalogNotAvailable,
     InsufficientResources,
     ExceededTimeLimit,
+    ExceededLocalMemoryLimit,
 }
 impl Code {
     fn uses_iceberg_maintenance_detail(self) -> bool {
@@ -306,6 +307,11 @@ impl Code {
                 "INSUFFICIENT_RESOURCES",
             ),
             ExceededTimeLimit => (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES"),
+            ExceededLocalMemoryLimit => (
+                131079,
+                "EXCEEDED_LOCAL_MEMORY_LIMIT",
+                "INSUFFICIENT_RESOURCES",
+            ),
         }
     }
 }
@@ -978,6 +984,7 @@ fn user_code(code: &str) -> Option<Code> {
         | "query.execution.invalid_data" => GenericUser,
         "sql.parse.unsupported_statement"
         | "sql.admit.unsupported_statement"
+        | "sql.admit.unsupported_session_property"
         | "sql.analyze.unsupported_expression"
         | "sql.analyze.unsupported_query_shape"
         | "sql.analyze.unavailable_implementation"
@@ -994,6 +1001,7 @@ fn user_code(code: &str) -> Option<Code> {
         | "sql.admit.create_table_unsupported_form"
         | "UnsupportedCompiledShape"
         | "query.execution.unsupported"
+        | "query.execution.recursion_depth_exceeded"
         | "query.execution.unknown_epoch_time_zone" => NotSupported,
         "sql.admit.kill_denied" => PermissionDenied,
         "sql.analyze.internal"
@@ -1010,6 +1018,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.too_many_arguments" => TooManyArguments,
         "query.execution.cancelled" => UserCanceled,
         "query.execution.deadline_exceeded" => ExceededTimeLimit,
+        "query.execution.exceeded_local_memory_limit" => ExceededLocalMemoryLimit,
         "query.execution.resource_exhausted" | "query.execution.representation" => {
             InsufficientResources
         }

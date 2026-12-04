@@ -357,7 +357,7 @@ fn json_value_pages(
         &root,
     )?;
     let plan = session.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT' {sql}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {sql}"
     ))?;
     let mut plan_text = String::new();
     for row in &plan.rows {
@@ -621,7 +621,7 @@ fn json_path_exchange(
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("source.sql"), JSON_PATH_SQL)?;
     let plan = session.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT' {JSON_PATH_SQL}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {JSON_PATH_SQL}"
     ))?;
     let mut contract = String::new();
     for row in &plan.rows {
@@ -1323,9 +1323,9 @@ fn ordered_aggregate_pages(
         context.deadline(),
         &root,
     )?
-    .with_session(&[("x-trino-session", "pipeline_dop=4")]);
+    .with_session(&[("x-trino-session", "novarocks_pipeline_dop=4")]);
     let explain = session.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT', pipeline_dop = 4 {query}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT', novarocks_pipeline_dop = 4 {query}"
     ))?;
     let mut plan = String::new();
     for row in &explain.rows {
@@ -1469,7 +1469,7 @@ fn verify_additional_ordered_groups(
     );
     let before = if verify_single_edge {
         let explain = session.execute(format!(
-            "EXPLAIN WITH SESSION explain_detail = 'CONTRACT' {scalar}"
+            "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {scalar}"
         ))?;
         let text = explain
             .rows
@@ -1657,7 +1657,7 @@ fn deep_wide_pages(
         &root,
     )?;
     let explain = session.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT' {query}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {query}"
     ))?;
     let mut plan_text = String::new();
     for row in &explain.rows {
@@ -2060,7 +2060,7 @@ impl Scenario for SingleStatementEffects {
             .context("query-output resource baseline missing")?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        let completion = session.execute("SET SESSION query_timeout = 61")?;
+        let completion = session.execute("SET SESSION query_max_run_time = '61s'")?;
         ensure!(
             completion.is_completion()
                 && completion.columns.is_empty()
@@ -2072,9 +2072,9 @@ impl Scenario for SingleStatementEffects {
             session
                 .session()
                 .properties
-                .get("query_timeout")
+                .get("query_max_run_time")
                 .map(String::as_str)
-                == Some("61"),
+                == Some("61s"),
             "successful session effect was not applied explicitly"
         );
         let before = session.session().clone();
@@ -2084,8 +2084,8 @@ impl Scenario for SingleStatementEffects {
             context.deadline(),
             &context.scenario_root().join("batch-http"),
         )?
-        .with_session(&[("x-trino-session", "query_timeout=61")]);
-        let pages = raw.execute("SET SESSION query_timeout = 60; SELECT 1")?;
+        .with_session(&[("x-trino-session", "query_max_run_time=61s")]);
+        let pages = raw.execute("SET SESSION query_max_run_time = '60s'; SELECT 1")?;
         let first = pages
             .first()
             .context("batch admission omitted its original response")?
@@ -2136,9 +2136,9 @@ impl Scenario for SingleStatementEffects {
             session
                 .session()
                 .properties
-                .get("query_timeout")
+                .get("query_max_run_time")
                 .map(String::as_str)
-                == Some("61"),
+                == Some("61s"),
             "original explicit SessionEffect changed after ordinary follow-up query"
         );
         context.action("verified single-POST batch refusal without prefix effects and successful explicit SessionEffects");

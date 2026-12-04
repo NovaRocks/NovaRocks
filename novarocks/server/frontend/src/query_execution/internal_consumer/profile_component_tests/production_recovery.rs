@@ -451,6 +451,8 @@ async fn run_with_successor_participations(successor_participations: usize) {
 }
 
 async fn run_original(successor_participations: usize, cancel_after_handoff: bool) {
+    const QUERY_MAX_RUN_TIME_MS: u64 = 60_000;
+
     assert!(matches!(successor_participations, 1 | 2));
     let data = FrontendDataRuntime::new(tokio::runtime::Handle::current());
     let first_peer = Loopback::start_with_original_root_connection_control().await;
@@ -516,7 +518,12 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         original
             .bootstrap
             .workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .try_begin_root(WorkRequest {
+                class: WorkClass::Query,
+                deadline: Some(
+                    tokio::time::Instant::now() + Duration::from_millis(QUERY_MAX_RUN_TIME_MS),
+                ),
+            })
             .unwrap(),
     );
     let root = original.root.as_ref().unwrap();
@@ -585,7 +592,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         novarocks_proto_codec::lifecycle::QueryOptions::from_proto(
             novarocks_proto::novarocks::QueryOptions {
                 pipeline_dop: 1,
-                query_timeout: 60,
+                query_max_run_time_ms: Some(QUERY_MAX_RUN_TIME_MS),
                 enable_profile: true,
                 ..Default::default()
             },

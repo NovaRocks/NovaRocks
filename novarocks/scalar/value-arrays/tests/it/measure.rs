@@ -33,6 +33,61 @@ fn cap(rows: u32) -> NonZeroU32 {
 }
 
 #[test]
+fn exact_output_admission_skips_borrowed_payloads_and_can_refuse_new_backing() {
+    const ROWS: u32 = 128;
+    let text = "x".repeat(64);
+    let numeric: ArrayRef = Arc::new(Int64Array::from_iter_values((0..ROWS).map(i64::from)));
+    let string: ArrayRef = Arc::new(StringArray::from(vec![text.as_str(); ROWS as usize]));
+    let reverse: Vec<u32> = (0..ROWS).rev().collect();
+    for (array, payload_bytes) in [
+        (&numeric, ROWS as usize * 8),
+        (&string, ROWS as usize * text.len()),
+    ] {
+        for rows in [
+            OutputRows::Contiguous(0..ROWS as usize),
+            OutputRows::Selected(&reverse),
+        ] {
+            let borrowed = matches!(&rows, OutputRows::Contiguous(_));
+            let mut planner = PrefixPlanner::new(
+                &[OutputColumn::new(array, array.data_type())],
+                rows,
+                &mut global_growth,
+                &mut uncontrolled,
+            )
+            .unwrap();
+            let prefix = planner
+                .plan_prefix(cap(ROWS), u64::MAX, &mut uncontrolled)
+                .unwrap();
+            let mut payload_requests = 0;
+            let result = prefix.build_with_allocation(
+                &mut |_| Ok(()),
+                &mut |layout, allocate| {
+                    if layout.size() == payload_bytes {
+                        payload_requests += 1;
+                        return Err("refused output payload");
+                    }
+                    assert!(allocate());
+                    Ok(())
+                },
+                &mut |_| Ok(()),
+            );
+            if borrowed {
+                assert_eq!(payload_requests, 0);
+                let output = result.unwrap();
+                assert_eq!(output[0].to_data(), array.to_data());
+            } else {
+                assert_eq!(payload_requests, 1);
+                assert!(matches!(
+                    result,
+                    Err(ValueFailure::Caller("refused output payload"))
+                ));
+                assert_eq!(planner.remaining_rows(), ROWS as usize);
+            }
+        }
+    }
+}
+
+#[test]
 fn additional_column_storage_preserves_the_original_prefix_and_first_row_rule() {
     let source: ArrayRef = Arc::new(Int32Array::from(vec![0, 1, 2, 3]));
     let mut planner = PrefixPlanner::new(

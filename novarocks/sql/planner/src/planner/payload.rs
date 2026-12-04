@@ -908,6 +908,7 @@ pub enum PlanRowCountAssertion {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PlanAssertOneRowNode {
+    pub recursion_probe_depth: Option<std::num::NonZeroU32>,
     pub declared_violation: Option<novarocks_failure_types::FailureReason>,
     pub subquery_text: String,
     pub desired_num_rows: Option<i64>,
@@ -920,6 +921,20 @@ pub(crate) struct PlanAssertOneRowNode {
 }
 
 impl PlanAssertOneRowNode {
+    pub(crate) fn recursion_probe(max_depth: std::num::NonZeroU32) -> Self {
+        Self {
+            recursion_probe_depth: Some(max_depth),
+            declared_violation: None,
+            subquery_text: String::new(),
+            desired_num_rows: Some(0),
+            assertion: PlanRowCountAssertion::Eq,
+            group_key_column_ids: Vec::new(),
+            group_key_labels: Vec::new(),
+            keyed_message_prefix: None,
+            applicability_column_id: None,
+        }
+    }
+
     pub(crate) fn with_declared_violation(
         mut self,
         reason: Option<novarocks_failure_types::FailureReason>,
@@ -929,6 +944,7 @@ impl PlanAssertOneRowNode {
     }
     pub(crate) fn global_at_most_one(subquery_text: impl Into<String>) -> Self {
         Self {
+            recursion_probe_depth: None,
             declared_violation: None,
             subquery_text: subquery_text.into(),
             desired_num_rows: Some(1),
@@ -948,6 +964,7 @@ impl PlanAssertOneRowNode {
         applicability_column_id: Option<ColumnId>,
     ) -> Self {
         Self {
+            recursion_probe_depth: None,
             declared_violation: None,
             subquery_text: subquery_text.into(),
             desired_num_rows: Some(1),

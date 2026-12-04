@@ -75,7 +75,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 fn selected_sql(case: Case) -> String {
     let (session, rhs) = match case {
         Case::Capacity => (
-            format!("WITH SESSION query_mem_limit = {CAPACITY_BYTES} "),
+            format!("WITH SESSION query_max_memory_per_node = '{CAPACITY_BYTES}B' "),
             "big_rhs",
         ),
         _ => (String::new(), "rhs"),
@@ -259,15 +259,8 @@ impl Scenario for JsonMembership {
                         .as_ref()
                         .err()
                         .context("capacity query must fail publicly")?;
-                    let error =
-                        sql::expect_error(failure, 131072, "GENERIC_INSUFFICIENT_RESOURCES")?;
-                    ensure!(
-                        error.error_type == "INSUFFICIENT_RESOURCES"
-                            && error
-                                .message
-                                .starts_with("[query.execution.resource_exhausted] "),
-                        "original JSON capacity failure changed typed identity: {error:?}"
-                    );
+                    let error = sql::expect_error(failure, 131079, "EXCEEDED_LOCAL_MEMORY_LIMIT")?;
+                    super::execution_failure::assert_node_query_memory_error(error)?;
                     let fact = snapshot
                         .failure_fact
                         .context("capacity query has no original failure fact")?;
@@ -275,7 +268,7 @@ impl Scenario for JsonMembership {
                         "original capacity failure fact={fact:?} site={:?}",
                         snapshot.failure_site
                     ));
-                    super::execution_failure::assert_query_work_limit_fact(fact, CAPACITY_BYTES)?;
+                    super::execution_failure::assert_node_query_memory_fact(fact, CAPACITY_BYTES)?;
                     let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                         identity,
                         ..
@@ -516,11 +509,13 @@ fn seed_capacity(context: &mut ScenarioContext, control: &mut SqlSession) -> Res
     }
     context.action("bounded large RHS fixture written");
     CAPACITY_SETTINGS.apply(control)?;
-    context.action("applied original pipeline_dop=1 session property; batch size remains default");
+    context.action(
+        "applied original novarocks_pipeline_dop=1 session property; batch size remains default",
+    );
     // Count the parsed JSON values and sum the original compact payload lengths
     // separately. The snapshot, pipeline settings and budget match the target.
     let produced = control.execute(format!(
-        "WITH SESSION query_mem_limit = {CAPACITY_BYTES} SELECT COUNT(*), COUNT(json_parse(txt)), SUM(LENGTH(txt)) FROM {CATALOG}.{DATABASE}.big_rhs"))?;
+        "WITH SESSION query_max_memory_per_node = '{CAPACITY_BYTES}B' SELECT COUNT(*), COUNT(json_parse(txt)), SUM(LENGTH(txt)) FROM {CATALOG}.{DATABASE}.big_rhs"))?;
     require_result_types(&produced, &["bigint", "bigint", "bigint"])?;
     // Each source key is distinct, so the canonical set cannot collapse it.
     let object_overhead = (key_prefix.len() + text_prefix.len() + object_suffix.len()) as i64;
@@ -540,7 +535,7 @@ fn seed_capacity(context: &mut ScenarioContext, control: &mut SqlSession) -> Res
     context.action("begin same-budget small mark control");
     let small = control.execute(selected_sql(Case::FullEos).replacen(
         "SELECT ",
-        &format!("WITH SESSION query_mem_limit = {CAPACITY_BYTES} SELECT "),
+        &format!("WITH SESSION query_max_memory_per_node = '{CAPACITY_BYTES}B' SELECT "),
         1,
     ))?;
     require_membership_result(&small, "same-budget small RHS")?;

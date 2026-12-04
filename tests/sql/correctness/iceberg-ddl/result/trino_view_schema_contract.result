@@ -78,3 +78,35 @@ aaa	["one"]
 -- types	integer	boolean	boolean	boolean
 v	same_user	same_catalog	uses_caller_schema
 11	true	true	true
+
+-- query 89
+-- types	integer
+n
+1
+2
+3
+4
+
+-- query 91
+-- types	integer
+n
+1
+2
+3
+4
+
+-- query 95
+-- types	integer
+n
+1
+2
+3
+4
+
+-- query 97
+-- types	integer
+n
+1
+2
+3
+4

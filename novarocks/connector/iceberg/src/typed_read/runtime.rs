@@ -112,6 +112,7 @@ impl IcebergReadProjection {
 pub struct IcebergReadExecution {
     pub(crate) sizing: IcebergCatalogReadConfig,
     pub(crate) preserve_top_level_dictionary: bool,
+    pub(crate) parquet_use_column_index: Option<bool>,
 }
 
 impl IcebergReadExecution {
@@ -136,12 +137,20 @@ impl IcebergReadExecution {
             Some(_) => return Err(invalid("Parquet read block size must be VARCHAR")),
             None => defaults.max_read_bytes,
         };
+        let parquet_use_column_index = match session
+            .property(crate::catalog_config::PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY)
+        {
+            Some(SessionPropertyValue::Boolean(value)) => Some(*value),
+            Some(_) => return Err(invalid("Parquet page index override must be BOOLEAN")),
+            None => None,
+        };
         Ok(Self {
             sizing: IcebergCatalogReadConfig {
                 max_read_rows,
                 max_read_bytes,
             },
             preserve_top_level_dictionary: false,
+            parquet_use_column_index,
         })
     }
 }

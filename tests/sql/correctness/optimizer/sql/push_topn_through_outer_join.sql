@@ -47,45 +47,45 @@ INSERT INTO ${case_db}.topn_outer_right
 ANALYZE ${case_db}.topn_outer_left;
 ANALYZE ${case_db}.topn_outer_right;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
 LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
 RIGHT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY r.payload DESC
 LIMIT 5;
 
-SET SESSION disable_optimizer_rules = 'PushTopNThroughJoin';
+SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughJoin';
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
 LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
 LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY r.payload DESC
 LIMIT 5;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
 INNER JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

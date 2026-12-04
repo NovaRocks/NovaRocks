@@ -326,15 +326,6 @@ async fn make_explain_preparation(
             optimizer.optimizer_query_mem_limit_bytes = Some(input.optimizer_limit as f64);
         }
         let options = query_options_from_session_settings(&execution);
-        let options = if !input.explain.is_analyze() {
-            // The outer EXPLAIN deadline already belongs to RequestContext.
-            // A missing outer deadline uses the original connector bound.
-            let mut raw = *options.as_proto();
-            raw.query_timeout = 0;
-            QueryOptions::from_proto(raw)
-        } else {
-            options
-        };
         let capacity = QueryResultCapacityBinding::try_new(&input.scope, input.window)
             .map_err(|e| internal_error(e.to_string()))?;
         let context = RequestContext::admit(
@@ -1034,8 +1025,6 @@ async fn make_delete_explain_preparation(
                 };
                 context = RequestContext::new(context.session().clone(), execution);
             }
-            let mut options = *input.query_options.as_proto();
-            options.query_timeout = 0;
             let matching = input
                 .environment
                 .compiler
@@ -1043,7 +1032,7 @@ async fn make_delete_explain_preparation(
                     ExplainInput::plan(Box::new(query)),
                     input.detail,
                     &context,
-                    Some(QueryOptions::from_proto(options)),
+                    Some(input.query_options),
                     input.command.scope(),
                     ExplainPreparationPorts {
                         provider: &sources.provider,

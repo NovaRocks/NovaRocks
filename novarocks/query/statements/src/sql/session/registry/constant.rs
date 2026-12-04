@@ -19,7 +19,9 @@
 //! inference, formatting/reparse, or kernel execution.
 use super::*;
 use novarocks_constant_contract::{ConstantError, ConstantValue};
-use novarocks_type_contract::{CompilePhase, PureCompileControl, ValueKind, ValueLogicalType};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompilePhase, PureCompileControl, ValueKind, ValueLogicalType,
+};
 
 pub struct SqlPropertyDeclaration {
     declaration: Arc<PropertyDeclaration>,
@@ -75,7 +77,7 @@ impl PropertyDeclaration {
                 self.value_type.sql_name()
             ),
         };
-        if self.project.is_some() != matches!(scope, SessionPropertyScope::System) {
+        if self.project.is_some() && !matches!(scope, SessionPropertyScope::System) {
             return Err(SessionPropertyError::ProjectionInvariant);
         }
         let binding = constant.value_type();
@@ -85,6 +87,9 @@ impl PropertyDeclaration {
         let expected = self.value_type.data_type();
         let exact_kind = match (self.value_type, binding.value_type().kind()) {
             (SessionPropertyType::Varchar, ValueKind::String) => true,
+            (SessionPropertyType::ArrayVarchar, ValueKind::List(child)) => {
+                matches!(child.kind(), ValueKind::String)
+            }
             (_, ValueKind::Scalar(data_type)) => data_type == &expected,
             _ => false,
         };
@@ -98,7 +103,7 @@ impl PropertyDeclaration {
             return Err(SessionPropertyError::NullValue { name: qualify() });
         }
         let missing = || SessionPropertyError::ProjectionInvariant;
-        let value = match self.value_type {
+        let mut value = match self.value_type {
             SessionPropertyType::Boolean => SessionPropertyValue::Boolean(
                 constant
                     .try_boolean()
@@ -133,10 +138,36 @@ impl PropertyDeclaration {
                     .ok_or_else(missing)?
                     .to_owned(),
             ),
+            SessionPropertyType::ArrayVarchar => {
+                let mut work = CompileCheckpoints::try_new(control, phase)
+                    .map_err(ConstantError::from)
+                    .map_err(SessionPropertyError::Constant)?;
+                let list = constant
+                    .utf8_list_in(&mut work)
+                    .map_err(SessionPropertyError::Constant)?
+                    .ok_or_else(missing)?;
+                let mut values = Vec::new();
+                for index in 0..list.len() {
+                    let value = list
+                        .item_observed(index, &mut work)
+                        .map_err(SessionPropertyError::Constant)?;
+                    values.push(value.map(str::to_owned));
+                }
+                work.flush()
+                    .map_err(ConstantError::from)
+                    .map_err(SessionPropertyError::Constant)?;
+                SessionPropertyValue::ArrayVarchar(values)
+            }
         };
-        self.validate_value(&value).map_err(|error| match error {
+        let decoded = self.validate_value(&value).map_err(|error| match error {
             SessionPropertyError::InvalidValue { detail, .. } => {
                 SessionPropertyError::InvalidValue {
+                    name: qualify(),
+                    detail,
+                }
+            }
+            SessionPropertyError::UnsupportedValue { detail, .. } => {
+                SessionPropertyError::UnsupportedValue {
                     name: qualify(),
                     detail,
                 }
@@ -144,6 +175,7 @@ impl PropertyDeclaration {
             original => original,
         })?;
         let raw = value.render()?;
+        self.decoder.normalize(&mut value);
         control
             .checkpoint(phase, 0)
             .map_err(ConstantError::from)
@@ -154,6 +186,7 @@ impl PropertyDeclaration {
             raw,
             scope,
             constant_source: Some(constant.clone()),
+            decoded,
         })
     }
 }

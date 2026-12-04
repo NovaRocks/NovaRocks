@@ -31,10 +31,10 @@ INSERT INTO ${case_db}.rf_membership_binary_probe VALUES
 INSERT INTO ${case_db}.rf_membership_binary_build VALUES ROW(10, X'01');
 
 -- Keep the small deterministic input eligible for ordinary RF placement gates.
-SET SESSION global_runtime_filter_build_min_size = 0;
-SET SESSION global_runtime_filter_probe_min_size = 0;
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION novarocks_global_runtime_filter_build_min_size = 0;
+SET SESSION novarocks_global_runtime_filter_probe_min_size = 0;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION enable_dynamic_filtering = true;
 -- @explain_contains=HASH JOIN
 -- @explain_not_contains=RUNTIME FILTER GRAPH
 SELECT p.id
@@ -42,12 +42,12 @@ FROM ${case_db}.rf_membership_binary_probe p
 JOIN ${case_db}.rf_membership_binary_build b ON p.k = b.k
 ORDER BY p.id;
 
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 SELECT p.id
 FROM ${case_db}.rf_membership_binary_probe p
 JOIN ${case_db}.rf_membership_binary_build b ON p.k = b.k
 ORDER BY p.id;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 DROP TABLE ${case_db}.rf_membership_binary_probe;
 DROP TABLE ${case_db}.rf_membership_binary_build;

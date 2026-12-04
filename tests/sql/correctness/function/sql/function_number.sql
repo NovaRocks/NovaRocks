@@ -71,7 +71,7 @@ ORDER BY n ASC NULLS LAST;
 
 -- query 11
 -- @skip_result_check=true
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
 -- query 12
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER

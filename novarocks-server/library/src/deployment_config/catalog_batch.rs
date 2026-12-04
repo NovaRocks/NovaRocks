@@ -130,6 +130,7 @@ pub struct PreparedRoleIcebergCatalog {
     pub handle: CatalogHandle,
     pub catalog: RoleIcebergCatalog,
     pub storage: Option<IcebergS3Deployment>,
+    pub parquet_use_column_index: bool,
 }
 
 #[derive(Clone)]
@@ -412,6 +413,7 @@ fn prepare_role_iceberg(
             handle: inputs.handle().clone(),
             catalog,
             storage,
+            parquet_use_column_index: inputs.parquet_use_column_index()?,
         },
     )))
 }

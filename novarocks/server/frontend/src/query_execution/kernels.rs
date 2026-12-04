@@ -681,7 +681,7 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
                 };
                 let metadata = self
                     .session_properties
-                    .bind_catalog(catalog, identity, facts.configuration.durable_properties())
+                    .bind_catalog_with_defaults(catalog, identity, facts.session_defaults.as_ref())
                     .map_err(novarocks_query::sql::session::session_property_error)?;
                 Ok(SessionCatalogPropertyAdmission::Ready(Arc::new(metadata)))
             }
@@ -800,7 +800,7 @@ mod session_catalog_tests {
         assert_eq!(metadata.declarations().count(), 0);
         assert!(resolver.database_exists("information_schema").unwrap());
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
-        let context = crate::connector::connector_request_context(None, stop.view()).unwrap();
+        let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let (_control, _root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
         for (namespace, expected) in [
@@ -863,7 +863,7 @@ mod session_catalog_tests {
             Arc::new(SystemTableRegistry::try_new([]).unwrap()),
         );
         let cancellation = novarocks_spi::connector::ConnectorStopOwner::new();
-        let request = crate::connector::connector_request_context(None, cancellation.view())
+        let request = crate::connector::connector_request_context(cancellation.view())
             .expect("connector request context");
         cancellation.request_stop();
         let (control, root, window) = crate::task_execution::blocking_io::tests::admitted_class(

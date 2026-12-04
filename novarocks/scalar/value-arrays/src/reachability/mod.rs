@@ -18,7 +18,7 @@
 //! Borrowed logical row domains. Visits preserve occurrences; sets do not.
 use crate::{
     ValueError, ValueFailure, ValueViolation,
-    control::{Growth, Work},
+    control::{Allocation, Growth, Work, allocate_direct, allocate_observed},
 };
 use arrow_array::{Array, Int32Array};
 use arrow_buffer::NullBuffer;
@@ -332,19 +332,38 @@ impl SelectionSet {
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
     ) -> Result<Self, ValueFailure<E>> {
+        Self::build(len, growth, &mut allocate_direct, work)
+    }
+
+    pub fn try_new_with_allocation<E>(
+        len: usize,
+        allocation: &mut Allocation<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<Self, ValueFailure<E>> {
+        Self::build(len, &mut |_| Ok(()), allocation, work)
+    }
+
+    fn build<E>(
+        len: usize,
+        growth: &mut Growth<'_, E>,
+        allocation: &mut Allocation<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<Self, ValueFailure<E>> {
         let count = len.div_ceil(64);
         let layout = Layout::array::<u64>(count)
             .map_err(|_| ValueError::Invariant(ValueViolation::Bounds))?;
+        let mut words = Vec::new();
         if count != 0 {
             growth(layout).map_err(ValueFailure::Caller)?;
-        }
-        let mut words = Vec::new();
-        words
-            .try_reserve_exact(count)
-            .map_err(|source| ValueError::Allocation {
-                requested: layout.size(),
-                source,
+            allocate_observed(layout, allocation, || {
+                words
+                    .try_reserve_exact(count)
+                    .map_err(|source| ValueError::Allocation {
+                        requested: layout.size(),
+                        source,
+                    })
             })?;
+        }
         while words.len() < count {
             let chunk = (count - words.len()).min(8192);
             work(chunk * std::mem::size_of::<u64>()).map_err(ValueFailure::Caller)?;

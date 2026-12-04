@@ -121,6 +121,60 @@ fn provider_free_statement_publishes_checked_packages_through_extraction() {
 }
 
 #[test]
+fn recursive_cte_authors_a_closed_probe_for_empty_and_filtered_rounds() {
+    use novarocks_physical_plan::{Distribution, RowCountAssertionSpec, RowMultiplicity};
+
+    for (sql, probe_width) in [
+        (
+            "WITH RECURSIVE t(x) AS (SELECT 1 UNION ALL SELECT x FROM t WHERE x < 1 UNION ALL SELECT x FROM t WHERE x > 1) SELECT x FROM t",
+            1,
+        ),
+        (
+            "WITH RECURSIVE t(x) AS (SELECT 1 UNION DISTINCT SELECT x FROM t) SELECT x FROM t WHERE x < 0",
+            1,
+        ),
+        (
+            "WITH RECURSIVE t(x, prior) AS (SELECT 1, 0 UNION ALL SELECT x + 1, x FROM t WHERE x < 3) SELECT x FROM t ORDER BY x",
+            2,
+        ),
+    ] {
+        let complete = table_free_owner(sql);
+        novarocks_physical_plan::validate_plan(complete.plan()).unwrap();
+        let mut probes = complete
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .filter_map(|node| match node.kind {
+                NodeKind::AssertOneRow(RowCountAssertionSpec::RecursionProbe { max_depth }) => {
+                    Some((max_depth, node))
+                }
+                _ => None,
+            });
+        let (depth, probe) = probes
+            .next()
+            .expect("the completed query retains its convergence probe");
+        assert!(
+            probes.next().is_none(),
+            "the convergence stream has a single global assertion"
+        );
+        assert_eq!(
+            depth.get(),
+            crate::sql_mode::DEFAULT_RECURSIVE_CTE_MAX_DEPTH as u32
+        );
+        assert_eq!(
+            probe.required_inputs[0].distribution,
+            Distribution::Singleton
+        );
+        assert_eq!(
+            probe.required_inputs[0].row_multiplicity,
+            RowMultiplicity::SingleCopy
+        );
+        assert_eq!(probe.output.columns.len(), probe_width);
+    }
+}
+
+#[test]
 fn json_in_subquery_authors_a_null_aware_hash_mark_with_canonical_keys() {
     use novarocks_physical_plan::{JoinDistribution, JoinKind, ValueOrigin};
     let owner = table_free_owner(

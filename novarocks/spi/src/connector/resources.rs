@@ -17,6 +17,7 @@
 
 //! Connector execution resource accounting.
 
+use std::alloc::Layout;
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex};
 
@@ -58,6 +59,16 @@ pub trait ConnectorResourceLedger: Send + Sync {
         class: ConnectorResourceClass,
         bytes: u64,
     ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError>;
+
+    /// Authorize a physical allocation inside the already-active Task Work.
+    fn allocate_layout(
+        &self,
+        _layout: Layout,
+        allocate: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ConnectorError> {
+        allocate();
+        Ok(())
+    }
 }
 
 /// Mandatory resource capability for a backend reader or page source.
@@ -79,12 +90,51 @@ impl ConnectorExecutionResources {
         self.ledger.checkpoint()
     }
 
+    pub fn allocate_exact<T>(
+        &self,
+        layout: Layout,
+        step: impl FnOnce() -> Result<T, ConnectorError>,
+    ) -> Result<T, ConnectorError> {
+        allocate_once(layout, |layout, run| self.run_allocation(layout, run), step)
+    }
+
+    /// Admit a known allocation inside the current Task Work.
+    pub fn run_allocation(
+        &self,
+        layout: Layout,
+        allocate: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ConnectorError> {
+        self.ledger.allocate_layout(layout, allocate)
+    }
+
     pub fn try_reserve(
         &self,
         class: ConnectorResourceClass,
         bytes: u64,
     ) -> Result<ConnectorResourceReservation, ConnectorError> {
         reserve(&self.ledger, class, bytes)
+    }
+}
+
+pub(crate) fn allocate_once<T, E: From<ConnectorError>>(
+    layout: Layout,
+    authorize: impl FnOnce(Layout, &mut dyn FnMut() -> bool) -> Result<(), ConnectorError>,
+    step: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let mut original = Some(step);
+    let mut outcome = None;
+    let decision = authorize(layout, &mut || {
+        let result = original.take().expect("one original allocation")();
+        let allocated = result.is_ok();
+        outcome = Some(result);
+        allocated
+    });
+    match outcome {
+        Some(Err(error)) => Err(error),
+        outcome => {
+            decision?;
+            outcome.expect("successful allocation admission ran its original step")
+        }
     }
 }
 

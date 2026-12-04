@@ -410,6 +410,9 @@ pub struct NovaRocksConfig {
 
     #[cfg_attr(test, serde(skip))]
     pub(crate) prepared_catalogs: Option<PreparedCatalogDeployment>,
+    #[cfg_attr(test, serde(skip))]
+    pub(crate) prepared_session_defaults:
+        Option<novarocks_query::sql::session::registry::SessionPropertyBaseline>,
 
     #[cfg_attr(test, serde(default))]
     pub runtime: RuntimeConfig,
@@ -651,6 +654,7 @@ impl Default for NovaRocksConfig {
             server: ServerConfig::default(),
             catalog: CatalogDeploymentConfig::default(),
             prepared_catalogs: None,
+            prepared_session_defaults: None,
             runtime: RuntimeConfig::default(),
             state_store: None,
             application: ApplicationConfig::default(),
@@ -1432,6 +1436,8 @@ pub struct RuntimeMemoryConfig {
     /// quarter of the configured governed capacity.
     #[serde(default)]
     pub query_max_memory_per_node_bytes: Option<u64>,
+    #[serde(skip)]
+    pub(crate) prepared_node_query_limit: Option<std::num::NonZeroU64>,
 }
 
 fn default_process_control_bytes() -> u64 {
@@ -1444,6 +1450,7 @@ impl Default for RuntimeMemoryConfig {
             capacity_bytes: None,
             headroom_bytes: None,
             query_max_memory_per_node_bytes: None,
+            prepared_node_query_limit: None,
             control_bytes: default_process_control_bytes(),
         }
     }

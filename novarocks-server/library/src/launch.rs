@@ -723,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn process_work_limit_is_derived_and_exposes_the_query_gap() {
+    fn backend_reports_separate_work_and_logical_query_limits() {
         use crate::deployment_config::{ProtectionStatus, RuntimeState};
         let fixture = tempfile::tempdir().unwrap();
         write_config(
@@ -743,14 +743,20 @@ mod tests {
             .query_work_limit(authority.capacity_bytes)
             .unwrap();
         assert_eq!(work.get(), 268_435_456);
+        assert_eq!(
+            role.config.runtime.memory.prepared_node_query_limit,
+            Some(work)
+        );
         assert_eq!(role.config.runtime.memory.control_bytes, 64 << 20);
         let report = &role.report.properties;
         assert!(report.iter().any(|row| {
             row.property == "query.max-memory-per-node"
-                && row
-                    .protection
-                    .as_ref()
-                    .is_some_and(|value| value.status == ProtectionStatus::Unavailable)
+                && row.protection.as_ref().is_some_and(|value| {
+                    value.status == ProtectionStatus::Satisfied
+                        && value
+                            .actual
+                            .is_some_and(|constraint| constraint.bytes == work.get())
+                })
         }));
         assert!(report.iter().any(|row| row.property
             == "novarocks.effective.memory.query-work-bytes"
@@ -762,9 +768,34 @@ mod tests {
             "127.0.0.1",
             (19081, 18041, 19082),
             "query.max-memory-per-node=100MB\n",
+            "novarocks.runtime.memory.capacity-bytes=1073741824\n",
+        );
+        let role = single(ServerLaunchMode::Be, fixture.path()).unwrap();
+        assert_eq!(
+            role.config
+                .runtime
+                .memory
+                .prepared_node_query_limit
+                .map(|bytes| bytes.get()),
+            Some(100 << 20)
+        );
+        assert!(role.report.properties.iter().any(|row| row.property
+            == "novarocks.effective.memory.query-work-bytes"
+            && row.runtime == RuntimeState::Effective(work.to_string())));
+    }
+
+    #[test]
+    fn frontend_rejects_an_explicit_node_query_limit_without_a_local_owner() {
+        let fixture = tempfile::tempdir().unwrap();
+        write_config(
+            fixture.path(),
+            true,
+            "127.0.0.1",
+            (19080, 18040, 19030),
+            "query.max-memory-per-node=100MB\n",
             "",
         );
-        let message = launch_error(single(ServerLaunchMode::Be, fixture.path()));
+        let message = launch_error(single(ServerLaunchMode::Fe, fixture.path()));
         assert!(
             message.contains("query.max-memory-per-node")
                 && message.contains("UnfulfilledProtection"),

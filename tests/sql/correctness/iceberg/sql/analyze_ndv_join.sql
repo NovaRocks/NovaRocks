@@ -50,7 +50,7 @@ ANALYZE ice_hadoop.ndv_db_${uuid0}.r_${uuid0};
 -- so the join uses |l|*|r|/max(ndv_l, ndv_r) = 6480.
 -- @explain_contains=HASH JOIN
 -- @explain_contains=stats={rows=6480}
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT l.k
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.k
 FROM ice_hadoop.ndv_db_${uuid0}.l_${uuid0} l
 JOIN ice_hadoop.ndv_db_${uuid0}.r_${uuid0} r ON l.k = r.k;
 

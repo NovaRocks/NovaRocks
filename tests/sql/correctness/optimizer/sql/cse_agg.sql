@@ -33,7 +33,7 @@ SELECT SUM(CAST(a AS DOUBLE) * CAST(b AS DOUBLE)) AS sum_ab,
        COUNT(CAST(a AS DOUBLE) * CAST(b AS DOUBLE)) AS count_ab
 FROM ${case_db}.cse_agg_t;
 
-SET SESSION enable_common_subexpr_reuse = false;
+SET SESSION novarocks_enable_common_subexpr_reuse = false;
 
 -- @explain_not_contains=__cse_
 -- @result_not_contains=__cse_
@@ -42,4 +42,4 @@ SELECT SUM(CAST(a AS DOUBLE) * CAST(b AS DOUBLE)) AS sum_ab,
        COUNT(CAST(a AS DOUBLE) * CAST(b AS DOUBLE)) AS count_ab
 FROM ${case_db}.cse_agg_t;
 
-SET SESSION enable_common_subexpr_reuse = true;
+SET SESSION novarocks_enable_common_subexpr_reuse = true;

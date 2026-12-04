@@ -205,10 +205,13 @@ pub enum QueryLifecycleFaultKind {
     ExchangeDeliverBeforeRpcHold,
     /// Holds the selected mark join at its original sole build publication point.
     JoinBuildBeforePublishHold,
+    /// Exercises the original Work allocator across exact attempts one and two.
+    ReplacementMemorySixtySixty,
+    ReplacementMemorySeventyFifty,
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 36] = [
         Self::TerminalAckDrop,
         Self::TerminalSnapshotConflict,
         Self::RuntimeFilterContributionAckDrop,
@@ -243,6 +246,8 @@ impl QueryLifecycleFaultKind {
         Self::ConnectorWriteAppendHold,
         Self::ExchangeDeliverBeforeRpcHold,
         Self::JoinBuildBeforePublishHold,
+        Self::ReplacementMemorySixtySixty,
+        Self::ReplacementMemorySeventyFifty,
     ];
 
     pub const fn file_stem(self) -> &'static str {
@@ -293,6 +298,8 @@ impl QueryLifecycleFaultKind {
             Self::ConnectorWriteAppendHold => "connector-write-append-hold",
             Self::ExchangeDeliverBeforeRpcHold => "exchange-deliver-before-rpc-hold",
             Self::JoinBuildBeforePublishHold => "join-build-before-publish-hold",
+            Self::ReplacementMemorySixtySixty => "replacement-memory-sixty-sixty",
+            Self::ReplacementMemorySeventyFifty => "replacement-memory-seventy-fifty",
         }
     }
 

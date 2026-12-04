@@ -26,7 +26,7 @@ CREATE TABLE ${case_db}.cse_join_r (b BIGINT);
 INSERT INTO ${case_db}.cse_join_l VALUES ROW(2), ROW(5), ROW(9);
 INSERT INTO ${case_db}.cse_join_r VALUES ROW(3), ROW(8), ROW(20), ROW(NULL);
 
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 SELECT l.a, r.b
 FROM ${case_db}.cse_join_l l
@@ -53,7 +53,7 @@ FROM ${case_db}.cse_join_l l
 LEFT JOIN ${case_db}.cse_join_r r ON l.a = r.b - 1
 ORDER BY l.a;
 
-SET SESSION enable_common_subexpr_reuse = false;
+SET SESSION novarocks_enable_common_subexpr_reuse = false;
 
 -- @explain_not_contains=__cse_
 -- @result_not_contains=__cse_
@@ -72,5 +72,5 @@ FROM ${case_db}.cse_join_l l
 LEFT JOIN ${case_db}.cse_join_r r ON l.a = r.b - 1
 ORDER BY l.a;
 
-SET SESSION enable_common_subexpr_reuse = true;
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_enable_common_subexpr_reuse = true;
+SET SESSION novarocks_disable_optimizer_rules = '';

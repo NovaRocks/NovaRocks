@@ -92,6 +92,20 @@ fn lower_core(
                 subquery_string: Some(copy_text(subject, work)?),
             }
         }
+        RowCountAssertionSpec::RecursionProbe { max_depth } => {
+            if !key_slots.is_empty()
+                || applicability != novarocks_local_program::ProgramAssertionApplicability::AllRows
+                || max_depth.get() > i32::MAX as u32
+            {
+                return Err(FragmentCompileError::Invalid(
+                    "invalid recursion probe fields",
+                ));
+            }
+            work.step()?;
+            AssertRowsMode::RecursionProbe {
+                max_depth: *max_depth,
+            }
+        }
         RowCountAssertionSpec::PerKeyAtMostOne {
             keys,
             labels,

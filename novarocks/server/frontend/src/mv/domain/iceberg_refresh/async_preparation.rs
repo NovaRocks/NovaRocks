@@ -570,10 +570,12 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         instance_id: lease.binding().descriptor().instance_id.clone(),
         incarnation: lease.binding().incarnation(),
     };
-    let full_overwrite = match session_properties {
-        Some(inputs) => novarocks_mv::session_properties::manual_refresh_is_full(
-            inputs,
-            &target_binding_key,
+    let full_overwrite = if strict_recovery && !explicit_rebuild {
+        false
+    } else {
+        novarocks_mv::session_properties::new_refresh_prefers_full(
+            session_properties,
+            lease.binding(),
             stmt.is_full(),
         )
         .map_err(|message| {
@@ -581,9 +583,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 MvApplicationErrorKind::Engine,
                 message,
             ))
-        })?,
-        None => stmt.is_full(),
-    } || unattributed_full;
+        })? || unattributed_full
+    };
     let ordinary_refresh = !full_sources && !stmt.is_full();
     let full_statement = (full_sources || full_overwrite).then(|| {
         let mut full = stmt.clone();
@@ -624,11 +625,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         .await;
     }
     if strict_recovery && !explicit_rebuild {
-        if stmt.is_full() {
-            return Err(RefreshError::user(
-                "MV has unresolved content verification and requires an explicit rebuild",
-            ));
-        }
         let proof = crate::mv::domain::refresh::recovery::prove_strict_recovery(
             io,
             source,

@@ -42,8 +42,8 @@ impl SessionCatalogPropertyPort for NoCatalog {
 fn header_preserves_original_text_and_auto_settings_remain_absent() {
     let registry = registry();
     let raw = Vec::from([
-        ("enable_global_runtime_filter".into(), "TRUE".into()),
-        ("pipeline_dop".into(), "-2".into()),
+        ("enable_dynamic_filtering".into(), "TRUE".into()),
+        ("novarocks_pipeline_dop".into(), "-2".into()),
     ]);
     let inputs = registry
         .prepare_header_inputs(
@@ -54,15 +54,15 @@ fn header_preserves_original_text_and_auto_settings_remain_absent() {
         )
         .unwrap();
     assert_eq!(
-        inputs.raw_system_value("enable_global_runtime_filter"),
+        inputs.raw_system_value("enable_dynamic_filtering"),
         Some("TRUE")
     );
     assert_eq!(
-        inputs.read_override("enable_global_runtime_filter"),
+        inputs.read_override("enable_dynamic_filtering"),
         Some(&SessionPropertyValue::Boolean(true))
     );
     assert_eq!(
-        inputs.read_override("pipeline_dop"),
+        inputs.read_override("novarocks_pipeline_dop"),
         Some(&SessionPropertyValue::Integer(-2))
     );
     let mut state = SessionSqlState::default();
@@ -80,11 +80,14 @@ fn header_preserves_original_text_and_auto_settings_remain_absent() {
     let visible = registry.visible_metadata(&inputs, &[]).unwrap();
     let row = visible
         .iter()
-        .find(|p| p.name == "enable_global_runtime_filter")
+        .find(|p| p.name == "enable_dynamic_filtering")
         .unwrap();
     assert_eq!(row.value.as_deref(), Some("TRUE"));
     assert_eq!(row.default.as_deref(), Some("true"));
-    let auto = visible.iter().find(|p| p.name == "pipeline_dop").unwrap();
+    let auto = visible
+        .iter()
+        .find(|p| p.name == "novarocks_pipeline_dop")
+        .unwrap();
     assert_eq!(auto.value.as_deref(), Some("-2"));
     assert_eq!(auto.default, None);
 }
@@ -101,12 +104,11 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
             .all(|row| row.name != "decimal_overflow_to_double")
     );
     for name in [
-        "query_mem_limit",
-        "runtime_filter_scan_wait_time",
-        "global_runtime_filter_wait_timeout",
-        "pipeline_dop",
-        "cbo_broadcast_backend_count",
-        "cbo_broadcast_node_mem_budget_bytes",
+        "novarocks_runtime_filter_scan_wait_time",
+        "novarocks_global_runtime_filter_wait_timeout",
+        "novarocks_pipeline_dop",
+        "novarocks_cbo_broadcast_backend_count",
+        "novarocks_cbo_broadcast_node_mem_budget_bytes",
     ] {
         let entry = metadata.iter().find(|row| row.name == name).unwrap();
         assert_eq!(entry.default, None, "{name}");
@@ -125,14 +127,14 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     let registry = registry();
     for value in ["yes", "1", "on", " true", "false "] {
         assert!(matches!(
-            registry.prepare_system_header("enable_global_runtime_filter", value),
+            registry.prepare_system_header("enable_dynamic_filtering", value),
             Err(SessionPropertyError::InvalidValue { .. })
         ));
     }
     for value in ["2147483648", "1.0", "2x", " 2", ""] {
         assert!(
             registry
-                .prepare_system_header("pipeline_dop", value)
+                .prepare_system_header("novarocks_pipeline_dop", value)
                 .is_err(),
             "{value}"
         );
@@ -140,7 +142,7 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     for value in ["9223372036854775808", "1_000", "2ms", " 2"] {
         assert!(
             registry
-                .prepare_system_header("query_timeout", value)
+                .prepare_system_header("novarocks_runtime_filter_scan_wait_time", value)
                 .is_err(),
             "{value}"
         );
@@ -148,18 +150,250 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     for value in ["inf", "infinity", "1.0x", " 2.0"] {
         assert!(
             registry
-                .prepare_system_header("cbo_broadcast_backend_count", value)
+                .prepare_system_header("novarocks_cbo_broadcast_backend_count", value)
                 .is_err(),
             "{value}"
         );
     }
     assert_eq!(
         registry
-            .prepare_system_header("query_timeout", "9007199254740993")
+            .prepare_system_header(
+                "novarocks_runtime_filter_scan_wait_time",
+                "9007199254740993"
+            )
             .unwrap()
             .value(),
         &SessionPropertyValue::Bigint(9_007_199_254_740_993)
     );
+}
+
+#[test]
+fn configured_baseline_preserves_explicit_zero_and_reset_restores_deployment() {
+    use crate::session_effects::SessionEffects;
+    let baseline = SessionPropertyBaseline::new(parse_duration("1600ms").unwrap(), 3, false)
+        .unwrap()
+        .with_default_visibility(
+            SessionPropertyDefaultVisibility::Private,
+            SessionPropertyDefaultVisibility::Public,
+            SessionPropertyDefaultVisibility::Public,
+        );
+    let registry = SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    let mut state = registry.new_session_sql_state();
+    assert_eq!(
+        state.execution_settings().query_max_run_time(),
+        Some(Duration::from_millis(1600))
+    );
+    assert_eq!(state.sql_semantics().recursive_cte_max_depth(), Some(3));
+    assert_eq!(
+        state.optimizer_settings.enable_global_runtime_filter,
+        Some(false)
+    );
+    assert_eq!(state.execution_settings().query_mem_limit_bytes(), None);
+    assert!(state.property_inputs().raw_values().is_empty());
+    let row = |state: &SessionSqlState, name| {
+        registry
+            .visible_metadata(state.property_inputs(), &[])
+            .unwrap()
+            .into_iter()
+            .find(|row| row.name == name)
+            .unwrap()
+    };
+    assert_eq!(row(&state, "query_max_run_time").default, None);
+    assert_eq!(
+        row(&state, "max_recursion_depth").default.as_deref(),
+        Some("3")
+    );
+    state
+        .apply_session_property_text(&registry, "query_max_run_time", "499us")
+        .unwrap();
+    state
+        .apply_session_property_text(&registry, "query_max_memory_per_node", "0B")
+        .unwrap();
+    state
+        .apply_session_property_text(&registry, "max_recursion_depth", "2")
+        .unwrap();
+    assert_eq!(
+        state.execution_settings().query_max_run_time(),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(state.execution_settings().query_mem_limit_bytes(), Some(0));
+    assert_eq!(
+        row(&state, "query_max_run_time").value.as_deref(),
+        Some("499us")
+    );
+    assert!(
+        registry
+            .visible_metadata(state.property_inputs(), &[])
+            .unwrap()
+            .iter()
+            .all(|row| row.name != "query_max_memory_per_node")
+    );
+    for name in [
+        "query_max_run_time",
+        "query_max_memory_per_node",
+        "max_recursion_depth",
+    ] {
+        let parsed =
+            novarocks_sql_parser::parser::parse_query(&format!("WITH SESSION {name} = 1 SELECT 1"))
+                .unwrap();
+        let property = registry
+            .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+            .unwrap();
+        state
+            .apply_effects(&SessionEffects::reset_property(property))
+            .unwrap();
+    }
+    assert_eq!(
+        state.execution_settings().query_max_run_time(),
+        Some(Duration::from_millis(1600))
+    );
+    assert_eq!(state.execution_settings().query_mem_limit_bytes(), None);
+    assert_eq!(state.sql_semantics().recursive_cte_max_depth(), Some(3));
+    assert_eq!(catalogs.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn configured_session_metadata_distinguishes_tuning_and_unsupported_requirements() {
+    let baseline = SessionPropertyBaseline::new(parse_duration("100d").unwrap(), 10, true).unwrap();
+    let registry = SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();
+    let mut state = registry.new_session_sql_state();
+    let original = state.execution_settings().clone();
+    state
+        .apply_session_property_text(&registry, "task_concurrency", "4")
+        .unwrap();
+    assert_eq!(state.execution_settings(), &original);
+    let visible = registry
+        .visible_metadata(state.property_inputs(), &[])
+        .unwrap();
+    let tuning = visible
+        .iter()
+        .find(|entry| entry.name == "task_concurrency")
+        .unwrap();
+    assert_eq!(tuning.value.as_deref(), Some("4"));
+    assert_eq!(tuning.default, None);
+    assert!(
+        tuning
+            .description
+            .contains("Accepted without execution effect")
+    );
+    let unsupported = visible
+        .iter()
+        .find(|entry| entry.name == "query_max_execution_time")
+        .unwrap();
+    assert_eq!(unsupported.value, None);
+    assert_eq!(unsupported.default, None);
+    assert!(unsupported.description.contains("Unsupported"));
+    for (name, value, expected) in [
+        (
+            "task_concurrency",
+            "3",
+            "sql.admit.invalid_session_property",
+        ),
+        (
+            "query_max_execution_time",
+            "1",
+            "sql.admit.invalid_session_property",
+        ),
+        (
+            "query_max_execution_time",
+            "1s",
+            "sql.admit.unsupported_session_property",
+        ),
+        (
+            "allow_unsafe_pushdown",
+            "true",
+            "sql.admit.unsupported_session_property",
+        ),
+        (
+            "spooling_initial_segment_size",
+            "1MB",
+            "sql.admit.invalid_session_property",
+        ),
+        ("query_timeout", "1", "sql.admit.invalid_session_property"),
+    ] {
+        let error = state
+            .apply_session_property_text(&registry, name, value)
+            .unwrap_err();
+        let crate::session_value::StatementSessionError::Service(error) = error else {
+            panic!("property error");
+        };
+        assert_eq!(
+            error.user_error().unwrap().code().as_str(),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn schema_array_validates_the_selected_sql_constant_and_json_elements() {
+    use arrow::array::{Array, ListBuilder, StringBuilder};
+    use novarocks_type_contract::FunctionValueType;
+
+    let baseline = SessionPropertyBaseline::new(parse_duration("100d").unwrap(), 10, true).unwrap();
+    let iceberg = ConnectorProviderId::parse("iceberg").unwrap();
+    let registry = SessionPropertyRegistry::with_configured_baseline(
+        vec![Arc::new(EmptyCatalogPropertyDeclarationFactory::new(
+            iceberg.clone(),
+        ))],
+        baseline,
+    )
+    .unwrap();
+    let mut identity = identity("lake", 1);
+    identity.provider_id = iceberg;
+    let lake = registry
+        .bind_catalog_with_defaults("lake", identity, &Default::default())
+        .unwrap();
+    let name = "query_partition_filter_required_schemas";
+
+    let mut builder = ListBuilder::new(StringBuilder::new());
+    builder.values().append_value("Sales");
+    builder.append(true);
+    builder.append(true);
+    builder.values().append_null();
+    builder.append(true);
+    let array = builder.finish();
+    let ty = array.data_type().clone();
+    let pool = constant_pool(Arc::new(array), FunctionValueType::new(ty, false));
+    let empty = lake
+        .lookup_sql(name)
+        .unwrap()
+        .validate_value(&pool.value(1).unwrap(), &ConstantControl(None))
+        .unwrap();
+    assert_eq!(empty.constant_source().unwrap().ordinal(), 1);
+    assert_eq!(empty.raw_value(), "[]");
+    assert_eq!(
+        empty.value(),
+        lake.prepare_header("lake", name, "[]").unwrap().value()
+    );
+    for invalid in ["[null]", r#"[""]"#, "[42]", r#""Sales""#] {
+        assert!(
+            matches!(
+                lake.prepare_header("lake", name, invalid),
+                Err(SessionPropertyError::InvalidValue { .. })
+            ),
+            "{invalid}"
+        );
+    }
+    assert!(matches!(
+        lake.lookup_sql(name)
+            .unwrap()
+            .validate_value(&pool.value(2).unwrap(), &ConstantControl(None)),
+        Err(SessionPropertyError::InvalidValue { .. })
+    ));
+    assert!(matches!(
+        lake.prepare_header("lake", name, r#"["Sales","sales"]"#),
+        Err(SessionPropertyError::UnsupportedValue { .. })
+    ));
+    assert!(matches!(
+        lake.lookup_sql(name)
+            .unwrap()
+            .validate_value(&pool.value(0).unwrap(), &ConstantControl(None)),
+        Err(SessionPropertyError::UnsupportedValue { .. })
+    ));
 }
 
 #[test]
@@ -175,7 +409,7 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
     ] {
         let effect = registry
             .prepare_sql(
-                "cbo_broadcast_backend_count",
+                "novarocks_cbo_broadcast_backend_count",
                 SessionPropertyValue::Double(number),
             )
             .unwrap();
@@ -190,7 +424,7 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
     }
     let nan = registry
         .prepare_sql(
-            "cbo_broadcast_backend_count",
+            "novarocks_cbo_broadcast_backend_count",
             SessionPropertyValue::Double(f64::NAN),
         )
         .unwrap();
@@ -200,7 +434,7 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
     );
     let text = registry
         .prepare_sql(
-            "sql_mode",
+            "novarocks_sql_mode",
             SessionPropertyValue::Varchar("group_concat_legacy".into()),
         )
         .unwrap();
@@ -219,15 +453,15 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
 fn names_share_one_declaration_without_retired_aliases() {
     let registry = registry();
     let lower = registry
-        .lookup_system("pipeline_dop", SessionPropertyOrigin::Header)
+        .lookup_system("novarocks_pipeline_dop", SessionPropertyOrigin::Header)
         .unwrap();
     let sql = registry
-        .lookup_system("PIPELINE_DOP", SessionPropertyOrigin::Sql)
+        .lookup_system("NOVAROCKS_PIPELINE_DOP", SessionPropertyOrigin::Sql)
         .unwrap();
     assert!(Arc::ptr_eq(&lower, &sql));
     assert!(
         registry
-            .lookup_system("PIPELINE_DOP", SessionPropertyOrigin::Header)
+            .lookup_system("NOVAROCKS_PIPELINE_DOP", SessionPropertyOrigin::Header)
             .is_err()
     );
     for name in [
@@ -243,7 +477,7 @@ fn names_share_one_declaration_without_retired_aliases() {
     }
     assert!(
         registry
-            .prepare_sql("pipeline_dop", SessionPropertyValue::Bigint(1))
+            .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Bigint(1))
             .is_err()
     );
 }
@@ -280,25 +514,25 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
             .cloned()
     };
     assert_eq!(
-        default("global_runtime_filter_build_max_size"),
+        default("novarocks_global_runtime_filter_build_max_size"),
         original
             .rf_build_max_bytes
             .map(|v| SessionPropertyValue::Bigint(i64::try_from(v).unwrap()))
     );
     assert_eq!(
-        default("global_runtime_filter_probe_min_selectivity"),
+        default("novarocks_global_runtime_filter_probe_min_selectivity"),
         original
             .rf_probe_min_selectivity
             .map(SessionPropertyValue::Double)
     );
     assert_eq!(
-        default("cbo_max_reorder_node_use_dp"),
+        default("novarocks_cbo_max_reorder_node_use_dp"),
         original
             .max_reorder_node_use_dp
             .map(|v| SessionPropertyValue::Bigint(i64::try_from(v).unwrap()))
     );
     assert_eq!(
-        default("recursive_cte_max_depth"),
+        default("max_recursion_depth"),
         Some(SessionPropertyValue::Integer(
             novarocks_sql::sql_mode::DEFAULT_RECURSIVE_CTE_MAX_DEPTH
         ))
@@ -307,7 +541,10 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
     state.execution_settings.set_pipeline_dop(7);
     let before_mode = state.sql_semantics.clone();
     registry
-        .prepare_sql("query_mem_limit", SessionPropertyValue::Bigint(1024))
+        .prepare_sql(
+            "query_max_memory_per_node",
+            SessionPropertyValue::Varchar("1024B".into()),
+        )
         .unwrap()
         .project_into(&mut state)
         .unwrap();
@@ -315,29 +552,26 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
     assert_eq!(state.execution_settings.pipeline_dop(), Some(7));
     assert_eq!(state.sql_semantics, before_mode);
     registry
-        .prepare_sql("recursive_cte_max_depth", SessionPropertyValue::Integer(8))
+        .prepare_sql("max_recursion_depth", SessionPropertyValue::Integer(8))
         .unwrap()
         .project_into(&mut state)
         .unwrap();
     assert_eq!(state.sql_semantics.recursive_cte_max_depth(), Some(8));
+    assert!(
+        registry
+            .prepare_system_header("query_max_memory_per_node", "-1B")
+            .is_err()
+    );
     for value in [0, -1] {
         assert!(
             registry
-                .prepare_sql("query_mem_limit", SessionPropertyValue::Bigint(value))
+                .prepare_sql("max_recursion_depth", SessionPropertyValue::Integer(value))
                 .is_err()
         );
         assert!(
             registry
                 .prepare_sql(
-                    "recursive_cte_max_depth",
-                    SessionPropertyValue::Integer(value as i32)
-                )
-                .is_err()
-        );
-        assert!(
-            registry
-                .prepare_sql(
-                    "global_runtime_filter_build_max_size",
+                    "novarocks_global_runtime_filter_build_max_size",
                     SessionPropertyValue::Bigint(-1)
                 )
                 .is_err()
@@ -408,7 +642,8 @@ impl CatalogPropertyDeclarationFactory for Factory {
 }
 fn catalog_registry() -> SessionPropertyRegistry {
     SessionPropertyRegistry::compose(
-        declarations::system_declarations().unwrap(),
+        declarations::system_declarations(&SessionPropertyBaseline::trino_defaults().unwrap())
+            .unwrap(),
         vec![Arc::new(Factory {
             provider: ConnectorProviderId::parse("iceberg").unwrap(),
         })],
@@ -631,7 +866,8 @@ fn constant_pool(
         novarocks_constant_contract::ConstantPolicy {
             max_rows: 3,
             max_array_nodes: 4,
-            max_logical_elements: 3,
+            // Each of the three list slots can reach both stored child values.
+            max_logical_elements: 9,
             max_retained_buffer_bytes: 65536,
             max_type_depth: 4,
             max_type_nodes: 4,
@@ -662,27 +898,27 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
     let registry = registry();
     let cases: Vec<(&str, ArrayRef, SessionPropertyValue)> = vec![
         (
-            "enable_global_runtime_filter",
+            "enable_dynamic_filtering",
             Arc::new(BooleanArray::from(vec![false, true, false])),
             SessionPropertyValue::Boolean(true),
         ),
         (
-            "pipeline_dop",
+            "novarocks_pipeline_dop",
             Arc::new(Int32Array::from(vec![99, 4, 88])),
             SessionPropertyValue::Integer(4),
         ),
         (
-            "query_timeout",
+            "novarocks_runtime_filter_scan_wait_time",
             Arc::new(Int64Array::from(vec![99, 9_007_199_254_740_993, 88])),
             SessionPropertyValue::Bigint(9_007_199_254_740_993),
         ),
         (
-            "cbo_broadcast_backend_count",
+            "novarocks_cbo_broadcast_backend_count",
             Arc::new(Float64Array::from(vec![99.0, 2.5, 88.0])),
             SessionPropertyValue::Double(2.5),
         ),
         (
-            "sql_mode",
+            "novarocks_sql_mode",
             Arc::new(StringArray::from(vec![
                 "unused",
                 "GROUP_CONCAT_LEGACY",
@@ -735,7 +971,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
     );
     assert!(matches!(
         registry.prepare_sql_constant(
-            "query_timeout",
+            "novarocks_runtime_filter_scan_wait_time",
             &pool.value(1).unwrap(),
             &ConstantControl(None)
         ),
@@ -756,13 +992,13 @@ fn checked_sql_constants_reject_actual_null_and_nominal_lookalikes() {
         FunctionValueType::new(DataType::Int32, true),
     );
     assert!(
-        matches!(registry.prepare_sql_constant("pipeline_dop", &pool.value(1).unwrap(), &ConstantControl(None)), Err(SessionPropertyError::NullValue { name }) if name == "pipeline_dop")
+        matches!(registry.prepare_sql_constant("novarocks_pipeline_dop", &pool.value(1).unwrap(), &ConstantControl(None)), Err(SessionPropertyError::NullValue { name }) if name == "novarocks_pipeline_dop")
     );
     // A nullable declaration does not make a selected non-NULL value NULL.
     assert_eq!(
         registry
             .prepare_sql_constant(
-                "pipeline_dop",
+                "novarocks_pipeline_dop",
                 &pool.value(2).unwrap(),
                 &ConstantControl(None)
             )
@@ -782,7 +1018,7 @@ fn checked_sql_constants_reject_actual_null_and_nominal_lookalikes() {
     );
     assert!(matches!(
         registry.prepare_sql_constant(
-            "sql_mode",
+            "novarocks_sql_mode",
             &nominal.value(1).unwrap(),
             &ConstantControl(None)
         ),
@@ -849,13 +1085,56 @@ fn checked_sql_constant_control_refusals_remain_typed() {
     ] {
         let error = registry
             .prepare_sql_constant(
-                "pipeline_dop",
+                "novarocks_pipeline_dop",
                 &pool.value(1).unwrap(),
                 &ConstantControl(Some(original.clone())),
             )
             .unwrap_err();
         assert!(
             matches!(error, SessionPropertyError::Constant(novarocks_constant_contract::ConstantError::Control(actual)) if actual == original)
+        );
+    }
+}
+
+#[test]
+fn an_admitted_catalog_property_requires_a_lossless_name_only_for_connection_effects() {
+    struct Catalog(Arc<CatalogPropertyMetadata>);
+    impl SessionCatalogPropertyPort for Catalog {
+        fn session_property_catalog(
+            &self,
+            catalog: &str,
+        ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
+            assert_eq!(catalog, self.0.catalog());
+            Ok(SessionCatalogPropertyAdmission::Ready(self.0.clone()))
+        }
+    }
+    let registry = catalog_registry();
+    for (catalog, replays) in [
+        ("a.b", true),
+        ("iceberg tables", true),
+        ("café", false),
+        ("a,b", false),
+        ("a=b", false),
+        (" leading", false),
+    ] {
+        let metadata = registry
+            .bind_catalog(
+                catalog,
+                identity(catalog, 1),
+                &[("default".into(), "4".into())],
+            )
+            .unwrap();
+        let port = Catalog(Arc::new(metadata));
+        let source = format!(r#"WITH SESSION "{catalog}"."limit" = 7 SELECT 1"#);
+        let query = novarocks_sql_parser::parser::parse_query(&source).unwrap();
+        let property = registry
+            .resolve_sql_property(&query.session_properties[0].name, &port)
+            .unwrap();
+        assert_eq!(property.qualified_name(), format!("{catalog}.limit"));
+        assert_eq!(
+            property.require_connection_replay().is_ok(),
+            replays,
+            "{catalog:?}"
         );
     }
 }
@@ -955,7 +1234,11 @@ fn catalog_composition_rejects_instance_duplicates_and_requires_provider_factory
     let metadata = empty
         .bind_catalog("lake", identity("lake", 1), &[])
         .unwrap();
-    assert_eq!(metadata.declarations().count(), 0);
+    assert!(
+        metadata
+            .lookup("query_partition_filter_required_schemas")
+            .is_ok()
+    );
     assert!(
         matches!(metadata.prepare_header("lake", "limit", "1"), Err(SessionPropertyError::UnknownProperty { name }) if name == "lake.limit")
     );
@@ -1120,13 +1403,13 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
             .unwrap(),
     );
     let catalogs = Catalog(Arc::clone(&metadata), AtomicUsize::new(0));
-    let source = r#"WITH SESSION "FIRST"."LIMIT" = 7, PIPELINE_DOP = 3 SELECT 1"#;
+    let source = r#"WITH SESSION "FIRST"."LIMIT" = 7, NOVAROCKS_PIPELINE_DOP = 3 SELECT 1"#;
     let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
     let mut original = SessionSqlState::default();
     original
         .apply_effects(&SessionEffects::property(
             registry
-                .prepare_sql("pipeline_dop", SessionPropertyValue::Integer(2))
+                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(2))
                 .unwrap(),
         ))
         .unwrap();
@@ -1153,7 +1436,7 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
                 assert!(std::ptr::eq(value, &query.session_properties[calls].value));
                 assert_eq!(
                     property.qualified_name(),
-                    ["first.limit", "pipeline_dop"][calls]
+                    ["first.limit", "novarocks_pipeline_dop"][calls]
                 );
                 assert_eq!(property.value_type(), SessionPropertyType::Integer);
                 calls += 1;
@@ -1239,10 +1522,13 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
     );
     connection.apply_effects(&reset).unwrap();
     assert_eq!(connection.execution_settings().pipeline_dop(), None);
-    assert_eq!(connection.render_session_property("pipeline_dop"), None);
+    assert_eq!(
+        connection.render_session_property("novarocks_pipeline_dop"),
+        None
+    );
     assert_eq!(
         reset.reset_properties().collect::<Vec<_>>(),
-        ["pipeline_dop"]
+        ["novarocks_pipeline_dop"]
     );
 }
 
@@ -1260,7 +1546,8 @@ fn sql_query_property_errors_keep_order_and_real_name_parts() {
         Arc::new(Int32Array::from(vec![99, 2, 88])),
         FunctionValueType::new(DataType::Int32, false),
     );
-    let source = r#"WITH SESSION pipeline_dop = 2, "PIPELINE_DOP" = 1 / 0 SELECT 1"#;
+    let source =
+        r#"WITH SESSION novarocks_pipeline_dop = 2, "NOVAROCKS_PIPELINE_DOP" = 1 / 0 SELECT 1"#;
     let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
     let mut calls = 0;
     let result = registry.prepare_query_session(
@@ -1327,9 +1614,12 @@ fn explain_detail_keeps_the_session_default_and_rejects_other_values() {
         state.execution_settings().explain_detail(),
         ExplainDetail::Normal
     );
-    assert_eq!(state.render_session_property("explain_detail"), None);
+    assert_eq!(
+        state.render_session_property("novarocks_explain_detail"),
+        None
+    );
     let property = registry
-        .prepare_system_header("explain_detail", "LOGICAL_COSTS")
+        .prepare_system_header("novarocks_explain_detail", "LOGICAL_COSTS")
         .unwrap();
     state
         .apply_effects(&SessionEffects::property(property))
@@ -1340,7 +1630,7 @@ fn explain_detail_keeps_the_session_default_and_rejects_other_values() {
     );
     assert!(matches!(
         registry.prepare_sql(
-            "explain_detail",
+            "novarocks_explain_detail",
             SessionPropertyValue::Varchar("ANALYZE".into())
         ),
         Err(SessionPropertyError::InvalidValue { .. })

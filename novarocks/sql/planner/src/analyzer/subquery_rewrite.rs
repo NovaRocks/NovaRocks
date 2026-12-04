@@ -3101,7 +3101,7 @@ impl<'a> AnalyzerContext<'a> {
     ) -> Result<(ResolvedQuery, AnalyzerScope), AnalyzeError> {
         let modifiers = super::helpers::query_modifiers(query)?;
         let (maybe_child_ctx, local_cte_ids) = if let Some(ref with_clause) = query.with {
-            let (child_ctx, local_cte_ids) = self.build_with_clause_context(with_clause)?;
+            let (child_ctx, local_cte_ids) = self.build_with_clause_context(with_clause, query)?;
             (Some(child_ctx), local_cte_ids)
         } else {
             (None, Vec::new())

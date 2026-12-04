@@ -34,6 +34,9 @@ pub enum AssertNumRowsMode {
         assertion: Assertion,
         subquery_string: Option<String>,
     },
+    RecursionProbe {
+        max_depth: std::num::NonZeroU32,
+    },
     PerKeyAtMostOne {
         declared_violation: Option<novarocks_failure_types::FailureReason>,
         // The planner must hash-partition by these slots before this assert for global per-key semantics.

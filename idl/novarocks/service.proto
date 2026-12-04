@@ -691,10 +691,10 @@ message DatacacheOptions {
 message QueryOptions {
   reserved 1;
   reserved "batch_size";
-  int32 query_timeout = 2;
+  reserved 2, 5, 29;
+  reserved "query_timeout", "query_mem_limit", "enable_parquet_reader_page_index";
   bool enable_profile = 3;
   int32 pipeline_dop = 4;
-  int64 query_mem_limit = 5;
   optional int64 runtime_filter_scan_wait_time_ms = 7;
   optional int32 runtime_filter_wait_timeout_ms = 8;
   reserved 9, 10, 11, 12;
@@ -715,7 +715,9 @@ message QueryOptions {
   bool orc_use_column_names = 26;
   bool enable_file_metacache = 27;
   bool enable_file_pagecache = 28;
-  bool enable_parquet_reader_page_index = 29;
+  optional uint64 query_max_run_time_ms = 30;
+  optional int64 node_query_memory_limit_bytes = 31;
+  optional int64 work_memory_limit_bytes = 32;
   reserved 6;
   reserved "connector_io_tasks_per_scan_operator";
 }
@@ -1128,6 +1130,8 @@ message EstablishParticipationRequest {
   reserved "native_compatibility_id";
   AdmissionTicketId admission_ticket_id = 8;
   novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 9;
+  // Mutable transport budget, separate from the immutable query options.
+  optional fixed64 query_deadline_remaining_ms = 10;
 }
 
 // Advance one shared domain of an existing query context. It cannot create

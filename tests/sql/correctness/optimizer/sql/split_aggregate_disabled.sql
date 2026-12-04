@@ -22,14 +22,14 @@ INSERT INTO ${case_db}.t_split_agg_disabled VALUES
     ROW(1, 10), ROW(1, 20), ROW(2, 30), ROW(2, 40), ROW(3, 50), ROW(3, 60);
 ANALYZE ${case_db}.t_split_agg_disabled;
 
-SET SESSION disable_optimizer_rules = 'SplitAggregateRule';
+SET SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule';
 
 -- @result_not_contains=HASH AGGREGATE (LOCAL
 -- @result_not_contains=HASH AGGREGATE (GLOBAL
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT k, SUM(v) AS s
 FROM ${case_db}.t_split_agg_disabled
 GROUP BY k
 ORDER BY k;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

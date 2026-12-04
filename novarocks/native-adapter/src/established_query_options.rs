@@ -69,18 +69,18 @@ mod tests {
     fn the_wire_witness_keeps_every_original_field_distinct() {
         let original = QueryOptions {
             pipeline_dop: 8,
-            query_timeout: -1,
+            query_max_run_time_ms: None,
             runtime_filter_wait_timeout_ms: Some(0),
             ..Default::default()
         };
         let mut changed = original;
-        changed.query_timeout = 0;
+        changed.query_max_run_time_ms = Some(0);
         assert_ne!(
             query_options_fingerprint(original),
             query_options_fingerprint(changed),
-            "the wire's -1 and 0 must not collapse through runtime projection"
+            "absent and explicit zero must remain distinct"
         );
-        changed.query_timeout = -1;
+        changed.query_max_run_time_ms = None;
         changed.runtime_filter_wait_timeout_ms = None;
         assert_ne!(
             query_options_fingerprint(original),

@@ -367,7 +367,7 @@ mod logical_finish_graph {
         let baseline = fixture.state(WRITER_FINST);
         let state = Arc::new(RuntimeState::new(
             Some(crate::runtime::query_options::QueryOptions {
-                query_timeout: Some(5),
+                query_max_run_time_ms: Some(5_000),
                 ..Default::default()
             }),
             None,
@@ -528,7 +528,7 @@ mod logical_finish_graph {
         let finish_original = fixture.state(FINISH_FINST);
         let finish_state = Arc::new(RuntimeState::new(
             Some(crate::runtime::query_options::QueryOptions {
-                query_timeout: Some(5),
+                query_max_run_time_ms: Some(5_000),
                 ..Default::default()
             }),
             None,

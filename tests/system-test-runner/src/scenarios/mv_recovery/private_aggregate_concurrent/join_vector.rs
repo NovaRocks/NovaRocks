@@ -43,7 +43,7 @@ pub(super) fn verify(
     let result = qualified(RESULT);
     let refresh = format!("REFRESH MATERIALIZED VIEW {result}");
     for sql in [
-        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
             "CREATE TABLE {left} (k BIGINT, region VARCHAR, amount BIGINT) WITH (format_version=3)"
         ),

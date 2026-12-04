@@ -1605,6 +1605,18 @@ impl ProviderReadRuntime for IcebergTypedBoundary {
         table: &Self::Table,
     ) -> Result<Option<Self::Execution>, ConnectorError> {
         self.check_request_active()?;
+        let configuration = self.runtime.control_state().configuration();
+        for property in [
+            crate::catalog_config::PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
+            crate::catalog_config::PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY,
+        ] {
+            if session.property(property).is_none() && configuration.session.is_private(property) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    format!("Iceberg catalog read requires a distributable value for {property}"),
+                ));
+            }
+        }
         let mut execution =
             Self::Execution::from_catalog_session(self.runtime.parquet_read_defaults(), session)?;
         execution.preserve_top_level_dictionary = self.preserve_top_level_dictionary(table);

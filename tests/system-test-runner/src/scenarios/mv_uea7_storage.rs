@@ -431,7 +431,7 @@ fn verify_aggregate_partition_isolation(
     ] {
         execute(context, conn, "refresh the complete visible group bag", sql)?;
     }
-    conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     ensure!(conn.execute("SELECT * FROM isolated_groups ORDER BY region, store")?.rows == conn.execute(
         "SELECT region, store, COUNT(*), SUM(amount) FROM partition_orders GROUP BY region, store ORDER BY region, store")?.rows);
     ensure!(conn.execute("SELECT * FROM crossing_groups ORDER BY store")?.rows == conn.execute(

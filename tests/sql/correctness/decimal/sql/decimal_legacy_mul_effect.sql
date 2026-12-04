@@ -21,7 +21,7 @@
 
 -- query 1
 -- @skip_result_check=true
-SET SESSION sql_mode = '32';
+SET SESSION novarocks_sql_mode = '32';
 CREATE TABLE ${case_db}.legacy_mul_effect (k INT,a DECIMAL(38,0)) WITH (format_version = 3);
 INSERT INTO ${case_db}.legacy_mul_effect VALUES ROW(1,1),ROW(2,CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0))),ROW(3,NULL);
 
@@ -30,7 +30,7 @@ SELECT k,CAST(a*2 AS VARCHAR) AS v FROM ${case_db}.legacy_mul_effect WHERE k <> 
 
 -- query 3
 -- @skip_result_check=true
-SET SESSION sql_mode = 'ALLOW_THROW_EXCEPTION';
+SET SESSION novarocks_sql_mode = 'ALLOW_THROW_EXCEPTION';
 
 -- query 4
 -- @skip_result_check=true
@@ -70,5 +70,5 @@ SELECT k FROM (SELECT k,CAST(a AS DECIMAL(3,0)) AS unreferenced FROM ${case_db}.
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION sql_mode = '32';
+SET SESSION novarocks_sql_mode = '32';
 DROP TABLE ${case_db}.legacy_mul_effect;

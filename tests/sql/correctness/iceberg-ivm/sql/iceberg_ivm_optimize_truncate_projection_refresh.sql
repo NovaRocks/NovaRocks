@@ -24,7 +24,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE orders (
   id BIGINT NOT NULL,
   customer VARCHAR,
@@ -138,7 +138,7 @@ INSERT INTO refresh_checkpoints
 SELECT 'a8_source_to', s.snapshot_id, CAST(element_at(s.summary, 'total-records') AS BIGINT), CAST(NULL AS VARCHAR)
 FROM "orders$snapshots" AS s JOIN "orders$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
-SET SESSION explain_detail = 'VERBOSE';
+SET SESSION novarocks_explain_detail = 'VERBOSE';
 
 -- query 18
 -- @skip_result_check=true

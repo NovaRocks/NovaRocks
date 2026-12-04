@@ -43,7 +43,7 @@ INSERT INTO ${case_db}.t_pushdown_topn_preagg_result VALUES
 
 ANALYZE ${case_db}.t_pushdown_topn_preagg_result;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 SELECT city, SUM(sales) AS total_sales
 FROM (
@@ -55,7 +55,7 @@ GROUP BY city
 ORDER BY city
 LIMIT 3;
 
-SET SESSION disable_optimizer_rules = 'SplitTopN';
+SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
 
 SELECT city, SUM(sales) AS total_sales
 FROM (
@@ -67,4 +67,4 @@ GROUP BY city
 ORDER BY city
 LIMIT 3;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

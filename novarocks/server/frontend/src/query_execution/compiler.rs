@@ -1372,7 +1372,7 @@ mod tests {
 
         let options = QueryOptions::from_proto(novarocks::QueryOptions {
             pipeline_dop: 3,
-            query_timeout: 90,
+            query_max_run_time_ms: Some(90_000),
             ..Default::default()
         });
         let mut expected_raw = *options.as_proto();

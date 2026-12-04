@@ -73,7 +73,7 @@ SELECT id FROM ${case_db}.t_fold_dates WHERE dt = DATE '2020-01-01';
 -- ---------------------------------------------------------------------------
 -- @skip_result_check=true
 -- @result_contains=[rand()]
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE' SELECT rand();
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT rand();
 
 -- ---------------------------------------------------------------------------
 -- 6. Explicit epoch inputs can use the same frozen folding path as date_format.
@@ -81,7 +81,7 @@ EXPLAIN WITH SESSION explain_detail = 'VERBOSE' SELECT rand();
 -- ---------------------------------------------------------------------------
 -- @skip_result_check=true
 -- @result_not_contains=[from_unixtime(
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT from_unixtime(DOUBLE '1577836800', 'UTC');
 
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
@@ -97,7 +97,7 @@ SELECT 1 / 0;
 -- ---------------------------------------------------------------------------
 -- 8. Disabling the rule restores the unfolded plan; results are unchanged.
 -- ---------------------------------------------------------------------------
-SET SESSION disable_optimizer_rules = 'FoldConstant';
+SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- @explain_contains=40000 + 2000
 SELECT 40000 + 2000 + 96 AS int_sum;
@@ -111,8 +111,8 @@ SELECT id FROM ${case_db}.t_fold_dates WHERE dt = CAST('2020-01-01' AS DATE);
 --    runtime as an independent result oracle. Keep explicit aliases so plan
 --    assertions cannot accidentally match a parsed expression in a column label.
 -- ---------------------------------------------------------------------------
-SET SESSION disable_optimizer_rules = '';
-SET SESSION sql_mode = '32';
+SET SESSION novarocks_disable_optimizer_rules = '';
+SET SESSION novarocks_sql_mode = '32';
 
 -- @explain_contains=['MIXED' AS folded_upper]
 SELECT upper('MiXeD') AS folded_upper;
@@ -172,7 +172,7 @@ SELECT TRY_CAST(1000 AS DECIMAL(3,0)) AS folded_decimal_overflow;
 -- 10. Disable folding and require the original operation to remain visible.
 --     Every result must match the corresponding folded query above.
 -- ---------------------------------------------------------------------------
-SET SESSION disable_optimizer_rules = 'FoldConstant';
+SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- @explain_contains=[upper(
 SELECT upper('MiXeD') AS folded_upper;
@@ -233,35 +233,35 @@ SELECT TRY_CAST(1000 AS DECIMAL(3,0)) AS folded_decimal_overflow;
 -- 11. ERROR_IF_OVERFLOW still folds successful rounding, and an actual row
 --     error stays unfolded so execution owns the same error in both modes.
 -- ---------------------------------------------------------------------------
-SET SESSION disable_optimizer_rules = '';
-SET SESSION sql_mode = 'ERROR_IF_OVERFLOW';
+SET SESSION novarocks_disable_optimizer_rules = '';
+SET SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW';
 
 -- @explain_contains=[12.35 AS checked_decimal_rounding]
 SELECT CAST(CAST(12.345 AS DECIMAL(5,3)) AS DECIMAL(4,2)) AS checked_decimal_rounding;
 
 -- @skip_result_check=true
 -- @result_contains=[CAST(1000 AS
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT CAST(1000 AS DECIMAL(3,0)) AS checked_decimal_overflow;
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT CAST(1000 AS DECIMAL(3,0)) AS checked_decimal_overflow;
 
 -- @skip_result_check=true
 -- @expect_sql_code=query.execution.numeric_out_of_range
 SELECT CAST(1000 AS DECIMAL(3,0)) AS checked_decimal_overflow;
 
-SET SESSION disable_optimizer_rules = 'FoldConstant';
+SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- @explain_contains=[CAST(CAST(12.345 AS
 SELECT CAST(CAST(12.345 AS DECIMAL(5,3)) AS DECIMAL(4,2)) AS checked_decimal_rounding;
 
 -- @skip_result_check=true
 -- @result_contains=[CAST(1000 AS
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT CAST(1000 AS DECIMAL(3,0)) AS checked_decimal_overflow;
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT CAST(1000 AS DECIMAL(3,0)) AS checked_decimal_overflow;
 
 -- @skip_result_check=true
 -- @expect_sql_code=query.execution.numeric_out_of_range
 SELECT CAST(1000 AS DECIMAL(3,0)) AS checked_decimal_overflow;
 
-SET SESSION sql_mode = '32';
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_sql_mode = '32';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- Prove the installed interval field author runs in folding and in scan projections.
 CREATE TABLE ${case_db}.t_fold_intervals (

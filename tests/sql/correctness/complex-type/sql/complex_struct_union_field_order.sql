@@ -23,7 +23,7 @@
 
 -- query 1
 -- @skip_result_check=true
-SET SESSION sql_mode = 'STRUCT_CAST_BY_NAME';
+SET SESSION novarocks_sql_mode = 'STRUCT_CAST_BY_NAME';
 
 -- query 2
 -- UNION ALL with different field order via parse_json + CAST

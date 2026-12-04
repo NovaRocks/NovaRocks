@@ -357,7 +357,7 @@ impl RecordStore {
             self.faults.reclaim_nonzero();
         }
         // SAFETY: the reclaim claim excludes all readers of the old owner.
-        unsafe { record.clear_work() };
+        unsafe { record.clear_accounting() };
         if generation == u32::MAX {
             // Permanently quarantine this index rather than wrap into an ABA.
             self.faults.generation_exhausted();

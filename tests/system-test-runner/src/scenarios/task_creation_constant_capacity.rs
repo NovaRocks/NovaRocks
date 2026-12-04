@@ -764,7 +764,7 @@ fn capture_baseline_contract(
         .scenario_root()
         .join(format!("{}.baseline-contract", case.label()));
     let output = match session.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT' {sql}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {sql}"
     )) {
         Ok(output) => output,
         Err(error) => {

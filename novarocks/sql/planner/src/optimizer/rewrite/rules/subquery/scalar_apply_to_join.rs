@@ -141,14 +141,16 @@ fn apply_opt(
             right
         } else {
             OptExpr::new(
-                Operator::LogicalAssertOneRow(AssertOneRowOp {
+                Operator::LogicalAssertOneRow(AssertOneRowOp(
                     // The error a failed assertion raises names what returned
                     // too many rows. Unnesting leaves no subquery text to
                     // quote, but the statement's own name for the value the
                     // subquery delivers is what the user wrote and what they
                     // will look for.
-                    subquery_text: a.output_column.name.clone(),
-                }),
+                    crate::planner::payload::PlanAssertOneRowNode::global_at_most_one(
+                        a.output_column.name.clone(),
+                    ),
+                )),
                 vec![right],
             )
         };

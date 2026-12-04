@@ -3599,7 +3599,7 @@ mod opt5_directive_tests {
         let dir = tempfile::tempdir().unwrap();
         let json = r#"{"tables":[{"table_suffix":".${case_db}.build","rows":10,"confidence":"Exact","source":"IcebergManifest"}],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#;
         let raw = format!(
-            "-- @query_stats_contract={json}\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT * FROM ice.${{case_db}}.build;\n"
+            "-- @query_stats_contract={json}\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT * FROM ice.${{case_db}}.build;\n"
         );
         let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
         let variables = crate::fixture_context::test_variables(&["left", "right"]);
@@ -3669,7 +3669,7 @@ mod opt5_directive_tests {
             "expect_sql_code=sql.parse.unsupported_statement",
         ] {
             let raw = format!(
-                "-- @query_stats_contract={json}\n-- @{error}\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT missing_function();\n"
+                "-- @query_stats_contract={json}\n-- @{error}\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT missing_function();\n"
             );
             let failure = load_query_stats_test_case(&raw).unwrap_err();
             assert!(
@@ -3687,7 +3687,7 @@ mod opt5_directive_tests {
             "INSERT INTO forbidden VALUES (1)",
             "DROP TABLE forbidden",
             "SELECT 1",
-            "EXPLAIN WITH SESSION explain_detail='VERBOSE' SELECT 1",
+            "EXPLAIN WITH SESSION novarocks_explain_detail='VERBOSE' SELECT 1",
             "EXPLAIN (TYPE LOGICAL) SELECT 1",
         ] {
             let raw = format!("-- @query_stats_contract={json}\n{sql};\n");
@@ -3700,7 +3700,7 @@ mod opt5_directive_tests {
         // Markers keep both statements in one step: a valid first statement
         // cannot authorize the following side effect.
         let raw = format!(
-            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 1;\nINSERT INTO forbidden VALUES (1);\n-- query 2\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 2;\n"
+            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\nINSERT INTO forbidden VALUES (1);\n-- query 2\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 2;\n"
         );
         assert!(load_query_stats_test_case(&raw).is_err());
     }
@@ -3710,14 +3710,14 @@ mod opt5_directive_tests {
         let json = query_stats_loader_json();
         for override_meta in [String::new(), format!("-- @query_stats_contract={json}\n")] {
             let raw = format!(
-                "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 1;\n-- query 2\n{override_meta}INSERT INTO forbidden VALUES (1);\n"
+                "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\n-- query 2\n{override_meta}INSERT INTO forbidden VALUES (1);\n"
             );
             let failure = load_query_stats_test_case(&raw).unwrap_err();
             assert!(format!("{failure:#}").contains("contract-2"), "{failure:#}");
             assert!(format!("{failure:#}").contains("invalid @query_stats_contract SQL"));
         }
         let raw = format!(
-            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 1;\n-- query 2\n-- @query_stats_contract={json}\n-- @skip_result_check=true\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 2;\n"
+            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\n-- query 2\n-- @query_stats_contract={json}\n-- @skip_result_check=true\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 2;\n"
         );
         let case = load_query_stats_test_case(&raw).unwrap();
         assert_eq!(case.steps.len(), 2);

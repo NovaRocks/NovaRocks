@@ -28,7 +28,7 @@ INSERT INTO ${case_db}.t_optimizer_baseline_a VALUES ROW(1, 10), ROW(2, 20);
 INSERT INTO ${case_db}.t_optimizer_baseline_b VALUES ROW(1, 100), ROW(2, 200);
 ANALYZE ${case_db}.t_optimizer_baseline_a;
 ANALYZE ${case_db}.t_optimizer_baseline_b;
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, a.v, b.w
 FROM ${case_db}.t_optimizer_baseline_a a
 INNER JOIN ${case_db}.t_optimizer_baseline_b b ON a.k = b.k;

@@ -161,7 +161,7 @@ impl FrontendCrash {
         let session_settings = if self.retained_build {
             settings(true, 120)
         } else {
-            vec!["SET SESSION query_timeout = 120".into()]
+            vec!["SET SESSION query_max_run_time = '120s'".into()]
         };
         let mut query = QueryJob::start(context, selected, session_settings)?;
         let ready_deadline = (Instant::now() + READY_LIMIT).min(context.deadline());

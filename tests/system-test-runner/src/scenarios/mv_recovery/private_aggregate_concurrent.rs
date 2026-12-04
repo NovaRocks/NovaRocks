@@ -266,8 +266,8 @@ pub(super) fn verify_state_commit_races(
 ) -> Result<()> {
     let (rest, _) = oracle;
     let (mut actor_a, forwarding_a) = actor_a_route;
-    a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
-    b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
+    b.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     verify_calibration(context, a, b, rest, &actor_a, &actor_b)?;
     verify_known_race(context, a, b, rest, &actor_a, &actor_b, "a_first")?;
     verify_known_race(context, b, a, rest, &actor_b, &actor_a, "b_first")?;
@@ -522,8 +522,8 @@ fn verify_compaction_race(
     actor_b: &Actor<'_>,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
-    b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
+    b.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let mut race = Race::prepare_baseline(
         context,
         a,
@@ -1461,7 +1461,7 @@ fn verify_orphan_result_race(
     race.drop(context, b, rest)?;
     restart_frontend(context, "restart actor A for the next independent race")?;
     *a = connect(context)?;
-    a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     actor_a.port = context.trino_port();
     Ok(())
 }

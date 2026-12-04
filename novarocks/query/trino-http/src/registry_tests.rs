@@ -2258,7 +2258,14 @@ async fn header_property_catalog_admission_preserves_ready_absent_unavailable_an
             fixture.state.catalogs.ready.identity().unwrap().generation,
             7
         );
-        assert!(fixture.state.catalogs.ready.declarations().next().is_none());
+        assert!(
+            fixture
+                .state
+                .catalogs
+                .ready
+                .lookup("query_partition_filter_required_schemas")
+                .is_ok()
+        );
         assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
         assert!(fixture.state.captured.lock().unwrap().is_empty());
         assert!(!terminal.headers.contains_key("x-trino-set-session"));

@@ -101,6 +101,7 @@ pub fn prepare_hadoop_deployment_configuration(
         read: Default::default(),
         add_files_enabled: false,
         maintenance: Default::default(),
+        session: Default::default(),
         deployment_sensitivity: DeploymentSensitivity {
             uri: false,
             warehouse: warehouse.sensitive,

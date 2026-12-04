@@ -898,7 +898,7 @@ mod implicit_skip_result_tests {
         for sql in [
             "SELECT 1",
             "USE x;\nselect 1;",
-            "USE x; SET SESSION query_timeout = 60; SELECT 1;",
+            "USE x; SET SESSION query_max_run_time = '60s'; SELECT 1;",
             "CREATE TABLE t (x INT); SELECT x FROM t;",
             "USE \"x;y\"; SELECT 'use x; set y=1'; -- trailing comment;",
             "USE x; /* setup; */ SELECT 1; /* trailing; */ ;",
@@ -920,7 +920,7 @@ mod implicit_skip_result_tests {
     #[test]
     fn final_non_rowset_statements_remain_implicitly_skipped() {
         for sql in [
-            "USE x; SET SESSION query_timeout = 60;",
+            "USE x; SET SESSION query_max_run_time = '60s';",
             "USE x;",
             "CREATE TABLE t (x INT);",
             "USE x; INSERT INTO t VALUES (1);",
@@ -1015,7 +1015,7 @@ mod expected_error_code_result_classification_tests {
         let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#;
         let step = SqlStep {
             query_number: 1,
-            sql: "EXPLAIN WITH SESSION explain_detail = 'COSTS'  SELECT 1".to_string(),
+            sql: "EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 1".to_string(),
             meta: crate::types::QueryMeta {
                 skip_result_check: true,
                 query_stats_contract: Some(

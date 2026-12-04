@@ -34,7 +34,7 @@ INSERT INTO ${case_db}.t_scan_pruning VALUES
 
 -- query 2
 -- @skip_result_check=true
-SET SESSION enable_connector_static_predicate_pushdown = false;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
 
 -- query 3
 SELECT id, part_id, payload
@@ -44,7 +44,7 @@ ORDER BY id;
 
 -- query 4
 -- @skip_result_check=true
-SET SESSION enable_connector_static_predicate_pushdown = true;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 
 -- query 5
 SELECT id, part_id, payload

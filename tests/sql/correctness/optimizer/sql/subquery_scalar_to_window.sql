@@ -57,7 +57,7 @@ WHERE p_partkey = l_partkey
   AND l_quantity < (SELECT 2 * avg(l_quantity) FROM ${case_db}.wm_line WHERE l_partkey = p_partkey);
 -- query 12
 
-SET SESSION disable_optimizer_rules = 'ApplyToWindow';
+SET SESSION novarocks_disable_optimizer_rules = 'ApplyToWindow';
 -- query 13
 
 -- With ApplyToWindow disabled, falls back to the outer JOIN form.
@@ -70,7 +70,7 @@ WHERE p_partkey = l_partkey
   AND l_quantity < (SELECT 2 * avg(l_quantity) FROM ${case_db}.wm_line WHERE l_partkey = p_partkey);
 -- query 14
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 15
 -- B2 has one row. The scalar comparison is false and the last conjunct is not needed.

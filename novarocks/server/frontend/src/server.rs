@@ -2562,7 +2562,7 @@ mod tests {
                 novarocks_query::session_value::SessionValue::try_new(
                     None,
                     None,
-                    vec![("query_timeout".into(), "1".into())],
+                    vec![("query_max_run_time".into(), "1s".into())],
                     None,
                     novarocks_result_types::ClientPresentationFamily::TrinoJson(
                         novarocks_result_types::TrinoJsonFacts::default(),

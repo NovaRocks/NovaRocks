@@ -95,7 +95,6 @@ pub fn reject_if_iceberg_mv_table_with_ports(
     let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &instance_id)
         .map_err(|error| format!("acquire exact Iceberg generation for MV guard: {error}"))?;
     let context = crate::connector::connector_request_context(
-        None,
         novarocks_spi::connector::ConnectorStopOwner::new().view(),
     )?;
     reject_if_iceberg_mv_table_with_planning_pin_and_context(

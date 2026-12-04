@@ -21,6 +21,8 @@ fixture_catalogs = ["ice_hadoop"]
 [impact]
 paths = [
     "novarocks/sql/planner/src/analysis/cte.rs",
+    "novarocks/sql/planner/src/analyzer/recursive_cte.rs",
+    "novarocks/sql/planner/src/analyzer/query_prepass/",
     "novarocks/sql/planner/src/optimizer/cte_rewrite.rs",
     "novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs",
     "novarocks/execution/physical-plan/src/wait_graph.rs",

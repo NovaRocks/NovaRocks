@@ -127,6 +127,18 @@ impl ColumnRefFactory {
         Some(crate::analysis::LocalBindingId(id))
     }
 
+    pub(crate) fn try_reserve_columns(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        use novarocks_type_contract::CompileControlError::ResourceExhausted;
+        let count = u32::try_from(additional).map_err(|_| ResourceExhausted)?;
+        self.next_id.checked_add(count).ok_or(ResourceExhausted)?;
+        self.columns
+            .try_reserve(additional)
+            .map_err(|_| ResourceExhausted)
+    }
+
     /// Allocate a new [`ColumnId`] for a column with the given metadata.
     pub(crate) fn create(
         &mut self,

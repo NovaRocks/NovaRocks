@@ -21,7 +21,9 @@ use novarocks_query::sql::session::registry::{
     PropertyDeclaration, SessionPropertyError, SessionPropertyInputs, SessionPropertyType,
     SessionPropertyValue,
 };
-use novarocks_spi::connector::ConnectorProviderBindingKey;
+use novarocks_spi::connector::{
+    ConnectorProviderBindingKey, ConnectorSessionDefault, ConnectorSessionDefaultValue,
+};
 
 pub const INCREMENTAL_REFRESH_ENABLED: &str = "incremental_refresh_enabled";
 const DEFAULT_INCREMENTAL_REFRESH_ENABLED: bool = true;
@@ -40,18 +42,30 @@ pub fn incremental_refresh_enabled_declaration() -> Result<PropertyDeclaration, 
     )
 }
 
-/// Resolve the manual refresh setting against the actual target placement.
-/// The legacy FULL syntax affects this one request.
-pub fn manual_refresh_is_full(
-    inputs: &SessionPropertyInputs,
-    target: &ConnectorProviderBindingKey,
-    legacy_full: bool,
+/// Choose the preference for new work after any original recovery decision.
+pub fn new_refresh_prefers_full(
+    inputs: Option<&SessionPropertyInputs>,
+    target: &novarocks_spi::connector::ConnectorControlBinding,
+    requested_full: bool,
 ) -> Result<bool, &'static str> {
-    let incremental =
-        match inputs.read_catalog_override_for_binding(target, INCREMENTAL_REFRESH_ENABLED) {
-            Some(SessionPropertyValue::Boolean(value)) => *value,
-            None => DEFAULT_INCREMENTAL_REFRESH_ENABLED,
-            Some(_) => return Err("MV refresh received a non-boolean validated session property"),
-        };
-    Ok(legacy_full || !incremental)
+    if requested_full {
+        return Ok(true);
+    }
+    let key = ConnectorProviderBindingKey {
+        instance_id: target.descriptor().instance_id.clone(),
+        incarnation: target.incarnation(),
+    };
+    match inputs.and_then(|inputs| {
+        inputs.read_catalog_override_for_binding(&key, INCREMENTAL_REFRESH_ENABLED)
+    }) {
+        Some(SessionPropertyValue::Boolean(value)) => Ok(!value),
+        Some(_) => Err("MV refresh received a non-boolean validated session property"),
+        None => match target.session_defaults().get(INCREMENTAL_REFRESH_ENABLED) {
+            Some(
+                ConnectorSessionDefault::Public(ConnectorSessionDefaultValue::Boolean(value))
+                | ConnectorSessionDefault::Private(ConnectorSessionDefaultValue::Boolean(value)),
+            ) => Ok(!value),
+            _ => Err("MV refresh has no bound catalog incremental refresh default"),
+        },
+    }
 }

@@ -201,7 +201,6 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
     run.publication = Some(OriginalStatisticsPublication::new(Box::new(session), ready));
     let context = crate::connector::connector_request_context_for_query_on_runtime(
         &tokio::runtime::Handle::current(),
-        None,
         QueryCancellationView::governed(
             run.typed
                 .as_ref()

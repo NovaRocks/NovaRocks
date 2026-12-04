@@ -3,9 +3,11 @@
 # information. Licensed under the Apache License, Version 2.0.
 """G1 comparison rejects protocol drift; released-engine execution stays explicit."""
 import sys
+import json
 from pathlib import Path
 import unittest
 import subprocess
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -23,6 +25,29 @@ def number(text):
 
 def result(sig, values):
     return {"columns": [{"name": "value", "typeSignature": sig}], "data": [[value] for value in values]}
+
+
+class CliSessionTests(unittest.TestCase):
+    def test_replay_requires_the_original_default_and_the_recursive_fourth_row(self):
+        csv_output = (
+            b'"max_recursion_depth","3","3","integer","Maximum depth"\n'
+            b'"max_recursion_depth","2","3","integer","Maximum depth"\n'
+            b'"max_recursion_depth","3","3","integer","Maximum depth"\n'
+            b'"depth_rows","1"\n"depth_rows","2"\n"depth_rows","3"\n"depth_rows","4"\n'
+            b'"use_schema","0"\n'
+        )
+        self.assertEqual(probe.cli_session_observations(csv_output), {
+            "depth_value_and_default": [["3", "3"], ["2", "3"], ["3", "3"]],
+            "recursive_rows_after_reset": [1, 2, 3, 4],
+            "first_id_from_used_schema": 0,
+        })
+        for before, after, message in (
+            (b'"2","3","integer"', b'"2","2","integer"', "SET and RESET"),
+            (b'"depth_rows","4"\n', b'', "recursion did not converge"),
+            (b'"use_schema","0"\n', b'', "fixture schema"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(probe.ProbeFailure, message):
+                probe.cli_session_observations(csv_output.replace(before, after))
 
 
 class ComparisonTests(unittest.TestCase):
@@ -137,6 +162,48 @@ class ReferenceInputTests(unittest.TestCase):
         value.nova_catalog = "preset"
         return value
 
+    def test_cli_requires_both_exact_type_rejections_before_interrupt(self):
+        prefix = b"Query 20261203_155848_00001_lfnzz failed: [sql.analyze.type_mismatch] Unknown type: "
+        location = b" at line 1 column 18\n"
+        largeint = prefix + b"largeint" + location
+        decimal256 = prefix + b"decimal256" + location
+
+        def rejected(stderr, returncode=1, stdout=b""):
+            return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+        for observed_largeint, observed_decimal, failure in (
+            (rejected(largeint), rejected(decimal256), None),
+            (rejected(largeint, returncode=0), rejected(decimal256), "LARGEINT"),
+            (rejected(b"", stdout=largeint), rejected(decimal256), "LARGEINT"),
+            (rejected(largeint.replace(b"sql.analyze.type_mismatch", b"sql.admit.client_type_unsupported")),
+             rejected(decimal256), "LARGEINT"),
+            (rejected(largeint), rejected(decimal256.replace(b"decimal256", b"decimal256_extra")), r"DECIMAL256\(50,0\)"),
+        ):
+            with self.subTest(failure=failure):
+                value = self.probe()
+                value.namespace = "probe_scope"
+                value.require_catalog = Mock()
+                value.prepare_tables = Mock()
+                value.interrupt_cli = Mock()
+                value.invoke_cli = Mock(side_effect=[
+                    subprocess.CompletedProcess([], 0, (b"x" * 11000 + b"\n") * 96, b""),
+                    subprocess.CompletedProcess([], 0, b"", b""),
+                    subprocess.CompletedProcess([], 0, b"CREATE TABLE\n", b""),
+                    observed_largeint,
+                    observed_decimal,
+                ])
+                with patch.object(probe.runtime, "atomic_bytes"), patch.object(probe, "cli_session_observations"), \
+                        patch.object(probe, "write_json") as write:
+                    if failure is None:
+                        value.cli()
+                        value.interrupt_cli.assert_called_once()
+                        self.assertEqual(write.call_args.args[1]["status"], "PASS")
+                    else:
+                        with self.assertRaisesRegex(probe.ProbeFailure, failure):
+                            value.cli()
+                        value.interrupt_cli.assert_not_called()
+                        write.assert_not_called()
+
     def test_all_probe_modes_allocate_valid_distinct_scratch_names(self):
         identity = ScratchIdentity.create("s3://test-bucket/worktree")
         names = {identity.resource_name(purpose) for purpose in probe.SCRATCH_PURPOSES.values()}
@@ -228,17 +295,23 @@ class ReferenceInputTests(unittest.TestCase):
             value.jdbc()
         value.command.assert_not_called()
 
-    def test_jdbc_requires_validated_version_json_and_both_prepared_modes(self):
+    def test_jdbc_requires_version_results_prepared_modes_and_timeout_effects(self):
         validated = b"JDBC_PROBE_OK validated=true server_version=server-build\n"
         json_values = b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true\n"
         variant = b"JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true\n"
         show = b"JDBC_SHOW_OK catalogs=true filtered=true tables=true functions=true\n"
         named = b"JDBC_PREPARED_OK explicitPrepare=true\n"
         immediate = b"JDBC_PREPARED_OK explicitPrepare=false\n"
+        timeout_fields = b" configured=2s override=1s reset=2s fresh=2s prepared=true\n"
+        named_timeout = b"JDBC_SESSION_TIMEOUT_OK explicitPrepare=true" + timeout_fields
+        immediate_timeout = b"JDBC_SESSION_TIMEOUT_OK explicitPrepare=false" + timeout_fields
+        runtime_evidence = validated + json_values + variant + show
         for output, error in [
-            (validated + json_values + variant + show + named + immediate, None),
-            (validated + json_values + variant + show + named, "prepared mode"),
-            (validated + json_values + variant + show + immediate, "prepared mode"),
+            (runtime_evidence + named + immediate + named_timeout + immediate_timeout, None),
+            (runtime_evidence + named + named_timeout, "prepared mode.*false"),
+            (runtime_evidence + immediate + immediate_timeout, "prepared mode.*true"),
+            (runtime_evidence + named + immediate + immediate_timeout, "timeouts.*true"),
+            (runtime_evidence + named + immediate + named_timeout, "timeouts.*false"),
             (validated + json_values + show + named + immediate, "Variant object"),
             (validated + variant + show + named + immediate, "direct and nested JSON"),
             (validated + json_values + variant + named + immediate, "SHOW metadata and rows"),
@@ -253,16 +326,20 @@ class ReferenceInputTests(unittest.TestCase):
             value.spark = Mock()
             value.require_catalog = Mock()
             value.command = Mock(return_value=subprocess.CompletedProcess([], 0, output, b""))
+            value.jdbc_queued_timeouts = Mock(return_value={"holder_query_id": "holder", "terminals": []})
             with self.subTest(output=output), patch.object(probe, "write_json") as write:
                 if error is None:
                     value.jdbc()
                     self.assertEqual(write.call_args.args[1]["status"], "PASS")
+                    self.assertEqual(write.call_args.args[1]["session_timeout"]["override"], "1s")
+                    self.assertEqual(write.call_args.args[1]["queue"]["holder_query_id"], "holder")
                     self.assertEqual(write.call_args.args[1]["json"], ["direct", "nested", "sql_null", "json_null"])
                     self.assertEqual(write.call_args.args[1]["show"], ["catalogs", "filtered", "tables", "functions"])
                 else:
                     with self.assertRaisesRegex(probe.ProbeFailure, error):
                         value.jdbc()
                     write.assert_not_called()
+                    value.jdbc_queued_timeouts.assert_not_called()
             self.assertTrue(value.namespace_intent)
             value.ledger.assert_called_once()
             self.assertIn("ice_rest.probe_scope.jdbc_prepared", value.spark.call_args.args[0])
@@ -271,6 +348,61 @@ class ReferenceInputTests(unittest.TestCase):
             self.assertEqual(command[command.index("--image") + 1], "exact-entry-image")
             self.assertEqual(command[command.index("--jdbc-jar") + 1], "/declared/driver.jar")
             self.assertEqual(command[-1], "preset.probe_scope.jdbc_prepared")
+
+    def test_jdbc_queue_requires_live_admission_and_original_terminal_for_both_modes(self):
+        holder_id, named_id, immediate_id = ("h" * 27, "n" * 27, "i" * 27)
+
+        def completion(mode, query_id, code=131075):
+            stdout = (f"JDBC_QUEUED_TIMEOUT_OK explicitPrepare={mode} query_id={query_id}"
+                      f" error_code={code}\n").encode()
+            return subprocess.CompletedProcess([], 0, stdout, b"")
+
+        for mode_failure in ("none", "missing_wait", "wrong_code", "reused_identity"):
+            with self.subTest(failure=mode_failure):
+                value = self.probe()
+                live = f"{value.args.nova}/v1/statement/executing/{holder_id}/slug"
+                initial = json.dumps({"id": holder_id, "nextUri": f"{live}/0"}).encode()
+                executing = json.dumps({"id": holder_id, "nextUri": f"{live}/1"}).encode()
+                value.request = Mock(side_effect=[(200, b"", initial), (200, b"", executing), (204, b"", b"")])
+                value.invoke_jdbc = Mock(side_effect=[
+                    completion("true", named_id),
+                    completion("false", named_id if mode_failure == "reused_identity" else immediate_id,
+                               131075 if mode_failure != "wrong_code" else 131072),
+                ])
+
+                def observe(expected, *, stop=None):
+                    if expected == (2, 1, 1) and mode_failure == "missing_wait":
+                        raise probe.ProbeFailure("no observed waiter")
+                    return {"observed": expected}
+
+                value.wait_jdbc_workload = Mock(side_effect=observe)
+                with patch.object(probe.runtime, "atomic_bytes"), patch.object(probe, "write_json") as write:
+                    if mode_failure == "none":
+                        result = value.jdbc_queued_timeouts()
+                        self.assertEqual([entry["query_id"] for entry in result["terminals"]],
+                                         [named_id, immediate_id])
+                        self.assertEqual([entry[0][0].name for entry in write.call_args_list],
+                                         ["idle.json", "before-true.json", "waiting-true.json", "after-true.json",
+                                          "before-false.json", "waiting-false.json", "after-false.json", "holder-delete.json"])
+                    else:
+                        with self.assertRaisesRegex(probe.ProbeFailure, "observed waiter|EXCEEDED_TIME_LIMIT"):
+                            value.jdbc_queued_timeouts()
+                self.assertEqual(value.request.call_args.args[1:3], ("DELETE", f"{live}/1"))
+                self.assertTrue(value.request.call_args.kwargs["cleanup"])
+
+    def test_jdbc_queue_observer_rejects_a_closed_window_without_a_waiter(self):
+        value = self.probe(metrics="http://127.0.0.1:9090/metrics?type=json")
+        value.budget = Mock()
+        stop = Event()
+
+        def no_waiter(*args, **kwargs):
+            stop.set()
+            return 200, b"", b'{"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
+
+        value.request = Mock(side_effect=no_waiter)
+        with self.assertRaisesRegex(probe.ProbeFailure, "without an observed FE admission waiter"):
+            value.wait_jdbc_workload((2, 1, 1), stop=stop)
+        self.assertEqual(value.request.call_args.args[2], "http://127.0.0.1:9090/v1/frontend/state")
 
     def test_entry_image_argument_is_forwarded_unchanged(self):
         value = self.probe()

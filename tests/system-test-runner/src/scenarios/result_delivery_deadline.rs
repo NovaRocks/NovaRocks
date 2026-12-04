@@ -450,7 +450,9 @@ pub(super) fn set_query_timeout(
     timeout_seconds: u64,
     live_uri: &mut Option<String>,
 ) -> Result<Value> {
-    let mut page = actor.submit(&format!("SET SESSION query_timeout = {timeout_seconds}"))?;
+    let mut page = actor.submit(&format!(
+        "SET SESSION query_max_run_time = '{timeout_seconds}s'"
+    ))?;
     *live_uri = page.next_uri()?;
     let set_id = page.json()?["id"]
         .as_str()
@@ -482,7 +484,7 @@ pub(super) fn set_query_timeout(
         };
         page = actor.get(uri)?;
     };
-    let expected_effect = format!("query_timeout={timeout_seconds}");
+    let expected_effect = format!("query_max_run_time={timeout_seconds}s");
     ensure!(
         terminal["stats"]["state"] == "FINISHED"
             && terminal["columns"] == json!([])

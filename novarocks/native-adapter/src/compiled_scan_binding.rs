@@ -58,14 +58,11 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
 };
 use novarocks_local_program::{FilterConsumerAtExpr, LocalProgram, ProgramNodeKind, StaticLayout};
+use novarocks_spi::connector::ConnectorStopView;
 use novarocks_spi::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_spi::connector::read_stack::{
     Assignment, CompleteAllDynamicFilter, ConnectorDataCacheOptions,
     ConnectorPageSourceProviderOptions, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
-};
-use novarocks_spi::connector::{
-    ConnectorRequestContext, ConnectorStopView, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
 use novarocks_worker::typed_connector_runtime::TypedConnectorScanSource;
 use novarocks_worker::typed_scan_filter::TypedScanLiveDynamicFilterFactory;
@@ -431,23 +428,17 @@ pub(crate) fn bind_compiled_scan(
         .scan_sources
         .issue(scan_node)
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
-    let (_, query_expire) = novarocks_execution::runtime::query_options::query_expire_durations(
-        Some(task.query_options),
-    );
     // One execution source per Task and scan node: its requests' I/O is
     // scheduled under this scope and admitted to these operations.
-    let request = ConnectorRequestContext::try_new(
-        std::time::Instant::now() + query_expire,
-        task.stop.clone(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    )
-    .map(|request| {
-        request
-            .with_storage_resolver(task.runtime.storage_resolver())
-            .with_execution_source(range_scope, operations)
-    })
-    .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
+    let request = task
+        .query_options
+        .connector_request_context(task.stop.clone())
+        .map(|request| {
+            request
+                .with_storage_resolver(task.runtime.storage_resolver())
+                .with_execution_source(range_scope, operations)
+        })
+        .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     let reader_policy = reader_policy(task.query_options)
         .map_err(|source| CompiledScanBindingError::at_failure(scan_node, source))?;
 
@@ -622,7 +613,6 @@ fn reader_policy(
         Some(options),
     )?;
     Ok(ConnectorPageSourceProviderOptions {
-        enable_parquet_reader_page_index: options.enable_parquet_reader_page_index(),
         data_cache: ConnectorDataCacheOptions {
             enable_scan_datacache: cache.enable_scan_datacache,
             enable_populate_datacache: cache.enable_populate_datacache,

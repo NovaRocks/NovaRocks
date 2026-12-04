@@ -60,11 +60,11 @@ INSERT INTO ice_rest_mv.ns_${uuid0}.orders (k1, v2) VALUES ROW(4, 7);
 -- @result_not_contains=__nova_base_row_id
 -- @result_contains=source: IcebergDeltaTable
 -- @result_contains=source: IcebergMvContentTarget
-SET SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_explain_detail = 'VERBOSE'
 ;
 EXPLAIN  REFRESH MATERIALIZED VIEW pir8_pf_mv_${uuid0}
 ;
-RESET SESSION explain_detail;
+RESET SESSION novarocks_explain_detail;
 
 -- query 5
 SELECT 'pir8_mv_refresh_shape_ok' AS status;

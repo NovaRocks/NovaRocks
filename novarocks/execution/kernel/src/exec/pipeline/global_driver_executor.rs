@@ -321,29 +321,14 @@ impl DriverGroupCompletion {
     }
 
     pub fn wait_timeout(&self, timeout: Duration, err: ExecutionFailure) -> ExecutionResult<()> {
-        self.wait_timeout_with_local_cancel(timeout, err, || {})
-    }
-
-    pub(crate) fn wait_timeout_with_local_cancel<F>(
-        &self,
-        timeout: Duration,
-        err: ExecutionFailure,
-        on_timeout: F,
-    ) -> ExecutionResult<()>
-    where
-        F: FnOnce(),
-    {
         let deadline = Instant::now() + timeout;
         let mut st = self.mu.lock().expect("fragment completion lock");
         while st.remaining > 0 {
             let now = Instant::now();
             if now >= deadline {
                 drop(st);
-                // Time does not prove exit. Submit the real deadline cause,
-                // request local stand-down even if an earlier cause won, and
-                // still join the exact submitted driver group.
+                // Publish the cause and still join the actual driver group.
                 self.fail(err);
-                on_timeout();
                 return self.wait();
             }
             let (guard, _) = self
@@ -528,6 +513,19 @@ impl DriverRunner {
 
     pub(crate) fn should_abort_immediately(&self) -> bool {
         self.should_abort()
+    }
+
+    pub(crate) fn active_query_deadline(
+        &self,
+    ) -> Option<&crate::runtime::query_options::InstalledQueryDeadline> {
+        if self.should_abort_immediately() {
+            return None;
+        }
+        self.task_ctx
+            .runtime_state()
+            .query_options()?
+            .query_deadline
+            .as_ref()
     }
 
     pub(crate) fn finish_due_to_abort(self) -> Option<Self> {
@@ -728,6 +726,13 @@ impl DriverExecutorExitProbes {
 }
 
 impl GlobalDriverExecutor {
+    pub(crate) fn query_deadline_shortened(
+        &self,
+        clock: &crate::runtime::query_options::InstalledQueryDeadline,
+    ) {
+        self.event_dispatcher.query_deadline_shortened(clock);
+    }
+
     pub fn new(num_threads: usize) -> Self {
         Self::with_queue_observation(num_threads, None)
     }

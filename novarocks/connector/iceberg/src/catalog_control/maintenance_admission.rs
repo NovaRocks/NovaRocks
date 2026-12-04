@@ -38,6 +38,7 @@ pub(super) fn validate_retention_procedure(
     table_name: &str,
     retention: ConnectorMaintenanceRetention,
     configuration: IcebergCatalogMaintenanceConfig,
+    private_default: bool,
 ) -> Result<(), ConnectorError> {
     let (name, catalog_minimum, config_property, session_property) = match procedure {
         RetentionProcedure::ExpireSnapshots => (
@@ -69,6 +70,11 @@ pub(super) fn validate_retention_procedure(
     }
     let minimum = retention.session_minimum.unwrap_or(catalog_minimum);
     if retention.requested.is_shorter_than(minimum) {
+        let minimum = if retention.session_minimum.is_none() && private_default {
+            "<redacted>".to_owned()
+        } else {
+            minimum.to_string()
+        };
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             format!(
@@ -106,7 +112,8 @@ mod tests {
                     None,
                     "s.t",
                     inputs("168h", None),
-                    catalog
+                    catalog,
+                    false,
                 )
                 .is_ok()
             );
@@ -117,6 +124,7 @@ mod tests {
                 "s.t",
                 inputs("24h", Some("168h")),
                 catalog,
+                false,
             )
             .unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -128,7 +136,8 @@ mod tests {
                     None,
                     "s.t",
                     inputs("24h", Some("1d")),
-                    catalog
+                    catalog,
+                    false,
                 )
                 .is_ok()
             );
@@ -157,6 +166,7 @@ mod tests {
                     "s.t",
                     inputs("1d", None),
                     catalog,
+                    false,
                 )
                 .unwrap_err();
                 assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);

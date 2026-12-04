@@ -29,7 +29,7 @@ ORDER BY a;
 
 -- @skip_result_check=true
 -- @result_contains=__cse_
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) AS x,
        (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) + CAST(a AS DOUBLE) AS y
 FROM ${case_db}.cse_projection_t
@@ -43,11 +43,11 @@ SELECT (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) AS x,
 FROM ${case_db}.cse_projection_t
 ORDER BY a;
 
-SET SESSION enable_common_subexpr_reuse = false;
+SET SESSION novarocks_enable_common_subexpr_reuse = false;
 
 -- @skip_result_check=true
 -- @result_not_contains=__cse_
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) AS x,
        (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) + CAST(a AS DOUBLE) AS y
 FROM ${case_db}.cse_projection_t
@@ -61,19 +61,19 @@ SELECT (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) AS x,
 FROM ${case_db}.cse_projection_t
 ORDER BY a;
 
-SET SESSION enable_common_subexpr_reuse = true;
+SET SESSION novarocks_enable_common_subexpr_reuse = true;
 
-SET SESSION disable_optimizer_rules = 'CommonSubexpressionReuse';
+SET SESSION novarocks_disable_optimizer_rules = 'CommonSubexpressionReuse';
 
 -- @skip_result_check=true
 -- @result_not_contains=__cse_
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) AS x,
        (CAST(a AS DOUBLE) + CAST(b AS DOUBLE)) + CAST(a AS DOUBLE) AS y
 FROM ${case_db}.cse_projection_t
 ORDER BY a;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 CREATE TABLE ${case_db}.cse_json_path_t (k BIGINT, doc VARCHAR, divisor BIGINT);
 INSERT INTO ${case_db}.cse_json_path_t VALUES
@@ -85,7 +85,7 @@ INSERT INTO ${case_db}.cse_json_path_t VALUES
 
 -- @skip_result_check=true
 -- @result_contains=__cse_
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) AS a,
        JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) + k AS shifted
 FROM ${case_db}.cse_json_path_t ORDER BY k;
@@ -94,11 +94,11 @@ SELECT JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) A
        JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) + k AS shifted
 FROM ${case_db}.cse_json_path_t ORDER BY k;
 
-SET SESSION enable_common_subexpr_reuse = false;
+SET SESSION novarocks_enable_common_subexpr_reuse = false;
 
 -- @skip_result_check=true
 -- @result_not_contains=__cse_
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) AS a,
        JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) + k AS shifted
 FROM ${case_db}.cse_json_path_t ORDER BY k;
@@ -107,7 +107,7 @@ SELECT JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) A
        JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) + k AS shifted
 FROM ${case_db}.cse_json_path_t ORDER BY k;
 
-SET SESSION enable_common_subexpr_reuse = true;
+SET SESSION novarocks_enable_common_subexpr_reuse = true;
 
 SELECT k,
        JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT) AS a,

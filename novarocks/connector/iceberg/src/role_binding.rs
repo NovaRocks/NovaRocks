@@ -393,8 +393,13 @@ pub struct IcebergExecutionRoleBindingFactory {
     read_options: IcebergPageSourceProviderOptions,
     rest_authorities:
         Option<Arc<BTreeMap<CatalogHandle, Arc<crate::IcebergExecutionRestAuthority>>>>,
-    static_storage:
-        Arc<BTreeMap<CatalogHandle, Option<crate::catalog_config::IcebergS3Deployment>>>,
+    static_catalogs: Option<Arc<BTreeMap<CatalogHandle, IcebergExecutionCatalogDeployment>>>,
+}
+
+#[derive(Clone)]
+pub struct IcebergExecutionCatalogDeployment {
+    pub storage: Option<crate::catalog_config::IcebergS3Deployment>,
+    pub parquet_use_column_index: bool,
 }
 
 impl IcebergExecutionRoleBindingFactory {
@@ -406,15 +411,15 @@ impl IcebergExecutionRoleBindingFactory {
             resources,
             read_options,
             rest_authorities: None,
-            static_storage: Arc::new(BTreeMap::new()),
+            static_catalogs: None,
         }
     }
 
-    pub fn with_static_storage(
+    pub fn with_static_catalogs(
         mut self,
-        storage: BTreeMap<CatalogHandle, Option<crate::catalog_config::IcebergS3Deployment>>,
+        catalogs: BTreeMap<CatalogHandle, IcebergExecutionCatalogDeployment>,
     ) -> Self {
-        self.static_storage = Arc::new(storage);
+        self.static_catalogs = Some(Arc::new(catalogs));
         self
     }
 
@@ -464,10 +469,30 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
             .rest_authorities
             .as_ref()
             .and_then(|authorities| authorities.get(&catalog_handle));
-        let storage = self.static_storage.get(&catalog_handle);
-        if storage.is_some() {
+        let deployment = if let Some(catalogs) = self.static_catalogs.as_ref() {
             require_public_static_properties(catalog_properties)?;
-        }
+            Some(catalogs.get(&catalog_handle).ok_or_else(|| {
+                invalid_definition(
+                    "Iceberg BE requires the exact role-local catalog definition".into(),
+                )
+            })?)
+        } else {
+            None
+        };
+        let mut read_options = self.read_options.clone();
+        read_options.reader_options.enable_parquet_reader_page_index = match deployment {
+            Some(deployment) => deployment.parquet_use_column_index,
+            None => catalog_properties
+                .execution_properties()
+                .iter()
+                .find(|property| property.key() == crate::catalog_config::PARQUET_USE_COLUMN_INDEX)
+                .map(|property| novarocks_config_value::parse_boolean(property.value()))
+                .transpose()
+                .map_err(|_| {
+                    invalid_definition("parquet.use-column-index requires true or false".into())
+                })?
+                .unwrap_or(true),
+        };
         let bind_resources =
             |binding: &crate::access_binding::IcebergReadBinding| -> Result<_, ConnectorError> {
                 let mut binding = binding
@@ -476,15 +501,14 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
                 if let Some(authority) = authority {
                     binding = binding.with_execution_rest_authority(Arc::clone(authority));
                 }
-                match storage {
-                    Some(storage) => {
-                        binding.bind_role_deployment(catalog_properties, storage.as_ref())
-                    }
+                match deployment {
+                    Some(deployment) => binding
+                        .bind_role_deployment(catalog_properties, deployment.storage.as_ref()),
                     None => Ok(binding),
                 }
             };
         let read_binding = bind_resources(self.resources.read_binding())?;
-        let typed_read = IcebergTypedProviderFactory::new(read_binding, self.read_options.clone())
+        let typed_read = IcebergTypedProviderFactory::new(read_binding, read_options)
             .build(catalog_properties)
             .map_err(ConnectorMaterializationError::from)?;
         // The write-stack execution and both codec facets are minted from the

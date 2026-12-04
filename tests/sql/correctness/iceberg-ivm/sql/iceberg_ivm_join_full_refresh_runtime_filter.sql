@@ -23,10 +23,10 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
-SET SESSION enable_global_runtime_filter = true;
-SET SESSION global_runtime_filter_wait_timeout = 5000;
-SET SESSION runtime_filter_scan_wait_time = 5000;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
+SET SESSION enable_dynamic_filtering = true;
+SET SESSION novarocks_global_runtime_filter_wait_timeout = 5000;
+SET SESSION novarocks_runtime_filter_scan_wait_time = 5000;
 CREATE TABLE facts (k BIGINT, amount BIGINT)
 WITH (format_version = 3, partitioning = ARRAY['k']);
 CREATE TABLE chosen_keys (k BIGINT, category VARCHAR) WITH (format_version = 3);

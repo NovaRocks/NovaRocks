@@ -35,21 +35,17 @@ use novarocks_execution::runtime::task::ExecutionFailure;
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
 
 use novarocks_connector_contract::ConnectorWriteRecipe;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
     TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
 };
-use novarocks_execution::runtime::query_options::{QueryOptions, query_expire_durations};
+use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
+use novarocks_spi::connector::ConnectorStopView;
 use novarocks_spi::connector::write_stack::validate_writer_handle_bytes;
-use novarocks_spi::connector::{
-    ConnectorRequestContext, ConnectorStopView, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
 use novarocks_types::UniqueId;
 use novarocks_worker::TypedScanRuntime;
 use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
@@ -428,15 +424,11 @@ pub(crate) fn bind_compiled_writer(
         uuid_bytes(task.task_key.high(), task.task_key.low()),
         0,
     );
-    let (_, query_expire) = query_expire_durations(Some(task.query_options));
-    let request_context = ConnectorRequestContext::try_new(
-        Instant::now() + query_expire,
-        task.stop.clone(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    )
-    .map(|context| context.with_storage_resolver(task.runtime.storage_resolver()))
-    .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
+    let request_context = task
+        .query_options
+        .connector_request_context(task.stop.clone())
+        .map(|context| context.with_storage_resolver(task.runtime.storage_resolver()))
+        .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
     let execution = ObservedConnectorWriteExecution::new(
         binding.execution(),
         execution_id,

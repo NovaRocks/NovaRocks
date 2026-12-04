@@ -837,6 +837,9 @@ pub enum RowCountAssertionSpec {
         desired_rows: u64,
         comparison: RowCountAssertion,
     },
+    /// Consume the next recursive round globally. A row is a depth violation;
+    /// successful exhaustion yields no rows.
+    RecursionProbe { max_depth: std::num::NonZeroU32 },
     PerKeyAtMostOne {
         applicability: crate::AssertionApplicability,
         declared_violation: Option<novarocks_failure_types::FailureReason>,

@@ -269,9 +269,9 @@ mod tests {
                 OpKind::CTEConsume,
             ),
             (
-                Operator::LogicalAssertOneRow(AssertOneRowOp {
-                    subquery_text: "select 1".to_string(),
-                }),
+                Operator::LogicalAssertOneRow(AssertOneRowOp(
+                    crate::planner::payload::PlanAssertOneRowNode::global_at_most_one("select 1"),
+                )),
                 OpKind::AssertOneRow,
             ),
             (

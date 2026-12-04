@@ -1618,6 +1618,32 @@ mod is_known_rule_name_tests {
     }
 
     #[test]
+    fn optimize_preserves_recursion_probe_depth_through_both_bridges() {
+        use crate::planner::logical::LogicalPlanKind;
+        use crate::planner::payload::{PlanAssertOneRowNode, PlanValuesNode};
+
+        let depth = NonZeroU32::new(2).unwrap();
+        let plan = LogicalPlanNode::new(
+            LogicalPlanKind::AssertOneRow(PlanAssertOneRowNode::recursion_probe(depth)),
+            vec![LogicalPlanNode::new(
+                LogicalPlanKind::Values(PlanValuesNode {
+                    rows: vec![],
+                    columns: vec![],
+                }),
+                vec![],
+                None,
+            )],
+            None,
+        );
+        let optimized =
+            optimize_logical(plan, &HashMap::new(), ColumnRefFactory::new(), Vec::new()).unwrap();
+        assert!(
+            matches!(&optimized.op, Operator::PhysicalAssertOneRow(assertion)
+            if assertion.0.recursion_probe_depth == Some(depth))
+        );
+    }
+
+    #[test]
     fn optimize_rejects_residual_apply_when_rule_disabled() {
         use std::collections::{HashMap, HashSet};
 

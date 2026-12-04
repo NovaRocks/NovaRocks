@@ -27,7 +27,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, Schema, SchemaRef};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorExecutionResources};
 use novarocks_value_arrays::{reachability::SelectionSet, visit_reachable_child_rows_observed};
 
 /// Value failures remain distinct from broken writer contracts until the
@@ -166,6 +166,7 @@ pub(super) fn adapt_temporal_batch(
     input: &RecordBatch,
     target: &SchemaRef,
     temporals: &[TemporalReadProjection],
+    resources: Option<&ConnectorExecutionResources>,
 ) -> Result<RecordBatch, WriteAdaptationError> {
     validate_temporal_batch_schema(input.schema().as_ref(), target, temporals)?;
     if temporals.iter().all(TemporalReadProjection::is_identity) {
@@ -174,6 +175,13 @@ pub(super) fn adapt_temporal_batch(
     let input_schema = input.schema();
     let mut fields = Vec::with_capacity(input.num_columns());
     let mut columns = Vec::with_capacity(input.num_columns());
+    let mut allocate = |layout, allocate: &mut dyn FnMut() -> bool| match resources {
+        Some(resources) => resources.run_allocation(layout, allocate),
+        None => {
+            allocate();
+            Ok(())
+        }
+    };
     for ((array, field), projection) in input
         .columns()
         .iter()
@@ -181,7 +189,7 @@ pub(super) fn adapt_temporal_batch(
         .zip(temporals)
     {
         let array = projection
-            .write(array, field.name())
+            .write_with_allocation(array, field.name(), &mut allocate)
             .map_err(WriteAdaptationError::Temporal)?;
         fields.push(
             field

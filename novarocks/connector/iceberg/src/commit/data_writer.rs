@@ -46,6 +46,7 @@ use novarocks_iceberg::iceberg::writer::file_writer::location_generator::{
 };
 use novarocks_iceberg::iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
 use novarocks_iceberg::iceberg::writer::{IcebergWriter, IcebergWriterBuilder};
+use novarocks_spi::connector::ConnectorExecutionResources;
 use parquet::file::properties::WriterProperties;
 
 use novarocks_iceberg::commit::report as iceberg_report;
@@ -162,6 +163,7 @@ pub struct StagedWriteContext {
     writer_schema: SchemaRef,
     annotated_schema: arrow::datatypes::SchemaRef,
     temporal_storage: Option<Box<[crate::temporal::TemporalReadProjection]>>,
+    resources: Option<ConnectorExecutionResources>,
     /// Target table partition spec id reported in sink commit metadata. The
     /// staged writer may use synthetic metadata for schema/partition binding,
     /// but the coordinator must commit files under the real target spec id.
@@ -223,6 +225,7 @@ impl StagedWriteContext {
             writer_schema,
             annotated_schema,
             temporal_storage: None,
+            resources: None,
             partition_spec_id,
             target_file_size_bytes:
                 crate::iceberg::spec::TableProperties::PROPERTY_WRITE_TARGET_FILE_SIZE_BYTES_DEFAULT,
@@ -254,7 +257,12 @@ impl StagedWriteContext {
 
     fn adapt(&self, batch: &RecordBatch) -> Result<RecordBatch, WriteAdaptationError> {
         if let Some(temporals) = &self.temporal_storage {
-            adapt_temporal_batch(batch, &self.annotated_schema, temporals)
+            adapt_temporal_batch(
+                batch,
+                &self.annotated_schema,
+                temporals,
+                self.resources.as_ref(),
+            )
         } else {
             adapt_batch(batch, &self.annotated_schema)
         }

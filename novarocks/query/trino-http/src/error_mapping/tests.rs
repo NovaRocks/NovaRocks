@@ -109,6 +109,11 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
         "INSUFFICIENT_RESOURCES",
     ),
     ("EXCEEDED_TIME_LIMIT", 131075, "INSUFFICIENT_RESOURCES"),
+    (
+        "EXCEEDED_LOCAL_MEMORY_LIMIT",
+        131079,
+        "INSUFFICIENT_RESOURCES",
+    ),
 ];
 fn assert_wire(error: &TrinoQueryError, name: &str) {
     let (_, number, kind) = TRINO_ERROR_CODES
@@ -259,6 +264,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.not_in_transaction" => "NOT_IN_TRANSACTION",
         "sql.parse.unsupported_statement"
         | "sql.admit.unsupported_statement"
+        | "sql.admit.unsupported_session_property"
         | "sql.analyze.unsupported_expression"
         | "sql.analyze.unsupported_query_shape"
         | "sql.analyze.unavailable_implementation"
@@ -275,6 +281,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         | "sql.admit.create_table_unsupported_form"
         | "UnsupportedCompiledShape"
         | "query.execution.unsupported"
+        | "query.execution.recursion_depth_exceeded"
         | "query.execution.unknown_epoch_time_zone" => "NOT_SUPPORTED",
         "sql.admit.invalid_session_property" => "INVALID_SESSION_PROPERTY",
         "sql.admit.session_catalog_not_found" => "CATALOG_NOT_FOUND",
@@ -292,6 +299,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "query.execution.exceeded_function_memory_limit" => "EXCEEDED_FUNCTION_MEMORY_LIMIT",
         "query.execution.cancelled" => "USER_CANCELED",
         "query.execution.deadline_exceeded" => "EXCEEDED_TIME_LIMIT",
+        "query.execution.exceeded_local_memory_limit" => "EXCEEDED_LOCAL_MEMORY_LIMIT",
         "query.execution.resource_exhausted" | "query.execution.representation" => {
             "GENERIC_INSUFFICIENT_RESOURCES"
         }

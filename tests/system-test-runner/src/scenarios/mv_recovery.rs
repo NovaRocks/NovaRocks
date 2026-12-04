@@ -116,11 +116,15 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
-        let mut launch = rest.static_launch_with_s3(
+        let mut launch = rest.static_launch_with_properties(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
             proxy.entry.uri(),
             objects.endpoint(),
+            std::collections::BTreeMap::from([(
+                "iceberg.incremental-refresh-enabled".into(),
+                "true".into(),
+            )]),
         )?;
         disable_aggregate_observation_caches(&mut launch);
         *self
@@ -443,7 +447,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 &label,
             )?;
         }
-        conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let public_read_offset = proxy.request_observations()?.len();
         for target in targets {
             assert_rows(
@@ -455,7 +459,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             )?;
         }
         require_read_only_catalog_requests(&proxy, public_read_offset)?;
-        conn.execute("RESET SESSION enable_materialized_view_rewrite")?;
+        conn.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
         let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
         let invalid = conn
             .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.downstream_mv EXECUTE rebuild")
@@ -692,7 +696,7 @@ fn verify_nested_rebuild(
         ["k1", "v2"],
         "downstream-rebuild",
     )?;
-    successor.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    successor.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let public_read_offset = proxy.request_observations()?.len();
     assert_rows(
         context,
@@ -765,7 +769,7 @@ fn verify_repeated_no_change(
     );
     let rows =
         conn.execute("SELECT k1, v2 FROM system_mv_external.ns.endpoint_mv ORDER BY k1, v2")?;
-    conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let source = conn.execute(
         "SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.other_source ORDER BY k1, v2",
     )?;
@@ -1062,7 +1066,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             );
             let target =
                 a.execute("SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2")?;
-            b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            b.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let expected = b.execute(
                 "SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0 ORDER BY k1, v2",
             )?;
@@ -2531,7 +2535,7 @@ impl Scenario for MvContentEffect {
                 context,
                 &mut conn,
                 "disable rewrite for the independent source bag",
-                "SET SESSION enable_materialized_view_rewrite = false",
+                "SET SESSION novarocks_enable_materialized_view_rewrite = false",
             )?;
             assert_rows(
                 context,
@@ -2691,7 +2695,7 @@ impl Scenario for MvContentEffect {
                 context,
                 &mut conn,
                 "allow ordinary rewrite selection",
-                "SET SESSION enable_materialized_view_rewrite = true",
+                "SET SESSION novarocks_enable_materialized_view_rewrite = true",
             )?;
             assert_rows(
                 context,
@@ -2806,7 +2810,7 @@ fn observe_unknown_content_effect(
         context,
         conn,
         "disable MV rewrite for the independent source bag",
-        "SET SESSION enable_materialized_view_rewrite = false",
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false",
     )?;
     let response_fault = if kind == RetainedMvCommit::Publication {
         PublicationFault::AfterCommitBeforeResponseHideTableLoad
@@ -3249,7 +3253,7 @@ impl Scenario for MvContentPendingRecovery {
                 context,
                 &mut conn,
                 "disable MV rewrite for the full source check",
-                "SET SESSION enable_materialized_view_rewrite = false",
+                "SET SESSION novarocks_enable_materialized_view_rewrite = false",
             )?;
             return assert_rows(
                 context,
@@ -3358,6 +3362,7 @@ impl Scenario for MvContentPendingRecovery {
             Self::CATALOG,
             Self::TARGET,
         )?;
+        conn.execute("SET SESSION system_mv_content_pending.incremental_refresh_enabled = false")?;
         assert_content_refresh_explain(context, &mut conn, "StrictRecovery")?;
         // This interval contains only the explicitly submitted strict replay.
         let before_replay = proxy
@@ -3372,6 +3377,7 @@ impl Scenario for MvContentPendingRecovery {
         };
         let pruning = record_content_recovery_pruning(context, &before_pruning);
         refreshed?;
+        conn.execute("RESET SESSION system_mv_content_pending.incremental_refresh_enabled")?;
         if let Some(((proxy, (before, counts)), (key, value))) =
             proxy.as_ref().zip(before_replay).zip(original_pending)
         {
@@ -3423,7 +3429,7 @@ impl Scenario for MvContentPendingRecovery {
             context,
             &mut conn,
             "disable MV rewrite for the full source check",
-            "SET SESSION enable_materialized_view_rewrite = false",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = false",
         )?;
         assert_rows(
             context,
@@ -3708,7 +3714,7 @@ impl MvContentPendingRecovery {
             context,
             &mut conn,
             "disable MV rewrite for the full source check",
-            "SET SESSION enable_materialized_view_rewrite = false",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = false",
         )?;
         assert_rows(
             context,
@@ -4204,7 +4210,7 @@ impl MvRewriteBindingBarrier {
             let older_source = load_metadata(context, &rest, "ns", "orders")?;
             let storage = CapturedStorage::capture(context, &rest, TARGET)?;
             let read = self.query_sql();
-            conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let earlier_rows: Vec<(i32, i64)> = mv_rows(&conn.execute(read)?)?;
             let (actor, earlier_write) = {
                 let hold =
@@ -4232,8 +4238,10 @@ impl MvRewriteBindingBarrier {
             refresh(context, &mut conn, TARGET)?;
             let fresh = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
             let newer_source = load_metadata(context, &rest, "ns", "orders")?;
-            conn.execute("SET SESSION disable_optimizer_rules = 'PushDownPredicateScan'")?;
-            conn.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+            conn.execute(
+                "SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan'",
+            )?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
             let explain = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
             ensure!(
                 explain
@@ -4241,7 +4249,7 @@ impl MvRewriteBindingBarrier {
                     .any(|(line,)| line.contains("rewritten with mv: orders_projected_mv")),
                 "the original base endpoint did not choose the fresh MV: {explain:?}"
             );
-            conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let expected = mv_rows(&conn.execute(read)?)?;
             let barrier = root.join("mv-rewrite-barrier");
             let completed_hold =
@@ -4337,7 +4345,7 @@ impl MvRewriteBindingBarrier {
             )?;
 
             refresh(context, &mut conn, TARGET)?;
-            conn.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
             let selected = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
             ensure!(
                 selected
@@ -4512,7 +4520,7 @@ impl Scenario for MvRewriteBindingBarrier {
             );
         }
         context.action("confirmed query selection uses the M1 MV publication");
-        conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let original_rows = mv_rows(&conn.execute(read)?)?;
 
         let hold = FileTrigger::create(&hold_trigger, "hold\n")?;
@@ -5864,7 +5872,7 @@ impl Scenario for MvBaseIdentityReplacement {
             context,
             &mut conn,
             "use the unrewritten source query as the replacement oracle",
-            "SET SESSION enable_materialized_view_rewrite = false",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = false",
         )?;
         refresh(context, &mut conn, "orders_mv")?;
         for sql in [
@@ -5923,7 +5931,7 @@ impl Scenario for MvBaseIdentityReplacement {
             context,
             &mut conn,
             "enable rewriting before observing the replacement source",
-            "SET SESSION enable_materialized_view_rewrite = true",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = true",
         )?;
         assert_rows(
             context,

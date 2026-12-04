@@ -23,7 +23,10 @@ use novarocks_test_trino_client::{
     StatementTrace, TrinoClient,
 };
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
+
+const QUERY_MAX_RUN_TIME: &str = "query_max_run_time";
 
 pub struct TrinoCaseSession {
     namespace_guard: Option<crate::namespace_guard::NamespaceGuard>,
@@ -57,7 +60,7 @@ impl TrinoCaseSession {
         if let Some(dop) = defaults.pipeline_dop {
             state
                 .properties
-                .insert("pipeline_dop".into(), dop.to_string());
+                .insert("novarocks_pipeline_dop".into(), dop.to_string());
         }
         state.catalog = conn.catalog.clone().filter(|v| !v.is_empty());
         if let Some(database) = conn.db.as_deref().filter(|value| !value.is_empty()) {
@@ -178,14 +181,14 @@ impl TrinoCaseSession {
         let previous = self
             .state
             .properties
-            .insert("explain_detail".into(), "VERBOSE".into());
+            .insert("novarocks_explain_detail".into(), "VERBOSE".into());
         let result = self.execute_query(query_timeout, sql, None);
         if let Some(previous) = previous {
             self.state
                 .properties
-                .insert("explain_detail".into(), previous);
+                .insert("novarocks_explain_detail".into(), previous);
         } else {
-            self.state.properties.remove("explain_detail");
+            self.state.properties.remove("novarocks_explain_detail");
         }
         result
     }
@@ -292,9 +295,6 @@ impl TrinoCaseSession {
             attempt.local_failures.push(format!("{error:#}"));
             return attempt;
         }
-        self.state
-            .properties
-            .insert("query_timeout".into(), query_timeout.to_string());
         self.sync_guard();
         let mut results = Vec::new();
         let mut result_statements = Vec::new();
@@ -329,10 +329,17 @@ impl TrinoCaseSession {
                         .context("SQL statement deadline overflow")?,
                 };
                 self.cancel_slot.clear().map_err(anyhow::Error::msg)?;
+                let mut request_session = Cow::Borrowed(&self.state);
+                if !self.state.properties.contains_key(QUERY_MAX_RUN_TIME) {
+                    request_session
+                        .to_mut()
+                        .properties
+                        .insert(QUERY_MAX_RUN_TIME.into(), format!("{query_timeout}s"));
+                }
                 facts.submission_started = true;
                 let pending = self
                     .client
-                    .submit_observed(&self.state, statement, deadline, emit_statement_trace)
+                    .submit_observed(&request_session, statement, deadline, emit_statement_trace)
                     .inspect_err(|error| {
                         client_error = Some(error.clone());
                     })?;
@@ -791,7 +798,7 @@ mod splitter_tests {
 
     #[test]
     fn trino_split_keeps_rewritten_statements_within_the_original_step() {
-        let sql = "-- query 1\nSET SESSION explain_detail = 'VERBOSE'; SELECT 1; RESET SESSION explain_detail;\n-- query 2\nSELECT 2;";
+        let sql = "-- query 1\nSET SESSION novarocks_explain_detail = 'VERBOSE'; SELECT 1; RESET SESSION novarocks_explain_detail;\n-- query 2\nSELECT 2;";
         let marker = regex::Regex::new(r"^--\s*query\s+(\d+)(?:\s+.*)?$").expect("regex");
         let framed = crate::parser::frame_case_source(sql, &marker).expect("case frames");
         assert_eq!(framed.sections.len(), 2);
@@ -801,9 +808,9 @@ mod splitter_tests {
         assert_eq!(
             split_trino_sql_statements(&sql[first_range.clone()]).expect("first step"),
             [
-                "-- query 1\nSET SESSION explain_detail = 'VERBOSE'",
+                "-- query 1\nSET SESSION novarocks_explain_detail = 'VERBOSE'",
                 "SELECT 1",
-                "RESET SESSION explain_detail",
+                "RESET SESSION novarocks_explain_detail",
             ]
         );
         assert_eq!(
@@ -1416,28 +1423,70 @@ mod session_tests {
         let peer = Peer::start(vec![
             Reply::queued("/v1/statement", "/set"),
             Reply::json("GET", "/set", r#"{"id":"q","updateType":"SET SESSION"}"#)
-                .header("X-Trino-Set-Session", "pipeline_dop=4")
+                .header("X-Trino-Set-Session", "novarocks_pipeline_dop=4")
                 .header("X-Trino-Set-Catalog", "cat")
                 .header("X-Trino-Set-Schema", "db"),
             Reply::queued("/v1/statement", "/select"),
             Reply::json("GET", "/select", &integer_result("v", 42)),
         ]);
         let mut session = peer.session();
-        let outcome =
-            session.execute_query(9, "SET SESSION pipeline_dop = 4; SELECT 42 AS v;", None);
+        let outcome = session.execute_query(
+            9,
+            "SET SESSION novarocks_pipeline_dop = 4; SELECT 42 AS v;",
+            None,
+        );
         let (ok, execution, message) = outcome.summary();
         assert!(ok, "{message}");
         assert_eq!(execution.unwrap().typed_results.len(), 1);
-        assert_eq!(session.state.properties["pipeline_dop"], "4");
+        assert_eq!(session.state.properties["novarocks_pipeline_dop"], "4");
         let requests = peer.finish();
-        assert_eq!(requests[0].body, "SET SESSION pipeline_dop = 4");
+        assert_eq!(requests[0].body, "SET SESSION novarocks_pipeline_dop = 4");
         assert_eq!(requests[2].body, "SELECT 42 AS v");
         assert_eq!(requests[2].headers["x-trino-catalog"], "cat");
         assert_eq!(requests[2].headers["x-trino-schema"], "db");
-        assert!(requests[2].headers["x-trino-session"].contains("pipeline_dop=4"));
-        assert!(requests[2].headers["x-trino-session"].contains("query_timeout=9"));
+        assert!(requests[2].headers["x-trino-session"].contains("novarocks_pipeline_dop=4"));
+        assert!(requests[2].headers["x-trino-session"].contains("query_max_run_time=9s"));
         assert_eq!(requests[2].headers["x-trino-time-zone"], "Asia/Shanghai");
     }
+
+    #[test]
+    fn query_budget_default_yields_to_explicit_session_effects() {
+        let peer = Peer::start(vec![
+            Reply::json(
+                "POST",
+                "/v1/statement",
+                r#"{"id":"set","updateType":"SET SESSION"}"#,
+            )
+            .header("X-Trino-Set-Session", "query_max_run_time=2s"),
+            Reply::json("POST", "/v1/statement", &integer_result("v", 1)),
+            Reply::json(
+                "POST",
+                "/v1/statement",
+                r#"{"id":"reset","updateType":"RESET SESSION"}"#,
+            )
+            .header("X-Trino-Clear-Session", "query_max_run_time"),
+            Reply::json("POST", "/v1/statement", &integer_result("v", 2)),
+        ]);
+        let mut session = peer.session();
+        for (budget, sql) in [
+            (9, "SET SESSION query_max_run_time = '2s'"),
+            (8, "SELECT 1 AS v"),
+            (7, "RESET SESSION query_max_run_time"),
+            (6, "SELECT 2 AS v"),
+        ] {
+            let outcome = session.execute_query(budget, sql, None);
+            assert!(outcome.0, "{sql}: {}", outcome.2);
+        }
+        assert!(!session.state.properties.contains_key(QUERY_MAX_RUN_TIME));
+        let requests = peer.finish();
+        for (request, expected) in requests.iter().zip(["9s", "2s", "2s", "6s"]) {
+            assert_eq!(
+                request.headers["x-trino-session"],
+                format!("{QUERY_MAX_RUN_TIME}={expected}")
+            );
+        }
+    }
+
     #[test]
     fn multiple_returning_statements_keep_typed_results_and_original_flattening() {
         let peer = Peer::start(vec![
@@ -1543,7 +1592,7 @@ mod session_tests {
         assert_eq!(requests.len(), 4);
         assert_ne!(requests[0].connection, requests[2].connection);
         for request in &requests {
-            assert!(request.headers["x-trino-session"].contains("pipeline_dop=5"));
+            assert!(request.headers["x-trino-session"].contains("novarocks_pipeline_dop=5"));
         }
         let submitted: Vec<_> = requests
             .iter()
@@ -1558,7 +1607,7 @@ mod session_tests {
         let peer = Peer::start(vec![
             Reply::queued("/v1/statement", "/set").keep_alive(),
             Reply::json("GET", "/set", r#"{"id":"q"}"#)
-                .header("X-Trino-Set-Session", "pipeline_dop=4")
+                .header("X-Trino-Set-Session", "novarocks_pipeline_dop=4")
                 .keep_alive(),
             Reply::queued("/v1/statement", "/two").keep_alive(),
             Reply::json("GET", "/two", &integer_result("v", 2)).keep_alive(),
@@ -1572,25 +1621,28 @@ mod session_tests {
             &defaults,
         )
         .unwrap();
-        let outcome = session.execute_query(9, "SET SESSION pipeline_dop = 4", None);
+        let outcome = session.execute_query(9, "SET SESSION novarocks_pipeline_dop = 4", None);
         let (ok, _, message) = outcome.summary();
         assert!(ok, "{message}");
-        assert_eq!(session.state.properties["pipeline_dop"], "4");
+        assert_eq!(session.state.properties["novarocks_pipeline_dop"], "4");
         session.reconnect().unwrap();
         let outcome = session.execute_query(9, "SELECT 2", None);
         let (ok, _, message) = outcome.summary();
         assert!(ok, "{message}");
         let requests = peer.finish();
         assert_eq!(requests.len(), 4);
-        assert!(requests[0].headers["x-trino-session"].contains("pipeline_dop=5"));
-        assert!(requests[2].headers["x-trino-session"].contains("pipeline_dop=4"));
+        assert!(requests[0].headers["x-trino-session"].contains("novarocks_pipeline_dop=5"));
+        assert!(requests[2].headers["x-trino-session"].contains("novarocks_pipeline_dop=4"));
         assert_ne!(requests[0].connection, requests[2].connection);
         let submitted: Vec<_> = requests
             .iter()
             .filter(|request| request.method == "POST")
             .map(|request| request.body.as_str())
             .collect();
-        assert_eq!(submitted, vec!["SET SESSION pipeline_dop = 4", "SELECT 2"]);
+        assert_eq!(
+            submitted,
+            vec!["SET SESSION novarocks_pipeline_dop = 4", "SELECT 2"]
+        );
     }
 
     #[test]
@@ -1605,7 +1657,7 @@ mod session_tests {
         session
             .state
             .properties
-            .insert("pipeline_dop".into(), "4".into());
+            .insert("novarocks_pipeline_dop".into(), "4".into());
         let outcome = session.execute_query(9, "SELECT 1", Some("chosen"));
         let (ok, _, message) = outcome.summary();
         assert!(ok, "{message}");
@@ -1620,7 +1672,7 @@ mod session_tests {
         assert_eq!(requests[2].connection, requests[3].connection);
         assert_ne!(requests[0].connection, requests[2].connection);
         assert_eq!(requests[2].headers["x-trino-schema"], "chosen");
-        assert!(requests[2].headers["x-trino-session"].contains("pipeline_dop=4"));
+        assert!(requests[2].headers["x-trino-session"].contains("novarocks_pipeline_dop=4"));
     }
     #[test]
     fn full_utf8_trino_error_is_preserved_without_panicking() {
@@ -2906,7 +2958,10 @@ mod session_tests {
 
     #[test]
     fn outer_conversion_proves_select_before_set_or_drop_as_a_complete_result() {
-        for suffix in ["SET SESSION pipeline_dop = 5", "DROP TABLE boundary_table"] {
+        for suffix in [
+            "SET SESSION novarocks_pipeline_dop = 5",
+            "DROP TABLE boundary_table",
+        ] {
             let mut replies = boundary_success_replies(1);
             replies.extend([
                 Reply::queued("/v1/statement", "/boundary-update"),
@@ -4907,12 +4962,12 @@ mod session_tests {
             );
             assert_eq!(session.deadline, Some(owner));
             assert_eq!(session.operation_deadline, None);
-            assert_eq!(session.state.properties["query_timeout"], "1");
+            assert!(!session.state.properties.contains_key(QUERY_MAX_RUN_TIME));
             release.join().unwrap();
             let requests = peer.finish();
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0].method, "POST");
-            assert!(requests[0].headers["x-trino-session"].contains("query_timeout=1"));
+            assert!(requests[0].headers["x-trino-session"].contains("query_max_run_time=1s"));
         }
     }
 
@@ -4960,10 +5015,7 @@ mod session_tests {
             );
             assert_eq!(session.deadline, original_deadline);
             assert_eq!(session.operation_deadline, operation_deadline);
-            assert_eq!(
-                session.state.properties["query_timeout"],
-                server_query_timeout.to_string()
-            );
+            assert!(!session.state.properties.contains_key(QUERY_MAX_RUN_TIME));
             if original_owner.is_some() || operation_owner.is_some() {
                 assert!(session.before_operation().is_err());
             }
@@ -4980,7 +5032,7 @@ mod session_tests {
             // PendingStatement's existing one-second best-effort cancellation
             // grace permits this DELETE. The original wire verdict and runner
             // absolute deadline remain expired and are never extended/reset.
-            let expected_property = format!("query_timeout={server_query_timeout}");
+            let expected_property = format!("query_max_run_time={server_query_timeout}s");
             assert!(
                 requests
                     .iter()

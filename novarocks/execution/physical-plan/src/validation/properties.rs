@@ -2342,7 +2342,8 @@ fn validate_assertion_properties_from(
     }
     let actual = target.actual(node, &expected);
     let distribution_valid = match spec {
-        crate::RowCountAssertionSpec::Global { .. } => {
+        crate::RowCountAssertionSpec::Global { .. }
+        | crate::RowCountAssertionSpec::RecursionProbe { .. } => {
             required.distribution == Distribution::Singleton
                 && input.distribution == Distribution::Singleton
                 && actual.distribution == Distribution::Singleton

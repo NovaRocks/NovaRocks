@@ -740,7 +740,6 @@ mod unified_tests {
         );
         let captured = bindings.captured_bindings();
         let connector_context = crate::connector::connector_request_context(
-            None,
             novarocks_spi::connector::ConnectorStopOwner::new().view(),
         )
         .expect("connector context");

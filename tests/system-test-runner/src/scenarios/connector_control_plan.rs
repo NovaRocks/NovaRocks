@@ -678,7 +678,10 @@ impl Reader {
         let deadline = context.deadline();
         let mut conn = SqlSession::new(user, port, deadline)?;
         if let Some(dop) = dop {
-            conn.execute(format!("SET SESSION pipeline_dop = {}", dop.get()))?;
+            conn.execute(format!(
+                "SET SESSION novarocks_pipeline_dop = {}",
+                dop.get()
+            ))?;
         }
         let pending = conn.submit(&selected.statement.sql)?;
         let id = pending.query_id.clone();

@@ -46,10 +46,10 @@ INSERT INTO txn VALUES
   ROW(106, DATE '2025-01-06', 1);
 ALTER TABLE payment SET PROPERTIES extra_properties = MAP(ARRAY['unique_constraints'], ARRAY['id']);
 ALTER TABLE txn SET PROPERTIES extra_properties = MAP(ARRAY['foreign_key_constraints'], ARRAY['(payment_id) REFERENCES payment(id)']);
-SET SESSION enable_ukfk_opt = false;
-SET SESSION enable_query_rewrite_table_prune = true;
-SET SESSION enable_cbo_table_prune = true;
-SET SESSION enable_table_prune_on_update = true;
+SET SESSION novarocks_enable_ukfk_opt = false;
+SET SESSION novarocks_enable_query_rewrite_table_prune = true;
+SET SESSION novarocks_enable_cbo_table_prune = true;
+SET SESSION novarocks_enable_table_prune_on_update = true;
 EXPLAIN
 SELECT txn.id, txn.created_at, txn.payment_id
 FROM txn
@@ -71,10 +71,10 @@ INNER JOIN payment
 -- @result_contains=payment_id IS NOT NULL
 -- @result_not_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment
 USE ice_hadoop.iceberg_pkfk_db_${uuid0};
-SET SESSION enable_ukfk_opt = true;
-SET SESSION enable_query_rewrite_table_prune = false;
-SET SESSION enable_cbo_table_prune = false;
-SET SESSION enable_table_prune_on_update = false;
+SET SESSION novarocks_enable_ukfk_opt = true;
+SET SESSION novarocks_enable_query_rewrite_table_prune = false;
+SET SESSION novarocks_enable_cbo_table_prune = false;
+SET SESSION novarocks_enable_table_prune_on_update = false;
 EXPLAIN
 SELECT txn.id, txn.created_at, txn.payment_id
 FROM txn
@@ -84,7 +84,7 @@ INNER JOIN payment
 -- query 4
 -- @result_contains=AGGREGATE
 USE ice_hadoop.iceberg_pkfk_db_${uuid0};
-SET SESSION enable_eliminate_agg = false;
+SET SESSION novarocks_enable_eliminate_agg = false;
 EXPLAIN
 SELECT COUNT(1) AS cnt, payment.id
 FROM payment
@@ -93,7 +93,7 @@ GROUP BY payment.id;
 -- query 5
 -- @result_not_contains=AGGREGATE
 USE ice_hadoop.iceberg_pkfk_db_${uuid0};
-SET SESSION enable_eliminate_agg = true;
+SET SESSION novarocks_enable_eliminate_agg = true;
 EXPLAIN
 SELECT COUNT(1) AS cnt, payment.id
 FROM payment

@@ -17,6 +17,30 @@
 
 use super::*;
 
+#[test]
+fn recursion_probe_round_trips_the_depth_and_refuses_out_of_range_wire_values() {
+    let control = Control::default();
+    with_namespaces(&definitions(), &control, |values, decoded| {
+        let raw_probe = |max_depth| {
+            expected(wire::row_count_assertion_node::Kind::RecursionProbe(
+                wire::RecursionProbeAssertion { max_depth },
+            ))
+        };
+        let node = source(p::RowCountAssertionSpec::RecursionProbe {
+            max_depth: NonZeroU32::new(2).unwrap(),
+        });
+        let (wire, _) = encode_assert_rows_node(&node, values, SOURCE, limits()).unwrap();
+        assert_eq!(wire, raw_probe(2));
+        let (actual, _) = decode_assert_rows_node(&wire, decoded, SOURCE, limits()).unwrap();
+        assert_eq!(actual, node);
+        for invalid in [0, (i32::MAX as u32) + 1] {
+            assert!(
+                decode_assert_rows_node(&raw_probe(invalid), decoded, SOURCE, limits()).is_err()
+            );
+        }
+    });
+}
+
 fn parent_axes(f: &NodeProjectionFacts) -> [usize; 7] {
     [
         f.input_node_count,

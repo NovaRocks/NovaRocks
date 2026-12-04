@@ -19,10 +19,11 @@
 use super::Account;
 use crate::error::{CapacityError, ConstraintKind, MetadataRegistryLabel, Refusal};
 use crate::ids::{AccountId, PolicyVersion};
-use crate::lane::work::WorkCommitmentRef;
+use crate::lane::work::{WorkChargeRefusal, WorkCommitmentRef, WorkDecision};
 use crate::lane::{RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass};
+use crate::node_query::{NodeQueryMemoryLimit, NodeQueryQuota};
 use crate::policy::LimitDimension;
-use crate::sync::{Mutex, Ordering};
+use crate::sync::{Arc, Mutex, Ordering};
 use std::num::NonZeroU64;
 
 // Design: ADR-0282 (docs/adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)
@@ -33,26 +34,30 @@ pub(crate) struct WorkBudget {
     ordinary: Mutex<Option<RecordOwner>>,
     ordinary_ref: RecordRef,
     limit: NonZeroU64,
-    leaf: Mutex<Decision>,
 }
 
-#[derive(Debug, Default)]
-struct Decision {
-    revision: u64,
-    stopped: Option<CapacityError>,
+pub(crate) struct WorkBudgetConfig {
+    pub(crate) limit: NonZeroU64,
+    pub(crate) ordinary_slots: usize,
+    pub(crate) quota: Option<Arc<NodeQueryQuota>>,
 }
 
 impl WorkBudget {
     pub(crate) fn new(
         id: AccountId,
         shared: &crate::authority::Shared,
-        limit: NonZeroU64,
-        slots: usize,
+        config: WorkBudgetConfig,
     ) -> Result<Self, CapacityError> {
+        let WorkBudgetConfig {
+            limit,
+            ordinary_slots,
+            quota,
+        } = config;
         let commitment = WorkCommitmentRef::governed_with_reservations(
             &shared.work_authority,
             limit.get(),
-            slots,
+            ordinary_slots,
+            quota.map(|quota| (id, quota)),
         );
         let (start, end) = shared
             .record_store
@@ -77,7 +82,6 @@ impl WorkBudget {
             ordinary_ref: ordinary.reference(),
             ordinary: Mutex::new(Some(ordinary)),
             limit,
-            leaf: Mutex::new(Decision::default()),
         })
     }
 
@@ -85,7 +89,7 @@ impl WorkBudget {
         &self,
         owner: &Account,
         request: AccountId,
-        decision: &Decision,
+        decision: &WorkDecision,
         checked: u64,
         requested: u64,
         growth: u64,
@@ -109,7 +113,8 @@ impl WorkBudget {
         })
     }
 
-    fn can_produce(&self, leaf: &mut Decision) -> Result<(), CapacityError> {
+    fn can_produce(&self, owner: &Account, leaf: &mut WorkDecision) -> Result<(), CapacityError> {
+        self.resolve_observed_private_limit(owner, leaf);
         if let Some(error) = &leaf.stopped {
             return Err(error.clone());
         }
@@ -123,7 +128,21 @@ impl WorkBudget {
         Ok(())
     }
 
-    fn stop(&self, leaf: &mut Decision, error: CapacityError) {
+    fn resolve_observed_private_limit(&self, owner: &Account, leaf: &mut WorkDecision) {
+        if let Some(observed) = leaf.observed_private_limit.take() {
+            let error = self.refusal(
+                owner,
+                observed.request,
+                leaf,
+                observed.checked,
+                0,
+                observed.growth,
+            );
+            self.stop(leaf, error);
+        }
+    }
+
+    fn stop(&self, leaf: &mut WorkDecision, error: CapacityError) {
         self.commitment.get().close_scopes();
         leaf.stopped.get_or_insert(error);
     }
@@ -134,6 +153,13 @@ impl WorkBudget {
 
     pub(crate) fn publish_source(&self) {
         self.commitment.get().publish();
+    }
+
+    pub(crate) fn node_query_origin(&self) -> Option<WorkCommitmentRef> {
+        self.commitment
+            .get()
+            .node_query_limit()
+            .map(|_| self.commitment.clone())
     }
 
     pub(crate) fn mark_retired(&self) {
@@ -152,7 +178,7 @@ impl WorkBudget {
         requested: u64,
         growth: u64,
     ) -> Result<(), CapacityError> {
-        let mut leaf = self.leaf.lock().unwrap();
+        let mut leaf = self.commitment.get().decision.lock().unwrap();
         self.authorize_growth(owner, request, requested, growth, &mut leaf)
     }
 
@@ -162,15 +188,18 @@ impl WorkBudget {
         request: AccountId,
         requested: u64,
         growth: u64,
-        leaf: &mut Decision,
+        leaf: &mut WorkDecision,
     ) -> Result<(), CapacityError> {
-        self.can_produce(leaf)?;
+        self.can_produce(owner, leaf)?;
         if growth != 0 {
             self.commitment
                 .get()
-                .charge(growth, self.limit.get())
-                .map_err(|checked| {
-                    self.refusal(owner, request, leaf, checked, requested, growth)
+                .charge(growth, self.limit.get(), request, requested)
+                .map_err(|error| match error {
+                    WorkChargeRefusal::PrivateLimit(checked) => {
+                        self.refusal(owner, request, leaf, checked, requested, growth)
+                    }
+                    WorkChargeRefusal::NodeQuery(refusal) => CapacityError::NodeQueryLimit(refusal),
                 })?;
             leaf.revision += 1;
         }
@@ -183,8 +212,8 @@ impl WorkBudget {
         bytes: u64,
         first_backing: bool,
     ) -> Result<(), CapacityError> {
-        let mut leaf = self.leaf.lock().unwrap();
-        self.can_produce(&mut leaf)?;
+        let mut leaf = self.commitment.get().decision.lock().unwrap();
+        self.can_produce(owner, &mut leaf)?;
         if bytes == 0 {
             return Ok(());
         }
@@ -217,18 +246,16 @@ impl WorkBudget {
         old: u64,
         new: u64,
     ) -> Option<CapacityError> {
-        let mut leaf = self.leaf.lock().unwrap();
         let commitment = self.commitment.get();
+        let mut leaf = commitment.decision.lock().unwrap();
         let checked = if new >= old {
-            commitment
-                .charge(new - old, u64::MAX)
-                .expect("real funded and delivered bytes fit the process")
+            commitment.record_growth_in_turn(new - old, request, &mut leaf)
         } else {
             commitment.refund(old - new);
             commitment.committed_bytes()
         };
         leaf.revision += u64::from(old != new);
-        if self.can_produce(&mut leaf).is_ok() && checked > self.limit.get() {
+        if self.can_produce(owner, &mut leaf).is_ok() && checked > self.limit.get() {
             let error = self.refusal(owner, request, &leaf, checked, 0, new.saturating_sub(old));
             self.stop(&mut leaf, error);
         }
@@ -239,13 +266,21 @@ impl WorkBudget {
         self.commitment.get().refund(bytes);
     }
 
-    pub(crate) fn close(&self, account: AccountId) {
-        let mut leaf = self.leaf.lock().unwrap();
-        self.stop(&mut leaf, CapacityError::Closed { account });
+    pub(crate) fn close(&self, owner: &Account) {
+        let mut leaf = self.commitment.get().decision.lock().unwrap();
+        self.resolve_observed_private_limit(owner, &mut leaf);
+        self.stop(
+            &mut leaf,
+            CapacityError::Closed {
+                account: owner.id(),
+            },
+        );
     }
 
-    pub(crate) fn terminal_failure(&self) -> Option<CapacityError> {
-        self.leaf.lock().unwrap().stopped.clone()
+    pub(crate) fn terminal_failure(&self, owner: &Account) -> Option<CapacityError> {
+        let mut leaf = self.commitment.get().decision.lock().unwrap();
+        self.resolve_observed_private_limit(owner, &mut leaf);
+        leaf.stopped.clone()
     }
 
     pub(crate) fn committed_bytes(&self) -> u64 {
@@ -257,8 +292,8 @@ impl WorkBudget {
     }
 
     fn check_publication(&self, owner: &Account) -> Result<(), CapacityError> {
-        let mut leaf = self.leaf.lock().unwrap();
-        self.can_produce(&mut leaf)?;
+        let mut leaf = self.commitment.get().decision.lock().unwrap();
+        self.can_produce(owner, &mut leaf)?;
         let checked = self.commitment.committed_bytes();
         if checked > self.limit.get() {
             let error = self.refusal(owner, owner.id(), &leaf, checked, 0, 0);
@@ -411,6 +446,10 @@ impl Account {
         self.0.work.as_ref().map(|work| work.limit.get())
     }
 
+    pub fn node_query_memory_limit(&self) -> Option<NodeQueryMemoryLimit> {
+        self.0.work.as_ref()?.commitment.get().node_query_limit()
+    }
+
     pub fn work_committed_bytes(&self) -> Option<u64> {
         self.0.work.as_ref().map(WorkBudget::committed_bytes)
     }
@@ -428,7 +467,7 @@ impl Account {
     }
 
     pub fn work_terminal_failure(&self) -> Option<CapacityError> {
-        self.0.work.as_ref()?.terminal_failure()
+        self.0.work.as_ref()?.terminal_failure(self)
     }
 
     fn require_work_budget(&self) -> Result<&WorkBudget, CapacityError> {
@@ -445,23 +484,69 @@ impl Account {
         work.check_publication(self)
     }
 
+    /// Authorize a known allocator request inside this Work's ordinary scope.
+    /// The callback performs one allocation of `layout` through the global
+    /// attribution wrapper and reports whether it succeeded. An allocator
+    /// rejection returns the unused payment.
+    /// Untagged layouts retain the existing process-level attribution policy.
+    #[cfg(not(loom))]
+    pub fn run_prepaid_allocation(
+        &self,
+        layout: std::alloc::Layout,
+        allocate: impl FnOnce() -> bool,
+    ) -> Result<(), WorkPublicationError> {
+        let work = self.require_work_budget()?;
+        if work.commitment.get().node_query_limit().is_none()
+            || !crate::attribution::band::is_tagged(layout.size())
+        {
+            allocate();
+            return Ok(());
+        }
+        let bytes = crate::attribution::band::tagged_layout(layout)
+            .ok_or(CapacityError::Invalid {
+                detail: "tagged Work allocation layout exceeds address space",
+            })?
+            .size() as u64;
+        crate::attribution::tls::run_prepaid_allocation(
+            work.ordinary_ref,
+            work.commitment.get(),
+            layout,
+            bytes,
+            || work.authorize_funded(self, self.id(), bytes, bytes),
+            allocate,
+        )
+    }
+
     #[cfg(not(loom))]
     pub fn run_work_scope<T>(&self, run: impl FnOnce() -> T) -> Result<T, WorkPublicationError> {
         let work = self.require_work_budget()?;
-        work.can_produce(&mut work.leaf.lock().unwrap())?;
+        work.can_produce(self, &mut work.commitment.get().decision.lock().unwrap())?;
         let _scope = work.commitment.get().enter_scope(false).ok_or_else(|| {
-            work.terminal_failure()
+            work.terminal_failure(self)
                 .unwrap_or(CapacityError::Closed { account: self.id() })
         })?;
         // The claim above keeps retirement from releasing this source until
         // the synchronous TLS binding and all its pending facts have left.
-        crate::attribution::tls::with_work(work.ordinary_ref, work.commitment.get(), false, run)
+        let result = crate::attribution::tls::with_work(
+            work.ordinary_ref,
+            work.commitment.get(),
+            false,
+            run,
+        )?;
+        if work.commitment.get().node_query_limit().is_some()
+            && work.commitment.get().is_closed()
+            && let Some(error @ (CapacityError::NodeQueryLimit(_) | CapacityError::QueryLimit(_))) =
+                work.terminal_failure(self)
+        {
+            return Err(error.into());
+        }
+        Ok(result)
     }
 
     #[cfg(not(loom))]
     pub fn work_cleanup_binding(&self) -> Result<WorkCleanupBinding, CapacityError> {
         let work = self.require_work_budget()?;
-        work.can_produce(&mut work.leaf.lock().unwrap())?;
+        work.can_produce(self, &mut work.commitment.get().decision.lock().unwrap())?;
         Ok(WorkCleanupBinding(self.clone()))
     }
 }

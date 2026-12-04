@@ -1623,6 +1623,7 @@ mod tests {
                                             valid_for_millis: 30_000,
                                         }),
                                         query_options: Some(query_options(1)),
+                                        query_deadline_remaining_ms: None,
                                         admission_ticket_id: Some(encode_admission_ticket_id(
                                             ticket_id,
                                         )),

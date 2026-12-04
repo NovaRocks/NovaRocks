@@ -21,3 +21,9 @@ use std::num::NonZeroU16;
 
 pub const ASSERT_ROWS_DUPLICATE_KEY: FailureReason =
     FailureReason::new(domain::EXECUTION, NonZeroU16::new(317).unwrap());
+
+pub const RECURSION_DEPTH_EXCEEDED: FailureReason =
+    FailureReason::new(domain::EXECUTION, NonZeroU16::new(674).unwrap());
+
+pub const DRIVER_DEADLINE_EXCEEDED: FailureReason =
+    FailureReason::new(domain::EXECUTION, NonZeroU16::new(139).unwrap());

@@ -1018,6 +1018,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             _participation: ParticipationRef,
         ) -> Result<ParticipationEstablishFacts, TaskExecutionError> {
             Ok(ParticipationEstablishFacts {
+                query_deadline: None,
                 requires_task_catalogs: false,
                 catalog_binding: Arc::new(novarocks_task_codec::domain::WireContent::new(
                     b"test.catalog",
@@ -1030,7 +1031,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
                 query_options: Arc::new(novarocks_task_codec::domain::WireContent::new(
                     b"test.options",
                     wire::QueryOptions {
-                        query_timeout: 30,
+                        query_max_run_time_ms: Some(30_000),
                         pipeline_dop: 1,
                         ..Default::default()
                     },

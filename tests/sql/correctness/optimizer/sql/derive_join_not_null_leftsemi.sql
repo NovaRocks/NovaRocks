@@ -32,6 +32,6 @@ INSERT INTO ${case_db}.t_dnn_sr
 ANALYZE ${case_db}.t_dnn_sl;
 ANALYZE ${case_db}.t_dnn_sr;
 -- @explain_contains=IS NOT NULL
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT l.v
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.v
 FROM ${case_db}.t_dnn_sl l
 WHERE EXISTS (SELECT 1 FROM ${case_db}.t_dnn_sr r WHERE l.k = r.k);

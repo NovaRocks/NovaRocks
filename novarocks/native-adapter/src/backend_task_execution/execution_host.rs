@@ -156,6 +156,15 @@ pub trait TaskParticipationFacts: Send + Sync {
         execution: QueryExecutionId,
     ) -> Result<Arc<novarocks_execution::runtime::query_context::QueryContext>, HostRejection>;
 
+    #[cfg(novarocks_dev_controls)]
+    fn prepare_replacement_memory(
+        &self,
+        _identity: TaskIdentity,
+        _work: &novarocks_memory::Account,
+    ) -> Result<(), HostRejection> {
+        Ok(())
+    }
+
     /// The immutable execution options installed by this participation.
     fn query_options(
         &self,
@@ -898,10 +907,7 @@ impl RpcTaskExecutionHost {
         let established_query_options = self.participation_facts.query_options(execution)?;
         let memory = self
             .queries
-            .prepare_query_memory_typed(
-                query_context,
-                established_query_options.runtime().exec_mem_limit(),
-            )
+            .prepare_query_memory_typed(query_context, established_query_options.runtime().as_ref())
             .map_err(|error| memory_admission_failure_to_host(identity, error))?;
         let attempt = SplitQueueKey::new(execution, descriptor_task_key);
         let splits = self.split_queues.open_attempt(
@@ -923,10 +929,7 @@ impl RpcTaskExecutionHost {
         let control = TaskPreparationControl::new(task_stop.view(), preparation_stop.clone());
         let type_tracker = self
             .queries
-            .type_construction_tracker(
-                query_context,
-                established_query_options.runtime().exec_mem_limit(),
-            )
+            .type_construction_tracker(query_context, established_query_options.runtime().as_ref())
             .map_err(|error| memory_admission_failure_to_host(identity, error))?;
         let type_creation = crate::type_construction::TypeConstruction::try_new(
             type_tracker,
@@ -1180,7 +1183,13 @@ impl RpcTaskExecutionHost {
         // Scan sources open their providers only when preparation binds them,
         // which needs the admitted fragment tracker installed first.
         typed_runtime
-            .install_connector_resource_tracker(admission.task_mem_tracker())
+            .install_connector_resource_binding(
+                admission.task_mem_tracker(),
+                admission
+                    .query_memory()
+                    .and_then(|memory| memory.delivery_account())
+                    .cloned(),
+            )
             .map_err(internal_failure)?;
         if writers.has_writers() {
             let resources = typed_runtime
@@ -1839,6 +1848,11 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
         binding
             .validate_task(identity, self.execution_runtime.memory_authority())
             .map_err(host_failure)?;
+        // The targeted fixture uses the winning Create's original preparation
+        // before compiler or pipeline allocations change the requested budget.
+        #[cfg(novarocks_dev_controls)]
+        self.participation_facts
+            .prepare_replacement_memory(identity, binding.account())?;
         let observation = binding.observation();
         fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
             host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
@@ -3720,7 +3734,7 @@ pub(crate) mod tests {
     ) -> Result<(), HostRejection> {
         let options = facts.query_options(execution)?;
         let context = queries
-            .establish_query_resources(execution, options.runtime().exec_mem_limit())
+            .establish_query_resources(execution, options.runtime().as_ref())
             .map_err(|error| {
                 HostRejection::from_domain(TaskFailureCategory::ResourceExhausted, error)
             })?;

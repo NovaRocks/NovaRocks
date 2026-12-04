@@ -551,7 +551,7 @@ impl Scenario for PaimonCancelAndBudget {
 
             let budget_error = control
                 .execute(format!(
-                    "WITH SESSION query_mem_limit = 1 SELECT * \
+                    "WITH SESSION query_max_memory_per_node = '1B' SELECT * \
                  FROM {CATALOG}.fixture.type_matrix"
                 ))
                 .expect_err("one-byte query memory budget must reject the Paimon read");

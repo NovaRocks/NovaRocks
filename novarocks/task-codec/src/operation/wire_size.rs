@@ -320,6 +320,13 @@ pub fn establish(value: &EstablishParticipation) -> SizeResult {
         message(5, lease)?,
         message(6, options.encoded_len())?,
         message(8, message(1, 16)?)?,
+        // Presence is fixed before quoting. fixed64 keeps the same space
+        // when a later send projects a smaller remaining budget.
+        if value.query_deadline().is_some() {
+            9
+        } else {
+            0
+        },
     ])?;
     operation(value.envelope(), 4, message(1, body)?)
 }

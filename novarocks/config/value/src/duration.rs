@@ -36,6 +36,38 @@ impl DurationValue {
     pub const fn unit(self) -> &'static str {
         self.unit
     }
+
+    /// Airlift units 1.13 `roundTo(MILLISECONDS)`, including its signed
+    /// long boundary and the valid result of zero milliseconds.
+    pub fn round_millis(self) -> Result<u64, ValueParseFailure> {
+        let factor = match self.unit {
+            "ns" => 0.000_001,
+            "us" => 0.001,
+            "ms" => 1.0,
+            "s" => 1_000.0,
+            "m" => 60_000.0,
+            "h" => 3_600_000.0,
+            "d" => 86_400_000.0,
+            _ => unreachable!("parsed duration unit"),
+        };
+        let rounded = (self.value * factor + 0.5).floor();
+        // Long.MAX_VALUE rounds to 2^63 as a double. Java's narrowing
+        // conversion accepts equality here and saturates it to Long.MAX_VALUE.
+        if rounded > i64::MAX as f64 {
+            return Err(ValueParseFailure::Duration);
+        }
+        Ok(rounded as i64 as u64)
+    }
+
+    /// Airlift's display form for a typed default, with the original unit.
+    pub fn canonical_text(self) -> String {
+        let scaled = self.value * 100.0;
+        let whole = scaled.floor();
+        // Comparing the fraction reproduces Math.round even immediately
+        // below a half; adding 0.5 first could round the intermediate value.
+        let hundredths = (whole + if scaled - whole >= 0.5 { 1.0 } else { 0.0 }) as i64;
+        format!("{}.{:02}{}", hundredths / 100, hundredths % 100, self.unit)
+    }
 }
 
 pub fn parse_duration(text: &str) -> Result<DurationValue, ValueParseFailure> {

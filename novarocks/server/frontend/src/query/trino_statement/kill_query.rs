@@ -74,12 +74,7 @@ impl FrontendQuerySession {
                 Ok(StatementResult::Ok)
             },
         )) as TypedCommandWorker;
-        self.finish_command_worker(
-            statement,
-            input.cancellation,
-            input.timeout_duration,
-            &mut worker,
-        )
-        .await
+        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+            .await
     }
 }

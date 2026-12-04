@@ -27,6 +27,8 @@ trino_view_schema_contract = [
     { schema = "default", view = "trc_local_header_${uuid0}" },
     { schema = "default", view = "trc_local_context_${uuid0}" },
     { schema = "default", view = "trc_local_exists_${uuid0}" },
+    { schema = "default", view = "trc_local_recursive_${uuid0}" },
+    { schema = "default", view = "trc_local_nested_recursive_${uuid0}" },
 ]
 
 [impact]
@@ -51,4 +53,4 @@ b7a_iceberg_row_schema = ["ice_rest"]
 trc7_jdbc_metadata = ["ice_rest"]
 trino_definition_column_names = ["ice_rest"]
 trino_information_schema_views = ["ice_rest"]
-trino_view_schema_contract = ["ice_rest"]
+trino_view_schema_contract = ["ice_rest", "ice_rest_mv"]

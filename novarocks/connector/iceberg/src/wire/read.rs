@@ -73,6 +73,7 @@ impl IcebergReadWireCodec {
             max_read_rows: Some(execution.sizing.max_read_rows),
             max_read_bytes: Some(execution.sizing.max_read_bytes),
             preserve_top_level_dictionary: Some(execution.preserve_top_level_dictionary),
+            parquet_use_column_index: execution.parquet_use_column_index,
         });
         decode_execution(&raw)?;
         Ok(Bytes::from(raw.encode_to_vec()))
@@ -510,7 +511,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             _ => return None,
         },
         ReadExecution => match field {
-            1 | 2 | 4 => singular(Varint),
+            1 | 2 | 4 | 5 => singular(Varint),
             _ => return None,
         },
         Decryption => match field {
@@ -2299,6 +2300,7 @@ fn decode_execution(
             max_read_bytes,
         },
         preserve_top_level_dictionary,
+        parquet_use_column_index: execution.parquet_use_column_index,
     })
 }
 
@@ -3209,6 +3211,25 @@ mod tests {
                 assert_eq!(value.reference().schema_table_name().table_name(), "events");
             }
             _ => panic!("expected system table relation"),
+        }
+
+        let header = header(ConnectorCodecCategory::ReadTable);
+        for parquet_use_column_index in [None, Some(false), Some(true)] {
+            let execution = IcebergReadExecution {
+                parquet_use_column_index,
+                ..IcebergReadExecution::default()
+            };
+            let payload = IcebergReadWireCodec
+                .encode_read_table(&relation, execution)
+                .unwrap();
+            let mut ledger = ConnectorDecodeLedger::new(limits());
+            let (_, decoded) = IcebergReadWireCodec
+                .decode_read_table(
+                    &payload,
+                    &mut ConnectorDecodeContext::new(&header, &mut ledger),
+                )
+                .unwrap();
+            assert_eq!(decoded.parquet_use_column_index, parquet_use_column_index);
         }
     }
 

@@ -100,7 +100,7 @@ scope = "suite"
 [fixture_case_catalogs]
 connector_data_mutation_add_files = ["ice_rest"]
 connector_data_mutation_add_files_hadoop = ["ice_hadoop_add_files"]
-iceberg_read_block_output_policy = ["ice_rest_parquet_output"]
+iceberg_read_block_output_policy = ["ice_rest_parquet_session", "ice_rest_parquet_output"]
 novarocks_mv_recursive_schema = ["ice_rest_mv"]
 novarocks_mv_visible_content_encodings = ["ice_rest_mv"]
 novarocks_rest_minio_mv_table_read_by_spark = ["ice_rest_mv"]

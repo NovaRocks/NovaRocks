@@ -21,7 +21,7 @@
 CREATE TABLE ${case_db}.t_variant_relational_keys (id INTEGER, g INTEGER)
 WITH (format_version = 3, partitioning = ARRAY['id']);
 INSERT INTO ${case_db}.t_variant_relational_keys VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1);
-SET SESSION pipeline_dop = 3;
+SET SESSION novarocks_pipeline_dop = 3;
 
 -- query 2
 WITH source AS (
@@ -146,5 +146,5 @@ SELECT count(DISTINCT v) AS scalar_distinct_count FROM source;
 
 -- query 11
 -- @skip_result_check=true
-RESET SESSION pipeline_dop;
+RESET SESSION novarocks_pipeline_dop;
 DROP TABLE ${case_db}.t_variant_relational_keys;

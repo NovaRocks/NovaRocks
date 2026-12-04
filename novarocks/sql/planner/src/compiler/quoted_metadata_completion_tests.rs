@@ -75,7 +75,6 @@ fn state(
         "caller_db",
         TableLookupMode::SchemaOnly,
         0,
-        &crate::sql_mode::SqlSemanticSettings::default(),
         qualifications,
     )
 }

@@ -57,11 +57,11 @@ REFRESH MATERIALIZED VIEW ordered_predicates_mv;
 
 -- query 8
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = 'PushDownPredicateScan';
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan';
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 10
 -- @skip_result_check=true
@@ -81,7 +81,7 @@ FROM ordered_predicates WHERE x > 0 AND CAST(s AS BIGINT) > 0;
 
 -- query 13
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 
 -- query 14
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
@@ -95,11 +95,11 @@ FROM ordered_predicates WHERE x > 0 AND CAST(s AS BIGINT) > 0;
 
 -- query 16
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 17
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 18
 -- @cleanup=true

@@ -55,7 +55,7 @@ impl PreparedMvWriteAssembly {
             .take()
             .map(|options| *options.as_proto())
             .unwrap_or_default();
-        options.query_mem_limit = budget;
+        options.work_memory_limit_bytes = Some(budget);
         self.query_options = Some(QueryOptions::from_proto(options));
         Ok(())
     }

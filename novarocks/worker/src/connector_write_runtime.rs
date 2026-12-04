@@ -263,10 +263,15 @@ impl ObservedConnectorBatchWriter {
             use novarocks_spi::connector::ConnectorOperationControl;
             // No provider append has started yet. Ending this artificial wait
             // never drops an in-flight provider future or reborrows its writer.
-            let released = tokio::select! {
-                outcome = release => outcome,
-                _ = self.append_stop.stopped() => Ok(()),
-                _ = tokio::time::sleep_until(self.append_control.deadline().into()) => Ok(()),
+            let mut release = std::pin::pin!(release);
+            let released = loop {
+                let deadline = self.append_control.deadline();
+                tokio::select! {
+                    outcome = &mut release => break outcome,
+                    _ = self.append_stop.stopped() => break Ok(()),
+                    _ = tokio::time::sleep_until(deadline.into()) => break Ok(()),
+                    _ = self.append_control.deadline_shortened_since(deadline) => {}
+                }
             };
             // Preserve the original operation author's typed stop/deadline
             // failure. Action/role end alone just releases the debugging hold.

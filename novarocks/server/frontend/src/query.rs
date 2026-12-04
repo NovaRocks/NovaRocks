@@ -1322,7 +1322,6 @@ impl FrontendQuerySession {
             .map(ToOwned::to_owned);
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
             self.service.query_compiler.connector_runtime(),
-            None,
             cancellation,
         )
         .map_err(internal_error)?;
@@ -1344,13 +1343,13 @@ impl FrontendQuerySession {
         &self,
         statement: novarocks_query::session_control::GovernedQueryStatementOwner,
         cancellation: QueryCancellationView,
-        timeout_duration: Option<Duration>,
+        deadline: Option<Instant>,
         worker: &mut TypedCommandWorker,
     ) -> Result<StatementResult, QueryServiceError> {
         self.finish_command_worker_with_unknown_count(
             statement,
             cancellation,
-            timeout_duration,
+            deadline,
             worker,
             None,
         )
@@ -1361,15 +1360,17 @@ impl FrontendQuerySession {
         &self,
         mut statement: novarocks_query::session_control::GovernedQueryStatementOwner,
         cancellation: QueryCancellationView,
-        timeout_duration: Option<Duration>,
+        deadline: Option<Instant>,
         mut worker: &mut TypedCommandWorker,
         count_projection: Option<StatementCompletionProjection>,
     ) -> Result<StatementResult, QueryServiceError> {
-        let (result, execution_owner) = if let Some(timeout_duration) = timeout_duration {
-            match tokio::time::timeout(timeout_duration, &mut worker).await {
+        let (result, execution_owner) = if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut worker)
+                .await
+            {
                 Ok(result) => result.map_err(internal_error)?,
                 Err(_) => {
-                    let timeout_ms = timeout_message_millis(timeout_duration);
+                    let timeout_ms = statement.timeout_ms().unwrap_or_default();
                     self.cancel_current(QueryCancellationReason::DeadlineExceeded { timeout_ms });
                     // A timeout is not complete until the worker releases the
                     // statement lease. Waiting here also fences Backend abort
@@ -1644,14 +1645,6 @@ fn internal_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
 
-/// Keep a user-visible timeout at its admitted millisecond precision. The
-/// remaining duration is sampled after deadline admission, so truncating it
-/// can turn a one-second timeout into a misleading `999 ms` message.
-fn timeout_message_millis(timeout: Duration) -> u64 {
-    let millis = timeout.as_nanos().saturating_add(999_999) / 1_000_000;
-    u64::try_from(millis).unwrap_or(u64::MAX)
-}
-
 /// Work classification selects statement admission; the output purpose
 /// independently selects its result capacity. Foreground MV refresh and
 /// repartition and foreground distributed maintenance rewrites are management
@@ -1757,15 +1750,13 @@ async fn wait_for_eligible_query_topology_after(
 /// the query-options DTO consumed at the execution boundary.
 fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
     QueryOptions::from_proto(novarocks::QueryOptions {
-        query_mem_limit: settings.query_mem_limit_bytes().unwrap_or_default(),
-        query_timeout: settings
-            .query_timeout_secs()
-            .and_then(|value| value.try_into().ok())
-            .unwrap_or_default(),
+        node_query_memory_limit_bytes: settings.query_mem_limit_bytes(),
+        query_max_run_time_ms: settings.query_max_run_time().map(|duration| {
+            u64::try_from(duration.as_millis()).expect("Admitted query run time fits u64")
+        }),
         pipeline_dop: settings.pipeline_dop().unwrap_or_default(),
         runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
         runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
-        enable_parquet_reader_page_index: settings.enable_parquet_reader_page_index(),
         enable_scan_datacache: settings.enable_scan_datacache(),
         enable_populate_datacache: settings.enable_populate_datacache(),
         ..Default::default()
@@ -1934,11 +1925,11 @@ mod tests {
         assert_eq!(
             query_options_from_session_settings(&settings)
                 .as_proto()
-                .query_mem_limit,
-            0
+                .node_query_memory_limit_bytes,
+            None
         );
         settings.set_query_mem_limit_bytes(23).unwrap();
-        settings.set_query_timeout_secs(17);
+        settings.set_query_max_run_time(Duration::from_secs(17));
         settings.set_pipeline_dop(4);
         settings
             .set_runtime_filter_scan_wait_time_ms(0)
@@ -1946,19 +1937,17 @@ mod tests {
         settings
             .set_runtime_filter_wait_timeout_ms(3)
             .expect("positive timeout is valid");
-        settings.set_enable_parquet_reader_page_index(true);
         settings.set_enable_scan_datacache(true);
         settings.set_enable_populate_datacache(true);
 
         let options = query_options_from_session_settings(&settings);
         let proto = options.as_proto();
 
-        assert_eq!(proto.query_timeout, 17);
-        assert_eq!(proto.query_mem_limit, 23);
+        assert_eq!(proto.query_max_run_time_ms, Some(17_000));
+        assert_eq!(proto.node_query_memory_limit_bytes, Some(23));
         assert_eq!(proto.pipeline_dop, 4);
         assert_eq!(proto.runtime_filter_scan_wait_time_ms, Some(0));
         assert_eq!(proto.runtime_filter_wait_timeout_ms, Some(3));
-        assert!(proto.enable_parquet_reader_page_index);
         assert!(proto.enable_scan_datacache);
         assert!(proto.enable_populate_datacache);
     }
@@ -2742,15 +2731,6 @@ mod tests {
             error.message(),
             QueryServiceError::FRONTEND_DRAINING_MESSAGE
         );
-    }
-
-    #[test]
-    fn timeout_message_rounds_a_sampled_deadline_up_to_milliseconds() {
-        assert_eq!(
-            timeout_message_millis(Duration::from_nanos(999_999_999)),
-            1_000
-        );
-        assert_eq!(timeout_message_millis(Duration::from_millis(1_000)), 1_000);
     }
 }
 

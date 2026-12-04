@@ -343,3 +343,97 @@ fn fragment_query_refused_early_type_memory_does_not_create_a_task_guard() {
     drop(original);
     assert_eq!(context.active_tasks(), 0);
 }
+
+#[test]
+fn query_memory_keeps_the_optional_node_request_separate_from_the_work_limit() {
+    let request = QueryMemoryRequest {
+        work_bytes: Some(200 << 20),
+        node_query_bytes: Some(96 << 20),
+    };
+    for (administrator, expected_limit) in [(64 << 20, 64 << 20), (128 << 20, 96 << 20)] {
+        let runtime = RpcQueryContextRuntime::new(authority(32))
+            .with_query_work_limit(NonZeroU64::new(250 << 20))
+            .with_node_query_limit(NonZeroU64::new(administrator));
+        let context = runtime
+            .establish_query_resources(execution(39), request)
+            .unwrap();
+        let account = context.memory_binding().account();
+        assert_eq!(account.work_limit_bytes(), Some(200 << 20));
+        let node = account.node_query_memory_limit().unwrap();
+        assert_eq!(node.effective_bytes(), expected_limit);
+        assert_eq!(node.requested_bytes(), Some(96 << 20));
+        assert_eq!(
+            runtime
+                .prepare_query_memory_typed(&context, request)
+                .unwrap()
+                .binding()
+                .account()
+                .id(),
+            account.id()
+        );
+        for changed in [None, Some(0), Some(192 << 20)] {
+            assert!(matches!(
+                runtime.prepare_query_memory_typed(
+                    &context,
+                    QueryMemoryRequest {
+                        node_query_bytes: changed,
+                        ..request
+                    },
+                ),
+                Err(RpcTaskAdmissionError::NodeQueryMemoryMismatch),
+            ));
+        }
+        assert_eq!(context.active_tasks(), 0);
+    }
+}
+
+#[test]
+fn query_memory_zero_rejects_actual_growth_and_an_unprotected_mode_rejects_the_request() {
+    let request = QueryMemoryRequest {
+        work_bytes: None,
+        node_query_bytes: Some(0),
+    };
+    let memory = authority(32);
+    let runtime = RpcQueryContextRuntime::new(memory.clone())
+        .with_query_work_limit(NonZeroU64::new(64 << 20));
+    assert!(matches!(
+        runtime.establish_query_resources(execution(40), request),
+        Err(RpcTaskAdmissionError::NodeQueryMemoryUnsupported)
+    ));
+    assert_eq!(memory.live_accounts(), 1);
+    let runtime = runtime.with_node_query_limit(NonZeroU64::new(64 << 20));
+    assert!(matches!(
+        runtime.establish_query_resources(
+            execution(40),
+            QueryMemoryRequest {
+                node_query_bytes: Some(-1),
+                ..request
+            }
+        ),
+        Err(RpcTaskAdmissionError::InvalidLimit(-1))
+    ));
+    assert_eq!(memory.live_accounts(), 1);
+    let context = runtime
+        .establish_query_resources(execution(40), request)
+        .unwrap();
+    let account = context.memory_binding().account();
+    assert_eq!(
+        account.node_query_memory_limit().unwrap().effective_bytes(),
+        0
+    );
+    assert_eq!(account.reserve_already_funded(0).unwrap().bytes(), 0);
+    assert!(matches!(
+        account.prefund(1),
+        Err(CapacityError::NodeQueryLimit(facts)) if facts.committed == 0 && facts.limit == 0
+    ));
+    assert!(matches!(
+        runtime.type_construction_tracker(
+            &context,
+            QueryMemoryRequest {
+                node_query_bytes: None,
+                ..request
+            }
+        ),
+        Err(RpcTaskAdmissionError::NodeQueryMemoryMismatch),
+    ));
+}

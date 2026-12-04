@@ -17,6 +17,7 @@
 
 //! Select and consume the original mailbox claim at the protocol boundary.
 
+use super::candidates::AdmissionPause;
 use super::{
     Core, RootControlApplication, SealedRootCut, round_tail::RoundTailStep, schedule,
     stop::StopProgress,
@@ -28,7 +29,7 @@ use crate::{
     capacity::StepContext,
     convergence::RemoteConvergenceDirective,
     diagnostics::sources::DiagnosticSourceAssembly,
-    effect::{AttemptEffect, EffectBody, EffectClass, Publication},
+    effect::{AttemptEffect, EffectBody, EffectClass, OperationIntent, Publication},
     error::TaskExecutionError,
     execution::CreateGrantProgress,
     failure::AttemptFailure,
@@ -224,7 +225,38 @@ impl AttemptCore for Core {
                         && matches!(port.body, LogicalToAttemptBody::Stop { .. })
                 ));
         self.diagnostic_before_input(now, cancelling);
+        if dynamic_progress && self.candidates.admission_pause.is_some() {
+            self.candidates.wake = true;
+        }
         self.apply_claim(now, claim, input, context, &mut result)?;
+        if self.turn.phase == Phase::Candidates
+            && let Some(AttemptEffect {
+                body:
+                    EffectBody::AdmitQueuedInput {
+                        operation,
+                        generation,
+                        ..
+                    },
+                ..
+            }) = &result.effect
+            && matches!(
+                operation,
+                OperationIntent::CreateTask { .. }
+                    | OperationIntent::UpdateTask { .. }
+                    | OperationIntent::CancelTask(_)
+            )
+        {
+            // A wide Task sweep can exhaust the prepaid admission results
+            // before a result becomes eligible. Commit the normal round in
+            // this turn, even if the host still holds this effect for credit.
+            // The participant pass already issues at most one authorization
+            // for ordinary admission and its control maintenance is separate.
+            self.candidates.admission_pause = Some(AdmissionPause::Awaiting(
+                operation.operation_id(),
+                *generation,
+            ));
+            self.resume_after_terminal();
+        }
         if self.execution.failure_cause().is_some() && self.convergence.upgrade_to_cleanup() {
             self.turn.convergence_changed = true;
             self.request_stop(&mut result);
@@ -292,7 +324,11 @@ impl AttemptCore for Core {
             }
             Phase::Candidates if self.authorizations.waiting_for_reply() => None,
             Phase::Candidates => Some(self.execution.monotonic_now()),
-            Phase::Idle if self.candidates.wake && !self.stop.business_closed() => {
+            Phase::Idle
+                if self.candidates.wake
+                    && self.candidates.admission_pause.is_none()
+                    && !self.stop.business_closed() =>
+            {
                 Some(self.execution.monotonic_now())
             }
             Phase::Idle
@@ -1263,6 +1299,11 @@ impl Core {
         input: AttemptInput,
         result: &mut AttemptStep,
     ) -> Result<(), TaskExecutionError> {
+        if claim.source == self.sources.transport
+            && let AttemptInput::Executor(fact) = &input
+        {
+            self.candidates.observe_admission(fact);
+        }
         match input {
             AttemptInput::Timer => self.verify_source(claim.source, self.sources.actor)?,
             AttemptInput::CapacityReleased => {
@@ -1670,7 +1711,15 @@ impl Core {
 
     fn begin_candidates_or_resume(&mut self) {
         if self.candidates.enabled && !self.stop.business_closed() {
-            self.candidates.begin_round();
+            match self.candidates.admission_pause {
+                Some(AdmissionPause::Awaiting(..)) => {
+                    // Participation replay can advance independently of a
+                    // Task result. Keep the original Task cursors parked.
+                    self.candidates.begin_participants();
+                }
+                Some(AdmissionPause::Ready) => self.candidates.admission_pause = None,
+                None => self.candidates.begin_round(),
+            }
             self.turn.phase = Phase::Candidates;
         } else {
             self.resume_after_terminal();
@@ -1694,10 +1743,24 @@ impl Core {
             self.resume_after_terminal();
             return Ok(());
         }
+        let waiting_for_task_admission = matches!(
+            self.candidates.admission_pause,
+            Some(AdmissionPause::Awaiting(..))
+        );
+        // A retry that becomes due behind the saved Task cursor needs a
+        // fresh pass after it reaches the end, even during participant work.
+        if (waiting_for_task_admission || self.candidates.task_after.is_some())
+            && self
+                .execution
+                .next_create_retry_deadline()
+                .is_some_and(|deadline| self.execution.monotonic_now().has_reached(deadline))
+        {
+            self.candidates.wake = true;
+        }
         if !self.execution.consume_create_retry_wakes(context) {
             return Ok(());
         }
-        if !self.candidates.stage_cancels_done {
+        if !waiting_for_task_admission && !self.candidates.stage_cancels_done {
             while let Some((operation, request)) = self
                 .execution
                 .next_stage_cancel_admission(self.candidates.stage_cancel_after)
@@ -1714,7 +1777,7 @@ impl Core {
             }
             self.candidates.stage_cancels_done = true;
         }
-        if !self.candidates.splits_done {
+        if !waiting_for_task_admission && !self.candidates.splits_done {
             while let Some(task) = self.execution.split_task_after(self.candidates.split_after) {
                 if !context.charge(1) {
                     return Ok(());
@@ -1728,7 +1791,7 @@ impl Core {
             }
             self.candidates.splits_done = true;
         }
-        if !self.candidates.edges_done {
+        if !waiting_for_task_admission && !self.candidates.edges_done {
             while let Some(producer) = self
                 .execution
                 .edge_producer_after(self.candidates.edge_after)
@@ -1759,7 +1822,7 @@ impl Core {
             let (id, _) = self.turn.issue()?;
             result.effect = Some(self.execution.begin_lifecycle_admission(intent, id)?);
             self.candidates.creates = true;
-            self.candidates.wake = self
+            self.candidates.wake |= self
                 .execution
                 .participation_after(self.candidates.participant_after)
                 .is_some();
@@ -1833,7 +1896,7 @@ impl Core {
                 AuthorizationStep::Ready => {
                     result.effect = Some(self.execution.begin_lifecycle_admission(intent, id)?);
                     self.candidates.creates = true;
-                    self.candidates.wake = self
+                    self.candidates.wake |= self
                         .execution
                         .participation_after(self.candidates.participant_after)
                         .is_some();
@@ -1845,6 +1908,10 @@ impl Core {
                     ));
                 }
             }
+        }
+        if waiting_for_task_admission {
+            self.resume_after_terminal();
+            return Ok(());
         }
         while let Some(task) = self
             .execution

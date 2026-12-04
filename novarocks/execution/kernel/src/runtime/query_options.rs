@@ -15,20 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::time::Duration;
+use novarocks_spi::connector::{
+    ConnectorError, ConnectorRequestContext, ConnectorStopView, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+};
+use std::time::{Duration, Instant};
+
+/// One process-local deadline shared by all tasks of the Participation.
+pub use novarocks_spi::connector::ConnectorDeadline as InstalledQueryDeadline;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueryOptions {
-    pub query_timeout: Option<i32>,
+    pub query_max_run_time_ms: Option<u64>,
+    pub query_deadline: Option<InstalledQueryDeadline>,
     pub query_delivery_timeout: Option<i32>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
     pub exec_mem_limit: Option<i64>,
+    pub node_query_memory_limit_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
     pub enable_file_pagecache: bool,
-    pub enable_parquet_reader_page_index: bool,
     pub runtime_filter_scan_wait_time_ms: Option<i64>,
     pub runtime_filter_wait_timeout_ms: Option<i32>,
 
@@ -43,16 +51,16 @@ pub struct QueryOptions {
 /// without coupling to a protocol or application owner.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueryOptionsParts {
-    pub query_timeout: Option<i32>,
+    pub query_max_run_time_ms: Option<u64>,
     pub query_delivery_timeout: Option<i32>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
     pub exec_mem_limit: Option<i64>,
+    pub node_query_memory_limit_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
     pub enable_file_pagecache: bool,
-    pub enable_parquet_reader_page_index: bool,
     pub runtime_filter_scan_wait_time_ms: Option<i64>,
     pub runtime_filter_wait_timeout_ms: Option<i32>,
 
@@ -64,16 +72,17 @@ pub struct QueryOptionsParts {
 impl QueryOptions {
     pub fn from_parts(parts: QueryOptionsParts) -> Self {
         Self {
-            query_timeout: parts.query_timeout,
+            query_max_run_time_ms: parts.query_max_run_time_ms,
+            query_deadline: None,
             query_delivery_timeout: parts.query_delivery_timeout,
             enable_profile: parts.enable_profile,
             runtime_profile_report_interval: parts.runtime_profile_report_interval,
             pipeline_dop: parts.pipeline_dop,
             exec_mem_limit: parts.exec_mem_limit,
+            node_query_memory_limit_bytes: parts.node_query_memory_limit_bytes,
             orc_use_column_names: parts.orc_use_column_names,
             enable_file_metacache: parts.enable_file_metacache,
             enable_file_pagecache: parts.enable_file_pagecache,
-            enable_parquet_reader_page_index: parts.enable_parquet_reader_page_index,
             runtime_filter_scan_wait_time_ms: parts.runtime_filter_scan_wait_time_ms,
             runtime_filter_wait_timeout_ms: parts.runtime_filter_wait_timeout_ms,
 
@@ -87,8 +96,46 @@ impl QueryOptions {
         self.pipeline_dop
     }
 
-    pub const fn query_timeout(&self) -> Option<i32> {
-        self.query_timeout
+    pub const fn query_max_run_time_ms(&self) -> Option<u64> {
+        self.query_max_run_time_ms
+    }
+
+    pub(crate) fn elapsed_query_failure(&self) -> Option<crate::runtime::task::ExecutionFailure> {
+        let deadline = self.query_deadline.as_ref()?.current();
+        (Instant::now() >= deadline).then(|| {
+            use novarocks_failure_types::BoundedDetail;
+            let detail = match self.query_max_run_time_ms {
+                Some(timeout_ms) => BoundedDetail::truncating_display(format_args!(
+                    "query timed out after {timeout_ms} ms"
+                )),
+                None => BoundedDetail::truncating("query deadline elapsed"),
+            };
+            crate::exec::pipeline::driver_failure::DriverFailure::DeadlineExceeded(detail).into()
+        })
+    }
+
+    pub fn connector_request_context(
+        &self,
+        stop: ConnectorStopView,
+    ) -> Result<ConnectorRequestContext, ConnectorError> {
+        match &self.query_deadline {
+            Some(deadline) => ConnectorRequestContext::try_new_with_query_deadline(
+                deadline,
+                stop,
+                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            ),
+            None if self.query_max_run_time_ms.is_none() => ConnectorRequestContext::try_new(
+                Instant::now() + Duration::from_secs(300),
+                stop,
+                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            ),
+            None => Err(ConnectorError::new(
+                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                "configured query run time has no installed deadline",
+            )),
+        }
     }
 
     pub const fn exec_mem_limit(&self) -> Option<i64> {
@@ -119,10 +166,6 @@ impl QueryOptions {
         self.enable_join_runtime_bitset_filter
     }
 
-    pub const fn enable_parquet_reader_page_index(&self) -> bool {
-        self.enable_parquet_reader_page_index
-    }
-
     pub const fn cache(&self) -> &QueryCacheOptions {
         &self.cache
     }
@@ -147,37 +190,4 @@ pub struct QueryCacheOptions {
     pub datacache_priority: Option<i32>,
     pub datacache_ttl_seconds: Option<i64>,
     pub datacache_sharing_work_period: Option<i64>,
-}
-
-pub fn query_expire_durations(query_opts: Option<&QueryOptions>) -> (Duration, Duration) {
-    let default_timeout = 300i32;
-    let query_timeout = query_opts
-        .and_then(|o| o.query_timeout)
-        .unwrap_or(default_timeout)
-        .max(1);
-    let delivery_timeout = query_opts
-        .and_then(|o| o.query_delivery_timeout)
-        .map(|v| v.max(1).min(query_timeout))
-        .unwrap_or(query_timeout);
-    (
-        Duration::from_secs(delivery_timeout as u64),
-        Duration::from_secs(query_timeout as u64),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn query_expire_durations_use_delivery_timeout_cap() {
-        let query_options = QueryOptions {
-            query_timeout: Some(60),
-            query_delivery_timeout: Some(120),
-            ..Default::default()
-        };
-        let (delivery, query) = query_expire_durations(Some(&query_options));
-        assert_eq!(query.as_secs(), 60);
-        assert_eq!(delivery.as_secs(), 60);
-    }
 }

@@ -23,6 +23,43 @@
 pub type Work<'a, E> = dyn FnMut(usize) -> Result<(), E> + 'a;
 pub type Growth<'a, E> = dyn FnMut(std::alloc::Layout) -> Result<(), E> + 'a;
 
+/// Runs one actual allocation after the caller's admission. The operation
+/// returns whether the allocation succeeded and must be invoked at most once.
+pub type Allocation<'a, E> =
+    dyn FnMut(std::alloc::Layout, &mut dyn FnMut() -> bool) -> Result<(), E> + 'a;
+
+pub(crate) fn allocate_direct<E>(
+    _: std::alloc::Layout,
+    allocate: &mut dyn FnMut() -> bool,
+) -> Result<(), E> {
+    allocate();
+    Ok(())
+}
+
+pub(crate) fn allocate_observed<T, E>(
+    layout: std::alloc::Layout,
+    allocation: &mut Allocation<'_, E>,
+    allocate: impl FnOnce() -> Result<T, crate::ValueError>,
+) -> Result<T, crate::ValueFailure<E>> {
+    let mut allocate = Some(allocate);
+    let mut result = None;
+    let admission = allocation(layout, &mut || {
+        let value = allocate.take().expect("one exact value allocation")();
+        let succeeded = value.is_ok();
+        result = Some(value);
+        succeeded
+    });
+    match result {
+        Some(Err(error)) => Err(crate::ValueFailure::Value(error)),
+        result => {
+            admission.map_err(crate::ValueFailure::Caller)?;
+            result
+                .expect("successful admission ran the original allocation")
+                .map_err(crate::ValueFailure::Value)
+        }
+    }
+}
+
 pub fn uncontrolled(_: usize) -> Result<(), std::convert::Infallible> {
     Ok(())
 }

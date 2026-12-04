@@ -884,6 +884,225 @@ fn worker_accepted(
     }
 }
 
+#[test]
+fn wide_create_sweep_yields_to_its_exact_admission_without_restarting() {
+    let mut start = start();
+    let now = start.initial_now;
+    let sources = start.sources;
+    let graph = &mut start.plan.graph;
+    let root = graph.root;
+    let seed = graph.tasks[&root.task_id()].clone();
+    let participation = seed.participation;
+    let backend = participation.backend_process_id();
+    graph.tasks.retain(|task, _| *task == root.task_id());
+    graph.stages.retain(|stage, _| *stage == root.stage_id());
+    graph.edges.clear();
+    for n in 2..=128 {
+        let task = TaskId::new(n).unwrap();
+        let stage = novarocks_types::StageId::new(n).unwrap();
+        let identity = TaskIdentity::new(root.query_execution_id(), stage, task, backend);
+        let mut row = seed.clone();
+        row.identity = identity;
+        row.task_key = UniqueId::new(i64::from(n), 1);
+        row.fragment_id = n;
+        row.creation.resource = PayloadRef(id(u64::from(n)));
+        graph.tasks.insert(task, row);
+        graph.stages.insert(stage, Box::from([identity]));
+    }
+    start
+        .plan
+        .establish_material
+        .retain(|part, _| *part == participation);
+    start
+        .plan
+        .preparation_positions
+        .retain(|target, _| *target == backend);
+    start
+        .plan
+        .admission_epochs
+        .retain(|target, _| *target == backend);
+    let mut core = Core::new(start).unwrap();
+    let mut transport = ExchangeTurn {
+        blocked_create: None,
+        blocked_update: None,
+        refused: 0,
+    };
+    let request = admission_intent(&mut core.execution, participation);
+    let ticket = dispatch_admission(&mut core.execution, request, 1, OperationOutcome::Accepted);
+    core.execution.apply_dispatched_reply(&ticket).1.unwrap();
+    let send = AttemptActionId::new(id(990));
+    let grant = QueuedInputGrantRef::new(id(991), SendGeneration::new(send), 64);
+    let establish = queue_establish(&mut core.execution, participation, grant);
+    let OperationIntent::EstablishParticipation {
+        initial_lease_sequence,
+        initial_lease_valid_for,
+        ..
+    } = establish
+    else {
+        panic!("expected an original Establish");
+    };
+    assert!(matches!(
+        core.execution
+            .advance_send_batch(&mut core.dispatch, send, &mut transport, |_| Ok(()))
+            .unwrap(),
+        BatchDispatch::Ready(_)
+    ));
+    core.execution.observe_send_started(send);
+    core.execution
+        .establish_send_started(participation, establish.operation_id())
+        .unwrap();
+    let active = ParticipationReceipt::new(participation, ParticipationState::Active).with_lease(
+        LeaseReceipt::new(
+            initial_lease_sequence,
+            initial_lease_valid_for,
+            Duration::from_secs(9),
+        ),
+    );
+    core.execution
+        .apply_dispatched_reply(&worker_accepted(
+            &establish,
+            grant.generation(),
+            Some(AckPayload::Participation(active)),
+        ))
+        .1
+        .unwrap();
+
+    let mut next_input = 1;
+    let mut step = |core: &mut Core, source, input| {
+        let input_id = AttemptInputId(id(next_input));
+        next_input += 1;
+        core.handle(
+            now,
+            AttemptInputClaim {
+                source,
+                input: input_id,
+                backend_cut: Some(AttemptSourceCut {
+                    source: sources.backend_source,
+                    tail: None,
+                }),
+                selected_cut: Some(AttemptSourceCut {
+                    source: sources.observation,
+                    tail: None,
+                }),
+            },
+            input,
+            &mut transport,
+        )
+        .unwrap()
+    };
+    step(&mut core, sources.actor, AttemptInput::Bootstrap);
+    step(&mut core, sources.actor, AttemptInput::StartProtocol);
+    let mut previous = None;
+    for n in 1..=3 {
+        let mut next = (sources.actor, AttemptInput::Timer);
+        let (turn, operation, generation) = (0..32)
+            .find_map(|_| {
+                let (source, input) =
+                    std::mem::replace(&mut next, (sources.actor, AttemptInput::Timer));
+                let turn = step(&mut core, source, input);
+                match turn.effect {
+                    Some(AttemptEffect {
+                        body:
+                            EffectBody::AdmitQueuedInput {
+                                operation,
+                                generation,
+                                ..
+                            },
+                        ..
+                    }) => {
+                        return Some((turn.selection, operation, generation));
+                    }
+                    Some(AttemptEffect {
+                        id: effect,
+                        body: EffectBody::Publish(Publication::ProtocolBatch(_)),
+                        ..
+                    }) => {
+                        next = (
+                            sources.publication,
+                            AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                                effect,
+                                result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+                            }),
+                        );
+                    }
+                    Some(AttemptEffect {
+                        body: EffectBody::SendBatch { batch, .. },
+                        ..
+                    }) => {
+                        let expected = previous
+                            .take()
+                            .expect("the original grant must precede its send");
+                        assert_eq!(batch.operations.len(), 1);
+                        assert_eq!(batch.operations[0].operation_id(), expected);
+                    }
+                    Some(AttemptEffect {
+                        body: EffectBody::OpenSubscription(_),
+                        ..
+                    })
+                    | None => {}
+                    Some(effect) => panic!("unexpected candidate effect {effect:?}"),
+                }
+                None
+            })
+            .expect("the original cursor reaches the next Task");
+        let OperationIntent::CreateTask { identity, .. } = &operation else {
+            panic!("expected an original Create");
+        };
+        assert_eq!(identity.task_id(), TaskId::new(n).unwrap());
+        assert_eq!(
+            core.candidates.task_after.map(TaskId::get),
+            (n > 1).then_some(n - 1)
+        );
+        // Withhold the physical admission result. The issuing Timer already
+        // reopens the normal source cut and does not need a second Timer to do so.
+        assert_eq!(turn, InputSelection::Prefer(sources.backend_source));
+        assert!(core.next_deadline().is_none_or(|deadline| deadline > now));
+        if n == 1 {
+            let stale = QueuedInputGrantRef::new(id(999), SendGeneration::new(send), 64);
+            let stale_turn = step(
+                &mut core,
+                sources.transport,
+                AttemptInput::Executor(ExecutorFact::QueuedInputGranted {
+                    operation: operation.operation_id(),
+                    grant: stale,
+                    queued_bytes: operation.queued_bytes(),
+                }),
+            );
+            assert!(matches!(
+                stale_turn.effect,
+                Some(AttemptEffect { body: EffectBody::ReleaseQueuedInput { grant }, .. }) if grant == stale
+            ));
+            // The unrelated generation cannot clear the saved cursor's wait.
+            let mut settled = false;
+            for _ in 0..16 {
+                let turn = step(&mut core, sources.actor, AttemptInput::Timer);
+                assert!(turn.effect.is_none(), "{turn:?}");
+                if turn.selection == InputSelection::Prefer(sources.backend_source) {
+                    settled = true;
+                    break;
+                }
+            }
+            assert!(settled);
+            assert!(core.next_deadline().is_none_or(|deadline| deadline > now));
+        }
+        assert!(previous.is_none());
+        previous = Some(operation.operation_id());
+        assert!(
+            step(
+                &mut core,
+                sources.transport,
+                AttemptInput::Executor(ExecutorFact::QueuedInputGranted {
+                    operation: operation.operation_id(),
+                    grant: QueuedInputGrantRef::new(id(u64::from(n) + 1000), generation, 64),
+                    queued_bytes: operation.queued_bytes(),
+                })
+            )
+            .effect
+            .is_none()
+        );
+    }
+}
+
 impl DrainTrace {
     fn new() -> Self {
         let mut trace = Self::with_dispatched_creates();

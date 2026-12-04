@@ -65,7 +65,7 @@ printf 'SPARK_SQL_OK\n'
 
 -- query 6
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 REFRESH MATERIALIZED VIEW mv_${uuid0};
 
 -- query 7

@@ -611,7 +611,7 @@ mod router_runtime_tests {
         let baseline = fixture.state(SOURCE);
         let state = Arc::new(RuntimeState::new(
             Some(crate::runtime::query_options::QueryOptions {
-                query_timeout: Some(5),
+                query_max_run_time_ms: Some(5_000),
                 ..Default::default()
             }),
             None,

@@ -109,6 +109,7 @@ pub struct BackendServerConfig {
     /// could mint its own would be governing a budget nobody else can see.
     pub memory_authority: Arc<MemoryAuthority>,
     pub query_work_limit: Option<std::num::NonZeroU64>,
+    pub node_query_limit: Option<std::num::NonZeroU64>,
     pub rpc_transport: BackendRpcTransport,
     /// Exact FE RPC ingress used exclusively for authenticated membership announce.
     pub frontend_endpoint: RpcEndpoint,
@@ -436,6 +437,7 @@ struct BackendExecutionRuntimeInput {
     function_set: Arc<SealedExecutionFunctionSet>,
     memory_authority: Arc<MemoryAuthority>,
     query_work_limit: Option<std::num::NonZeroU64>,
+    node_query_limit: Option<std::num::NonZeroU64>,
 }
 
 impl BackendExecutionRuntimeInput {
@@ -450,11 +452,17 @@ impl BackendExecutionRuntimeInput {
             function_set,
             memory_authority,
             query_work_limit: None,
+            node_query_limit: None,
         }
     }
 
-    fn with_query_work_limit(mut self, limit: Option<std::num::NonZeroU64>) -> Self {
-        self.query_work_limit = limit;
+    fn with_query_memory_limits(
+        mut self,
+        work: Option<std::num::NonZeroU64>,
+        node_query: Option<std::num::NonZeroU64>,
+    ) -> Self {
+        self.query_work_limit = work;
+        self.node_query_limit = node_query;
         self
     }
 
@@ -493,6 +501,7 @@ fn compose_backend_application_services(
         function_set,
         memory_authority,
         query_work_limit,
+        node_query_limit,
     } = execution;
     let execution_runtime = Arc::new(
         ExecutionRuntime::new_with_exchange_flow_limits(
@@ -574,7 +583,8 @@ fn compose_backend_application_services(
     let runtime_filter_factory = BackendRuntimeFilterParticipantFactory::new(data_runtime.clone());
     let queries =
         crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::clone(&memory_authority))
-            .with_query_work_limit(query_work_limit);
+            .with_query_work_limit(query_work_limit)
+            .with_node_query_limit(node_query_limit);
     #[cfg(novarocks_dev_controls)]
     let queries = match test_session {
         Some(session) => queries.with_test_controls(Some(session.rpc_controls.clone())),
@@ -593,6 +603,7 @@ fn compose_backend_application_services(
             runtime_filter_factory.install(execution_id, contribution, work)
         }),
         data_runtime.clone(),
+        Arc::downgrade(&execution_runtime),
     )
     .with_catalog_management_mode(catalog_manifest.as_ref().map(|(mode, _)| *mode));
     #[cfg(novarocks_dev_controls)]
@@ -740,7 +751,11 @@ fn compose_backend_application_services(
         BackendApplicationError::new(BackendApplicationErrorKind::Start, original.to_string())
     })?;
     let task_control = worker_node.task_control();
-    let task_execution_ingress = WorkerNodeTaskIngress::new(task_control.clone(), admission);
+    let task_execution_ingress = WorkerNodeTaskIngress::new(
+        task_control.clone(),
+        admission,
+        rpc_participation_host.clone(),
+    );
     #[cfg(novarocks_dev_controls)]
     if let Some(session) = test_session {
         task_execution_ingress
@@ -965,6 +980,7 @@ impl BackendApplicationHost {
             function_set,
             memory_authority,
             query_work_limit,
+            node_query_limit,
             rpc_transport,
             frontend_endpoint,
             announce_interval,
@@ -1145,7 +1161,7 @@ impl BackendApplicationHost {
                 memory_authority,
             )
             .with_exchange_flow_limits(exchange_flow_limits)
-            .with_query_work_limit(query_work_limit),
+            .with_query_memory_limits(query_work_limit, node_query_limit),
             result_retained_limits,
             result_retained_budget,
             root_producer_limits,
@@ -1802,6 +1818,7 @@ mod tests {
             memory_authority: novarocks_native_adapter::backend_test_support::test_memory_authority(
             ),
             query_work_limit: None,
+            node_query_limit: None,
             bind_host: "127.0.0.1".to_string(),
             grpc_port,
             control_grpc_port,

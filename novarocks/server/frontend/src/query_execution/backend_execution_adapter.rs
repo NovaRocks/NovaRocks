@@ -2241,13 +2241,14 @@ impl ProductionManifestAttemptProjection {
             RuntimeFilterFeedbackState::new(execution, Default::default())
                 .map_err(|error| projection_message(error.to_string()))?,
         );
-        let deadline = cancellation.deadline().map(Into::into).unwrap_or_else(|| {
-            Instant::now()
-                .checked_add(Duration::from_millis(
-                    self.options.timeout_ms().max(1) as u64
-                ))
-                .unwrap_or_else(Instant::now)
-        });
+        let timeout_ms = self.options.runtime_options().query_max_run_time_ms();
+        let deadline = match cancellation.deadline() {
+            Some(deadline) => deadline.into_std(),
+            None if timeout_ms.is_some() => {
+                return Err(projection_message("Attempt has no admitted query deadline"));
+            }
+            None => Instant::now() + Duration::from_secs(300),
+        };
         // This projection runs only after QA binds the original open ticket.
         // Upgrade once under the admitted attempt, then keep that exact owner
         // until its original table has crossed Backend initialization.
@@ -2296,7 +2297,7 @@ impl ProductionManifestAttemptProjection {
             deadline,
             novarocks_query::cancellation::QueryCancellationView::governed(
                 cancellation.clone(),
-                Some(self.options.timeout_ms().max(1) as u64),
+                timeout_ms,
             ),
         )
         .map_err(projection_message)?;
@@ -2327,6 +2328,7 @@ impl ProductionManifestAttemptProjection {
         let scope_scans = prepared
             .required_aggregate_scope_scans()
             .collect::<Vec<_>>();
+        let query_deadline = cancellation.deadline().map(tokio::time::Instant::into_std);
         AttemptInitializing::new_governed_in(
             execution,
             self.work_scope.clone(),
@@ -2408,12 +2410,20 @@ impl ProductionManifestAttemptProjection {
         let scheduled = crate::runtime_filter::plan_encoder::bind_runtime_filters(artifacts)
             .and_then(|artifacts| artifacts.bind_schedule(schedule))
             .map_err(projection_failure)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(AttemptActivationFailure::new(attempt_runtime_failure(
+                QueryFailureReason::DeadlineExceeded,
+                "query deadline elapsed before Runtime filter deployment",
+            )));
+        }
         let deployment = compile_scheduled_runtime_filter_deployment(
             scheduled
                 .runtime_filter_scheduled_view()
                 .map_err(projection_failure)?,
             FrontendRuntimeFilterDeploymentCompilerConfig::from_query_lifecycle(
-                self.options.runtime_filter_lifecycle(),
+                self.options
+                    .runtime_filter_lifecycle(remaining.max(Duration::from_millis(1))),
                 self.runtime.runtime_filter_worker_count.get(),
             )
             .map_err(projection_failure)?,
@@ -2511,7 +2521,8 @@ impl ProductionManifestAttemptProjection {
             query_options,
             leases.leases().iter().map(|lease| lease.descriptor()),
         )
-        .map_err(|error| projection_message(error.to_string()))?;
+        .map_err(|error| projection_message(error.to_string()))?
+        .with_query_deadline(query_deadline);
         // Preserve the original capability beyond projection. Its planning
         // route and material remain attached to this exact attempt until the
         // domain result transfers them to its publication owner.

@@ -270,7 +270,21 @@ impl Scenario for TrinoInterop {
             })?
             .canonicalize()?;
         let storage = RunStorageScope::from_publication(&publication, budget)?.to_json()?;
-        let launch = fixture_launch_config(&publication, root)?;
+        let mut launch = fixture_launch_config(&publication, root)?;
+        if matches!(self.mode, Mode::Cli) {
+            launch
+                .config_overlay
+                .fe
+                .get_or_insert_with(String::new)
+                .push_str("\n[standalone_server]\ntrino_max_recursion_depth = 3\n");
+        }
+        if matches!(self.mode, Mode::Jdbc) {
+            launch
+                .config_overlay
+                .fe
+                .get_or_insert_with(String::new)
+                .push_str("\n[runtime.frontend_workload]\nconcurrency_limit = 1\n");
+        }
         *self
             .prepared
             .lock()

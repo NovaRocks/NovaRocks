@@ -48,12 +48,14 @@ use crate::exec::pipeline::schedule::observer::{Observable, PipelineObserver};
 use crate::runtime::dispatch_metrics::{
     DispatchTransition, StaleDispatchEvent, observe_dispatch, observe_stale_dispatch,
 };
+use crate::runtime::query_options::InstalledQueryDeadline;
 use tracing::debug;
 
 const EVENT_SCHEDULER_LOG_EVERY: u64 = 1024;
 /// Deadline token of a pending-finish recheck. Operator block deadlines carry
 /// their operator's token; this one belongs to the driver.
 const PENDING_FINISH_RECHECK_TOKEN: u64 = u64::MAX;
+const QUERY_DEADLINE_RECHECK_TOKEN: u64 = u64::MAX - 1;
 static EVENT_SCHEDULER_MISSING_OBS_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 static EVENT_SCHEDULER_BLOCKED_ADD_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -514,6 +516,12 @@ impl EventDispatcher {
         }
     }
 
+    pub(crate) fn query_deadline_shortened(&self, clock: &InstalledQueryDeadline) {
+        for scheduler in self.state.registered_schedulers() {
+            scheduler.enqueue_blocked_matching(|task| task.active_query_deadline() == Some(clock));
+        }
+    }
+
     /// Hands the dispatcher thread and its closing to the caller; `None` once
     /// they were handed out.
     pub(crate) fn take_closer(&self) -> Option<EventDispatcherCloser> {
@@ -759,6 +767,10 @@ impl EventScheduler {
     }
 
     pub(crate) fn enqueue_all_blocked(&self) {
+        self.enqueue_blocked_matching(|_| true);
+    }
+
+    fn enqueue_blocked_matching(&self, matches: impl Fn(&DriverRunner) -> bool) {
         let blocked = self.blocked.lock().expect("event scheduler blocked lock");
         if blocked.is_empty() {
             return;
@@ -767,9 +779,50 @@ impl EventScheduler {
             .reschedule_queue
             .lock()
             .expect("event scheduler queue lock");
-        for key in blocked.keys().copied() {
-            state.enqueue(key);
+        let mut enqueued = false;
+        for (&key, driver) in blocked.iter() {
+            if matches(&driver.task) {
+                enqueued |= state.enqueue(key);
+            }
         }
+        drop(state);
+        if enqueued {
+            self.notify_dispatcher();
+        }
+    }
+
+    /// Called inside the parked-driver lock. Replay publishes the clock before
+    /// taking that same lock, so a racing park observes it or gets enqueued.
+    fn install_earliest_deadline(
+        &self,
+        key: DriverKey,
+        entry: &BlockedDriver,
+        operator: Option<DriverBlockDeadline>,
+    ) {
+        let query = entry
+            .task
+            .active_query_deadline()
+            .map(|clock| DriverBlockDeadline::new(clock.current(), QUERY_DEADLINE_RECHECK_TOKEN));
+        let Some(deadline) = operator
+            .into_iter()
+            .chain(query)
+            .min_by_key(|deadline| deadline.at())
+        else {
+            return;
+        };
+        let mut state = self
+            .reschedule_queue
+            .lock()
+            .expect("event scheduler queue lock");
+        state.install_deadline(
+            key,
+            ScheduledDeadline {
+                at: deadline.at(),
+                operator_token: deadline.token(),
+                block_epoch: entry.block_epoch,
+            },
+        );
+        self.deadline_generation.fetch_add(1, Ordering::AcqRel);
         drop(state);
         self.notify_dispatcher();
     }
@@ -885,23 +938,12 @@ impl EventScheduler {
             // owners: another abort turn would change nothing.
             let wake_now = (entry.task.should_abort_immediately() || self.executor_closing())
                 && !entry.task.operator_terminal_signal_delivered();
-            if let Some(at) = wait.recheck_at {
-                let mut state = self
-                    .reschedule_queue
-                    .lock()
-                    .expect("event scheduler queue lock");
-                state.install_deadline(
-                    key,
-                    ScheduledDeadline {
-                        at,
-                        operator_token: PENDING_FINISH_RECHECK_TOKEN,
-                        block_epoch,
-                    },
-                );
-                self.deadline_generation.fetch_add(1, Ordering::AcqRel);
-                drop(state);
-                self.notify_dispatcher();
-            }
+            self.install_earliest_deadline(
+                key,
+                entry,
+                wait.recheck_at
+                    .map(|at| DriverBlockDeadline::new(at, PENDING_FINISH_RECHECK_TOKEN)),
+            );
             wake_now
         };
         if wake_now {
@@ -975,23 +1017,7 @@ impl EventScheduler {
             let entry = blocked.get(&key).expect("blocked task was just inserted");
             entry.task.set_in_blocked(true);
             let aborted = entry.task.should_abort_immediately() || self.executor_closing();
-            if let Some(deadline) = deadline {
-                let mut state = self
-                    .reschedule_queue
-                    .lock()
-                    .expect("event scheduler queue lock");
-                state.install_deadline(
-                    key,
-                    ScheduledDeadline {
-                        at: deadline.at(),
-                        operator_token: deadline.token(),
-                        block_epoch,
-                    },
-                );
-                self.deadline_generation.fetch_add(1, Ordering::AcqRel);
-                drop(state);
-                self.notify_dispatcher();
-            }
+            self.install_earliest_deadline(key, entry, deadline);
             aborted
         };
 
@@ -1071,6 +1097,7 @@ impl EventScheduler {
             );
             let entry = blocked.get(&key).expect("blocked task was just inserted");
             entry.task.set_in_blocked(true);
+            self.install_earliest_deadline(key, entry, None);
             entry.task.should_abort_immediately() || self.executor_closing()
         };
         let scheduler = Arc::downgrade(self);

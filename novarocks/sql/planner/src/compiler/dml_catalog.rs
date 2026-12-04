@@ -154,7 +154,6 @@ impl SqlDmlCatalogPreparation {
             &session.current_database,
             crate::catalog::TableLookupMode::SchemaOnly,
             0,
-            &session.sql_semantics,
             qualifications,
         )?
         .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;

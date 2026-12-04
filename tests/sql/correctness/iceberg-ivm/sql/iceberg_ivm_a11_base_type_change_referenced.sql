@@ -34,7 +34,7 @@ INSERT INTO ice_rest.ns_${uuid0}.base_${uuid0} VALUES
 -- query 2
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW mv_${uuid0} AS SELECT id, CAST(amount AS BIGINT) AS amount FROM base_${uuid0};
 
 -- query 3

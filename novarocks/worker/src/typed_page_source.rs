@@ -57,15 +57,17 @@ impl TypedConnectorReaderMarker {
 
     /// Reports the last provider metrics sampled by the original read poll.
     /// This is an observation of delivered work, not a consumption proof.
-    pub(crate) fn emit_close(&self, rows_decoded: u64, batches_delivered: u64) {
+    pub(crate) fn emit_close(&self, metrics: PageSourceFileMetrics) {
         self.observation.observe(&format!(
-            "{} provider={} instance={} catalog_version={} scheduled_split_sequence_id={} rows_decoded={} batches_delivered={}", novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_CLOSE,
+            "{} provider={} instance={} catalog_version={} scheduled_split_sequence_id={} rows_decoded={} batches_delivered={} page_index_attempts={} page_index_rows_pruned={}", novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_CLOSE,
             self.provider_id,
             self.instance_id,
             self.catalog_version,
             self.scheduled_split_sequence_id,
-            rows_decoded,
-            batches_delivered,
+            metrics.rows_decoded,
+            metrics.batches_delivered,
+            metrics.page_index_attempts,
+            metrics.page_index_rows_pruned,
         ));
     }
 

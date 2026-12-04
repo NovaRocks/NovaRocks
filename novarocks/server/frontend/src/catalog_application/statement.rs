@@ -1458,7 +1458,7 @@ mod force_drop_admission_tests {
             .unwrap();
             let lease = ConnectorControlPlanningPin::new(Arc::new(binding), || {});
             let context =
-                crate::connector::connector_request_context(None, ConnectorStopOwner::new().view())
+                crate::connector::connector_request_context(ConnectorStopOwner::new().view())
                     .unwrap();
             let result = enumerate_admitted_force_drop_children(
                 &lease,

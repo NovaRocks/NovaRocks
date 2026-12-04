@@ -132,7 +132,7 @@ impl Fixture {
         let mut live = SessionSqlState::default();
         live.apply_effects(&novarocks_query::session_effects::SessionEffects::property(
             registry
-                .prepare_sql("pipeline_dop", SessionPropertyValue::Integer(7))
+                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(7))
                 .unwrap(),
         ))
         .unwrap();
@@ -232,7 +232,7 @@ fn assert_old_live(fixture: &Fixture) {
     assert_eq!(
         fixture
             .live
-            .render_session_property("pipeline_dop")
+            .render_session_property("novarocks_pipeline_dop")
             .as_deref(),
         Some("7")
     );
@@ -245,7 +245,7 @@ async fn set_borrowed_wait_drop_keeps_real_cpu_and_result_custody_distinct() {
     let release = ReleaseGate(Arc::clone(&gate));
     let mut tail = fixture.tail();
     tail.start(fixture.input(
-        "SET SESSION pipeline_dop = 2 + 0",
+        "SET SESSION novarocks_pipeline_dop = 2 + 0",
         SqlCompileControl::new(None, gate.clone()),
     ));
     let mut borrowed = Box::pin(std::future::poll_fn(|cx| tail.poll_preparation(cx)));
@@ -291,7 +291,7 @@ async fn set_cancel_observation_waits_for_original_cpu_exit_without_property14()
     let release = ReleaseGate(Arc::clone(&gate));
     let mut tail = fixture.tail();
     tail.start(fixture.input(
-        "SET SESSION pipeline_dop = 2 + 0",
+        "SET SESSION novarocks_pipeline_dop = 2 + 0",
         SqlCompileControl::new(None, gate.clone()),
     ));
     let mut borrowed = Box::pin(std::future::poll_fn(|cx| tail.poll_preparation(cx)));
@@ -333,7 +333,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
         let fixture = Fixture::new(capacity);
         let mut tail = fixture.tail();
         tail.start(fixture.input(
-            "SET SESSION query_timeout = 2 + 1 / 0",
+            "SET SESSION query_max_run_time = concat(CAST(2 + 1 / 0 AS varchar), 's')",
             SqlCompileControl::unbounded(),
         ));
         closed(&mut tail).await;
@@ -361,7 +361,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
                 "sql.admit.invalid_session_property"
             );
             assert!(
-                error.message().contains("query_timeout"),
+                error.message().contains("query_max_run_time"),
                 "the assignment authored the actual Data refusal"
             );
             assert_eq!(
@@ -637,12 +637,12 @@ async fn trino_set_time_zone_uses_original_scoped_constants_and_effects() {
 async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
     for (source, expected_kind, expected_dop) in [
         (
-            r#"SET SESSION "PIPELINE_DOP" = 1 + 2"#,
+            r#"SET SESSION "NOVAROCKS_PIPELINE_DOP" = 1 + 2"#,
             StatementKind::SetSession,
             Some(3),
         ),
         (
-            r#"RESET SESSION "PIPELINE_DOP""#,
+            r#"RESET SESSION "NOVAROCKS_PIPELINE_DOP""#,
             StatementKind::ResetSession,
             None,
         ),
@@ -670,13 +670,13 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
             assert_eq!(effects.set_properties().count(), 0);
             assert_eq!(
                 effects.reset_properties().collect::<Vec<_>>(),
-                ["pipeline_dop"]
+                ["novarocks_pipeline_dop"]
             );
         } else {
             assert_eq!(effects.reset_properties().count(), 0);
             assert_eq!(
                 effects.set_properties().collect::<Vec<_>>(),
-                [(String::from("pipeline_dop"), String::from("3"))]
+                [(String::from("novarocks_pipeline_dop"), String::from("3"))]
             );
         }
         drop(staged);
@@ -815,7 +815,7 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     let fixture = Fixture::new(ResultCapacityConfig::V1);
     let mut tail = fixture.tail();
     tail.start(fixture.input(
-        "SET SESSION pipeline_dop = 2 + 0",
+        "SET SESSION novarocks_pipeline_dop = 2 + 0",
         SqlCompileControl::new(None, Arc::new(PanickingCheckpoint)),
     ));
     let health = tokio::time::timeout(

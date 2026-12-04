@@ -166,7 +166,7 @@ impl Fixture {
                 requested: ConnectorMaintenanceDuration::parse("7d").unwrap(),
                 session_minimum: None,
             },
-            configuration: self.runtime.control_state().configuration().maintenance,
+            configuration: self.runtime.control_state().configuration(),
             deletions: &self.deletions,
         }
     }

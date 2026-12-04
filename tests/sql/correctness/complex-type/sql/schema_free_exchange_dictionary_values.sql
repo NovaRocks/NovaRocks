@@ -27,7 +27,7 @@ CREATE TABLE ${case_db}.dictionary_seed (id INT NOT NULL, label VARCHAR) WITH (f
 INSERT INTO ${case_db}.dictionary_seed VALUES
     ROW(7,'Brighton Marina'),ROW(19,'Brighton Marina'),ROW(27,'Björk Harbour'),ROW(35,NULL);
 
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
 -- query 2
 -- @iceberg_dictionary_output=true
@@ -40,7 +40,7 @@ ORDER BY l.id;
 
 -- query 3
 -- @skip_result_check=true
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 1073741824;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 1073741824;
 
 -- query 4
 -- @order_sensitive=true

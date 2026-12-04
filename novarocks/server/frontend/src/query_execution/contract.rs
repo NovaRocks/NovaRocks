@@ -46,13 +46,6 @@ impl ResolvedQueryOptions {
         Self { runtime }
     }
 
-    pub fn timeout_ms(&self) -> i64 {
-        self.runtime
-            .query_timeout
-            .map(|seconds| i64::from(seconds) * 1_000)
-            .unwrap_or(300_000)
-    }
-
     pub fn submission_options(&self) -> SubmissionOptionsView {
         SubmissionOptionsView {
             pipeline_dop: self
@@ -62,11 +55,16 @@ impl ResolvedQueryOptions {
         }
     }
 
-    pub fn runtime_filter_lifecycle(&self) -> RuntimeFilterLifecycleView {
-        let (delivery_expire, query_expire) =
-            novarocks_execution::runtime::query_options::query_expire_durations(Some(
-                &self.runtime,
-            ));
+    pub fn runtime_filter_lifecycle(
+        &self,
+        query_expire: std::time::Duration,
+    ) -> RuntimeFilterLifecycleView {
+        let delivery_expire = self
+            .runtime
+            .query_delivery_timeout
+            .map_or(query_expire, |seconds| {
+                std::time::Duration::from_secs(seconds.max(1) as u64).min(query_expire)
+            });
         RuntimeFilterLifecycleView {
             delivery_expire,
             query_expire,
@@ -115,18 +113,19 @@ pub(crate) fn completed_plan_dop_domain(
 fn reconstruct_runtime_query_options(options: &QueryOptions) -> RuntimeQueryOptions {
     let src = options.as_proto();
     RuntimeQueryOptions {
-        query_timeout: (src.query_timeout > 0).then_some(src.query_timeout),
+        query_max_run_time_ms: src.query_max_run_time_ms,
+        query_deadline: None,
         query_delivery_timeout: (src.query_delivery_timeout > 0)
             .then_some(src.query_delivery_timeout),
         enable_profile: src.enable_profile,
         runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
             .then_some(src.runtime_profile_report_interval),
         pipeline_dop: (src.pipeline_dop > 0).then_some(src.pipeline_dop),
-        exec_mem_limit: (src.query_mem_limit > 0).then_some(src.query_mem_limit),
+        exec_mem_limit: src.work_memory_limit_bytes,
+        node_query_memory_limit_bytes: src.node_query_memory_limit_bytes,
         orc_use_column_names: src.orc_use_column_names,
         enable_file_metacache: src.enable_file_metacache,
         enable_file_pagecache: src.enable_file_pagecache,
-        enable_parquet_reader_page_index: src.enable_parquet_reader_page_index,
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 

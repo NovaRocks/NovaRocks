@@ -69,18 +69,18 @@ INSERT INTO ${case_db}.t_rf_rg_prune_build VALUES
     ROW(45, 'file2_keep'),
     ROW(299, 'file2_drop');
 
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT p.id, p.k, b.tag
 FROM ${case_db}.t_rf_rg_prune_probe p
 JOIN ${case_db}.t_rf_rg_prune_build b ON p.k = b.k
 ORDER BY p.id;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 SELECT p.id, p.k, b.tag
 FROM ${case_db}.t_rf_rg_prune_probe p
 JOIN ${case_db}.t_rf_rg_prune_build b ON p.k = b.k
 ORDER BY p.id;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

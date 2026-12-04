@@ -33,7 +33,7 @@ FROM ${case_db}.count_seed l CROSS JOIN ${case_db}.count_seed r;
 
 -- query 3
 -- @skip_result_check=true
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
 -- query 4
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER

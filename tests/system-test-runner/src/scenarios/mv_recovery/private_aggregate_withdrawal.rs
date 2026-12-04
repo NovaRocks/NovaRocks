@@ -983,7 +983,7 @@ fn compare_visible(
         "read the actual aggregate result bag",
     )?;
     let mut oracle_session = connect(context)?;
-    oracle_session.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    oracle_session.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let oracle = query(
         context,
         &mut oracle_session,

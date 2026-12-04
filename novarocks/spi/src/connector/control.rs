@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use super::{
     CatalogHandle, CatalogProperties, ConnectorBeginScanRequest, ConnectorCatalogMutation,
@@ -34,6 +37,34 @@ use super::{
 };
 
 type CatalogHandleInstaller = dyn Fn(&CatalogHandle) -> Result<(), ConnectorError> + Send + Sync;
+
+/// Values already parsed by the Provider that owns this catalog generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorSessionDefaultValue {
+    Boolean(bool),
+    Integer(i32),
+    DataSize(u64),
+    Duration(super::ConnectorMaintenanceDuration),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ConnectorSessionDefault {
+    Public(ConnectorSessionDefaultValue),
+    Private(ConnectorSessionDefaultValue),
+    ExecutionNode,
+}
+
+impl std::fmt::Debug for ConnectorSessionDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Public(value) => f.debug_tuple("Public").field(value).finish(),
+            Self::Private(_) => f.write_str("Private"),
+            Self::ExecutionNode => f.write_str("ExecutionNode"),
+        }
+    }
+}
+
+pub type ConnectorSessionDefaults = BTreeMap<&'static str, ConnectorSessionDefault>;
 
 /// FE-only capability for planning a read after metadata has resolved a table.
 /// It intentionally has no reader-opening method.
@@ -261,6 +292,7 @@ pub struct ConnectorControlBinding {
     /// desired state or reconstructing provider configuration.
     catalog_properties: Option<CatalogProperties>,
     catalog_handle_installer: Option<Arc<CatalogHandleInstaller>>,
+    session_defaults: Arc<ConnectorSessionDefaults>,
     metadata: Arc<dyn ConnectorMetadata>,
     planning: Arc<dyn ConnectorScanPlanning>,
     distribution: Arc<dyn ConnectorExecutionDistribution>,
@@ -444,6 +476,7 @@ impl ConnectorControlBinding {
             control_runtime_id: ConnectorControlRuntimeId::new(),
             catalog_properties: None,
             catalog_handle_installer: None,
+            session_defaults: Arc::default(),
             metadata,
             planning,
             distribution,
@@ -702,6 +735,15 @@ impl ConnectorControlBinding {
     pub fn with_catalog_handle_installer(mut self, installer: Arc<CatalogHandleInstaller>) -> Self {
         self.catalog_handle_installer = Some(installer);
         self
+    }
+
+    pub fn with_session_defaults(mut self, defaults: ConnectorSessionDefaults) -> Self {
+        self.session_defaults = Arc::new(defaults);
+        self
+    }
+
+    pub fn session_defaults(&self) -> &Arc<ConnectorSessionDefaults> {
+        &self.session_defaults
     }
 
     /// Returns the execution identity when this control generation also owns
