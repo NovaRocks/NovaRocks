@@ -222,11 +222,8 @@ mod tests {
     #[test]
     fn explicit_mv_tag_resolves_only_literal_observation_targets_and_never_wipe() {
         let sql = "USE c.n; CALL c.system.novarocks_imv_stateless_rebuild(\"table\" => 'n.m', level => 'package'); CALL c.system.novarocks_imv_stateless_rebuild(\"table\" => 'n.m', level => 'provenance')";
-        assert!(
-            tagged_mv_document_demands(&["regression".into()], sql)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(tagged_mv_document_demands(&[], sql).unwrap().is_empty());
+        assert!(tagged_mv_document_demands(&["regression".into()], sql).is_err());
         let tags = vec![MV_DOCUMENT_OBSERVATION_TAG.into()];
         let demands = tagged_mv_document_demands(&tags, sql).unwrap();
         assert_eq!(demands.len(), 2);
