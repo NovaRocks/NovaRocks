@@ -178,9 +178,11 @@ def atomic_text(path: Path, text: str, *, account: Account | None = None,
 class LinuxEnvironment:
     def __init__(self, repo: Path, inputs: dict, profile: dict, account: Account,
                  *, commands: Commands | None = None, system_root: Path = Path("/"),
-                 object_store_config: Path | None = None, tools_only: bool = False):
+                 object_store_config: Path | None = None, tools_only: bool = False,
+                 oss_image_inputs: bool = False):
         self.repo, self.inputs, self.profile, self.account = repo, inputs, profile, account
         self.tools_only = tools_only
+        self.oss_image_inputs = oss_image_inputs
         if tools_only:
             forbidden = {key for key in profile if key.startswith(("fixture_", "docker_", "object_store"))}
             if forbidden or object_store_config is not None:
@@ -224,7 +226,10 @@ class LinuxEnvironment:
             raise EnvironmentFailure("fixture_artifact_url_prefixes must map original URLs to transport URLs")
         self.object_store = None
         kind = profile.get("object_store_kind", "minio")
-        if kind == "aliyun-oss":
+        if oss_image_inputs:
+            if kind != "aliyun-oss" or object_store_config is not None:
+                raise EnvironmentFailure("--oss-image-inputs requires an aliyun-oss profile without task configuration")
+        elif kind == "aliyun-oss":
             if object_store_config is None or not object_store_config.is_absolute():
                 raise EnvironmentFailure("aliyun-oss requires an absolute --object-store-config")
             self.object_store = self.read_object_store_config(object_store_config)
@@ -357,7 +362,7 @@ class LinuxEnvironment:
         if (observed != "linux/amd64" or support.get("os_id") != "ubuntu"
                 or support.get("version_id") not in ("24.04", "26.04")):
             raise EnvironmentFailure("this installer requires native Ubuntu 24.04 or 26.04 amd64")
-        if self.object_store is not None and support["version_id"] != "26.04":
+        if self.profile.get("object_store_kind") == "aliyun-oss" and support["version_id"] != "26.04":
             raise EnvironmentFailure("the Aliyun OSS SDK fixture requires Ubuntu 26.04 amd64")
         if prepare and os.geteuid() != 0:
             raise EnvironmentFailure("prepare requires root and an explicit --user")
@@ -673,21 +678,23 @@ class LinuxEnvironment:
                            "check", "--store", store, *self.machine_config_arguments()], account=True)
         return json.loads(result.stdout)
 
-    def fixture(self, *, prepare: bool) -> dict | None:
-        self.object_store_configuration(prepare=prepare)
-        store = str(self.fixture_store)
-        if not prepare:
-            return self.observe_fixture_machine(store)
-        # The machine owner reuses saved state and prepares recommended inputs
-        # only when creating an absent environment.
-        args = [str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"), "start",
-                "--platform", "linux/amd64", "--store", store,
-                "--docker-pull-timeout-seconds", str(self.timeout), *self.machine_config_arguments()]
+    def fixture_input_arguments(self) -> list[str]:
+        args = ["--platform", "linux/amd64", "--store", str(self.fixture_store),
+                "--docker-pull-timeout-seconds", str(self.timeout)]
         for logical, transport in sorted(self.profile.get("fixture_image_sources", {}).items()):
             args += ["--image-source", f"{logical}={transport}"]
         for original, transport in sorted(self.profile.get("fixture_artifact_url_prefixes", {}).items()):
             args += ["--artifact-url-prefix", f"{original}={transport}"]
-        self.run(args, account=True)
+        return args
+
+    def fixture(self, *, prepare: bool) -> dict | None:
+        self.object_store_configuration(prepare=prepare)
+        if not prepare:
+            return self.observe_fixture_machine(str(self.fixture_store))
+        # The machine owner reuses saved state and prepares recommended inputs
+        # only when creating an absent environment.
+        self.run([str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"), "start",
+                  *self.fixture_input_arguments(), *self.machine_config_arguments()], account=True)
         self.run([str(self.repo / "docker/iceberg-rest/up.sh")], account=True)
         return None
 
@@ -699,6 +706,11 @@ class LinuxEnvironment:
             self.ensure_docker()
         self.ensure_rust()
         self.ensure_nextest()
+        if self.oss_image_inputs:
+            self.run([str(self.repo / "docker/fixture-inputs/provision.sh"), "--consumer", "iceberg-rest-oss",
+                      *self.fixture_input_arguments()], account=True)
+            return {"action": "prepare", "host": facts, "consumer": "iceberg-rest-oss",
+                    "fixture_store": str(self.fixture_store)}
         self.ensure_account_environment()
         if not self.tools_only:
             self.fixture(prepare=True)
@@ -739,20 +751,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "check", "env"))
     parser.add_argument("--user", required=True)
-    parser.add_argument("--profile", type=Path, help="source profile (fixture default: Ubuntu 24.04 amd64 with MinIO)")
+    parser.add_argument("--profile", type=Path, help="source profile (fixture default: Ubuntu 26.04 amd64 with Aliyun OSS)")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixture", choices=("iceberg-rest",))
     mode.add_argument("--tools-only", action="store_true")
+    mode.add_argument("--oss-image-inputs", action="store_true",
+                      help="prepare host tools and OSS fixture inputs on a clean image builder")
     parser.add_argument("--object-store-config", type=Path)
     args = parser.parse_args(argv)
     if args.tools_only and args.profile is None:
         parser.error("--tools-only requires an explicit --profile")
+    if args.oss_image_inputs and args.action != "prepare":
+        parser.error("--oss-image-inputs is only available with prepare")
     try:
         repo = Path(__file__).resolve().parents[2]
-        profile = args.profile or repo / "tools/dev/profiles/ubuntu24-amd64-minio.json"
+        profile = args.profile or repo / "tools/dev/profiles/aliyun-ubuntu26-amd64.json"
         installer = LinuxEnvironment(repo, read_object(repo / "tools/dev/linux-env.inputs.json"),
                                      read_object(profile), Account.lookup(args.user),
-                                     object_store_config=args.object_store_config, tools_only=args.tools_only)
+                                     object_store_config=args.object_store_config, tools_only=args.tools_only,
+                                     oss_image_inputs=args.oss_image_inputs)
         if args.action == "env":
             installer.preflight(prepare=False)
             print(installer.environment_text(), end="")

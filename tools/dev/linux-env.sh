@@ -57,7 +57,8 @@ case "${1:-}" in
     check|env|--help|-h)
         ;;
     *)
-        echo 'Usage: linux-env.sh {prepare|check|env} --user ACCOUNT {--fixture iceberg-rest [--profile FILE]|--tools-only --profile FILE}' >&2
+        echo 'Usage: linux-env.sh {prepare|check|env} --user ACCOUNT {--fixture iceberg-rest|--tools-only} [options]' >&2
+        echo '       linux-env.sh prepare --user ACCOUNT --oss-image-inputs [--profile FILE]' >&2
         exit 2
         ;;
 esac

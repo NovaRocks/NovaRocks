@@ -192,7 +192,7 @@ class FakeCommands:
                                      "actual_versions": {"test": self.machine["version"]}})
             else:
                 output = json.dumps(self.machine)
-        elif command.endswith("up.sh"):
+        elif command.endswith(("up.sh", "provision.sh")):
             output = "{}"
         else:
             raise AssertionError(f"unexpected command: {args}")
@@ -407,6 +407,40 @@ class EnvironmentTests(unittest.TestCase):
                                        object_store_config=config_path)
         self.assertEqual(self.commands.calls, [])
 
+    def test_image_inputs_warm_the_task_store_before_any_fixture_activation(self):
+        self.profile = linux.read_object(MODULE.parent / "profiles/aliyun-ubuntu26-amd64.json")
+        self.commands.daemon_mirrors = self.profile["docker_registry_mirrors"]
+        builder = linux.LinuxEnvironment(self.repo, self.inputs, self.profile, self.account,
+                                         commands=self.commands, system_root=self.system, oss_image_inputs=True)
+        result = builder.prepare()
+        self.assertEqual(result["fixture_store"], str(builder.fixture_store))
+        [(build_args, build_env)] = [call for call in self.commands.calls if call[0][0].endswith("/provision.sh")]
+        self.assertEqual(build_args[build_args.index("--consumer") + 1], "iceberg-rest-oss")
+        self.assertEqual(build_args[build_args.index("--store") + 1], str(builder.fixture_store))
+        self.assertEqual(build_env["HOME"], str(self.home))
+        self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", build_env)
+        self.assertFalse(any(args[0].endswith(("fixture-runtime.sh", "up.sh")) for args, _ in self.commands.calls))
+        for path in (builder.env_path, builder.object_store_path, builder.fixture_machine_config_path):
+            self.assertFalse(path.exists(), path)
+
+        self.commands.calls.clear()
+        worker, _ = self.cloud_installer()
+        worker.prepare()
+        [start] = [args for args, _ in self.commands.calls if args[0].endswith("fixture-runtime.sh")]
+        self.assertEqual(build_args[3:], start[2:start.index("--config")])
+        self.assertEqual(start[start.index("--config") + 1], str(worker.fixture_machine_config_path))
+        self.assertTrue(worker.object_store_path.is_file())
+        self.assertFalse(self.commands_matching("apt-get"))
+        self.assertFalse(self.commands_matching("curl"))
+
+    def test_image_inputs_reject_task_config_and_unrelated_profiles(self):
+        for profile, config in ((self.profile, None),
+                                (dict(self.profile, object_store_kind="aliyun-oss"), self.root / "task.json")):
+            with self.subTest(config=config), self.assertRaisesRegex(linux.EnvironmentFailure, "--oss-image-inputs"):
+                linux.LinuxEnvironment(self.repo, self.inputs, profile, self.account, commands=self.commands,
+                                       system_root=self.system, object_store_config=config, oss_image_inputs=True)
+        self.assertEqual(self.commands.calls, [])
+
     def test_cloud_configuration_uses_closed_shared_validation_without_fallback(self):
         config = {"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "fixture-bucket",
                   "role_name": "fixture-role", "root_prefix": "development", "access_key": "do-not-use"}
@@ -490,7 +524,7 @@ class EnvironmentTests(unittest.TestCase):
             if args[0].endswith("fixture-runtime.sh"):
                 self.assertNotIn("--config", args)
 
-    def test_standard_minio_profile_prepares_and_checks_ubuntu_24(self):
+    def test_explicit_minio_profile_prepares_and_checks_ubuntu_24(self):
         (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
         profile = linux.read_object(MODULE.parent / "profiles/ubuntu24-amd64-minio.json")
         self.commands.daemon_mirrors = profile["docker_registry_mirrors"]
@@ -509,6 +543,13 @@ class EnvironmentTests(unittest.TestCase):
         with self.assertRaisesRegex(linux.EnvironmentFailure, "OSS SDK fixture requires Ubuntu 26.04"):
             installer.prepare()
         self.assertEqual(self.commands.calls, [])
+
+    def test_default_fixture_requires_aliyun_oss_configuration(self):
+        with patch.object(linux.Account, "lookup", return_value=self.account), \
+                patch("linux_env.sys.stderr", new_callable=io.StringIO) as error:
+            result = linux.main(["env", "--user", "test", "--fixture", "iceberg-rest"])
+        self.assertEqual(result, 1)
+        self.assertIn("absolute --object-store-config", error.getvalue())
 
     def test_cli_forwards_explicit_object_store_config_without_writing_on_env(self):
         installer, config_path = self.cloud_installer()
