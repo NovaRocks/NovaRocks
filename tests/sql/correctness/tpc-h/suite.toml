@@ -15,3 +15,9 @@ scope = "suite"
 
 [functional]
 primary = "workload-query"
+
+[case_functions.q2]
+secondary = ["optimizer.subquery"]
+
+[case_functions.q17]
+secondary = ["optimizer.subquery"]
