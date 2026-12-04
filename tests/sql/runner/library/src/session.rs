@@ -2600,7 +2600,7 @@ mod session_tests {
             "id":"observed-query", "nextUri":"$BASE/rows",
             "columns":[
                 {"name":"id","type":"integer","typeSignature":{"rawType":"integer","arguments":[]}},
-                {"name":"value","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[]}}
+                {"name":"value","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}
             ],
             "data":[[1,"alpha"],[2,"beta"]]
         });
