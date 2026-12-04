@@ -48,6 +48,39 @@ class GuestTest(unittest.TestCase):
             dev_privileged.execute('start', self.root)
         self.assertIn('--property=LimitNOFILE=65536', launch.call_args.args[0])
 
+    def test_fixture_accepts_only_the_regional_internal_s3_endpoint(self):
+        run = self.root / 'rounds' / '2'
+        run.mkdir(parents=True)
+        store = dict(kind='aliyun-oss', region='cn-beijing', bucket='test-bucket',
+                     role_name='test-role', root_prefix='tasks/test/1/')
+        request = dict(self.req, object_store=store, preparation_root=str(self.root),
+                       preparation_sha=self.req['sha'], image_mode='cold', qualify=False)
+        job = workload.Workload(request, run, lambda *args, **kwargs: None)
+        publication = job.checkout / 'docker/iceberg-rest/runtime/current/published'
+        publication.mkdir(parents=True)
+        config = publication / 'sql-test.toml'
+        config.write_text('[env]\nfixture_object_store_kind = "aliyun-oss"\n')
+        env = dict(NOVA_ENV_OBJECT_STORE_CONFIG=str(run / 'object-store.json'), NOVA_ENV_READY='true',
+                   NOVA_ENV_OBJECT_STORE_KIND='aliyun-oss', NOVA_OSS_ROLE_NAME='test-role',
+                   NOVAROCKS_SQL_TEST_CONFIG=str(config), NOVA_FIXTURE_MACHINE_ID='test-machine',
+                   NOVA_OSS_OPS_PYTHON='/test/python', CARGO_BUILD_JOBS='12')
+        sdk_host = 'oss-cn-beijing-internal.aliyuncs.com'
+        s3_host = 's3.' + sdk_host
+        with patch.object(job, 'command') as command, \
+                patch.object(workload.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=1000)):
+            for endpoint in ('https://' + sdk_host, 'https://s3.oss-cn-shanghai-internal.aliyuncs.com',
+                             'http://' + s3_host, 'https://' + s3_host):
+                with self.subTest(endpoint=endpoint):
+                    env['AWS_S3_ENDPOINT'] = endpoint
+                    command.return_value.stdout = b'\0'.join(f'{k}={v}'.encode() for k, v in env.items())
+                    if endpoint == 'https://' + s3_host:
+                        job.prepare_fixture()
+                        self.assertEqual(workload.read_json(run / 'fixture.json')['endpoint'], s3_host)
+                        self.assertTrue({sdk_host, s3_host} <= set(job.env['NO_PROXY'].split(',')))
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'fixture S3 endpoint'):
+                            job.prepare_fixture()
+
     def test_golden_and_actual_role_and_cleanup_witnesses(self):
         procs = [{'role': role, 'pid': n+11, 'process_start_token': 's'+str(n)}
                  for n, role in enumerate(('fe', 'be-0', 'be-1', 'be-2'))]

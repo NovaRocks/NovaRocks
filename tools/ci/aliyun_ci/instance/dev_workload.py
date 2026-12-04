@@ -30,7 +30,6 @@ import shlex
 import shutil
 import subprocess
 import tomllib
-from urllib.parse import urlsplit
 import uuid
 
 from aliyun_ci import source_bundle
@@ -157,16 +156,18 @@ class Workload:
         config = Path(self.env['NOVAROCKS_SQL_TEST_CONFIG'])
         with config.open('rb') as stream:
             runner_kind = tomllib.load(stream)['env']['fixture_object_store_kind']
-        endpoint = 'oss-' + desired['region'] + '-internal.aliyuncs.com'
+        sdk_host = f"oss-{desired['region']}-internal.aliyuncs.com"
+        s3_host = f's3.{sdk_host}'
+        if self.env.get('AWS_S3_ENDPOINT') != f'https://{s3_host}':
+            raise ValueError(f'fixture S3 endpoint must be https://{s3_host}')
         if (actual != desired or self.env.get('NOVA_ENV_READY') != 'true' or runner_kind != 'aliyun-oss'
                 or self.env.get('NOVA_ENV_OBJECT_STORE_KIND') != 'aliyun-oss'
-                or self.env.get('NOVA_OSS_ROLE_NAME') != desired['role_name']
-                or urlsplit(self.env['AWS_S3_ENDPOINT']).hostname != endpoint):
+                or self.env.get('NOVA_OSS_ROLE_NAME') != desired['role_name']):
             raise ValueError('fixture publication differs from the task OSS configuration')
         self.env['NO_PROXY'] = self.env['no_proxy'] = ','.join(filter(None, [
-            self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', endpoint]))
+            self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', sdk_host, s3_host]))
         facts = {'publication': str(pub), 'machine_id': self.env['NOVA_FIXTURE_MACHINE_ID'],
-                 'object_store': actual, 'endpoint': endpoint, 'runner_config': str(config),
+                 'object_store': actual, 'endpoint': s3_host, 'runner_config': str(config),
                  'sdk_python': self.env['NOVA_OSS_OPS_PYTHON'], 'cargo_build_jobs': self.env['CARGO_BUILD_JOBS']}
         write_json(self.directory / 'fixture.json', facts)
         if cold:
