@@ -238,7 +238,6 @@ pub fn build_private_aggregate_keyed_versions(
     build_versions(definition, interpretation, binding, mapping, Some(layout))
 }
 
-#[cfg(any(test, novarocks_dev_controls))]
 fn build_versions(
     definition: &DefinitionDocument,
     interpretation: &InterpretationDocument,
