@@ -35,13 +35,15 @@ case "$action" in
     # Keep metadata as generated target-local cache. Native nextest remains the
     # foreground process after preparation, preserving its TTY and job control.
     prepared="$(ci_target_directory main)/nextest-prepared/$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
-    ci_prepare_nextest "$prepared" "$@"
+    ci_prepare_nextest "$prepared"
+    selected="$prepared/selection"
+    python3 "$SCRIPT_DIR/test-run.py" select --output "$selected" --prepared "$prepared" -- "$@"
     if [ "$action" = list ]; then
-      cat "$prepared/selected-tests.stdout"
+      cat "$selected/selected-tests.stdout"
     else
       export NOVAROCKS_BIN="$(ci_bound_binary novarocks "$prepared/artifacts.json")"
       export NOVAROCKS_WORKSPACE_ROOT="$REPO_ROOT"
-      exec python3 "$SCRIPT_DIR/test-run.py" exec-argv --output "$prepared"
+      exec python3 "$SCRIPT_DIR/test-run.py" exec-argv --output "$selected"
     fi ;;
   doc) ci_main_cargo test --doc "$@" ;;
   check)

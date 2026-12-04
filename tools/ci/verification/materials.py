@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from .identity import confirmed, read_scope_identity, store_only_tool_config
+from .identity import store_only_tool_config
 from .model import Attempt, Observation, Scope, UnitKey
 from .scope import default_scope
 
@@ -51,6 +51,18 @@ def _path(root, ref):
     return path if path.is_absolute() else Path(root) / path
 
 
+def _owned_material(base, ref, owner):
+    path = _path(base, ref).resolve()
+    if Path(owner).resolve() not in path.parents:
+        raise MaterialError("material is outside its owning attempt or batch: " + str(path))
+    return path
+
+
+def _batch_material(root, ref):
+    _owned_material(root, ref, root)
+    return _verified_path(root, ref)
+
+
 def _verified_path(root, ref):
     path = _path(root, ref)
     if isinstance(ref, dict) and ref.get("exists") is False:
@@ -66,9 +78,21 @@ def _read_ref(root, ref, schema=1):
     return read_json(path, schema)
 
 
+def scope_index(declarations):
+    if isinstance(declarations, dict):
+        return declarations
+    result = {}
+    for value in declarations:
+        scope = Scope.parse(value)
+        for unit in scope.units:
+            if unit in result and result[unit] != scope.key:
+                raise MaterialError("native unit is declared in more than one scope: " + str(unit))
+            result[unit] = scope.key
+    return result
+
+
 def _scope_for(unit, declarations, declaration=None):
-    return next((scope.key for scope in declarations if unit in scope.units),
-                default_scope(unit, declaration))
+    return declarations.get(unit) or default_scope(unit, declaration)
 
 
 def resource_cleanup(resources):
@@ -178,28 +202,6 @@ def platform_recorded(value):
                 for key in ('system', 'machine')))
 
 
-def sql_scope_identity(run, selection, suite):
-    # Absolute program, output, report and retention paths are material facts.
-    # Only content and effective execution policy belong to execution identity.
-    fixture = selection.get("fixture", {})
-    identity = {"platform": run.get("platform"),
-            "runner_sha256": run.get("runner", {}).get("sha256"),
-            "server_sha256": run.get("server", {}).get("sha256"),
-            "server_launched": run.get("server", {}).get("launched"),
-            "config_sha256": run.get("config", {}).get("sha256"),
-            "fixture_env_sha256": fixture.get("env_file_sha256"),
-            "fixture_runtime": fixture.get("isolated_runtime"),
-            "datasets": fixture.get("datasets", []), "topology": run.get("topology"),
-            "mode": run.get("mode"), "verification": run.get("verification"),
-            "suite_verify_enabled": suite.get("verify_enabled"),
-            "suite_query_timeout_secs": suite.get("query_timeout_secs"),
-            "suite_inputs_sha256": suite.get("inputs_sha256"), "env": suite.get("env"),
-            "declaration": suite.get("declaration")}
-    if "preconfigured_catalogs" in selection:
-        identity["preconfigured_catalogs"] = selection["preconfigured_catalogs"]
-    return identity
-
-
 SQL_ORACLES = {"result_set", "expected_error", "explain_contains", "explain_not_contains",
                "be_log", "runtime_lifecycle", "text_assertions", "imv_equivalence",
                "imv_stateless_rebuild", "mv_rest_document_graph", "iceberg_orphan_absent",
@@ -236,8 +238,9 @@ def sql_obligation(run, case, suite=None):
     return True
 
 
-def read_sql(path, attempt_id, declarations=(), invocation=None):
+def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None):
     """Return (observations, errors), preserving selected but unexecuted cases."""
+    declarations = scope_index(declarations)
     path = Path(path)
     records, errors = [], []
     try:
@@ -258,7 +261,12 @@ def read_sql(path, attempt_id, declarations=(), invocation=None):
             errors.append("invalid SQL record {}:{}: {}".format(path, number, error))
             break
     run = records[0] if records and records[0].get("kind") == "run" else {}
-    schema_ok = run.get("schema") == 1
+    schema_ok = run.get("schema") == 2
+    if invocation is not None and run:
+        expected = {key: invocation.get(key) for key in ("run_id", "attempt_id", "invocation_id")}
+        if run.get("verification_run") != expected:
+            raise MaterialError("SQL results belong to another verification invocation: " + str(path))
+    run_id = run_id or (run.get("verification_run") or {}).get("run_id") or attempt_id
     if not schema_ok:
         errors.append("unsupported or missing SQL run schema")
     selections = [value for value in records if value.get("kind") == "selection"]
@@ -283,9 +291,14 @@ def read_sql(path, attempt_id, declarations=(), invocation=None):
             continue
         name = suite["suite"]
         declaration = suite.get("declaration") or {}
-        identity = sql_scope_identity(run, selection, suite)
         batch_records = [value for value in records if value.get("batch") == selection.get("batch")]
         cleanup = "violation" if scratch_cleanup == "failed" else sql_cleanup(batch_records)
+        if invocation is not None and invocation.get("materials", {}).get("external_fixture"):
+            external = invocation.get("cleanup", {}).get("summary", "unknown")
+            if external == "violation":
+                cleanup = "violation"
+            elif external != "ok" and cleanup != "violation":
+                cleanup = "unknown"
         cases = [value for value in batch_records if value.get("kind") == "case" and value.get("suite") == name]
         closure = {(value.get("suite"), value.get("lifecycle_id")): value for value in batch_records if value.get("kind") == "suite"}
         by_case = {}
@@ -308,28 +321,27 @@ def read_sql(path, attempt_id, declarations=(), invocation=None):
                 stable = (end.get("inputs_stable") is True
                           and end.get("inputs_end_sha256") == suite.get("inputs_sha256")
                           and suite.get("inputs_sha256") is not None)
-                if invocation is not None:
-                    stable = stable and confirmed(invocation)
                 failure = value.get("failure") or {}
                 actually_executed = (status in {"pass", "fail"}
                                      and value.get("reason") not in {"suite_init_failed", "load_failed"}
                                      and failure.get("class") != "load")
                 complete = bool(end and selected["case"] in end.get("executed_cases", []) and actually_executed)
                 observations.append(Observation(unit, _scope_for(unit, declarations, declaration), attempt_id,
-                    lifecycle, identity, status, stable, complete and schema_ok and not errors,
+                    (invocation["invocation_id"] + ":" if invocation else "") + lifecycle,
+                    run_id, status, complete and schema_ok and not errors,
                     actually_executed, scope_cleanup,
-                    "canonical" if schema_ok and platform_recorded(run.get("platform"))
+                    "canonical" if schema_ok and stable and platform_recorded(run.get("platform"))
                     and sql_obligation(run, value, suite) else "diagnostic",
                     value.get("failure"), str(path) + "#" + name + "/" + selected["case"],
-                    declaration.get("env_inputs") is not None,
-                    {"oracle": value.get("oracle"), "reason": value.get("reason"), "raw": value}))
+                    {"oracle": value.get("oracle"), "reason": value.get("reason"), "raw": value,
+                     "inputs_observed": stable, "native_lifecycle": lifecycle}))
     if not selections and invocation is not None:
         cleanup = sql_cleanup(records)
         for native in invocation.get("units", []):
             unit = UnitKey.parse(native)
             observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
-                str(invocation.get("seq", "unselected")), invocation.get("inputs_start"),
-                "not_run", False, False, False, cleanup, "invalid", None, str(path), False,
+                invocation["invocation_id"], run_id,
+                "not_run", False, False, cleanup, "invalid", None, str(path),
                 {"reason": "selection was not reached", "raw": records}))
     # Fixture startup may fail before selection. The caller's saved selection
     # still defines required units; no phantom execution is invented here.
@@ -345,20 +357,30 @@ def _rust_cleanup(document):
     return "ok" if document.get("complete") is True and document.get("ok") is True else "unknown"
 
 
-def read_rust(root, attempt_id, declarations=()):
+def read_rust(root, attempt_id, declarations=(), *, run_id=None, preparation=None):
+    declarations = scope_index(declarations)
     root = Path(root)
     errors, observations = [], []
     try:
-        index = read_json(root / "execution-index.json")
+        index = read_json(root / "execution-index.json", 2)
     except MaterialError as error:
         return [], [str(error)]
+    native_run = index.get("run_id")
+    if (not native_run or index.get("attempt_id") != attempt_id or index.get("batch_id") != root.name
+            or (run_id is not None and run_id != native_run)):
+        raise MaterialError("Rust batch belongs to another run, attempt or batch: " + str(root))
     materials = index.get("materials", {})
     try:
         inputs = _path(root, materials.get("inputs"))
-        selected = json.loads(_verified_path(root, materials["selection"]).read_text())
-        prepared = read_json(inputs / "prepared.json")
-        bindings = _read_ref(root, materials["test_bindings"])
-        tool = _verified_path(root, materials["tool_config"]).read_text()
+        if preparation is not None and inputs.resolve() != Path(preparation).resolve():
+            raise MaterialError("Rust batch refers to another preparation")
+        selected = json.loads(_batch_material(root, materials["selection"]).read_text())
+        prepared = read_json(inputs / "prepared.json", 2)
+        bindings_path = _path(root, materials["test_bindings"])
+        if bindings_path.resolve() != (inputs / "test-artifacts.json").resolve():
+            raise MaterialError("Rust test binding is outside the shared preparation")
+        bindings = _read_ref(root, materials["test_bindings"], 2)
+        tool = _batch_material(root, materials["tool_config"]).read_text()
         tool_ok = store_only_tool_config(tool)
         if not tool_ok:
             errors.append("nextest tool config contains undeclared execution settings")
@@ -366,40 +388,37 @@ def read_rust(root, attempt_id, declarations=()):
         return [], [str(error)]
     for domain in ("nextest", "doctest"):
         stage = index.get("stages", {}).get(domain, {})
+        if stage.get("skipped") is True:
+            continue
         code = stage.get("returncode")
         terminated = code is not None and stage.get("started") is not False
         try:
-            identity_doc = read_json(root / ("identity/" + domain + ".json"))
-        except MaterialError as error:
-            identity_doc = {}
-            errors.append(str(error))
-        try:
-            cleanup_doc = _read_ref(root, materials["rust_cleanup" if domain == "nextest" else "doctest_cleanup"])
+            cleanup_ref = materials["rust_cleanup" if domain == "nextest" else "doctest_cleanup"]
+            cleanup_doc = read_json(_batch_material(root, cleanup_ref))
         except (MaterialError, OSError, KeyError) as error:
             cleanup_doc = None
             if terminated:
                 errors.append(str(error))
         cleanup = _rust_cleanup(cleanup_doc)
+        execution_root = root / ("rust-run" if domain == "nextest" else "doctest-run")
+        if not terminated and stage.get("started") is not True and not execution_root.exists():
+            cleanup = "ok"
         complete = bool(terminated and not stage.get("errors") and cleanup_doc
                         and cleanup_doc.get("complete") is True)
         if domain == "doctest":
             unit = UnitKey("rust-doctest", "workspace")
-            try:
-                identity, stable, declared = read_scope_identity(identity_doc, "workspace")
-            except ValueError:
-                identity, stable, declared = None, False, False
             result = "pass" if code == 0 else "fail" if terminated else "not_run"
             if code is not None and (code < 0 or 129 <= code <= 192):
                 result = "cancelled"
             observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id, "doctest",
-                identity, result, stable, complete, terminated, cleanup, "canonical", None,
-                str(root / "execution-index.json") + "#stages.doctest", declared,
+                native_run, result, complete, terminated, cleanup, "canonical", None,
+                str(root / "execution-index.json") + "#stages.doctest",
                 {"batch_root": str(root.resolve())}))
             continue
         junit_cases = {}
         report = materials.get("junit", {})
         try:
-            tree = ET.parse(_verified_path(root, report))
+            tree = ET.parse(_batch_material(root, report))
             for suite in tree.iter("testsuite"):
                 for case in suite.findall("testcase"):
                     binary = case.get("classname") or suite.get("name")
@@ -417,15 +436,9 @@ def read_rust(root, attempt_id, declarations=()):
                     continue
                 native = binary_id + "::" + name
                 unit = UnitKey("rust-test", native)
-                try:
-                    identity, stable, declared = read_scope_identity(identity_doc, native)
-                except ValueError:
-                    identity, stable, declared = None, False, False
-                bound = bindings.get("binaries", {}).get(binary_id, {})
-                stable = (stable and bound.get("sha256") is not None and identity is not None
-                          and identity.get("executable_sha256") == bound.get("sha256")
-                          and identity.get("nextest_profile") == prepared.get("profile")
-                          and identity.get("nextest_config_sha256") == prepared.get("config_sha256"))
+                bound = bindings.get("binaries", {}).get(binary_id)
+                if not bound:
+                    errors.append("missing prepared test binding for " + binary_id)
                 raw = junit_cases.get(native)
                 result = "not_run"
                 if raw is not None:
@@ -436,19 +449,26 @@ def read_rust(root, attempt_id, declarations=()):
                 if code is not None and (code < 0 or 129 <= code <= 192) and result == "not_run":
                     result = "cancelled"
                 observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id, "nextest",
-                    identity, result, stable, complete and raw is not None, terminated and result in {"pass", "fail"},
+                    native_run, result, complete and raw is not None and bool(bound), terminated and result in {"pass", "fail"},
                     cleanup, "canonical" if tool_ok else "diagnostic", None,
-                    str(_path(root, report)) + "#" + native if report else str(root / "execution-index.json"), declared,
+                    str(_path(root, report)) + "#" + native if report else str(root / "execution-index.json"),
                     {"batch_root": str(root.resolve()), "batch_complete": index.get("complete"), "domain_returncode": code, "raw_result": raw_result}))
     return observations, errors
 
 
-def read_invocation(path, attempt_id, declarations=()):
+def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparation=None):
+    declarations = scope_index(declarations)
     path = Path(path)
     try:
-        invocation = read_json(path)
+        invocation = read_json(path, 2)
     except MaterialError as error:
         return [], [str(error)]
+    native_run = invocation.get("run_id")
+    invocation_id = path.name.removesuffix(".json").removesuffix(".started")
+    if (not native_run or invocation.get("attempt_id") != attempt_id
+            or invocation.get("invocation_id") != invocation_id
+            or (run_id is not None and run_id != native_run)):
+        raise MaterialError("invocation belongs to another run or attempt: " + str(path))
     kind = invocation.get("kind")
     if kind not in {"sql-suite", "system-scenario", "stage"}:
         return [], ["unsupported invocation kind"]
@@ -456,7 +476,9 @@ def read_invocation(path, attempt_id, declarations=()):
     if kind == "sql-suite":
         ref = invocation.get("materials", {}).get("sql_results")
         if ref:
-            return read_sql(_path(path.parent, ref), attempt_id, declarations, invocation)
+            output = _owned_material(path.parent, ref, path.parent.parent)
+            if output.is_file():
+                return read_sql(output, attempt_id, declarations, invocation, run_id=native_run)
     units = [UnitKey.parse(value) for value in invocation.get("units", [])]
     observations, errors = [], []
     code = invocation.get("exit", {}).get("code")
@@ -464,7 +486,8 @@ def read_invocation(path, attempt_id, declarations=()):
     evidence = None
     if kind == "system-scenario":
         try:
-            evidence = read_json(_path(path.parent, invocation.get("materials", {}).get("evidence")), 5, "schema_version")
+            evidence = read_json(_owned_material(path.parent, invocation.get("materials", {}).get("evidence"),
+                                                 path.parent.parent), 5, "schema_version")
             if any(unit.kind == "system-scenario" and unit.id != evidence.get("scenario") for unit in units):
                 raise MaterialError("scenario evidence belongs to a different native unit")
         except (MaterialError, OSError) as error:
@@ -474,9 +497,9 @@ def read_invocation(path, attempt_id, declarations=()):
         teardown_ref = invocation.get("materials", {}).get("teardown")
         if teardown_ref:
             try:
-                monitors = [read_monitor_cleanup(_path(path.parent, ref))
+                monitors = [read_monitor_cleanup(_owned_material(path.parent, ref, path.parent.parent))
                             for ref in invocation.get("materials", {}).get("monitors", [])]
-                cleanup = system_cleanup(read_json(_path(path.parent, teardown_ref)), monitors)
+                cleanup = system_cleanup(read_json(_owned_material(path.parent, teardown_ref, path.parent.parent)), monitors)
             except MaterialError as error:
                 errors.append(str(error))
                 cleanup = "unknown"
@@ -494,55 +517,71 @@ def read_invocation(path, attempt_id, declarations=()):
             elif result == "pass" and not (evidence and evidence.get("outcome") == "passed"):
                 result = "unknown"
         observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
-            str(invocation.get("seq", path.stem)), invocation.get("inputs_start"), result,
-            confirmed(invocation), complete and not errors, complete,
+            invocation_id, native_run, result, complete and not errors, complete,
             cleanup if cleanup in {"ok", "violation", "unknown"} else "unknown",
-            "canonical" if platform_recorded((invocation.get("inputs_start") or {}).get("platform")) else "diagnostic", None,
-            str(path), invocation.get("inputs_declared", True), {"invocation": invocation, "evidence": evidence}))
+            "canonical" if platform_recorded(invocation.get("platform")) and kind != "sql-suite" else "diagnostic", None,
+            str(path), {"invocation": invocation, "evidence": evidence}))
     if kind == "stage" and any(unit.id == "workspace nextest and doctests" for unit in units):
         index = {}
+        index_path = None
         try:
             index_path = _path(path.parent, invocation.get("materials", {}).get("execution_index"))
             if path.parent.parent.resolve() not in index_path.resolve().parents:
                 raise MaterialError("Rust batch index is outside its owning attempt")
-            index = read_json(index_path)
+            argv = invocation.get("native_argv") or invocation.get("argv", [])
+            if "--output" in argv:
+                expected = Path(argv[argv.index("--output") + 1]) / "execution-index.json"
+                if expected.resolve() != index_path.resolve():
+                    raise MaterialError("stage references a different Rust batch")
+            index = read_json(index_path, 2)
+            if (index.get("run_id") != native_run or index.get("attempt_id") != attempt_id
+                    or index.get("batch_id") != index_path.parent.name
+                    or (preparation is not None and
+                        _path(index_path.parent, index.get("materials", {}).get("inputs")).resolve() != Path(preparation).resolve())):
+                raise MaterialError("stage references a different Rust batch or preparation")
         except (MaterialError, OSError) as error:
+            if index_path is not None and index_path.exists():
+                raise
             errors.append(str(error))
         for observation in observations:
             observation.detail["batch_index"] = index
             observation.detail["batch_root"] = str(index_path.parent.resolve()) if index else None
         internal = {"prepare": "joint tests and binaries preparation",
-                    "error_manifest": "SQL error manifest freshness",
-                    "final_prepare": "main binary build information"}
+                    "main_build_info": "main binary build information",
+                    "error_manifest": "SQL error manifest freshness"}
         for native, name in internal.items():
-            stage = index.get("stages", {}).get(native, {})
+            stage = index.get("stages", {}).get("prepare" if native == "main_build_info" else native, {})
+            if native == "main_build_info" and stage.get("returncode") != 0:
+                # A failed preparation cannot report an individual build-info result.
+                stage = {}
             native_code = stage.get("returncode")
-            done = isinstance(native_code, int) and stage.get("started") is not False
+            done = isinstance(native_code, int) and (
+                stage.get("started") is not False or stage.get("adopted") is True)
             unit = UnitKey("stage", name)
             observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
-                str(invocation.get("seq", path.stem)) + ":" + native,
-                invocation.get("inputs_start"), "not_run" if not done else "pass" if native_code == 0 and not stage.get("errors") else "fail",
-                confirmed(invocation), done, done,
+                invocation_id + ":" + native, native_run,
+                "not_run" if not done else "pass" if native_code == 0 and not stage.get("errors") else "fail",
+                done, done,
                 cleanup if cleanup in {"ok", "violation", "unknown"} else "unknown",
-                "canonical" if platform_recorded((invocation.get("inputs_start") or {}).get("platform")) else "diagnostic",
-                None, str(index_path) + "#stages." + native if index else str(path), True,
+                "canonical" if platform_recorded(invocation.get("platform")) and kind != "sql-suite" else "diagnostic",
+                None, str(index_path) + "#stages." + native if index else str(path),
                 {"native_stage": native, "raw": stage, "aggregate_invocation": str(path)}))
     return observations, errors
 
 
-def read_attempt(path, declarations=(), current=False, formal=False):
+def read_attempt(path, declarations=(), current=False, formal=False, *, run_id=None, preparation=None):
     root = Path(path)
-    declarations = [Scope.parse(value) for value in declarations]
-    attempt = Attempt(root.name, current=current, formal=formal, root=str(root))
-    source_path = root / "identity/source-start.json"
+    declarations = scope_index(declarations)
+    attempt = Attempt(root.name, run_id or root.name, current=current, formal=formal, root=str(root))
+    source_path = root / "source-start.json"
     if source_path.exists():
         try:
-            attempt.source = read_json(source_path).get("source", {})
+            attempt.source = read_json(source_path, 2).get("source", {})
         except MaterialError as error:
             attempt.errors.append(str(error))
     rust = root / "rust"
     if (rust / "execution-index.json").exists():
-        obs, errors = read_rust(rust, attempt.id, declarations)
+        obs, errors = read_rust(rust, attempt.id, declarations, run_id=attempt.run_id, preparation=preparation)
         attempt.observations.extend(obs)
         attempt.errors.extend(errors)
     final = sorted((root / "invocations").glob("*.json"))
@@ -550,7 +589,7 @@ def read_attempt(path, declarations=(), current=False, formal=False):
     for invocation in final:
         if invocation.name.endswith(".started.json") and invocation.with_name(invocation.name.replace(".started.json", ".json")) in final_paths:
             continue
-        obs, errors = read_invocation(invocation, attempt.id, declarations)
+        obs, errors = read_invocation(invocation, attempt.id, declarations, run_id=attempt.run_id, preparation=preparation)
         attempt.observations.extend(obs)
         attempt.errors.extend(errors)
     return attempt

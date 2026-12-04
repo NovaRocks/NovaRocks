@@ -101,7 +101,7 @@ chmod +x "$tmpdir/bin/cargo" "$tmpdir/runner"
 export FAKE_RUNNER_TEMPLATE="$tmpdir/runner"
 export PATH="$tmpdir/bin:$PATH"
 export NOVA_CI_ARTIFACT_RECEIPT="$tmpdir/artifacts.json"
-ci_prepare_main "$NOVA_CI_ARTIFACT_RECEIPT"
+ci_prepare_main "$NOVA_CI_ARTIFACT_RECEIPT" --registered
 [ "$(wc -l <"$FAKE_CARGO_CALLS" | tr -d ' ')" = 1 ]
 grep -F -- 'build --workspace --profile dev --locked' "$FAKE_CARGO_CALLS" >/dev/null
 # Cargo options remain before libtest's separator.
@@ -164,7 +164,7 @@ for scene in scenes:
     args = scene['argv']
     assert args[:3] == [runner, '--binary', server]
     assert args.count('--binary') == 1
-    assert scene['binaries']['primary']['path'] == server
+    assert scene['programs']['primary'] == server
 ARGUMENTS
 )
 [ "$(grep -c '^build ' "$FAKE_CARGO_CALLS")" = 1 ]
@@ -201,26 +201,24 @@ INFO
 chmod +x "$tmpdir/false-capability"
 if ci_capture_build_info "$tmpdir/false-capability" "$tmpdir/false-report"; then exit 1; fi
 
-# Missing programs, changed content and original Cargo exits remain failures.
+# Missing programs and the actual Cargo exit remain failures.
 export FAKE_CARGO_OMIT=novarocks-sql-test
-if ci_prepare_main "$tmpdir/missing" 2>/dev/null; then exit 1; fi
+if ci_prepare_main "$tmpdir/missing" --registered 2>/dev/null; then exit 1; fi
 unset FAKE_CARGO_OMIT
 export FAKE_CARGO_FAILURE=7
-code=0; ci_prepare_main "$tmpdir/failed" || code=$?
+code=0; ci_prepare_main "$tmpdir/failed" --registered || code=$?
 [ "$code" = 7 ] && [ "$(cat "$tmpdir/failed.cargo.exit")" = 7 ]
 unset FAKE_CARGO_FAILURE
-ci_prepare_main "$NOVA_CI_ARTIFACT_RECEIPT"
-cp "$binary" "$tmpdir/unchanged-server"
-printf '# changed\n' >>"$binary"
-if ci_bound_binary novarocks >/dev/null 2>&1; then exit 1; fi
-CI_RUN_DIR="$tmpdir/changed-server"; mkdir -p "$CI_RUN_DIR"
+ci_prepare_main "$NOVA_CI_ARTIFACT_RECEIPT" --registered
+# The full stage may execute the runner and observe both executable paths.
+# It must not read the primary program's contents for evidence.
+chmod 100 "$binary"
+[ "$(ci_bound_binary novarocks)" = "$binary" ]
+CI_RUN_DIR="$tmpdir/execute-only"; mkdir -p "$CI_RUN_DIR"
 CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
 : >"$FAKE_SCENARIO_CALLS"
-code=0
-ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifacts" 3 30 "$tmpdir/default" || code=$?
-[ "$code" = 1 ] && [ ! -s "$FAKE_SCENARIO_CALLS" ]
-grep -q 'prepared artifact changed' "$CI_RUN_DIR/system/alpha-one.log"
-cp "$tmpdir/unchanged-server" "$binary"
+ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifacts" 3 30 "$tmpdir/default"
+[ "$(cat "$FAKE_SCENARIO_CALLS")" = $'alpha/one\nbeta/two' ]
 if RUSTFLAGS=invalid ci_validate_build_environment 2>/dev/null; then exit 1; fi
 
 # Invocation facts preserve native failures, panic exits, inferred signals and
@@ -249,9 +247,8 @@ value=json.loads(files[0].read_text())
 assert value['exit']['code']==code
 assert value['exit']['signal_inferred']==('SIGTERM' if code==143 else None)
 assert value['cleanup']['summary']=={'ok':'ok','missing':'unknown','cleanup_failed':'violation','unsettled':'unknown'}[state]
-assert value['inputs_stable']
-assert set(value['binaries']) == {'primary'}
-assert value['binaries']['primary']['path'] == value['argv'][value['argv'].index('--binary')+1]
+assert value['run_id'] == root.name and value['attempt_id'] == root.name
+assert value['programs']['primary'] == value['argv'][value['argv'].index('--binary')+1]
 assert len(json.loads((root/'selection.json').read_text())['units'])==2
 assert Path(value['materials']['evidence']).is_file()
 ASSERT_INVOCATION
@@ -259,7 +256,7 @@ ASSERT_INVOCATION
 done
 unset FAKE_SCENARIO_FAILURE FAKE_SCENARIO_EXIT FAKE_SCENARIO_CLEANUP
 # Explicit collection retains the original failure and visits later independent
-# scenarios only after native identity, terminal and cleanup facts are complete.
+# scenarios only after native run ownership, terminal and cleanup facts are complete.
 export FAKE_COLLECTION_EVIDENCE=1 FAKE_SCENARIO_FAILURE=alpha/one FAKE_SCENARIO_EXIT=1
 CI_COLLECT_ALL=true
 CI_RUN_DIR="$tmpdir/collection-complete"; mkdir -p "$CI_RUN_DIR"

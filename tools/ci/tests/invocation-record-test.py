@@ -17,7 +17,10 @@
 # under the License.
 """Invocation boundaries and cleanup results are orthogonal to test exits."""
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,20 +38,38 @@ class Records(unittest.TestCase):
         self.root=Path(self.temporary.name)
 
     def test_started_final_original_exit_and_atomic_persistence(self):
-        path=record.start(self.root,self.root,'stage','fixture',['stage:fixture'],['false'],{'inputs':[]})
+        path=record.start(self.root,self.root,'stage','fixture',['stage:fixture'],['false'],
+                          run_id='run-one',attempt_id='attempt-two')
         self.assertTrue(path.is_file())
         final=path.with_name(path.name.replace('.started.json','.json'))
         self.assertFalse(final.exists())
+        started=json.loads(path.read_text())
+        self.assertEqual(started['schema'],2)
+        self.assertEqual(started['run_id'],'run-one')
+        self.assertEqual(started['attempt_id'],'attempt-two')
+        self.assertEqual(record.child_environment(path),{'NOVA_VERIFY_RUN_ID':'run-one',
+            'NOVA_VERIFY_ATTEMPT_ID':'attempt-two','NOVA_VERIFY_INVOCATION_ID':started['invocation_id']})
         with mock.patch.object(identity_snapshot.os,'fsync',wraps=identity_snapshot.os.fsync) as sync:
             record.finish(path,143,'log')
             self.assertGreaterEqual(sync.call_count,2)
         value=json.loads(final.read_text())
         self.assertEqual(value['exit'],{'code':143,'signal_inferred':'SIGTERM'})
-        self.assertTrue(value['inputs_stable'])
+        self.assertEqual(value['invocation_id'],started['invocation_id'])
+        self.assertEqual(json.loads(path.read_text()),started)
         self.assertEqual(value['cleanup']['summary'],'ok')
         self.assertFalse(list(self.root.rglob('*.tmp-*')))
-        second=record.start(self.root,self.root,'stage','fixture',[],[],{'inputs':[]})
+        second=record.start(self.root,self.root,'stage','fixture',[],['false'])
         self.assertNotEqual(path,second)
+        value=json.loads(record.finish(second,-15).read_text())
+        self.assertEqual(value['exit'],{'code':-15,'signal_inferred':'SIGTERM'})
+
+    def test_spawn_failure_has_no_native_exit(self):
+        path=record.start(self.root,self.root,'system-scenario','fixture',[],['missing'])
+        error={'type':'FileNotFoundError','message':'missing executor'}
+        result=json.loads(record.finish(path,None,spawn_error=error).read_text())
+        self.assertEqual(result['exit'],{'code':None,'signal_inferred':None})
+        self.assertEqual(result['execution'],{'started':False,'error':error})
+        self.assertEqual(result['cleanup'],{'source':'none','refs':[],'summary':'ok'})
 
     def write(self,name,value):
         path=self.root/name
@@ -120,9 +141,8 @@ class Records(unittest.TestCase):
         units,spec=record.sql_selection(self.root,'fixture',argv,record.command_inputs(argv))
         self.assertEqual(units,['sql-case:fixture/a'])
         path=record.start(self.root,self.root,'sql-suite','fixture',units,argv,spec,{'FLAG':'outer'})
-        final=record.finish(path,0,environment={'FLAG':'outer'})
+        final=record.finish(path,0)
         value=json.loads(final.read_text())
-        self.assertTrue(value['inputs_stable'])
         self.assertEqual(value['env']['FLAG'],identity_snapshot.env_inputs(spec['env_inputs'],{'FLAG':'actual'})['FLAG'])
 
     def test_system_cleanup_uses_owner_facts_and_monitor(self):
@@ -163,28 +183,44 @@ class Records(unittest.TestCase):
         identity_snapshot.atomic_json(path,value)
         self.assertEqual(record.monitor_cleanup(path),'violation')
 
-    def test_native_platform_is_recorded_and_changes_system_and_stage_identity(self):
+    def test_native_platform_and_arguments_are_recorded(self):
         import platform
         expected={'system':platform.system(),'machine':platform.machine(),'release':platform.release()}
         for kind in ('stage','system-scenario'):
-            argv=['runner','--only','scenario']
-            path=record.start(self.root,self.root,kind,'platform',[],argv,{'inputs':[]})
-            first=json.loads(path.read_text())['inputs_start']
+            argv=['runner','--only','scenario','--artifact-root','one','--cluster-size','3']
+            path=record.start(self.root,self.root,kind,'platform',[],argv)
+            first=json.loads(path.read_text())
+            self.assertEqual(first['argv'],argv)
             self.assertEqual(first['platform'],expected)
             with mock.patch.object(record,'execution_platform',return_value=dict(expected,machine='other-machine')):
-                second=record.snapshot(self.root,record.execution_spec(kind,argv,{'inputs':[]}),{})
-            self.assertNotEqual(first,second)
-            final=record.finish(path,0)
-            self.assertEqual(json.loads(final.read_text())['inputs_end']['platform'],expected)
+                final=record.finish(path,0)
+            self.assertEqual(json.loads(final.read_text())['platform'],expected)
 
-    def test_system_topology_changes_identity_but_output_directory_does_not(self):
-        def capture(size,output):
-            argv=['runner','--cluster-size',size,'--timeout-secs','30','--artifact-root',output,'--only','scenario']
-            path=record.start(self.root,self.root,'system-scenario','scenario',[],argv,{'inputs':[]})
-            return json.loads(path.read_text())['inputs_start']
-        self.assertEqual(capture('3','first'),capture('3','second'))
-        self.assertNotEqual(capture('3','first'),capture('2','first'))
-
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() != 0, 'requires enforced execute-only permissions')
+    def test_program_paths_do_not_require_read_permissions(self):
+        runner=self.root/'runner'
+        server=self.root/'server'
+        for program in (runner,server):
+            shutil.copyfile(shutil.which('true'),program)
+            program.chmod(0o111)
+            with self.assertRaises(PermissionError):
+                program.read_bytes()
+        config=self.root/'config'
+        config.write_text('a nonprogram input')
+        declarations=[{'name':'NOVAROCKS_BIN','kind':'file-content'},
+                      {'name':'CONFIG','kind':'file-content'}]
+        environment=dict(os.environ,NOVAROCKS_BIN=str(server),CONFIG=str(config))
+        argv=[str(runner)]
+        for kind in ('stage','sql-suite','system-scenario'):
+            started=record.start(self.root,self.root,kind,'permission-check',[],argv,
+                                 {'env_inputs':declarations},environment)
+            code=subprocess.run(argv,env=dict(environment,**record.child_environment(started))).returncode
+            self.assertEqual(code,0)
+            final=json.loads(record.finish(started,code).read_text())
+            self.assertEqual(final['programs'],{'executor':str(runner),'primary':str(server)})
+            self.assertEqual(final['env'],identity_snapshot.env_inputs(declarations[1:],environment))
+            self.assertNotIn('inputs_start',final)
+            self.assertNotIn('inputs_end',final)
 
 
 if __name__=='__main__':unittest.main()

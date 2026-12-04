@@ -17,7 +17,6 @@
 # under the License.
 
 """Bound NovaRocks tool calls leave external FE mysql commands untouched."""
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -42,7 +41,7 @@ class ToolTests(unittest.TestCase):
                             + "sys.stdout.write('PLAN FRAGMENT 0\\n  HASH AGGREGATE (LOCAL)\\n')\n")
             tool.chmod(0o755)
             receipt = root / "artifacts.json"
-            receipt.write_text(json.dumps({"novarocks-trino-query":{"path":str(tool),"sha256":hashlib.sha256(tool.read_bytes()).hexdigest()}}))
+            receipt.write_text(json.dumps({"schema": 1, "programs": {"novarocks-trino-query": {"path": str(tool)}}}))
             endpoint = agg.Endpoint("nr","127.0.0.1","8088","root","nr")
             sql = "SELECT 'a;b'"
             output = agg.run_novarocks(endpoint,sql,5,"tpch",artifact_receipt=str(receipt),nr_catalog="ice")
@@ -56,13 +55,13 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(rf_output,output)
             captured = json.loads(capture.read_text())
             self.assertEqual(captured["sql"],"EXPLAIN WITH SESSION explain_detail = 'VERBOSE' SELECT 'a;b';")
-            tool.write_text("changed")
+            tool.chmod(0o644)
             with self.assertRaisesRegex(RuntimeError,"binding failed"):
                 trino_query.run_text_column(endpoint,sql,5,"tpch",receipt=receipt)
 
     def test_missing_optional_record_has_no_path_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
-            receipt = Path(directory)/"artifacts.json"; receipt.write_text("{}")
+            receipt = Path(directory)/"artifacts.json"; receipt.write_text('{"schema":1,"programs":{}}')
             with self.assertRaisesRegex(RuntimeError,"binding failed"):
                 trino_query.bound_tool(receipt)
 

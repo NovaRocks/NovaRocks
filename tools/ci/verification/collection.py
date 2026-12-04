@@ -16,7 +16,7 @@
 # under the License.
 """Decide whether independent collection can continue; never dispose failures.
 
-The native readers own identities, execution and cleanup facts. This small
+The native readers own run binding, execution and cleanup facts. This small
 adapter does not define gate membership, consume dispositions, or grant a
 successful verification verdict. Its caller retains every raw nonzero exit.
 """
@@ -35,9 +35,9 @@ def _observations(observations, errors):
     for observation in observations:
         if not (observation.result in {"pass", "fail"}
                 and observation.record_complete and observation.terminated
-                and observation.identity_confirmed and observation.cleanup == "ok"
+                and observation.cleanup == "ok"
                 and observation.applicability == "canonical"):
-            blockers.append("incomplete, unstable or unsafe native observation: " + str(observation.unit))
+            blockers.append("incomplete or unsafe native observation: " + str(observation.unit))
     return blockers
 
 
@@ -46,23 +46,23 @@ def check(kind, path, raw_exit, invocation_path=None):
     observations, blockers = [], []
     try:
         if kind == "rust":
-            index = read_json(path / "execution-index.json")
+            index = read_json(path / "execution-index.json", 2)
             if (index.get("complete") is not True or index.get("cancelled") != []
-                    or index.get("error") or index.get("source_end_error")
+                    or index.get("error")
                     or index.get("exit_code") != raw_exit or raw_exit not in (0, 1)):
                 blockers.append("Rust batch did not complete normally")
             for name, allowed in (("prepare", (0,)), ("error_manifest", (0,)),
-                                  ("nextest", (0, 100)), ("doctest", (0, 101)),
-                                  ("final_prepare", (0,))):
+                                  ("nextest", (0, 100)), ("doctest", (0, 101))):
                 stage = index.get("stages", {}).get(name, {})
                 if (stage.get("returncode") not in allowed or stage.get("errors") != []
-                        or stage.get("started") is not True):
+                        or (stage.get("started") is not True and
+                            not (name == "prepare" and stage.get("adopted") is True))):
                     blockers.append("incomplete or abnormal Rust stage: " + name)
-            observations, errors = read_rust(path, path.name)
+            observations, errors = read_rust(path, index["attempt_id"], run_id=index["run_id"])
             if not any(value.unit.kind == "rust-test" for value in observations):
                 blockers.append("Rust selection has no native tests")
         elif kind == "invocation":
-            invocation = read_json(path)
+            invocation = read_json(path, 2)
             if (invocation.get("kind") != "system-scenario" or raw_exit not in (0, 1)
                     or invocation.get("exit", {}).get("code") != raw_exit):
                 blockers.append("System invocation did not have a normal native exit")
@@ -75,7 +75,7 @@ def check(kind, path, raw_exit, invocation_path=None):
                 observations, errors = read_sql(path, path.stem)
             else:
                 invocation_path = Path(invocation_path)
-                invocation = read_json(invocation_path)
+                invocation = read_json(invocation_path, 2)
                 ref = invocation.get("materials", {}).get("sql_results")
                 referenced = Path(ref) if isinstance(ref, str) else Path("")
                 if not referenced.is_absolute():
@@ -84,7 +84,7 @@ def check(kind, path, raw_exit, invocation_path=None):
                         or referenced.resolve() != path.resolve()
                         or invocation.get("exit", {}).get("code") != raw_exit):
                     blockers.append("SQL invocation does not bind this native result and exit")
-                observations, errors = read_invocation(invocation_path, path.stem)
+                observations, errors = read_invocation(invocation_path, invocation_path.parent.parent.name)
             records = [json.loads(line) for line in path.read_text().splitlines()]
             end = records[-1] if records else {}
             if (end.get("kind") != "end" or end.get("completed") is not True

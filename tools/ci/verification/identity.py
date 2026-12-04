@@ -14,36 +14,9 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Compare saved execution identities without consulting the live checkout."""
-import hashlib
+"""Validate the nextest tool configuration recorded by a native batch."""
 import json
 import re
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                      allow_nan=False)
-
-
-def digest(value):
-    return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
-
-
-def same_identity(left, right):
-    # Missing identities are unknown, including when both sides are missing.
-    return left is not None and right is not None and canonical(left) == canonical(right)
-
-
-def confirmed(record):
-    return (isinstance(record, dict) and record.get("inputs_stable") is True
-            and same_identity(record.get("inputs_start"), record.get("inputs_end")))
-
-
-def read_scope_identity(document, native):
-    if document.get("schema") != 1 or document.get("domain") not in {"nextest", "doctest"}:
-        raise ValueError("unsupported execution identity schema or domain")
-    value = document.get("scopes", {}).get(native, {})
-    return value.get("inputs_start"), confirmed(value), value.get("declared") is True
 
 
 def store_only_tool_config(text):

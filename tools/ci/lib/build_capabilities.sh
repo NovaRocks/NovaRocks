@@ -119,19 +119,29 @@ print("\n".join(sorted(directories)))
 
 ci_prepare_main() {
   local receipt="$1" code=0
+  if [ "${2:-}" != --registered ]; then
+    PYTHONPATH="${REPO_ROOT:-$PWD}/tools/ci" python3 -B -m verification.run_store invalidate \
+      --repo "${REPO_ROOT:-$PWD}" --output "$receipt" || return $?
+  fi
   ci_validate_build_inputs dev || return $?
   mkdir -p "$(dirname "$receipt")" || return $?
-  printf '%s\n' "cargo build --workspace --profile dev --locked --target-dir $(ci_target_directory main) --tests --bins --message-format=json" >"$receipt.cargo.command"
-  ci_main_cargo build --tests --bins --message-format=json >"$receipt.cargo.jsonl" 2>"$receipt.cargo.stderr.log" || code=$?
+  local target args
+  target="$(ci_target_directory main)" || return $?
+  args=(cargo build --workspace --profile dev --locked --target-dir "$target" --tests --bins --message-format=json)
+  printf '%q ' "${args[@]}" >"$receipt.cargo.command"
+  printf '\n' >>"$receipt.cargo.command"
+  python3 -c 'import json, os, sys; json.dump({"argv": sys.argv[1:], "cwd": os.getcwd()}, sys.stdout)' \
+    "${args[@]}" >"$receipt.cargo.command.json" || return $?
+  "${args[@]}" >"$receipt.cargo.jsonl" 2>"$receipt.cargo.stderr.log" || code=$?
   printf '%s\n' "$code" >"$receipt.cargo.exit"
   [ "$code" -eq 0 ] || return "$code"
   ci_collect_artifacts "$receipt.cargo.jsonl" "$receipt"
 }
 
 ci_prepare_nextest() {
-  local output="$1"; shift
+  local output="$1"
   ci_validate_build_inputs dev || return $?
-  python3 "${REPO_ROOT:-$PWD}/tools/ci/test-run.py" prepare --output "$output" -- "$@"
+  python3 "${REPO_ROOT:-$PWD}/tools/ci/test-run.py" prepare --output "$output"
 }
 
 ci_collect_artifacts() {
@@ -160,6 +170,7 @@ try:
     assert v["capabilities"] and all(isinstance(x["compiled_capabilities"], list) for x in v["capabilities"])
     assert any("test-controls" in x["compiled_capabilities"] for x in v["capabilities"])
     if v.get("package") == "novarocks-server":
+        assert isinstance(v["node_version"], str) and v["node_version"]
         assert v["build_kind"] == "test-controls"
         assert "test-controls" in next(x["compiled_capabilities"] for x in v["capabilities"] if x["owner"] == "novarocks-server")
 except (ValueError, KeyError, AssertionError, TypeError, StopIteration):

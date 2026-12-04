@@ -7014,17 +7014,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             .map(|batch| &batch.suites)
             .collect::<Vec<_>>(),
     )?;
-    for key in ["runner", "server", "config"] {
-        if let Some(path) = run_record[key]["path"].as_str() {
-            ensure!(
-                results_writer.track_file(std::path::Path::new(path))?
-                    == run_record[key]["sha256"]
-                        .as_str()
-                        .context("recorded input hash absent")?,
-                "execution input {key} changed before launch"
-            );
-        }
-    }
+    ensure!(
+        results_writer.track_file(&effective_config)?
+            == run_record["config"]["sha256"]
+                .as_str()
+                .context("recorded configuration hash absent")?,
+        "execution configuration changed before launch"
+    );
     results_writer.write(run_record.clone())?;
     let mut run_totals = (0, 0, 0);
     let mut suite_exit = 0;
@@ -7702,11 +7698,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
 
                 validate_dataset_launch_profile(&suite_names, &suite_configs, launch_profile)?;
                 failure_artifacts.record_build_provenance(
-                    &base_dir,
+                    &run_record,
                     launch_profile,
                     selected_cluster_mode,
                     selected_cluster_size,
-                )?;
+                );
 
                 let launch_cluster_mode = if cli.dry_run {
                     ClusterMode::AllInOne

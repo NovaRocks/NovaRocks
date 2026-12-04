@@ -19,14 +19,8 @@ from collections import defaultdict
 import re
 
 from .dispositions import Dispositions
-from .identity import same_identity
 from .model import Attempt
 from .scope import required_scopes
-
-
-def _target_identity(target, scope, unit=None):
-    identities = target.get("identities", target)
-    return identities.get(scope.key, identities.get(str(unit), scope.identity))
 
 
 def _confirmed_cleanup(observation, confirmations):
@@ -52,19 +46,18 @@ def _confirmed_cleanup(observation, confirmations):
 
 # Design: ADR-0186 (docs/adr/ADR-0186-layered-verification-and-read-only-evidence-composition.md)
 def compose(target, layer, attempts, declarations, dispositions=None, confirmations=(), enablement=None, *, admission_current=False):
-    """Return a derived schema-1 record; all input objects remain unchanged.
-
-    ``target`` maps scope keys to execution identities, optionally nested under
-    ``identities`` with ``current_attempt``. Declarations determine membership,
-    never the observations. A Scope.identity is an optional target fallback.
-    ``admission_current`` enables current-only rehearsal membership; it never
-    changes the saved Attempt.formal flag or grants formal evidence authority.
-    """
+    """Derive a verdict from native observations belonging to one run."""
     scopes = required_scopes(layer, declarations)
     disposition = dispositions if isinstance(dispositions, Dispositions) else Dispositions(dispositions)
     attempts = [value if isinstance(value, Attempt) else Attempt(**value) for value in attempts]
     if len({value.id for value in attempts}) != len(attempts):
         raise ValueError("duplicate attempt identity")
+    run_id = target["run_id"]
+    for attempt in attempts:
+        if attempt.run_id != run_id:
+            raise ValueError("attempt belongs to another verification run")
+        attempt.validate_observations()
+    source_valid = target.get("source_valid", True)
     current = target.get("current_attempt")
     current_ids = {value.id for value in attempts if value.current or value.id == current}
     if layer == "full" and len(current_ids) > 1:
@@ -79,26 +72,29 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
         pool = [value for value in attempts if value.id in current_ids]
     else:
         pool = attempts
-    result = {"schema": 1, "layer": layer, "target": target,
+    result = {"schema": 2, "layer": layer, "target": target,
               "attempts": [{"id": value.id, "formal": value.formal,
                             "current": value.id in current_ids, "source": value.source,
                             "root": value.root, "errors": list(value.errors)} for value in attempts],
               "scopes": [], "layer_ok": True}
     if layer == "admission":
         result["admission_gaps"] = {"not_admitted": [], "enumeration": list(enablement.enumeration_gaps) if enablement else []}
+    observed_by_scope = defaultdict(list)
+    for attempt in pool:
+        for observation in attempt.observations:
+            observed_by_scope[observation.scope].append(observation)
     for scope in scopes:
-        observations = [obs for attempt in pool for obs in attempt.observations
-                        if obs.scope == scope.key and obs.unit in scope.units]
+        members = set(scope.units)
+        observations = [obs for obs in observed_by_scope[scope.key] if obs.unit in members]
         quarantined = {unit: disposition.excluded(unit) for unit in scope.units if disposition.excluded(unit)}
         excluded = quarantined if layer == "admission" else {}
         gated = [unit for unit in scope.units if unit not in excluded]
         counter, passes, diagnostic = defaultdict(list), defaultdict(list), defaultdict(list)
         records, obligations = [], {}
         for obs in observations:
-            matched = (obs.identity_confirmed
-                       and same_identity(obs.identity, _target_identity(target, scope, obs.unit)))
+            matched = source_valid and obs.run_id == run_id
             category = "inapplicable"
-            if obs.result in {"cancelled", "unknown", "not_run"} or not obs.identity_confirmed:
+            if obs.result in {"cancelled", "unknown", "not_run"} or obs.detail.get("inputs_observed") is False:
                 category = "coverage_gap"
             elif matched and obs.applicability != "canonical":
                 category = "diagnostic"
@@ -111,8 +107,8 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
                 passes[obs.unit].append(obs)
             record = obs.to_dict()
             record.update(category=category,
-                          source="current" if obs.attempt in current_ids else "historical",
-                          identity_matches=matched,
+                          source="current" if obs.attempt in current_ids else "earlier_attempt",
+                          source_eligible=matched,
                           disposition=disposition.match(obs) if matched else None)
             records.append(record)
             if obs.cleanup != "ok" and not _confirmed_cleanup(obs, confirmations):
@@ -128,23 +124,21 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
         for (attempt_id, lifecycle), execution in sorted(lifecycles.items()):
             # Duplicate terminal records in one lifecycle are ambiguous. They
             # remain observations but cannot establish positive coverage.
-            if any(sum(obs.unit == unit for obs in execution) != 1 for unit in gated):
+            covered = defaultdict(list)
+            for observation in execution:
+                covered[observation.unit].append(observation)
+            if any(len(covered.get(unit, ())) != 1 for unit in gated):
                 continue
-            coverage = [obs for obs in execution if obs.unit in gated]
+            coverage = [covered[unit][0] for unit in gated]
             if not coverage:
                 continue
-            if not all(obs.identity_confirmed and same_identity(
-                    obs.identity, _target_identity(target, scope, obs.unit))
-                    and obs.record_complete and obs.terminated and obs.result in {"pass", "fail"}
+            if not all(source_valid and obs.record_complete and obs.terminated and obs.result in {"pass", "fail"}
                     and (obs.cleanup == "ok" or _confirmed_cleanup(obs, confirmations))
                     and obs.applicability == "canonical"
                     for obs in coverage):
                 continue
-            if attempt_id not in current_ids and not (scope.initial_state and scope.inputs_declared
-                                                       and all(obs.inputs_declared for obs in coverage)):
-                continue
             eligible.append({"attempt": attempt_id, "lifecycle": lifecycle,
-                             "source": "current" if attempt_id in current_ids else "historical",
+                             "source": "current" if attempt_id in current_ids else "earlier_attempt",
                              "refs": [obs.ref for obs in coverage],
                              "scope": scope.key})
         all_counter = [obs for unit in gated for obs in counter[unit]]
@@ -176,8 +170,7 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
                 "eligible_executions": eligible,
                 "cleanup_obligations": [obligations[key] for key in sorted(obligations)],
                 "stale_known_failures": disposition.stale([
-                    obs for obs in observations if obs.identity_confirmed
-                    and same_identity(obs.identity, _target_identity(target, scope, obs.unit))
+                    obs for obs in observations if source_valid
                     and obs.applicability == "canonical"]),
                 "deferred": scope.deferred if verdict == "deferred" else None}
         if layer == "admission" and enablement and not enablement.covers(scope):
@@ -187,7 +180,7 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
         result["scopes"].append(item)
     if layer in {"admission", "full"}:
         _derive_rust_aggregate(result, pool, current_ids, target, scopes)
-    result["layer_ok"] = all(item["verdict"] in {"satisfied", "known_failure", "excluded", "not_admitted"}
+    result["layer_ok"] = source_valid and bool(scopes) and all(item["verdict"] in {"satisfied", "known_failure", "excluded", "not_admitted"}
                              and not item["cleanup_obligations"] for item in result["scopes"])
     return result
 
@@ -196,13 +189,13 @@ def _batch_ok(observation):
     index = observation.detail.get("batch_index", {})
     stages = index.get("stages", {})
     return (all(stages.get(name, {}).get("started") is not False
-                for name in ("prepare", "error_manifest", "nextest", "doctest", "final_prepare"))
-            and observation.identity_confirmed and observation.record_complete and observation.terminated
+                for name in ("error_manifest", "nextest", "doctest"))
+            and observation.record_complete and observation.terminated
             and observation.cleanup == "ok" and observation.applicability == "canonical"
             and index.get("complete") is True and not index.get("errors") and not index.get("error")
             and not index.get("cancelled") and observation.result != "cancelled"
             and all(stages.get(name, {}).get("returncode") == 0 and not stages[name].get("errors")
-                    for name in ("prepare", "error_manifest", "final_prepare"))
+                    for name in ("prepare", "error_manifest"))
             and stages.get("nextest", {}).get("returncode") in {0, 100}
             and not stages.get("nextest", {}).get("errors")
             # Cargo 101 conflates assertion failures and build/environment errors.
@@ -220,8 +213,7 @@ def _derive_rust_aggregate(result, pool, current_ids, target, scopes):
                if item["key"].startswith(("rust-test:", "rust-doctest:")) and item["verdict"] != "not_admitted"]
     observations = [obs for attempt in pool if attempt.id in current_ids for obs in attempt.observations if obs.scope == key]
     declarations = {scope.key: scope for scope in scopes}
-    valid_batch = [obs for obs in observations if _batch_ok(obs)
-                   and same_identity(obs.identity, _target_identity(target, declarations[key], obs.unit))]
+    valid_batch = [obs for obs in observations if target.get("source_valid", True) and _batch_ok(obs)]
     member_coverage = any(all(_member_in_batch(item, obs, declarations[item["key"]]) for item in members)
                           for obs in valid_batch)
     if any(item["verdict"] in {"failed", "inconsistent"} for item in members):

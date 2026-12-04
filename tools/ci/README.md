@@ -55,15 +55,11 @@ an ordinary nextest call lazily establishes its Rust-owned run lease; this does
 not require Python. Nested runners must inherit the context after their outer
 test explicitly ensures the lease.
 
-Preparation saves native Cargo metadata, native nextest binaries metadata, the
-last `cargo build --workspace --tests --bins --profile dev --locked` JSONL,
-the four program bindings/build information, native full selection and actual
-executable hashes. The binding checker matches package ID, target name/kind,
-test profile and executable path against that final Cargo stream. It validates
-the native host and checks hashes again immediately before execution. List and
-run then reuse both native metadata files without invoking Cargo. Daily copies
-under `target/nextest-prepared/<unique>/` are disposable caches, not retained
-formal evidence. Do not concurrently rebuild the same target during a run.
+Preparation saves the source state, build settings, native Cargo and nextest
+metadata, joint Cargo artifact JSONL, executable paths and actual program
+self-reports. Bindings match package ID, target name and kind, test profile, host
+and executable path against Cargo's output. Selection and execution reuse these
+inputs. Each batch owns its selection, tool config, JUnit, exit and cleanup.
 
 The default configuration has four slots, no retries, no fail-fast, a failing
 one-second leaked-handle deadline, and a five-minute watchdog with ten-second
@@ -132,33 +128,31 @@ thirty-second deadline from observed executor exit or handled cancellation,
 covering gate closure and every record lock/read. It never kills payloads by
 historical PID; test-support's independent monitors own those children.
 
-## G15 interface: `execution-index.json`, schema 1
+## G15 interface: `execution-index.json`, schema 2
 
-The batch root contains the schema-1 index from startup, initially
+The batch root contains the schema-2 index from startup, initially
 `complete=false`. Index updates are atomic. Monitor record inodes are never
 replaced. Consumers use these declared references and native formats, rather
 than human log layout or an invented test-result classification.
 
 | Index field | Meaning |
 | --- | --- |
-| `schema` | `1`; reject unsupported versions. |
+| `schema` | `2`. |
+| `run_id`, `attempt_id`, `batch_id`, `preparation` | Verification ownership and the actual preparation reference. |
 | `source` | Exact source commit, dirty flag and scoped Git status; no full environment dump. |
 | `arguments`, `cargo_profile`, `nextest_profile`, `nextest_version` | Original native selection, actual profiles and raw tool self-report. |
 | `materials` | Relative `path`, `format`, existence/readability facts for metadata, selection, configuration, bindings, JUnit and both cleanup summaries. |
-| `stages` | Preparation, manifest prerequisite, nextest, independent doctest, final preparation. Each has `started` and native `returncode`, or the reason it did not start. |
+| `stages` | Preparation, manifest prerequisite, nextest and doctest. An adopted preparation references its producer. Executed stages record actual start and exit. |
 | Executor stage | Actual argv/cwd, `material_root`, local stdout/stderr names, native wait status/exit, signal events, observed stopped/continued events and display completeness. The same facts are in that stage's `executor.json`. |
 | `cancelled`, `error`, `exit_code` | Original cancellation events, stage failure explanation and wrapper outcome. |
 | `complete` | Required execution/report/cleanup facts were collected. It does not mean tests passed; native nonzero exits remain nonzero. |
 
-Native inputs are in `inputs/`: `cargo-metadata.json`,
-`binaries-metadata.json`, `selected-tests.json`, `artifacts.json.cargo.jsonl`,
-`artifacts.json`, `test-artifacts.json`, raw `build-info/`, and actual configuration
-copies/hashes in `prepared.json`. `final-prepare/` owns the later joint build and
-program receipt used by subsequent SQL/System consumers. JUnit is exclusively
-`nextest/<profile>/junit.xml`, selected with an attempt-specific tool config's
-`[store].dir`. A missing or truncated JUnit is explicitly incomplete; the wrapper
-never fabricates or rewrites native JUnit. Doctest retains Cargo/rustdoc raw text
-and native exit; it does not manufacture stable Cargo doctest JSON or JUnit.
+Shared preparation inputs include `cargo-metadata.json`, `binaries-metadata.json`,
+`artifacts.json.cargo.jsonl`, `artifacts.json`, `test-artifacts.json`,
+`prepared.json` and raw `build-info/`. Subsequent SQL and System executions use
+this preparation's program receipt. Each batch writes `selected-tests.json` and
+owns a private JUnit store. Missing or truncated JUnit remains incomplete.
+Doctest retains native Cargo/rustdoc output and exit.
 
 Each domain's `cleanup-summary.json` schema 1 declares `registration_closed`,
 `complete`, `ok`, `records`, `late_registrations` and `errors`. Each record entry
@@ -182,7 +176,7 @@ Formal contexts are excluded from ordinary release/retention GC.
 The ownership ruling is recorded in
 [ADR-0184](../../docs/adr/ADR-0184-native-test-execution-and-process-monitor-ownership.md).
 
-G15 stores derived selection/reuse decisions beside these inputs. It must not
+Verification stores derived selection and composition beside these inputs. It must not
 write its conclusions into native results or this G6a-owned index. A path on one
 machine is local evidence until the full referenced materials have an explicit
 shared retention owner.
@@ -203,18 +197,25 @@ registration storage remain separate deliveries.
 ```bash
 tools/ci/dev-verify.sh plan --base origin/main --root /absolute/local/task-evidence
 tools/ci/dev-verify.sh run --base origin/main --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh resume --base origin/main --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh compose --base origin/main --root /absolute/local/task-evidence
+tools/ci/dev-verify.sh resume --root /absolute/local/task-evidence
+tools/ci/dev-verify.sh compose --root /absolute/local/task-evidence
 tools/ci/dev-verify.sh check-declarations --root /absolute/local/declaration-evidence
-tools/ci/dev-verify.sh confirm-cleanup /absolute/local/task-evidence/actual-attempt
+tools/ci/dev-verify.sh confirm-cleanup /absolute/local/task-evidence/runs/RUN/attempts/ATTEMPT
 ```
 
-Without `--prepared`, these commands first prepare the canonical workspace graph.
-`--prepared /absolute/path/to/inputs` revalidates an existing canonical preparation.
-`plan` reports selection/scopes, reasons, expansion gaps and heavy author
-obligations; `run` creates an exclusive attempt; `resume` recomposes old records
-and executes unsatisfied scopes. `compose` writes a fresh derived record. A root
-can hold multiple independent attempts and compositions; preserve the whole set.
+By default `plan`, `run` and `check-declarations` each prepare the workspace.
+`--prepared /absolute/path/to/inputs` adopts the worktree's latest successful
+preparation when its recorded source matches the current checkout.
+`run` freezes the resolved base, members, modes and settings under
+`runs/<run-id>/`. `resume` reads that selection and executes the remaining
+obligations while the run and preparation remain current for the worktree.
+`compose` reads the saved run only and can address an older run using `--run-id`.
+
+Use `run-mode memory-model:loom` or `run-mode memory-model:miri` to execute a
+declared independent stage. Cite the result with
+`compose --independent-result <result.json>`. The delivery status includes
+these references. The ordinary run's coverage still comes from its own attempts.
+
 System discovery reports default, explicit, and paused scenarios. The full and
 development entrypoints launch selected scenarios with the bound Server via a
 single `--binary` argument. Each role and replacement launch uses that Server
@@ -230,9 +231,8 @@ explicitly deferred to admission before reading results. Deferred stage failures
 and unresolved cleanup remain visible in `deferred_scopes` and can still block
 the development conclusion. Individual passes never manufacture a stage PASS.
 
-Current G6a batch always includes nextest and independent doctest. If a resume's
-entire unmet target set consists only of workspace doctest, the tool may run one
-normal batch with one already satisfied, identity-matching regular nextest scope.
+When only workspace doctest remains, resume may run one batch with an already
+satisfied regular nextest scope from that run.
 Before launch, `selection.json.resume_exception` records the reason, pending and
 repeated scopes, prior qualifying execution, exact filterset and batch output.
 The derived composition retains this reference. New failures in the repeated
@@ -249,13 +249,12 @@ are library interfaces for G17; this entry does not schedule full runs.
 
 | Material | Owner facts and consumer boundary |
 |---|---|
-| `identity/source-start.json`, `source-end.json` | Exact commit, dirty/untracked status and source tree snapshots; they establish provenance, not executable identity. Dirty local attempts remain usable only within development rules. |
-| Rust `identity/nextest.json`, `doctest.json` | Per-scope input snapshots at start/end, declared runtime/environment inputs, actual program/test/config hashes, profiles and stability confirmation. Missing declarations prevent historical reuse. The separately executed monitor binary is an explicit runtime input. |
-| `execution-index.json` checkpoints | Atomically committed after nextest and its cleanup/identity confirmation, then after doctest. A killed later domain leaves the earlier independent checkpoint available; missing whole-attempt completion cannot invent the later result. |
-| `invocations/*.started.json`, final `*.json` | Immutable pre-execution selection/argv/cwd/source and start identity; final native exit, end identity/stability, raw log and material references. A started record without a final remains incomplete. |
+| `run.json`, `source-start.json`, `source-end.json` | The run references its preparation. Source observations retain HEAD, dirty state and full Git porcelain. |
+| `execution-index.json` | Native batch checkpoints preserve execution, exits and cleanup. A closed domain can contribute even if a later domain is interrupted. |
+| `invocations/*.started.json`, final `*.json` | Run and attempt ownership, argv/cwd, declared environment facts, program paths, actual exit, log and cleanup references. |
 | System `scenario-teardown.json` | Schema 1 fixture/cluster cleanup facts, partial startup monitor responsibility and external resources, separate from schema 5 scenario evidence. Total process exit is not cleanup proof. |
 | External resource registration | Atomic pre-side-effect owner/id/label/PID fact and released/cleanup_failed settlement; recursive collection preserves unsettled or corrupt records. Registration is no deletion authority. See [System owner rule](../../tests/system-test-runner/README.md#声明与收束材料). |
-| SQL `--results-file` | Schema 1 JSONL run, full selection, terminal case, suite lifecycle and final end facts. Case identity, declared/executed oracle and policy, effective verification, failure fingerprints and snapshots remain native producer facts. Missing end or required cleanup prevents reuse of the affected scope. |
+| SQL `--results-file` | Schema 2 JSONL run, full selection, terminal case, suite lifecycle and final end facts. Case identity, declared/executed oracle and policy, effective verification, failure fingerprints and snapshots remain native producer facts. Missing end or required cleanup prevents reuse of the affected scope. |
 | `selection.json`, `compositions/*/composition.json` | Native units and scopes selected before execution; derived source/result/completeness/applicability/disposition, retained counterexamples, deferrals and cleanup obligations. They never modify JUnit, SQL records, scenario evidence or the G6a index. |
 | `cleanup-confirmation.json` | Independent observation of exact recorded resources or monitor facts. `confirm-cleanup` queries containers, networks and volumes with the recorded Compose label; it performs no cleanup. `--observation` preserves supplemental manual material but does not itself discharge obligations. |
 | Registration delta | `verification/registration.py` derives new/still-failing/last-pass-open/closed/infrastructure/quarantine states. A later pass alone does not close a failure; closure needs a linked fix and qualifying revalidation. No shared issue service is created. |
@@ -297,7 +296,7 @@ To enable a unit, first establish its main baseline in the admission environment
 or obtain a valid disposition, then submit the declaration change through PR.
 
 `verification.admission.compose_attempt` has formal and rehearsal modes. Formal
-mode requires the exact head SHA, clean and matching source start/end records,
+mode requires a clean start record at the exact head SHA,
 and a run identity supplied by the designated hosted Admission workflow on
 `merge_group` or a main dispatch. Only the current attempt is read. Other GitHub
 contexts are diagnostic; local calls are rehearsal and never acquire formal
@@ -310,8 +309,8 @@ Admission quarantine can exclude member assertions; full still gates every
 member. Nextest exit 100 can represent ordinary test failure. Cargo doctest
 nonzero exits cannot distinguish assertions from infrastructure and therefore
 cannot establish aggregate success. Development's deferred aggregate is unchanged.
-Internal prepare/error-manifest/final-prepare records supply the registered
-preparation, error manifest and build-info stage observations.
+The original preparation retains Cargo and build-info observations. The native
+error-manifest stage retains its own exit.
 
 The workflow runs `admission` for merge groups and dispatches and skips that job
 on PRs. On `pull_request`, the independent `pr-validation` check runs the same

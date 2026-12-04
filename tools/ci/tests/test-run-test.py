@@ -689,103 +689,89 @@ class Materials(unittest.TestCase):
     def test_native_filters_keep_workspace_graph_and_run_only_options(self):
         profile, selection, arguments = run.native_options(["-E", "rdeps(foo)", "--test-threads", "2", "--profile", "default", "--", "--exact", "abc"])
         self.assertEqual(profile, "default")
-        self.assertEqual(selection, ["-E", "rdeps(foo)", "--profile", "default", "--", "--exact", "abc"])
+        self.assertEqual(selection, ["-E", "rdeps(foo)", "--", "--exact", "abc"])
         self.assertIn("--test-threads", arguments)
         for option in ("--package", "--target", "--cargo-profile", "--override-version-check", "--no-tests", "--retries"):
             with self.subTest(option=option), self.assertRaises(ValueError):
                 run.native_options([option, "other"])
 
-    def identity_inputs(self, root, prepared):
-        inputs = root / "inputs"
-        for name, value in {
-            "cargo-metadata.json": {"workspace_members":["fixture"],"packages":[{"id":"fixture","metadata":{"novarocks":{"test":{"runtime-inputs":[],"env-inputs":[{"name":"NOVAROCKS_BIN","kind":"file-content"}]}}}}]},
-            "prepared.json": prepared,
-            "test-artifacts.json": {"binaries":{"fixture":{"package-id":"fixture","path":sys.executable}}},
-            "selected-tests.json": {"rust-suites":{"fixture":{"testcases":{"case":{"filter-match":{"status":"matches"}}}}}}
-        }.items():
-            (inputs / name).write_text(json.dumps(value))
-        (inputs / "nextest.toml").write_text("[profile.default]\n")
+    def fake_batch(self, root, on_execute=None, *, adopted=False, skip_doctest=False):
+        inputs = self.root / "shared" if adopted else root / "inputs"
+        prepared = dict(profile="default", target_directory=str(REPO / "target"),
+                        nextest_version="fixture", formal=False, build_environment={},
+                        list_argv=["native-nextest", "nextest", "list", "--message-format", "json"])
+        origin = dict(source_start={"source": {"commit": "fixture", "dirty": False, "porcelain": ""}},
+                      preparation_id="fixture", exit_code=0)
 
-    def identity_batch(self, root, server, during_doctest=None):
-        prepared = dict(profile="default", run_argv=["native-nextest"], nextest_version="fixture",
-                        junit=str(root / "nextest/default/junit.xml"))
+        def write_inputs():
+            inputs.mkdir()
+            (inputs / "artifacts.json").write_text(json.dumps({
+                "schema": 1, "programs": {
+                    name: dict(path=sys.executable) for name in ("novarocks", "novarocks-error-manifest")
+                },
+            }))
+
         def fake_execute(executor, stage, argv, adapter, environment=None):
             stage.mkdir(parents=True, exist_ok=True)
+            result = dict(started=True, returncode=0, errors=[])
             if stage.name == "prepare":
-                (root / "inputs").mkdir()
-                (root / "inputs/artifacts.json").write_text(json.dumps({
-                    "novarocks": dict(path=str(server)),
-                    "novarocks-error-manifest": dict(path=sys.executable)}))
-                self.identity_inputs(root, prepared)
-                (root / "inputs/tool-config.toml").write_text('[store]\ndir = ' + json.dumps(str(root / "store")) + '\n')
+                write_inputs()
+            elif stage.name == "native-list":
+                document = {"rust-suites": {"fixture": {"testcases": {"case": {"filter-match": {"status": "matches"}}}}}}
+                (stage / "stdout.log").write_text(json.dumps(document))
             elif stage.name == "rust-run":
-                self.assertEqual(environment["NOVAROCKS_BIN"], str(server))
-                junit = Path(prepared["junit"])
+                self.assertEqual(environment["NOVAROCKS_BIN"], sys.executable)
+                junit = root / "nextest/default/junit.xml"
                 junit.parent.mkdir(parents=True)
                 junit.write_text("<testsuites/>")
             elif stage.name == "doctest-run":
-                self.assertEqual(environment["NOVAROCKS_BIN"], str(server))
+                self.assertEqual(environment["NOVAROCKS_BIN"], sys.executable)
                 self.assertIn("--doc", argv)
-                if during_doctest:
-                    during_doctest()
-            return dict(started=True, returncode=0, errors=[])
-        with mock.patch.object(run.Executor, "execute", fake_execute), mock.patch.object(run, "verify_prepared", return_value=prepared):
-            self.assertEqual(run.batch(root, []), 0)
-        return {domain: json.loads((root / "identity" / (domain + ".json")).read_text())["scopes"]
-                for domain in ("nextest", "doctest")}
+            if on_execute is not None:
+                on_execute(executor, stage, result)
+            return result
 
-    def test_doctest_binary_rewrite_preserves_its_own_identity_confirmation(self):
-        server = self.root / "prepared-server"
-        server.write_bytes(b"before-doctest")
-        original = run.identity_snapshot.digest(server)
-        facts = self.identity_batch(self.root / "rewrite-batch", server,
-                                    during_doctest=lambda: server.write_bytes(b"after-doctest"))
-        self.assertNotEqual(run.identity_snapshot.digest(server), original)
-        nextest = facts["nextest"]["fixture::case"]
-        self.assertTrue(nextest["inputs_stable"])
-        self.assertEqual(nextest["inputs_start"]["env"]["NOVAROCKS_BIN"], original)
-        self.assertEqual(nextest["inputs_start"], nextest["inputs_end"])
-        doctest = facts["doctest"]["workspace"]
-        self.assertTrue(doctest["inputs_stable"])
-        self.assertEqual(doctest["inputs_start"], doctest["inputs_end"])
-        self.assertNotIn("NOVAROCKS_BIN", doctest["inputs_start"]["env"])
+        if adopted:
+            write_inputs()
+        with mock.patch.object(run.Executor, "execute", fake_execute), \
+                mock.patch.object(run, "verify_prepared", return_value=prepared), \
+                mock.patch.object(run, "verified_preparation", return_value=origin):
+            code = run.batch(root, [], prepared_inputs=inputs if adopted else None,
+                             run_id="fixture-run", attempt_id="fixture-attempt", skip_doctest=skip_doctest)
+        return code, json.loads((root / "execution-index.json").read_text())
 
-    def test_batch_output_roots_do_not_change_either_execution_domain_identity(self):
-        server = self.root / "same-server"
-        server.write_bytes(b"same-native-program")
-        first = self.identity_batch(self.root / "first-output", server)
-        second = self.identity_batch(self.root / "second-output", server)
-        for domain in ("nextest", "doctest"):
-            with self.subTest(domain=domain):
-                self.assertEqual(first[domain], second[domain])
-                self.assertTrue(all(scope["inputs_stable"] for scope in first[domain].values()))
+    def test_adopted_batch_retains_producer_and_skips_unselected_doctest(self):
+        root = self.root / "adopted"
+        called = []
+        code, index = self.fake_batch(root, lambda _, stage, result: called.append(stage.name),
+                                      adopted=True, skip_doctest=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(index["complete"])
+        self.assertEqual(called, ["native-list", "error-manifest", "rust-run"])
+        self.assertEqual(index["run_id"], "fixture-run")
+        self.assertEqual(index["attempt_id"], "fixture-attempt")
+        self.assertEqual(index["batch_id"], "adopted")
+        self.assertEqual(index["materials"]["inputs"]["path"], str(self.root / "shared"))
+        self.assertEqual(index["stages"]["prepare"], dict(adopted=True, preparation_id="fixture",
+                                                           returncode=0, started=False))
+        self.assertTrue(index["stages"]["doctest"]["skipped"])
+        self.assertNotIn("final_prepare", index["stages"])
 
     def test_assertion_failure_continues_doctest_and_other_failures_gate(self):
         for exit_code in (0, 100, 101, -signal.SIGTERM):
             with self.subTest(exit_code=exit_code):
                 root = self.root / ("batch" + str(exit_code))
                 called = []
-                prepared = dict(profile="default", run_argv=["native-nextest"], nextest_version="fixture",
-                                junit=str(root / "nextest/default/junit.xml"))
-                def fake_execute(executor, stage, argv, adapter, environment=None):
+                def on_execute(_, stage, result):
                     called.append(stage.name)
-                    stage.mkdir(parents=True, exist_ok=True)
-                    if stage.name == "prepare":
-                        (root / "inputs").mkdir()
-                        (root / "inputs/artifacts.json").write_text(json.dumps({name: dict(path=sys.executable) for name in ("novarocks", "novarocks-error-manifest")}))
-                        self.identity_inputs(root, prepared)
                     if stage.name == "rust-run":
-                        junit = Path(prepared["junit"])
-                        junit.parent.mkdir(parents=True)
-                        junit.write_text("<testsuites/>")
-                    return dict(started=True, returncode=exit_code if stage.name == "rust-run" else 0, errors=[])
-                with mock.patch.object(run.Executor, "execute", fake_execute), mock.patch.object(run, "verify_prepared", return_value=prepared):
-                    result = run.batch(root, [])
-                index = json.loads((root / "execution-index.json").read_text())
+                        result["returncode"] = exit_code
+                code, index = self.fake_batch(root, on_execute)
+                self.assertNotIn("final_prepare", index["stages"])
                 if exit_code in (0, 100):
                     self.assertIn("doctest-run", called)
                     self.assertEqual(index["stages"]["nextest"]["returncode"], exit_code)
-                    self.assertEqual(result, 0 if exit_code == 0 else 1)
+                    self.assertEqual(code, 0 if exit_code == 0 else 1)
                 else:
                     self.assertNotIn("doctest-run", called)
                     self.assertFalse(index["stages"]["doctest"]["started"])
@@ -793,29 +779,13 @@ class Materials(unittest.TestCase):
     def test_final_control_failure_and_late_cancellation_cannot_be_success(self):
         for defect in ("control", "cancel"):
             with self.subTest(defect=defect):
-                root = self.root / defect
-                prepared = dict(profile="default", run_argv=["native-nextest"], nextest_version="fixture",
-                                junit=str(root / "nextest/default/junit.xml"))
-                def fake_execute(executor, stage, argv, adapter, environment=None):
-                    stage.mkdir(parents=True, exist_ok=True)
-                    result = dict(started=True, returncode=0, errors=[])
-                    if stage.name == "prepare":
-                        (root / "inputs").mkdir()
-                        (root / "inputs/artifacts.json").write_text(json.dumps({name: dict(path=sys.executable) for name in ("novarocks", "novarocks-error-manifest")}))
-                        self.identity_inputs(root, prepared)
-                    elif stage.name == "rust-run":
-                        junit = Path(prepared["junit"])
-                        junit.parent.mkdir(parents=True)
-                        junit.write_text("<testsuites/>")
-                    elif stage.name == "final-prepare":
+                def on_execute(executor, stage, result):
+                    if stage.name == "doctest-run":
                         if defect == "control":
-                            result["errors"].append("controlled final executor failure")
+                            result["errors"].append("controlled doctest executor failure")
                         else:
                             executor.signals.append(signal.SIGTERM)
-                    return result
-                with mock.patch.object(run.Executor, "execute", fake_execute), mock.patch.object(run, "verify_prepared", return_value=prepared):
-                    code = run.batch(root, [])
-                index = json.loads((root / "execution-index.json").read_text())
+                code, index = self.fake_batch(self.root / defect, on_execute)
                 self.assertNotEqual(code, 0)
                 if defect == "cancel":
                     self.assertEqual(index["cancelled"], [signal.SIGTERM])
@@ -827,24 +797,10 @@ class Materials(unittest.TestCase):
         for failed_stage in ("rust-run", "doctest-run"):
             with self.subTest(stage=failed_stage):
                 root = self.root / failed_stage
-                prepared = dict(profile="default", run_argv=["native-nextest"], nextest_version="fixture",
-                                junit=str(root / "nextest/default/junit.xml"))
-                def fake_execute(executor, stage, argv, adapter, environment=None):
+                def on_execute(_, stage, result):
                     if stage.name == failed_stage:
                         raise OSError(errno.ENOSPC, "controlled pre-spawn file failure")
-                    stage.mkdir(parents=True, exist_ok=True)
-                    if stage.name == "prepare":
-                        (root / "inputs").mkdir()
-                        (root / "inputs/artifacts.json").write_text(json.dumps({name: dict(path=sys.executable) for name in ("novarocks", "novarocks-error-manifest")}))
-                        self.identity_inputs(root, prepared)
-                    elif stage.name == "rust-run":
-                        junit = Path(prepared["junit"])
-                        junit.parent.mkdir(parents=True)
-                        junit.write_text("<testsuites/>")
-                    return dict(started=True, returncode=0, errors=[])
-                with mock.patch.object(run.Executor, "execute", fake_execute), mock.patch.object(run, "verify_prepared", return_value=prepared):
-                    code = run.batch(root, [])
-                index = json.loads((root / "execution-index.json").read_text())
+                code, index = self.fake_batch(root, on_execute)
                 self.assertNotEqual(code, 0)
                 self.assertTrue((root / failed_stage / "Closed").is_file())
                 summary = json.loads((root / failed_stage / "cleanup-summary.json").read_text())
@@ -866,30 +822,27 @@ module_path,root_path=sys.argv[1:]
 spec=importlib.util.spec_from_file_location('test_run',module_path)
 run=importlib.util.module_from_spec(spec);spec.loader.exec_module(run)
 root=Path(root_path)
-prepared=dict(schema=1,profile='default',run_argv=['fake-nextest'],nextest_version='fixture',junit=str(root/'nextest/default/junit.xml'))
+prepared=dict(profile='default', target_directory=str(run.REPO/'target'), nextest_version='fixture',
+              formal=False, build_environment={}, list_argv=['fake-nextest','nextest','list','--message-format','json'])
+origin=dict(source_start={'source':{'commit':'fixture','dirty':False,'porcelain':''}}, preparation_id='fixture',exit_code=0)
 def execute(executor,stage,argv,adapter,environment=None):
     stage.mkdir(parents=True,exist_ok=True)
     if stage.name=='prepare':
         inputs=root/'inputs';inputs.mkdir()
-        values={
-          'artifacts.json':{name:{'path':sys.executable} for name in ('novarocks','novarocks-error-manifest')},
-          'cargo-metadata.json':{'workspace_members':['p'],'packages':[{'id':'p','metadata':{'novarocks':{'test':{'runtime-inputs':[],'env-inputs':[{'name':'NOVAROCKS_BIN','kind':'file-content'}]}}}}]},
-          'prepared.json':prepared,
-          'test-artifacts.json':{'schema':1,'binaries':{'p':{'package-id':'p','path':sys.executable}}},
-          'selected-tests.json':{'rust-suites':{'p':{'testcases':{'case':{'filter-match':{'status':'matches'}}}}}}}
-        (inputs/'nextest.toml').write_text('[profile.default]')
-        (inputs/'tool-config.toml').write_text('[store]'+chr(10)+'dir = '+json.dumps(str(root/'nextest'))+chr(10))
-        prepared['config_sha256']=run.digest(inputs/'nextest.toml')
-        values['test-artifacts.json']['binaries']['p']['sha256']=run.digest(sys.executable)
-        for name,value in values.items():(inputs/name).write_text(json.dumps(value))
+        (inputs/'artifacts.json').write_text(json.dumps({
+            'schema':1,'programs':{name:{'path':sys.executable} for name in ('novarocks','novarocks-error-manifest')}}))
+    elif stage.name=='native-list':
+        (stage/'stdout.log').write_text(json.dumps({'rust-suites':{'p':{'testcases':{'case':{'filter-match':{'status':'matches'}}}}}}))
     elif stage.name=='rust-run':
-        junit=Path(prepared['junit']);junit.parent.mkdir(parents=True);junit.write_text('<testsuites><testsuite name="p"><testcase name="case" classname="p" time="0"/></testsuite></testsuites>')
+        junit=root/'nextest/default/junit.xml';junit.parent.mkdir(parents=True)
+        junit.write_text('<testsuites><testsuite name="p"><testcase name="case" classname="p" time="0"/></testsuite></testsuites>')
     elif stage.name=='doctest-run':
         (root/'doctest-ready').write_text('ready')
         while True:time.sleep(.05)
     return dict(started=True,returncode=0,errors=[])
 run.Executor.execute=execute
 run.verify_prepared=lambda _:prepared
+run.verified_preparation=lambda *_:origin
 sys.exit(run.batch(root,[]))
 """)
         attempt = retained / "attempt"
@@ -908,13 +861,10 @@ sys.exit(run.batch(root,[]))
             self.assertEqual(index["stages"]["nextest"]["returncode"],0)
             self.assertTrue(index["materials"]["junit"]["complete"])
             self.assertTrue(index["materials"]["rust_cleanup"]["exists"])
-            scopes=json.loads((attempt/"identity/nextest.json").read_text())["scopes"]
-            self.assertTrue(scopes["p::case"]["inputs_stable"])
-            expected=run.digest(sys.executable)
-            self.assertEqual(scopes["p::case"]["inputs_start"]["env"]["NOVAROCKS_BIN"],expected)
-            doctest=json.loads((attempt/"identity/doctest.json").read_text())
-            self.assertFalse(doctest["scopes"]["workspace"]["inputs_stable"])
-            self.assertFalse((attempt/"identity/source-end.json").exists())
+            selection = json.loads((attempt / "selected-tests.json").read_text())
+            self.assertEqual(selection["rust-suites"]["p"]["testcases"]["case"]["filter-match"]["status"], "matches")
+            self.assertNotIn("doctest", index["stages"])
+            self.assertFalse((attempt / "source-end.json").exists())
             print("hard-kill retained attempt: " + str(attempt))
         finally:
             if child.poll() is None:
@@ -941,12 +891,18 @@ class NativeNextest(unittest.TestCase):
         if not cls.nextest:
             raise unittest.SkipTest("native nextest not installed; set NOVA_CI_NEXTEST_BIN for actual metadata/run validation")
 
-    def fixture(self):
+    def fixture(self, *, prepare=True):
         fixture = self.root / "fixture"
         (fixture / "src").mkdir(parents=True)
         (fixture / "tools/ci/lib").mkdir(parents=True)
-        for relative in ("test-run.py", "cargo-artifacts.py", "lib/build_capabilities.sh", "lib/build_jobs.py", "lib/identity_snapshot.py"):
-            shutil.copy2(REPO / "tools/ci" / relative, fixture / "tools/ci" / relative)
+        for relative in ("test-run.py", "cargo-artifacts.py", "lib/build_capabilities.sh", "lib/build_jobs.py",
+                         "lib/identity_snapshot.py", "lib/program_receipt.py", "verification/run_store.py", "verification/record.py"):
+            destination = fixture / "tools/ci" / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / "tools/ci" / relative, destination)
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
         (fixture / ".config").mkdir()
         configuration = (REPO / ".config/nextest.toml").read_text().split("[test-groups.")[0]
         (fixture / ".config/nextest.toml").write_text(configuration)
@@ -955,7 +911,10 @@ class NativeNextest(unittest.TestCase):
             manifest += '\n[[bin]]\nname="' + name + '"\npath="src/main.rs"\n'
         (fixture / "Cargo.toml").write_text(manifest)
         (fixture / "src/main.rs").write_text('fn main() { println!("{}", r#"{"schema_version":1,"actual_cfg":{"debug_assertions":true},"capabilities":[{"owner":"fixture","compiled_capabilities":["test-controls"]}]}"#); }\n')
-        (fixture / "src/lib.rs").write_text('''#[test]
+        (fixture / "src/lib.rs").write_text('''#[ignore = "fixture ignored filter"]
+#[test]
+fn ignored_fixture() {}
+#[test]
 fn identity() {
     for name in ["NEXTEST_BINARY_ID", "NEXTEST_TEST_NAME", "NEXTEST_RUN_ID"] {
         assert!(!std::env::var(name).unwrap().is_empty());
@@ -1002,53 +961,89 @@ fn leak() {
         subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"], cwd=fixture, check=True)
         (fixture / ".gitignore").write_text("target/\n")
         output = self.root / "prepared"
-        with mock.patch.object(run, "REPO", fixture), mock.patch.dict(os.environ, {"NOVA_CI_NEXTEST_BIN": self.nextest}):
-            prepared = run.prepare(output, [], self.root / "native-store")
-            run.verify_prepared(output)
+        prepared = None
+        if prepare:
+            with mock.patch.object(run, "REPO", fixture), mock.patch.dict(os.environ, {"NOVA_CI_NEXTEST_BIN": self.nextest}):
+                prepared = run.prepare(output, formal=True)
+                run.verify_prepared(output)
         return fixture, output, prepared
 
     def native_argv(self, prepared, name, filterset):
         tool = self.root / (name + ".toml")
         tool.write_text("[store]\ndir = " + json.dumps(str(self.root / (name + "-store"))) + "\n")
-        argv = list(prepared["run_argv"])
-        argv[argv.index("--tool-config-file") + 1] = "test-fixture:" + str(tool)
-        return argv + ["-E", filterset]
+        prefix = prepared["list_argv"]
+        return prefix[:2] + ["run"] + prefix[3:-2] + [
+            "--tool-config-file", "test-fixture:" + str(tool), "-E", filterset,
+            "--no-tests", "fail", "--test-threads", "4",
+        ]
 
-    def test_real_metadata_final_binding_and_run_never_calls_cargo(self):
+    def test_real_batches_reuse_preparation_with_distinct_native_selection_and_junit(self):
         fixture, output, prepared = self.fixture()
+        native_cargo = [json.loads(line) for line in (output / "binaries-metadata.cargo.jsonl").read_text().splitlines()]
+        compiler_artifacts = [item for item in native_cargo if item.get("reason") == "compiler-artifact"]
+        self.assertTrue(compiler_artifacts)
+        self.assertTrue(all(item["fresh"] for item in compiler_artifacts), compiler_artifacts)
         forbidden = self.root / "forbidden-cargo"
         forbidden.mkdir()
         cargo = forbidden / "cargo"
         cargo.write_text("#!/bin/sh\necho unexpected Cargo invocation >&2\nexit 99\n")
         cargo.chmod(0o755)
         environment = dict(os.environ, PATH=str(forbidden) + os.pathsep + os.environ["PATH"])
-        result = subprocess.run(prepared["run_argv"], cwd=fixture, env=environment, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(Path(prepared["junit"]).is_file())
-        self.assertNotIn("unexpected Cargo invocation", result.stderr)
-        binaries = json.loads((output / "test-artifacts.json").read_text())["binaries"]
-        self.assertTrue(binaries)
-        first = Path(next(iter(binaries.values()))["path"])
-        with first.open("ab") as stream:
-            stream.write(b"changed")
-        with self.assertRaises(subprocess.CalledProcessError):
+        bindings = json.loads((output / "test-artifacts.json").read_text())["binaries"]
+        lib = next(binary for binary in bindings.values() if binary["kind"] == "lib")
+        for binary in list(bindings.values()) + list(run.read_programs(output / "artifacts.json").values()):
+            Path(binary["path"]).chmod(0o111)
+        original_preparation = (output / "preparation.json").read_bytes()
+        for index, name in enumerate(("identity", "ignored_fixture")):
+            destination = self.root / name
+            expected = self.root / (name + "-expected.json")
+            expected.write_text(json.dumps(["rust-test:" + lib["binary-id"] + "::" + name]))
+            arguments = ["-E", "test(=" + name + ")"]
+            if index == 1:
+                arguments.extend(["--run-ignored", "only"])
+            result = subprocess.run([
+                sys.executable, str(fixture / "tools/ci/test-run.py"), "batch", "--output", str(destination),
+                "--prepared", str(output), "--run-id", "fixture-run", "--attempt-id", name,
+                "--no-doctest", "--expected-selection", str(expected), "--", *arguments,
+            ], cwd=fixture, env=environment, capture_output=True, text=True, timeout=30)
+            value = json.loads((destination / "execution-index.json").read_text())
+            self.assertEqual(result.returncode, 0, (value, result.stderr))
+            self.assertTrue(value["stages"]["prepare"]["adopted"])
+            self.assertFalse(value["stages"]["prepare"]["started"])
+            self.assertEqual(value["stages"]["nextest"]["returncode"], 0)
+            selection = json.loads((destination / "batch-selection.json").read_text())
+            self.assertEqual(selection["selected_count"], 1)
+            junit = Path(selection["junit"])
+            self.assertTrue(junit.is_relative_to(destination))
+            self.assertIn('name="' + name + '"', junit.read_text())
+            self.assertNotIn("unexpected Cargo invocation", result.stderr)
+            self.assertFalse((destination / "inputs").exists())
+        self.assertEqual((output / "preparation.json").read_bytes(), original_preparation)
+        with mock.patch.object(run, "REPO", fixture):
             run.verify_prepared(output)
+            Path(lib["path"]).unlink()
+            with self.assertRaises(FileNotFoundError):
+                run.verify_prepared(output)
 
     def test_real_formal_assertion_failure_preserves_junit_and_runs_doctest(self):
-        fixture, output, prepared = self.fixture()
+        fixture, _, _ = self.fixture(prepare=False)
         destination = self.root / "batch"
         environment = dict(os.environ, NOVA_CI_NEXTEST_BIN=self.nextest, FIXTURE_ASSERT_FAILURE="1")
+        environment.pop("NOVA_VERIFY_SOURCE_START", None)
         result = subprocess.run([sys.executable, str(fixture / "tools/ci/test-run.py"), "batch", "--output", str(destination)],
                                 cwd=fixture, env=environment, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 1, result.stderr)
         index = json.loads((destination / "execution-index.json").read_text())
+        self.assertEqual(result.returncode, 1, (index, result.stderr))
         self.assertTrue(index["complete"], index)
+        self.assertTrue(index["stages"]["prepare"]["started"])
+        self.assertFalse(index["stages"]["prepare"]["adopted"])
         self.assertEqual(index["stages"]["nextest"]["returncode"], 100)
         self.assertEqual(index["stages"]["doctest"]["returncode"], 0)
         self.assertIn("running 1 test", (destination / "doctest-run/stdout.log").read_text())
         self.assertTrue(index["materials"]["junit"]["complete"])
         self.assertTrue((destination / "inputs/artifacts.json").is_file())
-        self.assertTrue((destination / "final-prepare/artifacts.json").is_file())
+        self.assertNotIn("final_prepare", index["stages"])
+        self.assertFalse((destination / "final-prepare").exists())
         self.assertTrue((destination / "rust-run/Closed").is_file())
         self.assertTrue((destination / "doctest-run/Closed").is_file())
 
@@ -1066,13 +1061,15 @@ while True:
  except BrokenPipeError: time.sleep(.01);continue
  time.sleep(.02)
 '''
-        broker = subprocess.Popen([sys.executable, "-c", program, str(address)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        broker = subprocess.Popen([sys.executable, "-c", program, address.name], cwd=self.root,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
             deadline = time.monotonic() + 5
             while not address.exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertTrue(address.exists())
-            environment = dict(os.environ, FIXTURE_PYTHON=sys.executable, FIXTURE_LEAK_SOCKET=str(address))
+            environment = dict(os.environ, FIXTURE_PYTHON=sys.executable,
+                               FIXTURE_LEAK_SOCKET=os.path.relpath(address, fixture))
             started = time.monotonic()
             result = subprocess.run(self.native_argv(prepared, "leak", "test(=leak)"), cwd=fixture,
                                     env=environment, capture_output=True, text=True, timeout=8)

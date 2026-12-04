@@ -25,15 +25,15 @@ under the License.
 
 | 层 | 必需集合与来源 | 结论边界 |
 |---|---|---|
-| 开发阶段 | 影响图选中的原生单元及必需模式；本轮执行或合格的本地/正式同输入来源 | 改动相关部分已验证；其余常规项明确延后给准入，重项履行作者义务或写明理由 |
+| 开发阶段 | 影响图选中的原生单元及必需模式，本运行的执行与独立模式交付引用 | 改动相关部分已验证；其余常规项明确延后给准入，重项履行作者义务或写明理由 |
 | PR 准入 | 合入队列的合并组提交上，常规集合中已经启用的单元及必需模式；当前正式尝试，暂不跨运行复用 | 仅对启用范围下结论；未纳入、无纳入计划和列举缺口逐项保留；不读影响图 |
 | 合入后全量 | 全部未暂停单元及全部必需模式，仅认本轮执行 | 登记新失败、仍失败、最近一次通过但未关闭、已关闭与未运行；不阻断合入 |
 
 G15 交付集合派生、证据组合和续跑规则；PR 准入入口提供正式上下文、启用范围与合入队列检查。合入后全量、跨运行共享证据及登记展示尚未交付。`local-full-ci.sh` 是本地完整入口，`dev-verify.sh compose --layer admission` 仅作本地准入演练；运行 wrapper、干净 commit、文件名或 `.formal` 进程登记上下文均不能自行将材料升级为正式来源。它们也不证明实际合入的提交已验证。
 
-组合记录把五件事分开：来源是本轮还是历史；原始结果是通过、失败、未知、取消还是未运行；记录/单元/共享清理/整个尝试分别完成到哪一级；输入与验证义务是否适用；本层如何处置。`complete=true` 不等于通过，整个尝试未完成也不必抹掉其中已收束的独立范围。旧材料与所有反例保留，组合只写派生记录。
+组合记录把五件事分开：来源是当前或同一运行的早期尝试；原始结果是通过、失败、未知、取消还是未运行；记录/单元/共享清理/整个尝试分别完成到哪一级；输入与验证义务是否适用；本层如何处置。`complete=true` 不等于通过，整个尝试未完成也不必抹掉其中已收束的独立范围。旧材料与所有反例保留，组合只写派生记录。
 
-复用要求声明完整的输入和初始状态合同，开始/结束确认输入稳定，实际执行本单元的默认断言、正确模式与独立 oracle，且同一复用范围的生命周期与必要清理完成。源码 SHA、成功退出、suite 名或一个 hash 不能代替这些事实。SQL 当前默认复用范围是整个 suite；缺少 `isolated/reset/immutable` 初始状态声明时不能沿用历史结果，也不能因只改一个文件就在开发入口拆成 `--only`。同身份一败一过是“不一致”，不能写成已修复。取消后有合格完整执行可补覆盖，但旧取消及未确认清理义务仍保留。
+开发组合只读取目标运行的材料。贡献覆盖的单元须实际执行所需断言并完成对应生命周期和必要清理。SQL 默认按整个 suite 结算，具备明确 case 范围和初始状态时可按例选择。一个运行内同一单元一败一过判为不一致。取消后可在同一运行内补覆盖，原始取消和未结清义务继续可见。
 
 层级与排除状态相互独立。常规项进入准入，重项在全量中运行；重的依据必须是额外程序、fixture、大数据集、nightly 工具链等准入环境外前置，或实测超出准入预算。暂停项由原生 DISABLED/paused 声明排除所有层，保留原因与 owner；不稳定项由处置记录退出准入判定，全量仍运行；已知失败只处置已诊断的具体失败，不删除执行义务。
 
@@ -53,11 +53,11 @@ tools/ci/admission.sh --output /absolute/new/admission-attempt
 
 输出目录必须不存在。入口运行一次 `local-full-ci.sh --cargo-only`，保留其真实退出，再以组合的 `layer_ok` 决定退出：0 为启用范围通过，1 为未通过，2 为入口错误。构建/原生列举失败仍保存 `entry.json`、失败的 `composition.json`、`summary.md` 与已有原始材料；本次未能列举的种类是阻断缺口，空列举不能成为通过。
 
-正式来源必须同时属于准确仓库的 `.github/workflows/admission.yml`、GitHub 托管 runner，以及 `merge_group` 或 main 的手动事件。合并组 head/base 来自原始事件，head 与 GitHub SHA 和干净源码开始/结束记录一致；保存 workflow ref/SHA、run/attempt 和 runner 事实。其它 GitHub 上下文为 `diagnostic`，本地为 `local-rehearsal`，两者都不授予正式来源。下载材料或伪造环境变量不具备 GitHub 检查的权威。
+正式来源必须同时属于准确仓库的 `.github/workflows/admission.yml`、GitHub 托管 runner，以及 `merge_group` 或 main 的手动事件。合并组 head/base 来自原始事件，head 与 GitHub SHA 和干净源码的开始记录一致，结束观察用于诊断；保存 workflow ref/SHA、run/attempt 和 runner 事实。其它 GitHub 上下文为 `diagnostic`，本地为 `local-rehearsal`，两者都不授予正式来源。下载材料或伪造环境变量不具备 GitHub 检查的权威。
 
 [admission-scope.json](../../../tools/ci/baselines/admission-scope.json) 是分步启用声明。第一批只含 cargo-only 阶段、全部常规 Rust test 与 workspace doctest；SQL/System 暂未纳入。具名阶段显式列名，只有 Rust 种类允许 `all`；名称用本次原生列举校验。未纳入的常规范围、缺少纳入计划和绑定构造的列举缺口都在组合与摘要中逐项可见；任何已观察清理违约仍阻断。新增成员须先在准入环境的 main 通过或取得有效处置，再通过 PR 纳入；全部常规单元纳入后可删除该文件，恢复完整常规集合规则。
 
-准入/全量的 Rust 聚合阶段同时记录原生退出与成员推导结论。准入隔离可以排除成员断言，但批处理必须完整收束、清理通过，prepare/error-manifest/final-prepare 成功，无环境错误或取消；nextest 100 是普通测试失败。现有 Cargo doctest 非零退出无法区分断言与环境错误，不能据此推导聚合通过。全量不应用准入隔离；开发层的聚合延后规则保持不变。批处理索引中的 prepare、error_manifest、final_prepare 分别提供联合准备、错误清单新鲜度和 build-info 阶段观测，不改写原生索引。
+准入/全量的 Rust 聚合阶段保留原生退出与成员推导结论。准入隔离可以排除成员断言，批处理仍须完整收束。联合准备和实际程序自报、错误清单检查、nextest、doctest 和清理保留各自结果。nextest 100 可以表示普通断言失败。Cargo doctest 非零退出无法区分断言与环境错误。开发层明确延后聚合义务。
 
 每次正式运行只消费当前尝试。GitHub artifact 包含入口输出和原生运行目录（包括隐藏诊断文件），名称带 run/attempt，配置保留 90 天；这一有限平台保留期不构成持久证据服务。维护者须在到期前为未解决失败和正式引用安排可恢复交接。复跑另建尝试，不能覆盖原失败。只有一位维护者时不要求自审，准入逻辑修改由入队者审阅 diff；只读令牌、无 secret 和每次全新的托管 runner 是执行边界。
 
@@ -70,14 +70,14 @@ Rust 从 Cargo 归属和原生 nextest `rdeps()` 选择，不另造依赖图；�
 影响图只用于开发阶段。未覆盖路径产生可见缺口：可界定 owner 时扩大到该领域及其重项，无法界定时广覆盖；共享类型、wire、持久格式和跨模块公共合同先扩大到已知受影响领域。修补映射，不能长期依赖扩大。重项由作者合入前本地运行或手动派发到 G16，结果或跳过理由写入 PR 验证记录；准入不检查这份作者记录。明确获批的 plan 必跑项仍必须执行。
 
 ```bash
-# These commands prepare the canonical graph unless --prepared names validated inputs.
+# plan and run prepare the workspace unless --prepared adopts a successful preparation.
 tools/ci/dev-verify.sh plan --base origin/main --root /absolute/local/task-evidence
 tools/ci/dev-verify.sh run --base origin/main --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh resume --base origin/main --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh compose --base origin/main --root /absolute/local/task-evidence
+tools/ci/dev-verify.sh resume --root /absolute/local/task-evidence
+tools/ci/dev-verify.sh compose --root /absolute/local/task-evidence
 ```
 
-根保存多个独占 attempt 和 composition；`resume` 重新读取当前声明与输入，重跑不满足或仍有清理义务的范围，不修改旧尝试。开发层保留逐项 Rust 测试与 workspace doctest 义务，原生工作区聚合阶段明确延后到 admission，准入/全量仍要求该阶段；聚合原始失败与未关闭清理事实继续可见。仅当整个待运行目标集合只剩 doctest 时，允许一次正常 native batch 附带重跑一个同身份、已满足的常规 nextest 单元；执行前记录具名例外、重复范围、精确筛选和输出引用，缺少合格单元则保留未运行。重复运行的新失败和旧清理未知照常阻断，不循环重试。首次先读 `plan` 的理由与缺口，使用真实 fixture publication/数据集前置。原生发现/声明校验、材料路径、只观察的 `confirm-cleanup` 和已知入口限制见 [CI README](../../../tools/ci/README.md#development-selection-and-evidence-composition)。基础 Rust 图、原生结果和进程回收的边界见下文[构建选择与控制授权](#构建选择与控制授权)。
+运行保存原准备、固定选择和独占尝试。续跑只补同一运行内未满足的义务，并要求该运行与准备仍是 worktree 的当前记录。组合读取现有材料。开发层保留逐项 Rust、workspace doctest 和独立模式交付义务，原生 workspace 聚合延后到准入。只剩 doctest 时按 [CI README](../../../tools/ci/README.md#development-selection-and-evidence-composition) 的例外附带重复一个已满足的常规 nextest 单元。原始失败和清理义务继续可查。
 
 新增不随进程退出消失的外部资源 owner，必须在首个副作用前登记，并在所有 shutdown/失败路径写出释放或清理失败；失去 owner、坏记录与未收束保留未完成。登记不是删除权限，复跑不能代替确认旧资源退出。具体 API、现有 binding-only 场景的 G5 缺口见 [System README](../../../tests/system-test-runner/README.md#声明与收束材料)。
 
@@ -205,7 +205,7 @@ tools/ci/local-full-ci.sh --cargo-only
 
 nextest 日常使用原生最低版本要求 **0.9.148**，兼容新版不因自定义精确版本判断被拒绝；正式工具准备固定 0.9.148。缺工具、无效配置和必要选择为空明确失败，不静默回退旧串行入口。原生配置默认 4 slots、无重试、非 fail-fast、泄漏检测失败；Server smoke/cluster 以及进程机械测试使用各自的原生资源组，不能从 slot 推断整个进程树、内存预算或清理完成。watchdog 防止挂死，不续产品或 helper 的原始 deadline。
 
-日常入口先准备原生 Cargo/nextest metadata，最后联合构建并核对实际 executable/hash，再前台 exec nextest，保留原生 TTY、输入和作业控制。正式批处理使用同一准备/绑定和运行选择，独占保存 nextest/JUnit、Cargo/doctest、源码/产物/配置事实及监护记录；普通断言失败后仍执行独立 doctest，取消、环境或清理失败则保留未运行原因。相关 Cargo 结束后再次联合准备并刷新程序绑定，后续 SQL/System 消费最后 receipt。原始结果和阶段完整性分别表达；消费者通过 [CI 执行材料接口](../../../tools/ci/README.md) 的 `execution-index.json` schema 1 读取，不解析内部人类日志或改写原生报告。
+日常入口联合准备 dev 主图，再消费 Cargo 和 nextest 元数据。正式批处理共用程序路径与实际自报，每批独占 nextest/JUnit、Cargo/doctest 和监护记录。普通 nextest 断言失败后仍执行独立 doctest，取消、环境或清理失败则保留未运行原因。SQL/System 使用同一准备的程序。[CI 执行材料接口](../../../tools/ci/README.md) 的 `execution-index.json` schema 2 保留真实阶段、终态和清理。
 
 共享 `ManagedCommand` 从构造时就通过独立 monitor 启动 payload；monitor 持真实 Child、准确进程组和实际 wait，控制方失联后继续清理。`ManagedProcess` 的输出定位文件指向 run-owned 原始双流，不能再当 combined log 读取。完整行诊断的 1 MiB 界限只约束 `live_log_line`，原始输出、readiness 与完整 golden capture 保留自身合同。普通调用成功检查退出和日志断言后可显式释放；source clone 继续 pin 材料。生命周期完成不能证明测试断言已通过。
 

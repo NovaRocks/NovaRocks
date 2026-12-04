@@ -17,6 +17,8 @@
 # under the License.
 """Boundaries of development orchestration; native outputs remain the oracle."""
 import copy
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -27,7 +29,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from verification import run
+from verification import cli, run, run_store
 from verification.model import Attempt, Observation, Scope, UnitKey
 
 
@@ -37,32 +39,47 @@ def put(path,value):
     return path
 
 
-def rust_batch(root,binary='p',name='regular',identity=None):
-    identity=identity or {'executable_sha256':'binary','nextest_profile':'default','nextest_config_sha256':'config'}
-    put(root/'inputs/prepared.json',{'schema':1,'profile':'default','config_sha256':identity['nextest_config_sha256']})
-    put(root/'inputs/test-artifacts.json',{'schema':1,'binaries':{binary:{'sha256':identity['executable_sha256']}}})
-    put(root/'inputs/selected-tests.json',{'rust-suites':{binary:{'testcases':{name:{'filter-match':{'status':'matches'}}}}}})
-    (root/'inputs/tool-config.toml').write_text('[store]\ndir = "/private/materials"\n')
-    key=binary+'::'+name
-    put(root/'identity/source-start.json',{'schema':1,'source':{'commit':'a'*40,'dirty':False,'worktree_tree':'tree'}})
-    put(root/'identity/nextest.json',{'schema':1,'domain':'nextest','scopes':{key:{'declared':True,'inputs_start':identity,'inputs_end':identity,'inputs_stable':True}}})
-    put(root/'rust-run/cleanup-summary.json',{'schema':1,'registration_closed':True,'complete':True,'ok':True,'records':[],'errors':[]})
-    junit=root/'nextest/default/junit.xml';junit.parent.mkdir(parents=True)
-    junit.write_text('<testsuites><testsuite name="'+binary+'"><testcase name="'+name+'" classname="'+binary+'"/></testsuite></testsuites>')
-    put(root/'execution-index.json',{'schema':1,'complete':False,'stages':{'nextest':{'started':True,'returncode':0,'errors':[]}},
-        'materials':{'inputs':'inputs','selection':'inputs/selected-tests.json','test_bindings':'inputs/test-artifacts.json',
-        'tool_config':'inputs/tool-config.toml','junit':{'path':'nextest/default/junit.xml','complete':True},'rust_cleanup':'rust-run/cleanup-summary.json'}})
-    return identity
+def rust_batch(root, *, attempt=None, run_id="run", inputs=None, binary="p", name="regular"):
+    attempt = attempt or root.parent
+    inputs = inputs or root / "inputs"
+    if not (inputs / "test-artifacts.json").exists():
+        put(inputs / "prepared.json", {"schema": 2, "profile": "default"})
+        put(inputs / "test-artifacts.json", {"schema": 2, "binaries": {
+            binary: {"path": sys.executable}}})
+    put(root / "selected-tests.json", {"rust-suites": {binary: {"testcases": {
+        name: {"filter-match": {"status": "matches"}}}}}})
+    (root / "tool-config.toml").write_text('[store]\ndir = "/private/materials"\n')
+    put(root/'rust-run/cleanup-summary.json',{'schema':1,'registration_closed':True,
+        'complete':True,'ok':True,'records':[],'errors':[]})
+    junit = root / 'nextest/default/junit.xml'
+    junit.parent.mkdir(parents=True)
+    junit.write_text('<testsuites><testsuite name="'+binary+'"><testcase name="'+name
+                    +'" classname="'+binary+'"/></testsuite></testsuites>')
+    put(root / 'execution-index.json', {'schema': 2, 'run_id': run_id, 'attempt_id': attempt.name,
+        'batch_id': root.name, 'complete': False, 'stages': {'nextest': {
+            'started': True, 'returncode': 0, 'errors': []}},
+        'materials': {'inputs': str(inputs), 'selection': 'selected-tests.json',
+            'test_bindings': str(inputs / "test-artifacts.json"), 'tool_config': 'tool-config.toml',
+            'junit': {'path':'nextest/default/junit.xml','complete':True},
+            'rust_cleanup': 'rust-run/cleanup-summary.json'}})
+
+
+def invocation(attempt, name, kind, **details):
+    return put(attempt / "invocations" / (name + ".json"), {
+        "schema": 2, "run_id": details.pop("run_id", attempt.name), "attempt_id": attempt.name,
+        "invocation_id": name, "kind": kind, "seq": 1,
+        "platform": {"system": "Linux", "machine": "x86_64"}, **details,
+    })
 
 
 class Run(unittest.TestCase):
-    def test_java_and_docker_are_deferred_while_binary_identity_is_still_checked(self):
+    def test_java_and_docker_are_deferred_while_binary_path_is_checked(self):
         probe=mock.Mock(side_effect=AssertionError('must execute the selected owner without a preflight'))
         requirements=['toolchain:java','fixture:docker','binary:novarocks']
         checks=run.requirement_checks(requirements,{},self.native,probe)
         self.assertTrue(all(check['ok'] for check in checks))
         self.assertTrue(all('delegated' in check['basis'] for check in checks[:2]))
-        self.native['receipt']['novarocks']['sha256']='different executable'
+        self.native['receipt']['novarocks']['path']=str(self.base/'unavailable-program')
         checks=run.requirement_checks(requirements,{},self.native,probe)
         self.assertFalse(checks[-1]['ok'])
         probe.assert_not_called()
@@ -83,51 +100,39 @@ class Run(unittest.TestCase):
     def setUp(self):
         self.temporary=tempfile.TemporaryDirectory(prefix='verification-run-')
         self.addCleanup(self.temporary.cleanup)
-        self.base=Path(self.temporary.name)
+        self.base=Path(self.temporary.name).resolve()
         self.repo=self.base/'repo';self.repo.mkdir()
         for argv in (['git','init','-q'],['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture']):
             subprocess.run(argv,cwd=self.repo,check=True)
-        patch=mock.patch.object(run.identity_snapshot,'tools',return_value={'fixture':'toolchain'})
-        patch.start();self.addCleanup(patch.stop)
         self.inputs=self.base/'prepared/inputs';self.inputs.mkdir(parents=True)
         self.metadata={'version':1,'workspace_members':['p'], 'packages':[{
             'id':'p','name':'pkg','manifest_path':str(self.repo/'Cargo.toml'),
             'metadata':{'novarocks':{'test':{'runtime-inputs':[],'env-inputs':[],'ignored':[]}}}}]}
         self.native={'repo':str(self.repo),'metadata':self.metadata,'sql':{'schema':1,'suites':[]},'system':{'schema':1,'scenarios':[]},
-            'stages':{'schema':1,'stages':[]},'inputs':str(self.inputs),'receipt':{'novarocks':{'path':sys.executable,'sha256':run.identity_snapshot.digest(sys.executable)}}}
-        put(self.inputs/'test-artifacts.json',{'schema':1,'binaries':{'p':{'path':sys.executable,'sha256':run.identity_snapshot.digest(sys.executable),'package-id':'p','binary-name':'pkg'}}})
+            'stages':{'schema':1,'stages':[]},'inputs':str(self.inputs),'receipt':{'novarocks':{'path':sys.executable}}}
+        put(self.inputs/'test-artifacts.json',{'schema':2,'binaries':{'p':{'path':sys.executable,'package-id':'p','binary-name':'pkg'}}})
         put(self.inputs/'cargo-metadata.json',self.metadata)
-        put(self.inputs/'prepared.json',{'schema':1,'profile':'default','nextest_version':'fixture'})
+        put(self.inputs/'prepared.json',{'schema':2,'profile':'default','nextest_version':'fixture',
+            'cwd':str(self.repo),'list_argv':['native-nextest','nextest','list','--message-format','json']})
         (self.inputs/'nextest.toml').write_text('[profile.default]\n')
         self.chosen={'rust_filterset':None,'doctest':False,'sql_suites':[],'system_scenarios':[],'stages':[]}
+        self.native['settings'] = {'nextest_profile': 'default', 'sql_config': 'fixture.toml',
+            'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process', '--cluster-size', '3']}
+        self.native['stage_specs'] = {}
+        self.target = {'run_id': 'run', 'inputs': str(self.inputs), 'adopted_preparation': False,
+                       'source_start': run.identity_snapshot.source_snapshot(self.repo)}
+
+    def execute(self, root, native, chosen, scopes, pending=None):
+        prior = run.compose_root(root, scopes, self.target) if pending is not None else None
+        return run.execute(self.repo, root, native, chosen, scopes, self.target, pending, prior)
+
+    def select_attempt(self, attempt, run_id="run"):
+        return put(attempt / "selection.json", {"schema": 2, "run_id": run_id,
+                                               "attempt_id": attempt.name})
 
     def scope(self,kind,native,tier='regular',selected=True):
         unit=UnitKey(kind,native)
-        return Scope(str(unit),(unit,),{'build':'fixture'},'isolated',True,selected,tier)
-
-    def test_archived_java_target_requires_original_static_inputs(self):
-        key = 'rust-owner:iceberg-java-rest-interop'
-        unit = UnitKey('rust-test', 'p::case')
-        static_env = {'PATH':'same-java', 'AWS_REGION':'same-region', 'AWS_SESSION_TOKEN':'same-token'}
-        identity = {'env':dict(static_env, NOVA_ENV_MANIFEST='original-manifest')}
-        scope = Scope(key, (unit,), dict(identity, env=dict(static_env, NOVA_ENV_MANIFEST=None)))
-        inputs = self.base/'original-bom.json'
-        inputs.write_text('original BOM')
-        declaration = self.base/'attempt'/'java-rest-target.json'
-        put(declaration, {'schema':1, 'phase':'before-execution', 'scope':key,
-            'units':[str(unit)], 'static_identity':{'env':static_env}, 'identity':identity,
-            'files':{str(inputs):run.identity_snapshot.digest(inputs)}})
-        put(self.base/'java-rest-target.json', {'path':str(declaration),
-            'sha256':run.identity_snapshot.digest(declaration)})
-        target = {'identities':{key:None}}
-        self.assertEqual(run._java_rest_target(self.base,[scope],target)['identities'][key],identity)
-        for name in static_env:
-            with self.subTest(input=name):
-                scope.identity = dict(identity, env=dict(static_env, **{name:'changed'}))
-                self.assertEqual(run._java_rest_target(self.base,[scope],target),target)
-        scope.identity = dict(identity, env=static_env)
-        inputs.write_text('changed BOM')
-        self.assertEqual(run._java_rest_target(self.base,[scope],target),target)
+        return Scope(str(unit), (unit,), initial_state='isolated', selected=selected, tier=tier)
 
     def test_exclusive_attempts_and_native_preparation_has_no_positional_filter(self):
         self.assertNotEqual(run.exclusive(self.base),run.exclusive(self.base))
@@ -136,8 +141,7 @@ class Run(unittest.TestCase):
         argv=command.call_args[0][0]
         self.assertNotIn('list',argv)
 
-    def test_native_enumeration_removes_inherited_names_partitions_and_filters(self):
-        put(self.inputs/'selected-tests.command.json',{'cwd':str(self.repo),'argv':['native-nextest','nextest','list','--cargo-metadata','meta','--message-format','json','narrow-name','--partition','hash:1/3','-E','old']})
+    def test_native_enumeration_uses_the_prepared_prefix_and_explicit_filter(self):
         with mock.patch.object(run.subprocess,'check_output',return_value='{"rust-suites":{}}') as command:
             run.native_list(self.inputs,'rdeps(=pkg)','all')
         argv=command.call_args[0][0]
@@ -171,25 +175,25 @@ class Run(unittest.TestCase):
         regular=self.scope('rust-test','p::regular');satisfied=self.scope('rust-test','p::done')
         unselected=self.scope('stage','unaffected',selected=False)
         with mock.patch.object(run,'_rust_batch',return_value=0) as batch:
-            value,path,attempt=run.execute(self.repo,self.base/'verification',self.native,self.chosen,[regular,satisfied,unselected],{regular.key})
+            value,path,attempt=self.execute(self.base/'verification',self.native,self.chosen,[regular,satisfied,unselected],{regular.key})
         expression=batch.call_args[0][3]
         self.assertIn('test(=regular)',expression);self.assertNotIn('test(=done)',expression)
         selection=json.loads((attempt/'selection.json').read_text())
-        self.assertEqual(len(selection['scopes']),3);self.assertEqual(selection['executed_scope_keys'],[regular.key])
+        self.assertEqual(selection['executed_scope_keys'],[regular.key])
         self.assertEqual(selection['unselected_obligations'][0]['backstop'],'admission verification')
-        self.assertTrue((attempt/'identity/source-start.json').is_file());self.assertTrue((attempt/'identity/source-end.json').is_file())
+        self.assertTrue((attempt/'source-start.json').is_file());self.assertTrue((attempt/'source-end.json').is_file())
         self.assertFalse(value['layer_ok'],'a mocked command exit without native evidence is never positive coverage')
 
     def test_heavy_uses_ignored_only_and_missing_prerequisite_remains_not_run(self):
         heavy=self.scope('rust-test','p::heavy',tier='heavy')
         self.native['ignored_units']={heavy.key:{'class':'heavy','requires':['binary:novarocks']}}
         with mock.patch.object(run,'_rust_batch',return_value=0) as batch:
-            value,_,attempt=run.execute(self.repo,self.base/'available',self.native,self.chosen,[heavy])
+            value,_,attempt=self.execute(self.base/'available',self.native,self.chosen,[heavy])
         self.assertTrue(batch.call_args[1]['ignored']);self.assertIn('test(=heavy)',batch.call_args[0][3])
         self.assertTrue(list(attempt.glob('prerequisites/*.json')));self.assertFalse(value['layer_ok'])
         self.native['ignored_units'][heavy.key]['requires']=['unsupported:external']
         with mock.patch.object(run,'_rust_batch',return_value=0) as batch:
-            value,_,attempt=run.execute(self.repo,self.base/'missing',self.native,self.chosen,[heavy])
+            value,_,attempt=self.execute(self.base/'missing',self.native,self.chosen,[heavy])
         batch.assert_not_called();self.assertFalse(value['layer_ok'])
         self.assertTrue(json.loads((attempt/'execution.json').read_text())['errors'])
 
@@ -207,9 +211,8 @@ class Run(unittest.TestCase):
             with self.subTest(case=label):
                 root=self.base/label
                 batch=root/'rust-heavy-java-rest'
-                identity=rust_batch(batch)
-                put(batch/'identity/doctest.json',{'schema':1,'domain':'doctest','scopes':{}})
-                scope=Scope('rust-test:p::regular',(UnitKey('rust-test','p::regular'),),identity,'isolated')
+                rust_batch(batch, run_id=root.name)
+                scope=self.scope('rust-test','p::regular')
                 if native_cleanup == 'violation':
                     put(batch/'rust-run/cleanup-summary.json',
                         {'schema':1,'complete':True,'ok':False,'records':[],
@@ -240,18 +243,19 @@ class Run(unittest.TestCase):
         regular=self.scope('rust-test','p::regular')
         item={'name':'workspace nextest and doctests','tier':'admission'}
         chosen=dict(self.chosen,stages=[item])
+        self.native['stage_specs'][item['name']] = {'native_command': ['native-batch']}
         def invoked(root,repo,kind,name,units,argv,spec,materials,environment):
             self.assertIn('--run-stage',argv)
             self.assertEqual(argv[argv.index('--run-stage')+1],item['name'])
             self.assertIn('execution_index',materials)
-            rust_batch(Path(materials['execution_index']).parent)
-            put(Path(root)/'invocations/0001-stage.json',{'schema':1,'kind':'stage','name':name,'units':[],'materials':materials,
-                'inputs_start':{},'inputs_end':{},'inputs_stable':True,'exit':{'code':0},'ended_at':'now','cleanup':{'source':'none','summary':'ok','refs':[]}})
+            rust_batch(Path(materials['execution_index']).parent, attempt=Path(root), inputs=self.inputs)
+            invocation(root, '0001-stage', 'stage', run_id='run', units=[], materials=materials,
+                       exit={'code':0}, ended_at='now', cleanup={'source':'none','summary':'ok','refs':[]})
             return 0
         with mock.patch.object(run,'invoke',side_effect=invoked),mock.patch.object(run,'stage_spec',return_value={'env_inputs':[]}),mock.patch.object(run,'_rust_batch') as narrowed:
-            _,_,attempt=run.execute(self.repo,self.base/'workspace',self.native,chosen,[stage,regular])
+            _,_,attempt=self.execute(self.base/'workspace',self.native,chosen,[stage,regular])
         narrowed.assert_not_called()
-        native=run.owned_attempt(attempt,[regular])
+        native=run.owned_attempt(attempt,[regular],run_id='run')
         self.assertTrue(any(obs.unit==regular.units[0] and obs.result=='pass' for obs in native.observations))
 
     def test_sql_dataset_launch_uses_native_prepared_fact_without_changing_regular_or_scope(self):
@@ -261,10 +265,10 @@ class Run(unittest.TestCase):
                                  ('dataset',prepared,{'reason':'dataset'})]:
             declaration={'name':'fixture-suite','prepared_dataset':fact,'heavy':heavy,
                          'reuse':{'scope':'suite','env_inputs':[]}}
-            selected=[self.scope('sql-case','fixture-suite/first'),
-                      self.scope('sql-case','fixture-suite/second')]
+            selected=[Scope('sql-suite:fixture-suite',
+                            ('sql-case:fixture-suite/first', 'sql-case:fixture-suite/second'))]
             with self.subTest(label=label),mock.patch.dict(os.environ,{'NOVAROCKS_SQL_TEST_CONFIG':'fixture.toml'}),mock.patch.object(run,'invoke',return_value=0) as invoked:
-                value,_,_=run.execute(self.repo,self.base/label,self.native,
+                value,_,_=self.execute(self.base/label,self.native,
                     dict(self.chosen,sql_suites=[declaration]),selected)
             invoked.assert_called_once()
             argv=invoked.call_args[0][5]
@@ -284,7 +288,7 @@ class Run(unittest.TestCase):
     def test_doctest_only_gap_does_not_secretly_rerun_satisfied_tests(self):
         doc=self.scope('rust-doctest','workspace')
         with mock.patch.object(run,'_rust_batch') as batch:
-            result,_,attempt=run.execute(self.repo,self.base/'docs',self.native,self.chosen,[doc])
+            result,_,attempt=self.execute(self.base/'docs',self.native,self.chosen,[doc])
         batch.assert_not_called();self.assertFalse(result['layer_ok'])
         gap=json.loads((attempt/'doctest-only-gap.json').read_text())
         self.assertEqual(gap['status'],'not_run')
@@ -297,18 +301,10 @@ class Run(unittest.TestCase):
         bindings=json.loads((self.inputs/'test-artifacts.json').read_text())['binaries']
         metadata={'p':self.metadata['packages'][0]}
         all_scopes=[self.scope('rust-test','p::'+name) for name in ('regular','done')]
-        with mock.patch.object(run,'native_list',return_value=listing):
-            expression,actual=run._regular_expression(all_scopes,bindings,metadata,self.inputs,listing)
-        self.assertEqual(expression,'(package(=pkg) & binary(=pkg))')
-        self.assertEqual(set(actual),{scope.key for scope in all_scopes})
-        narrowed=json.loads(json.dumps(listing))
-        narrowed['rust-suites']['p']['testcases']['done']['filter-match']['status']='mismatch'
-        with mock.patch.object(run,'native_list',return_value=narrowed):
-            expression,_=run._regular_expression(all_scopes[:1],bindings,metadata,self.inputs,listing)
+        expression = run._regular_expression(all_scopes, bindings, metadata, listing)
+        self.assertEqual(expression, '(package(=pkg) & binary(=pkg))')
+        expression = run._regular_expression(all_scopes[:1], bindings, metadata, listing)
         self.assertIn('test(=regular)',expression);self.assertNotIn('test(=done)',expression)
-        with mock.patch.object(run,'native_list',return_value=listing):
-            with self.assertRaisesRegex(ValueError,'changes requested'):
-                run._regular_expression(all_scopes[:1],bindings,metadata,self.inputs,listing)
 
     def test_native_lib_module_prefix_is_not_guessed_as_an_integration_binary(self):
         bindings={'p':{'package-id':'p','binary-name':'lib'},'p::exec':{'package-id':'p','binary-name':'exec'}}
@@ -337,10 +333,8 @@ class Run(unittest.TestCase):
         listing={'rust-suites':{'p':{'testcases':{name:{'ignored':False,'filter-match':{'status':'matches'}} for name in names}}}}
         values=[self.scope('rust-test','p::'+name) for name in names]
         bindings=json.loads((self.inputs/'test-artifacts.json').read_text())['binaries']
-        with mock.patch.object(run,'native_list',return_value=listing):
-            expression,actual=run._regular_expression(values,bindings,{'p':self.metadata['packages'][0]},self.inputs,listing)
-        self.assertLess(len(expression.encode()),128)
-        self.assertEqual(len(actual),13228)
+        expression = run._regular_expression(values, bindings, {'p': self.metadata['packages'][0]}, listing)
+        self.assertLess(len(expression.encode()), 128)
 
     def test_large_partial_regular_binaries_use_bounded_exact_complements(self):
         bindings = {}
@@ -365,25 +359,9 @@ class Run(unittest.TestCase):
                 wanted.add(value.key)
             clauses.append('(package(={0}) & binary(={0}) & not ({1}))'.format(
                 binary, ' | '.join('test(={})'.format(name) for name in sorted(excluded))))
-        # Model the native response from the fixed omitted fixtures, independently
-        # of the expression under test. The author must submit these exact clauses.
-        selected = copy.deepcopy(listing)
-        for binary, suite in selected['rust-suites'].items():
-            for name, case in suite['testcases'].items():
-                case['filter-match']['status'] = (
-                    'matches' if 'rust-test:'+binary+'::'+name in wanted else 'mismatch')
-        with mock.patch.object(run, 'native_list', return_value=selected) as native:
-            expression, actual = run._regular_expression(values, bindings, metadata, self.inputs, listing)
+        expression = run._regular_expression(values, bindings, metadata, listing)
         self.assertEqual(expression, ' | '.join(clauses))
-        self.assertEqual(native.call_args.args, (self.inputs, expression))
         self.assertLess(len(expression.encode()), 4096)
-        self.assertEqual(set(actual), wanted)
-        self.assertEqual(len(actual), 10152)
-        # A native result which also selects even one omitted test must still fail.
-        selected['rust-suites']['p0']['testcases']['parser::session::case_00000']['filter-match']['status'] = 'matches'
-        with mock.patch.object(run, 'native_list', return_value=selected):
-            with self.assertRaisesRegex(ValueError, 'changes requested'):
-                run._regular_expression(values, bindings, metadata, self.inputs, listing)
 
     def test_regular_binary_compression_keeps_prefix_ambiguity_guard(self):
         bindings = {'p': {'package-id': 'p', 'binary-name': 'lib'},
@@ -392,50 +370,46 @@ class Run(unittest.TestCase):
             'p': {'testcases': {'exec::module::check': {'ignored': False}}},
             'p::exec': {'testcases': {'different_check': {'ignored': False}}}}}
         value = self.scope('rust-test', 'p::exec::module::check')
-        selected = copy.deepcopy(listing)
-        selected['rust-suites']['p']['testcases']['exec::module::check']['filter-match'] = {'status': 'matches'}
-        selected['rust-suites']['p::exec']['testcases']['different_check']['filter-match'] = {'status': 'mismatch'}
-        with mock.patch.object(run, 'native_list', return_value=selected):
-            expression, actual = run._regular_expression([value], bindings,
-                {'p': self.metadata['packages'][0]}, self.inputs, listing)
+        metadata = {'p': self.metadata['packages'][0]}
+        expression = run._regular_expression([value], bindings, metadata, listing)
         self.assertEqual(expression, '(package(=pkg) & binary(=lib))')
-        self.assertEqual(actual, [value.key])
         listing['rust-suites']['p::exec']['testcases']['module::check'] = {'ignored': False}
-        with mock.patch.object(run, 'native_list') as native:
-            with self.assertRaisesRegex(ValueError, 'no unique'):
-                run._regular_expression([value], bindings,
-                    {'p': self.metadata['packages'][0]}, self.inputs, listing)
-        native.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'no unique'):
+            run._regular_expression([value], bindings, metadata, listing)
 
     def test_native_inventory_keeps_deferred_aggregate_scope_before_results(self):
         item={'name':'workspace nextest and doctests','tier':'admission','domain':['**']}
         self.native['stages']['stages']=[item]
         chosen=dict(self.chosen,stages=[item])
         listing={'rust-suites':{'p':{'testcases':{'regular':{'ignored':False,'filter-match':{'status':'matches'}}}}}}
-        with mock.patch.object(run,'native_list',return_value=listing),mock.patch.object(run,'stage_spec',return_value={}),mock.patch.object(run,'stage_argv',return_value=['native-stage']),mock.patch.object(run.invocation_record,'snapshot',return_value={'stage':'identity'}):
+        with mock.patch.object(run,'native_list',return_value=listing),mock.patch.object(run,'stage_spec',return_value={}),mock.patch.object(run,'stage_argv',return_value=['native-stage']):
             values=run.scopes(self.repo,self.native,chosen)
         stage=next(scope for scope in values if scope.key=='stage:'+item['name'])
         self.assertFalse(stage.selected)
         self.assertEqual(stage.deferred['backstop'],'admission')
         with mock.patch.object(run,'invoke') as invoked,mock.patch.object(run,'_rust_batch') as batch:
-            run.execute(self.repo,self.base/'deferred',self.native,chosen,values)
+            self.execute(self.base/'deferred',self.native,chosen,values)
         invoked.assert_not_called()
         batch.assert_not_called()
 
     def test_aggregate_projection_keeps_admission_full_and_negative_observations(self):
         from verification.scope import required_scopes
         unit=UnitKey('stage','workspace nextest and doctests')
-        deferred=Scope(str(unit),(unit,),{'build':'fixture'},'immutable',True,False,
+        deferred=Scope(str(unit), (unit,), initial_state='immutable', selected=False,
                        deferred=dict(run.RUST_AGGREGATE_DEFERRED))
         self.assertEqual(required_scopes('dev',[deferred]),[])
         self.assertEqual(required_scopes('admission',[deferred]),[deferred])
         self.assertEqual(required_scopes('full',[deferred]),[deferred])
         for result,cleanup in [('fail','ok'),('unknown','unknown')]:
             with self.subTest(result=result,cleanup=cleanup):
-                obs=Observation(unit,deferred.key,'old','stage',deferred.identity,result,
-                                True,True,True,cleanup,ref='original-stage-record')
-                value,_=run.compose_root(self.base/('audit-'+result),[deferred],
-                    {'identities':{deferred.key:deferred.identity}},extra_attempts=[Attempt('old',[obs])])
+                root = self.base / ('audit-' + result)
+                attempt = run.exclusive(root / 'attempts')
+                self.select_attempt(attempt)
+                obs=Observation(unit, deferred.key, attempt.name, 'stage', 'run', result,
+                                True, True, cleanup, ref='original-stage-record')
+                raw = Attempt(attempt.name, 'run', [obs])
+                with mock.patch.object(run, 'owned_attempt', return_value=raw):
+                    value,_=run.compose_root(root,[deferred],self.target)
                 self.assertFalse(value['layer_ok'])
                 self.assertEqual(value['scopes'],[])
                 self.assertEqual(value['deferred_scopes'][0]['observations'][0]['ref'],'original-stage-record')
@@ -445,17 +419,18 @@ class Run(unittest.TestCase):
 
     def doc_resume_fixture(self, label):
         root=self.base/label
-        old=run.exclusive(root)
-        put(old/'selection.json',{'schema':1})
-        identity=rust_batch(old/'rust')
-        regular=self.scope('rust-test','p::regular');regular.identity=identity
-        doc=self.scope('rust-doctest','workspace');doc.identity={'domain':'workspace-docs'}
+        old=run.exclusive(root / 'attempts')
+        self.select_attempt(old)
+        rust_batch(old/'rust', inputs=self.inputs)
+        (old/'rust/doctest-run').mkdir()
+        regular=self.scope('rust-test','p::regular')
+        doc=self.scope('rust-doctest','workspace')
         return root,old,regular,doc
 
     def test_doctest_only_exception_is_recorded_before_one_native_batch_and_uses_reader(self):
         root,old,regular,doc=self.doc_resume_fixture('doc-exception')
         before={str(p):p.read_bytes() for p in old.rglob('*') if p.is_file()}
-        def batch(repo,attempt,output,expression,environment):
+        def batch(repo, attempt, output, expression, environment, native, scopes, **options):
             saved=json.loads((attempt/'selection.json').read_text())
             exception=saved['resume_exception']
             self.assertEqual(exception['repeated_satisfied_scopes'],[regular.key])
@@ -464,17 +439,15 @@ class Run(unittest.TestCase):
             self.assertEqual(exception['batch_output'],str(output))
             self.assertTrue(Path(exception['prior_composition']).is_file())
             self.assertIn('test(=regular)',expression)
-            rust_batch(output,identity=regular.identity)
+            rust_batch(output, inputs=self.inputs)
             index=json.loads((output/'execution-index.json').read_text())
             index['stages']['doctest']={'started':True,'returncode':0,'errors':[]}
             index['materials']['doctest_cleanup']='doctest-run/cleanup-summary.json'
             put(output/'execution-index.json',index)
             put(output/'doctest-run/cleanup-summary.json',{'schema':1,'registration_closed':True,'complete':True,'ok':True,'records':[],'errors':[]})
-            put(output/'identity/doctest.json',{'schema':1,'domain':'doctest','scopes':{'workspace':{
-                'declared':True,'inputs_start':doc.identity,'inputs_end':doc.identity,'inputs_stable':True}}})
             return 0
         with mock.patch.object(run,'_rust_batch',side_effect=batch) as executor:
-            value,_,attempt=run.execute(self.repo,root,self.native,self.chosen,[regular,doc],{doc.key})
+            value,_,attempt=self.execute(root,self.native,self.chosen,[regular,doc],{doc.key})
         self.assertEqual(executor.call_count,1)
         doc_result=next(item for item in value['scopes'] if item['key']==doc.key)
         self.assertEqual(doc_result['verdict'],'satisfied')
@@ -485,15 +458,15 @@ class Run(unittest.TestCase):
 
     def test_doctest_exception_new_failure_is_inconsistent_and_not_retried(self):
         root,old,regular,doc=self.doc_resume_fixture('doc-failure')
-        def batch(repo,attempt,output,expression,environment):
-            rust_batch(output,identity=regular.identity)
+        def batch(repo, attempt, output, expression, environment, native, scopes, **options):
+            rust_batch(output, inputs=self.inputs)
             junit=output/'nextest/default/junit.xml'
             junit.write_text('<testsuites><testsuite name="p"><testcase name="regular" classname="p"><failure message="new failure"/></testcase></testsuite></testsuites>')
             index=json.loads((output/'execution-index.json').read_text());index['stages']['nextest']['returncode']=100
             put(output/'execution-index.json',index)
             return 100
         with mock.patch.object(run,'_rust_batch',side_effect=batch) as executor:
-            value,_,_=run.execute(self.repo,root,self.native,self.chosen,[regular,doc],{doc.key})
+            value,_,_=self.execute(root,self.native,self.chosen,[regular,doc],{doc.key})
         self.assertEqual(executor.call_count,1)
         row=next(item for item in value['scopes'] if item['key']==regular.key)
         self.assertEqual(row['verdict'],'inconsistent')
@@ -504,16 +477,15 @@ class Run(unittest.TestCase):
         root,old,regular,doc=self.doc_resume_fixture('doc-other')
         other=self.scope('sql-case','suite/missing')
         with mock.patch.object(run,'_rust_batch') as executor:
-            value,_,attempt=run.execute(self.repo,root,self.native,self.chosen,[regular,doc,other],{doc.key})
+            value,_,attempt=self.execute(root,self.native,self.chosen,[regular,doc,other],{doc.key})
         executor.assert_not_called()
         self.assertIsNone(json.loads((attempt/'selection.json').read_text())['resume_exception'])
         self.assertFalse(value['layer_ok'])
 
     def test_doc_exception_requires_matching_satisfied_regular_scope(self):
-        for mutation in ('identity','heavy','unselected','cleanup','counterexample','binding'):
+        for mutation in ('heavy','unselected','cleanup','counterexample','binding'):
             root,old,regular,doc=self.doc_resume_fixture('refuse-'+mutation)
-            if mutation=='identity':regular.identity=dict(regular.identity,executable_sha256='changed')
-            elif mutation=='heavy':regular.tier='heavy'
+            if mutation=='heavy':regular.tier='heavy'
             elif mutation=='unselected':regular.selected=False
             elif mutation=='cleanup':
                 (old/'rust/rust-run/cleanup-summary.json').unlink()
@@ -523,7 +495,7 @@ class Run(unittest.TestCase):
                 junit=old/'rust/nextest/default/junit.xml'
                 junit.write_text('<testsuites><testsuite name="p"><testcase name="regular" classname="p"><failure/></testcase></testsuite></testsuites>')
             with self.subTest(mutation=mutation),mock.patch.object(run,'_rust_batch') as executor:
-                _,_,attempt=run.execute(self.repo,root,self.native,self.chosen,[regular,doc],{doc.key})
+                _,_,attempt=self.execute(root,self.native,self.chosen,[regular,doc],{doc.key})
                 executor.assert_not_called()
                 self.assertIsNone(json.loads((attempt/'selection.json').read_text())['resume_exception'])
 
@@ -531,7 +503,7 @@ class Run(unittest.TestCase):
         heavy=self.scope('rust-test','missing::heavy',tier='heavy')
         self.native['ignored_units']={heavy.key:{'class':'heavy','requires':['binary:novarocks']}}
         with mock.patch.object(run,'_rust_batch') as batch:
-            value,_,attempt=run.execute(self.repo,self.base/'heavy-refusal',self.native,self.chosen,[heavy])
+            value,_,attempt=self.execute(self.base/'heavy-refusal',self.native,self.chosen,[heavy])
         batch.assert_not_called()
         self.assertFalse(value['layer_ok'])
         errors=json.loads((attempt/'execution.json').read_text())['errors']
@@ -540,7 +512,7 @@ class Run(unittest.TestCase):
         self.assertTrue((attempt/'result.json').is_file())
 
     def test_spawn_failure_has_no_fabricated_native_exit(self):
-        attempt=run.exclusive(self.base/'spawn');put(attempt/'selection.json',{'schema':1})
+        attempt=run.exclusive(self.base/'spawn');self.select_attempt(attempt, run_id=attempt.name)
         code=run.invoke(attempt,self.repo,'stage','missing',[UnitKey('stage','missing')],['/missing/native-executor'],{'inputs':[]},{},{})
         self.assertEqual(code,127)
         final=next(path for path in (attempt/'invocations').glob('*.json') if not path.name.endswith('.started.json'))
@@ -549,7 +521,7 @@ class Run(unittest.TestCase):
         self.assertEqual(observation.result,'not_run');self.assertFalse(observation.terminated)
 
     def system_attempt(self,extra_missing=False):
-        attempt=run.exclusive(self.base/'cleanup');put(attempt/'selection.json',{'schema':1})
+        attempt=run.exclusive(self.base/'cleanup');self.select_attempt(attempt, run_id=attempt.name)
         registration=put(attempt/'resource.json',{'schema':1,'owner':'isolated-iceberg-rest','id':'unique','label':'compose-fixture','state':'registered'})
         refs=[str(registration)]
         if extra_missing:refs.append(str(attempt/'missing.json'))
@@ -557,15 +529,16 @@ class Run(unittest.TestCase):
         teardown=put(attempt/'scenario-teardown.json',{'schema':1,'fixture':{'launch_config':'failed','teardown':{'status':'ok'},'resources':resources},
             'cluster':{'launch':'not_attempted','shutdown':'not_applicable','partial_cleanup':None}})
         evidence=put(attempt/'scenario-evidence.json',{'schema_version':5,'scenario':'scene','outcome':'failed'})
-        put(attempt/'invocations/0001-scene.json',{'schema':1,'kind':'system-scenario','units':['system-scenario:scene'],'seq':1,
-            'inputs_start':{},'inputs_end':{},'inputs_stable':True,'exit':{'code':1},'ended_at':'now',
-            'materials':{'evidence':str(evidence),'teardown':str(teardown)},'cleanup':{'source':'producer','summary':'unknown','refs':[str(teardown)]+refs}})
+        invocation(attempt, '0001-scene', 'system-scenario', units=['system-scenario:scene'],
+            exit={'code':1}, ended_at='now', materials={'evidence':str(evidence),'teardown':str(teardown)},
+            cleanup={'source':'producer','summary':'unknown','refs':[str(teardown)]+refs})
         return attempt
 
     def sql_cleanup_attempt(self,failure=None,suite_cleanup='ok',unrelated=False,replay=False):
-        attempt=run.exclusive(self.base/'sql-cleanup');put(attempt/'selection.json',{'schema':1})
+        attempt=run.exclusive(self.base/'sql-cleanup');self.select_attempt(attempt, run_id=attempt.name)
         records=[
-            {'kind':'run','schema':1,'mode':'verify','verification':{'verify_enabled':True},
+            {'kind':'run','schema':2,'mode':'verify','verification':{'verify_enabled':True},
+             'verification_run':{'run_id':attempt.name,'attempt_id':attempt.name,'invocation_id':'0001-s'},
              'platform':{'system':'fixture','machine':'fixture','release':'fixture'}},
             {'kind':'selection','suites':[{'suite':'s','inputs_sha256':'inputs','verify_enabled':True,
              'declaration':{'scope':'suite','initial_state':'isolated','env_inputs':[]},'cases':[{'case':'a'}]}]},
@@ -590,9 +563,8 @@ class Run(unittest.TestCase):
                  'inputs_stable':True,'executed_cases':['a'],'cleanup':{'status':'ok'}}]
         path=attempt/'sql/results.jsonl';path.parent.mkdir()
         path.write_text(''.join(json.dumps(row)+'\n' for row in records))
-        put(attempt/'invocations/0001-s.json',{'schema':1,'kind':'sql-suite','seq':1,
-            'units':['sql-case:s/a'],'materials':{'sql_results':str(path)},
-            'inputs_start':{},'inputs_end':{},'inputs_stable':True,'ended_at':'now','exit':{'code':1}})
+        invocation(attempt, '0001-s', 'sql-suite', units=['sql-case:s/a'],
+                   materials={'sql_results':str(path)}, ended_at='now', exit={'code':1})
         return attempt,path
 
     def test_sql_cleanup_confirmation_cannot_clear_case_or_suite_failure_with_other_owners_ok(self):
@@ -654,38 +626,31 @@ class Run(unittest.TestCase):
         self.assertTrue(any(not check['ok'] for check in value['confirmations'][0]['checks']))
         with self.assertRaises(ValueError):run.cleanup_confirmation(self.base/'does-not-exist')
 
-    def test_direct_native_root_and_admission_rehearsal_keep_local_authority(self):
-        root=self.base/'native-root';identity=rust_batch(root)
-        scope=Scope('rust-test:p::regular',(UnitKey('rust-test','p::regular'),),identity,'isolated')
-        value,_=run.compose_root(root,[scope],{'identities':{scope.key:identity}},current=root.name)
-        self.assertTrue(value['layer_ok']);self.assertEqual(len(value['attempts']),1)
-        admission,_=run.compose_root(root,[scope],{'identities':{scope.key:identity}},layer='admission',current=root.name)
-        self.assertFalse(admission['layer_ok']);self.assertFalse(admission['attempts'][0]['formal'])
-        self.assertFalse(admission['local_rehearsal']['qualifies_for_admission'])
-        self.assertTrue(admission['local_rehearsal']['scopes'][0]['observations'])
-
     def test_local_rehearsal_labels_quarantine_separately_from_raw_membership(self):
-        root=self.base/'quarantined-root';identity=rust_batch(root)
-        unit=UnitKey('rust-test','p::regular')
-        scope=Scope('rust-test:p::regular',(unit,),identity,'isolated')
-        disposition=run.Dispositions({'schema':1,'known_failures':[], 'quarantine':[{
-            'unit':str(unit),'reason':'unstable','owner':'tests','exit_condition':'fix',
+        root = self.base / 'rehearsal'
+        attempt = run.exclusive(root / 'attempts')
+        self.select_attempt(attempt)
+        rust_batch(attempt / 'rust', inputs=self.inputs)
+        scope = self.scope('rust-test','p::regular')
+        disposition = run.Dispositions({'schema':1,'known_failures':[], 'quarantine':[{
+            'unit':str(scope.units[0]),'reason':'unstable','owner':'tests','exit_condition':'fix',
             'review_by':'2099-01-01'}]})
         with mock.patch.object(run.Dispositions,'read',return_value=disposition):
-            value,_=run.compose_root(root,[scope],{'identities':{scope.key:identity}},
-                                     layer='admission',current=root.name)
+            value,_=run.compose_root(root,[scope],self.target,layer='admission',current=attempt.name)
         rehearsal=value['local_rehearsal']
         self.assertIn('before admission quarantine exclusions',rehearsal['membership'])
-        self.assertIn(str(unit),rehearsal['admission_membership_exclusions'])
-        self.assertEqual(rehearsal['scopes'][0]['gated_units'],[str(unit)])
+        self.assertIn(scope.key,rehearsal['admission_membership_exclusions'])
+        self.assertEqual(rehearsal['scopes'][0]['gated_units'],[scope.key])
+        self.assertFalse(value['attempts'][0]['formal'])
         self.assertFalse(rehearsal['qualifies_for_admission'])
+        self.assertTrue(rehearsal['scopes'][0]['observations'])
 
     def test_system_execution_and_resume_use_the_original_server_binding(self):
         server = self.base / 'prepared-server'
         server.write_text('original Server')
         server.chmod(0o700)
         self.native['receipt']['novarocks'] = {
-            'path': str(server), 'sha256': run.identity_snapshot.digest(server),
+            'path': str(server),
         }
         self.native['receipt']['novarocks-system-tests'] = {'path': sys.executable}
         receipt = put(self.inputs / 'artifacts.json', self.native['receipt'])
@@ -705,8 +670,8 @@ class Run(unittest.TestCase):
             return 23 if name == 'fixture/two' else 0
 
         with mock.patch.object(run, 'invoke', side_effect=invoke):
-            _, _, first = run.execute(self.repo, self.base / 'system', self.native, chosen, scopes)
-            _, _, resumed = run.execute(self.repo, self.base / 'system', self.native, chosen, scopes,
+            _, _, first = self.execute(self.base / 'system', self.native, chosen, scopes)
+            _, _, resumed = self.execute(self.base / 'system', self.native, chosen, scopes,
                                         {scopes[1].key})
 
         self.assertEqual(calls, ['fixture/one', 'fixture/two', 'fixture/two'])
@@ -717,6 +682,193 @@ class Run(unittest.TestCase):
             self.assertEqual(errors, [{'kind': 'system-scenario', 'name': 'fixture/two', 'exit': 23}])
         selected = json.loads((resumed / 'selection.json').read_text())['executed_scope_keys']
         self.assertEqual(selected, [scopes[1].key])
+
+
+class RunEntry(unittest.TestCase):
+    """Tests the shared CLI entry against a complete, owner-shaped preparation."""
+    setUp = Run.setUp
+    scope = Run.scope
+
+    def cli(self, action, *options):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = cli.main([action, '--root', str(self.base / 'verification'), *map(str, options)])
+        return code, json.loads(output.getvalue())
+
+    def prime(self):
+        (self.repo / 'source').write_text('initial')
+        subprocess.run(['git', 'add', 'source'], cwd=self.repo, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        'commit', '-qm', 'source fixture'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'branch', 'moving', 'HEAD'], cwd=self.repo, check=True)
+        patches = (
+            mock.patch.object(cli, '__file__', str(self.repo / 'tools/ci/verification/cli.py')),
+            mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.base / 'state')}),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.target['source_start'] = run.identity_snapshot.source_snapshot(self.repo)
+
+    def start_preparation(self):
+        registration = run_store.begin_preparation(self.repo, self.inputs)
+        run_store.finish_preparation(self.inputs, registration, 0)
+
+    def freeze(self, scopes):
+        return {'schema': 2, 'native': self.native,
+                'scopes': [run.scope_dict(scope) for scope in scopes],
+                'selection': dict(self.chosen, base={
+                    'argument': 'moving', 'commit': self.target['source_start']['source']['commit'],
+                    'merge_base': self.target['source_start']['source']['commit']})}
+
+    def records(self, root, _repo, kind, name, units, argv, spec, materials, environment):
+        invocation(root, '0001-' + name, kind, run_id=environment['NOVA_VERIFY_RUN_ID'],
+                   units=[str(unit) for unit in units], exit={'code': 0}, ended_at='now',
+                   cleanup={'summary': 'ok'}, materials=materials)
+        return 0
+
+    def test_only_saved_difference_runs_after_interruption_and_moving_base(self):
+        self.prime()
+        self.start_preparation()
+        regular = self.scope('rust-test', 'p::regular')
+        stage = self.scope('stage', 'guard')
+        frozen = self.freeze([regular, stage])
+        frozen['selection']['stages'] = [{'name': 'guard'}]
+        self.native['stage_specs']['guard'] = {'native_command': ['guard']}
+
+        def interrupted(_repo, attempt, output, expression, env, native, scopes, **opts):
+            rust_batch(output, run_id=env['NOVA_VERIFY_RUN_ID'], inputs=self.inputs)
+            raise KeyboardInterrupt()
+
+        with mock.patch.object(cli, 'freeze', return_value=frozen), \
+             mock.patch.object(run, '_rust_batch', side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                self.cli('run', '--prepared', self.inputs)
+        root = self.base / 'verification'
+        directory, target = run_store.open_run(self.repo, root)
+        attempt = next((directory / 'attempts').iterdir())
+        (attempt / 'source-end.json').unlink()
+        (attempt / 'execution.json').unlink()
+        subprocess.run(['git', 'branch', '-f', 'moving', 'HEAD^'], cwd=self.repo, check=True)
+
+        with mock.patch.object(run, 'inventory', side_effect=AssertionError('no new inventory')), \
+             mock.patch.object(run, 'prepare', side_effect=AssertionError('no new preparation')), \
+             mock.patch.object(run, '_rust_batch', side_effect=AssertionError('completed batch repeated')), \
+             mock.patch.object(run, 'invoke', side_effect=self.records) as invoked:
+            code, resumed = self.cli('resume')
+            self.assertEqual(code, 0)
+            self.assertEqual(invoked.call_args.args[3], 'guard')
+            self.assertEqual(self.cli('resume', '--base', 'moving')[1]['attempt'], None)
+            with self.assertRaisesRegex(ValueError, 'explicit sql_config differs'):
+                self.cli('resume', '--sql-config', self.base / 'other.toml')
+        saved = json.loads((directory / 'selection.json').read_text())
+        self.assertEqual(saved['selection']['base']['commit'], target['source_start']['source']['commit'])
+        self.assertEqual(resumed['run_id'], directory.name)
+
+    def test_runs_adopting_one_preparation_are_isolated(self):
+        self.prime()
+        self.start_preparation()
+        regular = self.scope('rust-test', 'p::regular')
+        def executed(_repo, attempt, output, expression, env, native, scopes, **opts):
+            rust_batch(output, run_id=env['NOVA_VERIFY_RUN_ID'], inputs=self.inputs)
+            return 0
+        with mock.patch.object(cli, 'freeze', return_value=self.freeze([regular])):
+            with mock.patch.object(run, '_rust_batch', side_effect=executed):
+                code, first = self.cli('run', '--prepared', self.inputs)
+                self.assertEqual(code, 0)
+            with mock.patch.object(run, '_rust_batch', return_value=0):
+                code, second = self.cli('run', '--prepared', self.inputs)
+                self.assertEqual(code, 1)
+        self.assertNotEqual(first['run_id'], second['run_id'])
+        self.assertEqual(self.cli('compose', '--run-id', first['run_id'])[0], 0)
+        first_run = self.base / 'verification/runs' / first['run_id']
+        (first_run / 'selection.json').write_text('old run contents are unreadable')
+        self.assertEqual(self.cli('compose')[0], 1)
+        with self.assertRaisesRegex(ValueError, 'no longer current'):
+            self.cli('resume', '--run-id', first['run_id'])
+        newer = self.base / 'custom/inputs'
+        newer.mkdir(parents=True)
+        run_store.begin_preparation(self.repo, newer)
+        with self.assertRaisesRegex(ValueError, 'preparation is no longer current'):
+            self.cli('resume')
+
+    def test_recorded_source_change_remains_invalid_after_restore(self):
+        self.prime()
+        self.start_preparation()
+        regular = self.scope('rust-test', 'p::regular')
+        with mock.patch.object(cli, 'freeze', return_value=self.freeze([regular])), \
+             mock.patch.object(run, '_rust_batch', return_value=0):
+            self.cli('run', '--prepared', self.inputs)
+        source = self.repo / 'source'
+        source.write_text('changed after interruption')
+        code, resumed = self.cli('resume')
+        self.assertEqual(code, 1)
+        self.assertIsNone(resumed['attempt'])
+        self.assertTrue(resumed['source_errors'])
+        source.write_text('initial')
+        self.assertEqual(self.cli('compose')[0], 1)
+        with mock.patch.object(run, '_rust_batch', side_effect=AssertionError('invalid run executed')):
+            self.assertEqual(self.cli('resume')[0], 1)
+
+    def test_source_change_during_first_preparation_is_observed(self):
+        self.prime()
+        regular = self.scope('rust-test', 'p::regular')
+        def prepare(repo, root, *, inputs, source_path, profile):
+            inputs.mkdir()
+            source = json.loads(source_path.read_text())
+            (self.repo / 'source').write_text('changed while Cargo was active')
+            registration = run_store.begin_preparation(repo, inputs, source)
+            run_store.finish_preparation(inputs, registration, 0)
+            for path in self.inputs.iterdir():
+                (inputs / path.name).write_bytes(path.read_bytes())
+            self.native['inputs'] = str(inputs)
+        with mock.patch.object(run, 'prepare', side_effect=prepare), \
+             mock.patch.object(cli, 'freeze', side_effect=lambda *args: self.freeze([regular])), \
+             mock.patch.object(run, '_rust_batch', return_value=0):
+            code, outcome = self.cli('run')
+        self.assertEqual(code, 1)
+        self.assertTrue(outcome['source_errors'])
+
+    def test_independent_modes_remain_delivery_obligations_across_noop_resumes(self):
+        self.prime()
+        self.start_preparation()
+        regular = self.scope('rust-test', 'p::regular')
+        modes = [Scope(str(unit), (unit,), executor='independent') for unit in
+                 [UnitKey('stage', 'memory-model:' + mode, mode) for mode in ('loom', 'miri')]]
+        def executed(_repo, attempt, output, expression, env, native, scopes, **opts):
+            rust_batch(output, run_id=env['NOVA_VERIFY_RUN_ID'], inputs=self.inputs)
+            return 0
+        with mock.patch.object(cli, 'freeze', return_value=self.freeze([regular, *modes])), \
+             mock.patch.object(run, '_rust_batch', side_effect=executed) as batch:
+            code, outcome = self.cli('run', '--prepared', self.inputs)
+            self.assertEqual(code, 0)
+            self.assertEqual(outcome['delivery']['status'], 'incomplete')
+            for _ in range(2):
+                code, outcome = self.cli('resume')
+                self.assertEqual(code, 0)
+                self.assertIsNone(outcome['attempt'])
+                self.assertEqual(set(outcome['independent_obligations']), {scope.key for scope in modes})
+        self.assertEqual(batch.call_count, 1)
+
+        def independent(scope, code):
+            directory = run.exclusive(self.base / 'independent')
+            native = invocation(directory, '0001-mode', 'stage', units=[scope.key], exit={'code': code},
+                                cleanup={'summary': 'ok'})
+            return put(directory / 'result.json', {
+                'schema': 1, 'run_id': directory.name, 'scope': scope.key,
+                'source_start': self.target['source_start'], 'source_end': self.target['source_start'],
+                'native_invocation': str(native), 'status': 'pass' if not code else 'fail',
+                'exit': {'code': code}, 'cleanup': 'ok',
+            })
+        loom, miri, failed = independent(modes[0], 0), independent(modes[1], 0), independent(modes[0], 1)
+        for expected, paths in [('pass', [loom, miri]), ('fail', [failed, miri]), ('incomplete', [loom])]:
+            arguments = [value for path in paths for value in ('--independent-result', path)]
+            code, outcome = self.cli('compose', *arguments)
+            self.assertEqual(code, 0)
+            self.assertEqual(outcome['delivery']['status'], expected)
+            result = json.loads(Path(outcome['composition']).read_text())
+            self.assertEqual([item['key'] for item in result['scopes']], [regular.key])
+            self.assertTrue(result['scopes'][0]['accepted_execution'])
 
 
 if __name__=='__main__':unittest.main()

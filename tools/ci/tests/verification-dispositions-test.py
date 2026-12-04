@@ -36,7 +36,7 @@ class Disposition(unittest.TestCase):
         return Dispositions({'schema': 1, 'known_failures': [entry], 'quarantine': []}, '2026-10-19')
 
     def observation(self, result='fail', failure=None):
-        return Observation(UnitKey('sql-case', 's/a'), 'sql-suite:s', 'a', 'L', result=result,
+        return Observation(UnitKey('sql-case', 's/a'), 'sql-suite:s', 'a', 'L', 'run', result=result,
                            failure=failure or {'class': 'error_code', 'error_code': 'NR-1'})
 
     def test_expiry_and_exact_code(self):
@@ -129,21 +129,20 @@ class Disposition(unittest.TestCase):
     def test_direct_compose_rejects_failed_oracles_in_dev_and_formal_admission(self):
         policy = self.parse(self.entry())
         observation = self.observation()
-        observation.identity = {'suite':'same'}
-        observation.identity_confirmed = observation.record_complete = observation.terminated = True
+        observation.record_complete = observation.terminated = True
         observation.cleanup = 'ok'
         observation.detail = {'oracle':{'executed':[]}}
-        attempt = Attempt('a',[observation],current=True,formal=True,
+        attempt = Attempt('a','run',[observation],current=True,formal=True,
                           source={'commit':'a'*40,'dirty':False})
-        scope = Scope('sql-suite:s',(observation.unit,),observation.identity,'isolated')
+        scope = Scope('sql-suite:s',(observation.unit,),initial_state='isolated')
         for layer in ('dev','admission'):
             with self.subTest(layer=layer):
                 observation.detail['oracle']['executed'] = []
-                baseline = compose({},layer,[attempt],[scope],policy)
+                baseline = compose({'run_id': 'run'},layer,[attempt],[scope],policy)
                 self.assertEqual(baseline['scopes'][0]['verdict'],'known_failure')
                 self.assertTrue(baseline['layer_ok'])
                 observation.detail['oracle']['executed'] = [{'step':2,'kind':'expected_error','outcome':'fail'}]
-                actual = compose({},layer,[attempt],[scope],policy)
+                actual = compose({'run_id': 'run'},layer,[attempt],[scope],policy)
                 self.assertEqual(actual['scopes'][0]['verdict'],'failed')
                 self.assertFalse(actual['layer_ok'])
                 raw = actual['scopes'][0]['observations'][0]

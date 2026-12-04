@@ -31,7 +31,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verification import admission, admission_entry as entry, run
+from verification import admission_entry as entry, run
 from verification.model import Scope, UnitKey
 
 HEAD = "a" * 40
@@ -60,8 +60,8 @@ class Entry(unittest.TestCase):
         put(self.repo / "tools/ci/baselines/dispositions.json", {"schema": 1, "known_failures": [], "quarantine": []})
         self.out = self.root / "output"
         self.attempt = self.repo / "logs/ci-full/native-fixture"
-        self.scope = Scope("stage:fixture", (UnitKey("stage", "fixture"),), IDENTITY, "immutable")
-        self.pending = Scope("sql-suite:pending", (UnitKey("sql-case", "pending/case"),), IDENTITY, "isolated")
+        self.scope = Scope("stage:fixture", (UnitKey("stage", "fixture"),), initial_state="immutable")
+        self.pending = Scope("sql-suite:pending", (UnitKey("sql-case", "pending/case"),), initial_state="isolated")
         self.declarations = [self.scope, self.pending]
         self.native_exit = 0
         self.stage_exit = 0
@@ -80,21 +80,24 @@ class Entry(unittest.TestCase):
     def write_native(self):
         # A fake native shell produces producer-shaped facts and its raw exit;
         # the real material reader and composition determine the entry verdict.
-        source = {"schema": 1, "source": {"commit": HEAD, "dirty": False}}
-        invocation = {"schema": 1, "seq": 1, "kind": "stage", "name": "fixture",
+        source = {"schema": 2, "source": {"commit": HEAD, "dirty": False, "porcelain": ""}}
+        invocation = {"schema": 2, "run_id": self.attempt.name, "attempt_id": self.attempt.name,
+            "invocation_id": "0001-fixture", "seq": 1, "kind": "stage", "name": "fixture",
             "units": ["stage:fixture"], "started_at": "start", "ended_at": "end",
-            "exit": {"code": self.stage_exit}, "inputs_start": IDENTITY,
-            "inputs_end": IDENTITY, "inputs_stable": True,
+            "exit": {"code": self.stage_exit}, "platform": IDENTITY["platform"],
             "cleanup": {"summary": "ok"}, "materials": {}}
         script = self.repo / "tools/ci/local-full-ci.sh"
         script.parent.mkdir(parents=True, exist_ok=True)
         # Fixture JSON is encoded as shell single-quoted literals without shell evaluation.
         import shlex
-        rows = ["#!/bin/bash", "set -eu", "mkdir -p logs/ci-full/native-fixture/identity logs/ci-full/native-fixture/invocations",
-            "printf '%s\\n' " + shlex.quote(json.dumps(source)) + " > logs/ci-full/native-fixture/identity/source-start.json",
-            "cp logs/ci-full/native-fixture/identity/source-start.json logs/ci-full/native-fixture/identity/source-end.json",
+        rows = ["#!/bin/bash", "set -eu", "mkdir -p logs/ci-full/native-fixture/invocations",
+            "printf '%s\\n' " + shlex.quote(json.dumps(source)) + " > logs/ci-full/native-fixture/source-start.json",
+            "cp logs/ci-full/native-fixture/source-start.json logs/ci-full/native-fixture/source-end.json",
             "printf '%s\\n' " + shlex.quote(json.dumps(invocation)) + " > logs/ci-full/native-fixture/invocations/0001-fixture.json"]
-        for name, value in self.extra_files.items():
+        membership = {"schema": 1, "run_id": self.attempt.name, "errors": [], "unavailable": [],
+                      "declarations": [run.scope_dict(scope) for scope in self.declarations]}
+        files = dict({"admission-members.json": membership}, **self.extra_files)
+        for name, value in files.items():
             path = "logs/ci-full/native-fixture/" + name
             text = value if isinstance(value, str) else json.dumps(value)
             rows += ["mkdir -p " + shlex.quote(str(Path(path).parent)),
@@ -104,12 +107,7 @@ class Entry(unittest.TestCase):
 
     def run_entry(self, environment=None):
         self.write_native()
-        real_compose = admission.compose_attempt
-        def compose(repo, attempt, declaration, identity, output, **kwargs):
-            return real_compose(repo, attempt, declaration, identity, output,
-                                declarations=self.declarations, **kwargs)
-        with mock.patch.object(entry, "compose_attempt", side_effect=compose):
-            return entry.run_admission(self.out, self.repo, environment or {"PATH": os.environ["PATH"]})
+        return entry.run_admission(self.out, self.repo, environment or {"PATH": os.environ["PATH"]})
 
     def test_native_success_has_real_composition_and_explicit_pending_gaps(self):
         self.assertEqual(self.run_entry(), 0)
@@ -135,11 +133,9 @@ class Entry(unittest.TestCase):
         aggregate = "stage:workspace nextest and doctests"
         rust = "rust-test:p::bad"
         doc = "rust-doctest:workspace"
-        identity = dict(IDENTITY, executable_sha256="binary", nextest_profile="default",
-                        nextest_config_sha256="config")
-        self.declarations += [Scope(aggregate, (UnitKey.parse(aggregate),), IDENTITY, "immutable"),
-                              Scope(rust, (UnitKey.parse(rust),), identity, "isolated"),
-                              Scope(doc, (UnitKey.parse(doc),), IDENTITY, "isolated")]
+        self.declarations += [Scope(aggregate, (UnitKey.parse(aggregate),), initial_state="immutable"),
+                              Scope(rust, (UnitKey.parse(rust),), initial_state="isolated"),
+                              Scope(doc, (UnitKey.parse(doc),), initial_state="isolated")]
         declaration = json.loads(self.declaration.read_text())
         declaration["enabled"]["stage"].append("workspace nextest and doctests")
         put(self.declaration, declaration)
@@ -148,30 +144,27 @@ class Entry(unittest.TestCase):
                             "exit_condition": "fix and revalidate", "review_by": "2999-01-01"}]})
         cleanup = {"schema": 1, "registration_closed": True, "complete": True, "ok": True,
                    "records": [], "errors": []}
-        def confirmed(domain, key, value):
-            return {"schema": 1, "domain": domain, "scopes": {key: {"declared": True,
-                    "inputs_start": value, "inputs_end": value, "inputs_stable": True}}}
         self.extra_files = {
-            "rust/inputs/prepared.json": {"schema": 1, "profile": "default", "config_sha256": "config"},
-            "rust/inputs/test-artifacts.json": {"schema": 1, "binaries": {"p": {"sha256": "binary"}}},
+            "rust/inputs/prepared.json": {"schema": 2, "profile": "default", "config_sha256": "config"},
+            "rust/inputs/test-artifacts.json": {"schema": 2, "binaries": {"p": {"path": "/prepared/binary"}}},
             "rust/inputs/selected-tests.json": {"rust-suites": {"p": {"testcases": {
                 "bad": {"filter-match": {"status": "matches"}}}}}},
             "rust/inputs/tool-config.toml": '[store]\ndir = "/private/materials"\n',
-            "rust/identity/nextest.json": confirmed("nextest", "p::bad", identity),
-            "rust/identity/doctest.json": confirmed("doctest", "workspace", IDENTITY),
             "rust/rust-run/cleanup-summary.json": cleanup,
             "rust/doctest-run/cleanup-summary.json": cleanup,
             "rust/nextest/junit.xml": '<testsuites><testsuite name="p"><testcase name="bad" classname="p"><failure/></testcase></testsuite></testsuites>',
-            "rust/execution-index.json": {"schema": 1, "complete": True, "cancelled": None, "exit_code": 1,
+            "rust/execution-index.json": {"schema": 2, "run_id": self.attempt.name,
+                "attempt_id": self.attempt.name, "batch_id": "rust", "complete": True, "cancelled": None, "exit_code": 1,
                 "stages": {name: {"started": True, "returncode": 100 if name == "nextest" else 0,
-                                  "errors": []} for name in ("prepare", "error_manifest", "nextest", "doctest", "final_prepare")},
+                                  "errors": []} for name in ("prepare", "error_manifest", "nextest", "doctest")},
                 "materials": {"inputs": "inputs", "selection": "inputs/selected-tests.json",
                     "test_bindings": "inputs/test-artifacts.json", "tool_config": "inputs/tool-config.toml",
                     "junit": {"path": "nextest/junit.xml", "complete": True},
                     "rust_cleanup": "rust-run/cleanup-summary.json", "doctest_cleanup": "doctest-run/cleanup-summary.json"}},
-            "invocations/0002-batch.json": {"schema": 1, "seq": 2, "kind": "stage",
+            "invocations/0002-batch.json": {"schema": 2, "run_id": self.attempt.name,
+                "attempt_id": self.attempt.name, "invocation_id": "0002-batch", "seq": 2, "kind": "stage",
                 "units": [aggregate], "started_at": "start", "ended_at": "end", "exit": {"code": 1},
-                "inputs_start": IDENTITY, "inputs_end": IDENTITY, "inputs_stable": True,
+                "platform": IDENTITY["platform"],
                 "cleanup": {"summary": "ok"}, "materials": {"execution_index": str(self.attempt / "rust/execution-index.json")}},
         }
         self.native_exit = 1
@@ -236,9 +229,14 @@ class Entry(unittest.TestCase):
         self.assertEqual(len(record["attempts"]), 1)
 
     def test_preparation_failure_retains_blocking_composition_and_native_observations(self):
-        self.write_native()
-        with mock.patch.object(run, "prepare", side_effect=ValueError("candidate does not compile")):
-            code = entry.run_admission(self.out, self.repo, {"PATH": os.environ["PATH"]})
+        self.extra_files["admission-members.json"] = {
+            "schema": 1, "run_id": self.attempt.name, "declarations": [run.scope_dict(self.scope)],
+            "errors": ["candidate does not compile"],
+            "unavailable": ["rust-test", "rust-doctest", "sql-suite", "system-scenario"],
+        }
+        self.native_exit = 2
+        with mock.patch.object(run, "prepare", side_effect=AssertionError("report must not build")):
+            code = self.run_entry()
         self.assertNotEqual(code, 0)
         record = json.loads((self.out / "composition.json").read_text())
         self.assertFalse(record["layer_ok"])

@@ -32,7 +32,7 @@ import identity_snapshot
 import invocation_record
 from .compose import compose
 from .dispositions import Dispositions
-from .materials import read_attempt, read_rust, read_sql, sql_scope_identity, read_monitor_cleanup, _sql_case_cleanup_failed
+from .materials import read_attempt, read_rust, read_json, scope_index, read_monitor_cleanup, _sql_case_cleanup_failed
 from .model import Attempt, Scope, UnitKey
 from .record import write_record
 from .select import (select, changed_paths, sql_case_arguments,
@@ -41,66 +41,102 @@ from .declarations import native_selector_requests, validate_declarations, nativ
 from .scope import required_scopes
 
 
-def exclusive(parent, label='attempt'):
-    parent = Path(parent).expanduser().resolve()
-    parent.mkdir(parents=True, exist_ok=True)
-    root = parent / (datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + label + '-' + secrets.token_hex(5))
-    root.mkdir(mode=0o700)
-    return root
-
-
-def default_root(repo):
-    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
-    repo = Path(repo).resolve()
-    return state / 'novarocks/verification' / (repo.name.lower() + '-' + hashlib.sha256(str(repo).encode()).hexdigest()[:12])
+from .run_store import default_root, exclusive, verified_preparation
+from program_receipt import read_programs
 
 
 def json_command(argv, repo):
     return json.loads(subprocess.check_output([str(value) for value in argv], cwd=repo, text=True))
 
 
-def prepare(repo, root):
-    output = exclusive(Path(root) / 'preparations', 'native')
-    with (output / 'prepare.log').open('xb') as log:
-        subprocess.run([sys.executable, str(Path(repo) / 'tools/ci/test-run.py'), 'prepare', '--output', str(output / 'inputs')], cwd=repo, stdout=log, stderr=subprocess.STDOUT, check=True)
-    return output / 'inputs'
+def prepare(repo, root, *, inputs=None, source_path=None, profile=None, formal=False):
+    inputs = inputs or exclusive(Path(root) / 'preparations', 'prep') / 'inputs'
+    argv = [sys.executable, str(Path(repo) / 'tools/ci/test-run.py'), 'prepare', '--output', str(inputs)]
+    if source_path is not None:
+        argv += ['--source-start', str(source_path)]
+    if profile is not None:
+        argv += ['--profile', profile]
+    if formal:
+        argv.append('--formal')
+    with (inputs.parent / 'prepare.log').open('xb') as log:
+        subprocess.run(argv, cwd=repo, stdout=log, stderr=subprocess.STDOUT, check=True)
+    return inputs
+
+
+def prepared_inventory(repo, inputs):
+    inputs = Path(inputs).resolve()
+    return {
+        'metadata': json.loads((inputs / 'cargo-metadata.json').read_text()),
+        'receipt': read_programs(inputs / 'artifacts.json'),
+        'inputs': str(inputs),
+        'repo': str(Path(repo).resolve()),
+    }
+
+
+def runner_declarations(repo, receipt, program):
+    return json_command([receipt[program]['path'], '--list-declarations'], repo)
+
+
+def stage_declarations(repo):
+    return json_command(['bash', str(Path(repo) / 'tools/ci/local-full-ci.sh'), '--list-stages'], repo)
 
 
 def inventory(repo, inputs):
-    inputs = Path(inputs)
-    receipt = json.loads((inputs / 'artifacts.json').read_text())
-    for entry in receipt.values():
-        if identity_snapshot.digest(entry['path']) != entry['sha256']:
-            raise ValueError('prepared artifact changed: ' + entry['path'])
-    metadata = json.loads((inputs / 'cargo-metadata.json').read_text())
-    sql = json_command([receipt['novarocks-sql-test']['path'], '--list-declarations'], repo)
-    system = json_command([receipt['novarocks-system-tests']['path'], '--list-declarations'], repo)
-    stages = json_command(['bash', str(Path(repo) / 'tools/ci/local-full-ci.sh'), '--list-stages'], repo)
-    return {'metadata':metadata,'sql':sql,'system':system,'stages':stages,'receipt':receipt,'inputs':str(inputs),
-            'repo':str(Path(repo).resolve())}
+    native = prepared_inventory(repo, inputs)
+    return dict(native,
+        sql=runner_declarations(repo, native['receipt'], 'novarocks-sql-test'),
+        system=runner_declarations(repo, native['receipt'], 'novarocks-system-tests'),
+        stages=stage_declarations(repo))
 
 
 def selection(repo, base, native):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=repo, text=True).strip()
+
+    resolved = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}')
+    merge_base = git('merge-base', 'HEAD', resolved)
     rules = json.loads((Path(repo) / 'tools/ci/verification/impact-rules.json').read_text())
-    return select(changed_paths(repo, base), native['metadata'], native['sql'], native['system'], native['stages'], rules, repo)
+    chosen = select(changed_paths(repo, resolved, merge_base=merge_base), native['metadata'],
+                    native['sql'], native['system'], native['stages'], rules, repo)
+    chosen['base'] = {'argument': base, 'commit': resolved, 'merge_base': merge_base}
+    return chosen
+
+
+def freeze_selection(repo, inputs, base, *, sql_config=None, system_config=None, profile=None):
+    native = inventory(repo, inputs)
+    chosen = selection(repo, base, native)
+    scope_values = scopes(repo, native, chosen)
+    prepared = read_json(inputs / 'prepared.json', 2)
+    if profile is not None and profile != prepared['profile']:
+        raise ValueError('explicit nextest profile differs from preparation profile')
+
+    def config(value):
+        return str((Path(repo) / value).resolve()) if value else None
+
+    native['settings'] = {
+        'nextest_profile': prepared['profile'],
+        'sql_config': config(sql_config or os.environ.get('NOVAROCKS_SQL_TEST_CONFIG')),
+        'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process',
+                          '--cluster-size', '3', '-j', '1'],
+        'system_config': config(system_config or 'tools/ci/fixtures/system-scenarios-base.toml'),
+        'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
+    }
+    native['stage_specs'] = {
+        item['name']: stage_spec(repo, native, item, STAGE_OUTPUT)
+        for item in chosen['stages'] if native_stage_mode(item) == 'default'
+    }
+    return {
+        'schema': 2, 'selection': chosen, 'scopes': [scope_dict(scope) for scope in scope_values],
+        'native': {key: native[key] for key in ('receipt', 'settings', 'metadata', 'stage_specs',
+                                               'regular_inventory', 'ignored_units', 'repo', 'inputs')},
+    }
 
 
 def native_list(inputs, expression=None, ignored=None):
     inputs = Path(inputs)
-    command = json.loads((inputs / 'selected-tests.command.json').read_text())
-    # G6a command files contain the exact native argv (not a shell string).
-    cwd = command.get('cwd') if isinstance(command, dict) else None
-    if isinstance(command, dict):
-        command = command['argv']
-    # G6a owns the prefix through its JSON output option. All trailing native
-    # selection arguments (including positional names and partitions) are
-    # replaced here so a narrowed preparation cannot hide verification units.
-    original=list(command)
-    marker=original.index('--message-format')
-    if original[marker+1]!='json':raise ValueError('native list preparation is not JSON')
-    command=original[:marker+2]
-    prepared=json.loads((inputs/'prepared.json').read_text())
-    command+=['--profile',prepared['profile']]
+    prepared = read_json(inputs / 'prepared.json', 2)
+    command = prepared['list_argv'] + ['--profile', prepared['profile']]
+    cwd = prepared.get('cwd')
     if expression:
         command += ['-E', expression]
     if ignored:
@@ -135,77 +171,78 @@ def rust_environment(repo, native):
 # Design: ADR-0186 (docs/adr/ADR-0186-layered-verification-and-read-only-evidence-composition.md)
 def scopes(repo, native, chosen):
     """Build obligations from native declarations before reading any attempt."""
+    return (rust_scopes(native, chosen)
+            + sql_scopes(native['sql'], {item['name'] for item in chosen['sql_suites']})
+            + system_scopes(native['system'], {item['name'] for item in chosen['system_scenarios']})
+            + stage_scopes(native['stages'], {item['name'] for item in chosen['stages']}))
+
+
+def rust_scopes(native, chosen):
     inputs = Path(native['inputs'])
     listing = native_list(inputs, ignored='all')
     ignored = ignored_inventory(native, listing)
     native['regular_inventory'] = listing
     selected = native_list(inputs, chosen['rust_filterset'], 'all') if chosen['rust_filterset'] else {'rust-suites':{}}
-    env = rust_environment(repo, native)
-    identity_inputs=exclusive(inputs.parent/'identity-inputs','target')
-    for filename in ('artifacts.json','cargo-metadata.json','test-artifacts.json','prepared.json','nextest.toml'):
-        (identity_inputs/filename).symlink_to(inputs/filename)
-    identity_listing = copy.deepcopy(listing)
-    for binary, suite in identity_listing['rust-suites'].items():
-        for name, case in suite['testcases'].items():
-            declaration = ignored.get('rust-test:' + binary + '::' + name)
-            retained = not case['ignored'] or (declaration and declaration['class'] == 'heavy')
-            # This target-only list is never represented as execution evidence.
-            case['filter-match'] = {'status':'matches' if retained else 'mismatch'}
-    write_record(identity_inputs/'selected-tests.json',identity_listing)
-    native['identity_inputs'] = str(identity_inputs)
-    snapshots = identity_snapshot.rust_snapshot(repo, identity_inputs, env, 'nextest')
-    metadata = {value['id']:value for value in native['metadata']['packages']}
-    bindings = json.loads((inputs / 'test-artifacts.json').read_text())['binaries']
+    bindings = read_json(inputs / 'test-artifacts.json', 2)['binaries']
     result = []
     for binary, suite in listing['rust-suites'].items():
-        package = metadata[bindings[binary]['package-id']]
-        declaration = (package.get('metadata') or {}).get('novarocks', {}).get('test', {})
-        declared = all(key in declaration for key in ('runtime-inputs','env-inputs'))
         for name, case in suite['testcases'].items():
             classification = ignored.get('rust-test:' + binary + '::' + name)
             if case.get('ignored') and (not classification or classification['class'] != 'heavy'):
                 continue
             key = binary + '::' + name
             unit = UnitKey('rust-test', key)
-            value = snapshots.get(key)
             wanted = selected.get('rust-suites', {}).get(binary, {}).get('testcases', {}).get(name, {}).get('filter-match', {}).get('status') == 'matches'
-            result.append(Scope(str(unit),(unit,),value['inputs'] if value else None,'isolated',declared,wanted,
-                                'heavy' if case.get('ignored') else 'regular'))
+            if binary not in bindings:
+                raise ValueError('native listed test has no prepared binding: ' + str(unit))
+            result.append(Scope(str(unit), (unit,), initial_state='isolated', selected=wanted,
+                                tier='heavy' if case.get('ignored') else 'regular'))
     chosen['resolved_heavy_ignored'] = [dict(ignored[str(scope.units[0])], unit=str(scope.units[0]), selected=scope.selected)
                                       for scope in result if scope.tier == 'heavy']
-    doc = identity_snapshot.rust_snapshot(repo, inputs, env, 'doctest')['workspace']
-    result.append(Scope('rust-doctest:workspace',(UnitKey('rust-doctest','workspace'),),doc['inputs'],'isolated',doc['declared'],chosen['doctest']))
-    selected_sql = {value['name'] for value in chosen['sql_suites']}
-    for suite in native['sql']['suites']:
+    result.append(Scope('rust-doctest:workspace', (UnitKey('rust-doctest','workspace'),),
+                        initial_state='isolated', selected=chosen['doctest']))
+    return result
+
+
+def sql_scopes(declarations, selected):
+    result = []
+    for suite in declarations['suites']:
         reuse = suite.get('reuse', {})
         units = tuple(UnitKey('sql-case',suite['name']+'/'+case['case']) for case in suite['cases'])
         if not units:
             continue
-        # Future private runtime identities are unknown before the producer has
-        # actually created them. No historical e2e identity is guessed here.
         for group in ([unit] for unit in units) if reuse.get('scope') == 'case' and reuse.get('initial_state') else [units]:
             key = str(group[0]) if len(group)==1 and reuse.get('scope')=='case' else 'sql-suite:'+suite['name']
-            result.append(Scope(key,tuple(group),None,reuse.get('initial_state'),reuse.get('env_inputs') is not None,
-                suite['name'] in selected_sql,'heavy' if suite.get('explicit_only') else 'regular',bool(suite.get('disabled_reason'))))
-    selected_system={value['name'] for value in chosen['system_scenarios']}
-    for item in native['system']['scenarios']:
+            result.append(Scope(key, tuple(group), initial_state=reuse.get('initial_state'),
+                selected=suite['name'] in selected, tier='heavy' if suite.get('explicit_only') else 'regular',
+                suspended=bool(suite.get('disabled_reason'))))
+    return result
+
+
+def system_scopes(declarations, selected):
+    result = []
+    for item in declarations['scenarios']:
         unit=UnitKey('system-scenario',item['name']);declaration=item['declaration']
-        spec=invocation_record.execution_spec('system-scenario', system_argv(native,item,'/unused/output'), system_spec(native,item))
-        identity=invocation_record.snapshot(repo,spec,env)
-        result.append(Scope(str(unit),(unit,),identity,declaration.get('initial_state'),declaration.get('env_inputs') is not None,
-            item['name'] in selected_system,'regular' if item.get('default') else 'heavy',bool(item.get('paused'))))
-    selected_stages={value['name'] for value in chosen['stages']}
-    for item in native['stages']['stages']:
+        result.append(Scope(str(unit), (unit,), initial_state=declaration.get('initial_state'),
+            selected=item['name'] in selected, tier='regular' if item.get('default') else 'heavy',
+            suspended=bool(item.get('paused'))))
+    return result
+
+
+def stage_scopes(declarations, selected):
+    result = []
+    for item in declarations['stages']:
         mode = native_stage_mode(item)
         unit=UnitKey('stage',item['name'],mode)
-        spec=stage_spec(repo,native,item,'/unused/output')
-        spec=invocation_record.execution_spec('stage',stage_argv(repo,native,item,'/unused/output'),spec)
-        identity=invocation_record.snapshot(repo,spec,env)
         deferred = dict(RUST_AGGREGATE_DEFERRED) if item['name'] == RUST_AGGREGATE else None
-        result.append(Scope(str(unit),(unit,),identity,'immutable',True,
-            item['name'] in selected_stages and deferred is None,
-            'heavy' if item['tier']=='full' else 'regular',deferred=deferred))
+        result.append(Scope(str(unit), (unit,), initial_state='immutable',
+            selected=item['name'] in selected and deferred is None,
+            tier='heavy' if item['tier']=='full' else 'regular', deferred=deferred,
+            executor='independent' if mode != 'default' else 'prepared'))
     return result
+
+
+STAGE_OUTPUT = '/__novarocks_verification_stage_output__'
 
 
 def system_argv(native,item,output):
@@ -213,15 +250,20 @@ def system_argv(native,item,output):
     # Match the native shell owner's argv order as well as its effective inputs.
     argv = [native['receipt']['novarocks-system-tests']['path'],
         '--binary',native['receipt']['novarocks']['path']]
-    argv += ['--config',str(repo/'tools/ci/fixtures/system-scenarios-base.toml'),
-        '--artifact-root',str(output),'--cluster-size','3','--timeout-secs','900','--only',item['name']]
+    config = native.get('settings', {}).get('system_config', str(repo/'tools/ci/fixtures/system-scenarios-base.toml'))
+    options = native.get('settings', {}).get('system_arguments', ['--cluster-size','3','--timeout-secs','900'])
+    argv += ['--config', config, '--artifact-root', str(output), *options, '--only', item['name']]
     return argv
 
 
-def stage_spec(repo,native,item,output):
+def stage_spec(repo, native, item, output, *, adopted=True):
     argv=stage_argv(repo,native,item,output)
     argv[2]='--describe-stage'
-    descriptor=json_command(argv,repo)
+    environment = dict(os.environ)
+    environment.pop('NOVA_VERIFY_PREPARED', None)
+    if adopted:
+        environment['NOVA_VERIFY_PREPARED'] = native['inputs']
+    descriptor = json.loads(subprocess.check_output(argv, cwd=repo, text=True, env=environment))
     if (descriptor.get('schema')!=1 or descriptor.get('name')!=item['name']
             or descriptor.get('argv')!=descriptor.get('spec',{}).get('native_command')):
         raise ValueError('invalid native stage command descriptor')
@@ -243,42 +285,25 @@ def system_spec(native,item):
 
 
 def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
-    environment=dict(os.environ if environment is None else environment)
-    started=invocation_record.start(root,repo,kind,name,[str(unit) for unit in units],[str(a) for a in argv],spec,environment)
-    log=Path(root)/'logs'/('{:04d}.log'.format(json.loads(started.read_text())['seq']))
-    log.parent.mkdir(parents=True,exist_ok=True)
-    files=invocation_record.command_inputs([str(a) for a in argv])
-    def binary(path):
-        return {'path':str(path),'sha256':identity_snapshot.digest(path) if Path(path).is_file() else None}
-    primary=files.get('--binary') or environment.get('NOVAROCKS_BIN')
-    binaries={'primary':binary(primary) if primary else None}
-    code=None
-    spawn_error=None
-    try:
-        with log.open('xb') as stream:
-            try:
-                code=subprocess.run([str(a) for a in argv],cwd=repo,env=environment,stdout=stream,stderr=subprocess.STDOUT).returncode
-            except OSError as error:
-                spawn_error={'type':type(error).__name__,'message':str(error)}
-                stream.write(('executor did not start: '+str(error)+'\n').encode())
-    finally:
-        if code is not None:
-            invocation_record.finish(started,code,str(log),materials,binaries,environment)
-        else:
-            # No native exit exists. Preserve that fact rather than assigning
-            # a shell-style 127 to a program which never ran.
-            value=json.loads(started.read_text())
-            saved_spec=json.loads((started.parent/'.inputs'/started.name).read_text())
-            try:
-                end=invocation_record.snapshot(repo,saved_spec,environment)
-            except (OSError,ValueError) as error:
-                end={'error':str(error)}
-            value.update(ended_at=invocation_record.now(),exit={'code':None,'signal_inferred':None},
-                         execution={'started':False,'error':spawn_error},log=str(log),materials=materials,
-                         binaries={'primary':None},inputs_end=end,
-                         inputs_stable=value['inputs_start']==end,
-                         cleanup={'source':'none','refs':[],'summary':'ok'})
-            write_record(started.with_name(started.name.replace('.started.json','.json')),value)
+    environment = dict(os.environ if environment is None else environment)
+    argv = [str(value) for value in argv]
+    started = invocation_record.start(root, repo, kind, name, [str(unit) for unit in units],
+                                      argv, spec, environment)
+    record = json.loads(started.read_text())
+    log = Path(root) / 'logs' / ('{:04d}.log'.format(record['seq']))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    if kind == 'sql-suite':
+        environment.update(invocation_record.child_environment(started))
+    code = None
+    spawn_error = None
+    with log.open('xb') as stream:
+        try:
+            code = subprocess.run(argv, cwd=repo, env=environment, stdout=stream,
+                                  stderr=subprocess.STDOUT).returncode
+        except OSError as error:
+            spawn_error = {'type': type(error).__name__, 'message': str(error)}
+            stream.write(('executor did not start: ' + str(error) + '\n').encode())
+    invocation_record.finish(started, code, str(log), materials, spawn_error=spawn_error)
     return code if code is not None else 127
 
 
@@ -292,17 +317,18 @@ def confirmations(attempt):
     return result
 
 
-def owned_attempt(root, declarations=(), current=False):
+def owned_attempt(root, declarations=(), current=False, *, run_id=None, preparation=None):
     """Read only native batch roots referenced by this attempt's own records."""
     root=Path(root).resolve()
-    result=read_attempt(root,declarations,current=current)
+    declarations = scope_index(declarations)
+    result=read_attempt(root, declarations, current=current, run_id=run_id, preparation=preparation)
     seen={(root/'rust/execution-index.json').resolve()}
     indices=set(root.glob('rust-heavy-*/execution-index.json'))
     if (root/'execution-index.json').is_file():indices.add(root/'execution-index.json')
     for path in sorted((root/'invocations').glob('*.json')):
         if path.name.endswith('.started.json'):
             continue
-        record=json.loads(path.read_text())
+        record=read_json(path, 2)
         ref=record.get('materials',{}).get('execution_index')
         if ref:
             if isinstance(ref,dict):ref=ref['path']
@@ -313,10 +339,9 @@ def owned_attempt(root, declarations=(), current=False):
         if index in seen:
             continue
         if root.resolve() not in index.parents:
-            result.errors.append('native batch reference is outside its owning attempt: '+str(index))
-            continue
+            raise ValueError('native batch reference is outside its owning attempt: ' + str(index))
         seen.add(index)
-        observations,errors=read_rust(index.parent,result.id,declarations)
+        observations,errors=read_rust(index.parent, result.id, declarations, run_id=result.run_id, preparation=preparation)
         namespace=str(index.parent.relative_to(root)) if root in index.parents else str(index.parent)
         for observation in observations:
             observation.lifecycle=namespace+'/'+observation.lifecycle
@@ -348,36 +373,60 @@ def owned_attempt(root, declarations=(), current=False):
     return result
 
 
-def _is_attempt_root(path):
-    path=Path(path)
-    return path.is_dir() and ((path/'selection.json').is_file() or
-        ((path/'identity/source-start.json').is_file() and ((path/'execution-index.json').is_file() or
-         (path/'rust/execution-index.json').is_file() or (path/'invocations').is_dir())))
-
-
-def compose_root(root,scope_values,target,layer='dev',current=None,extra_attempts=()):
-    root=Path(root).resolve()
-    root.mkdir(parents=True,exist_ok=True)
-    target = _java_rest_target(root, scope_values, target)
-    attempts=[];confirmed=[]
-    candidates=([root] if _is_attempt_root(root) else [])
-    candidates.extend(child for child in sorted(root.iterdir()) if _is_attempt_root(child))
-    seen=set()
+def compose_root(root, scope_values, target, layer='dev', current=None, independent_results=()):
+    root = Path(root).resolve()
+    attempts, confirmed = [], []
+    run_id = target['run_id']
+    candidates = sorted(child for child in (root / 'attempts').glob('*')
+                        if child.is_symlink() or (child / 'selection.json').is_file())
+    start = target.get('source_start')
+    source_errors = []
+    for observation in sorted((root / 'resumes').glob('*/source-start.json')):
+        if root not in observation.resolve().parents:
+            raise ValueError('source observation is outside its verification run')
+        if read_json(observation, 2) != start:
+            source_errors.append(str(observation))
     for child in candidates:
-        if child.resolve() in seen:continue
-        seen.add(child.resolve())
-        attempt=owned_attempt(child,scope_values,current=child.name==current)
-        attempts.append(attempt);confirmed.extend(confirmations(child))
-    attempts.extend(extra_attempts)
-    disposition=Dispositions.read(Path(__file__).resolve().parents[1]/'baselines/dispositions.json')
-    target=dict(target,current_attempt=current)
-    value=compose(target,layer,attempts,scope_values,disposition,confirmed)
+        if child.resolve() != child:
+            raise ValueError('attempt reference is outside its verification run')
+        selection = read_json(child / 'selection.json', 2)
+        if selection.get('run_id') != run_id or selection.get('attempt_id') != child.name:
+            raise ValueError('attempt belongs to another verification run: ' + str(child))
+        end = child / 'source-end.json'
+        if end.is_file():
+            if child not in end.resolve().parents:
+                raise ValueError('source observation is outside its verification attempt')
+            if read_json(end, 2) != start:
+                source_errors.append(str(end))
+        elif (child / 'execution.json').is_file():
+            source_errors.append(str(end))
+        attempt = owned_attempt(child, scope_values, current=child.name == current,
+                                run_id=run_id, preparation=target.get('inputs'))
+        attempts.append(attempt)
+        confirmed.extend(confirmations(child))
+    if source_errors:
+        target = dict(target, source_valid=False)
+    disposition = Dispositions.read(Path(__file__).resolve().parents[1]/'baselines/dispositions.json')
+    target = dict(target, current_attempt=current or (attempts[-1].id if attempts else None))
+    value = compose(target, layer, attempts, scope_values, disposition, confirmed,
+                    admission_current=layer == 'admission')
+    if source_errors:
+        value['source_errors'] = {'reason': 'source state changed during verification run',
+                                  'observations': source_errors}
+    if current:
+        execution = root / 'attempts' / current / 'execution.json'
+        if execution.is_file():
+            value['execution_errors'] = read_json(execution)['errors']
+    if target.get('setup_error'):
+        value['setup_error'] = target['setup_error']
+        value['layer_ok'] = False
     value['evidence_class']='local-rehearsal' if layer=='admission' else 'local-development'
     if layer=='admission':
         rehearsal_scopes=copy.deepcopy(required_scopes('admission',scope_values))
         for scope in rehearsal_scopes:
             scope.selected=True
             scope.deferred=None
+            scope.executor="prepared"
         rehearsal=compose(target,'dev',attempts,rehearsal_scopes,disposition,confirmed)
         value['local_rehearsal']={
             'membership':'all regular units before admission quarantine exclusions',
@@ -407,9 +456,97 @@ def compose_root(root,scope_values,target,layer='dev',current=None,extra_attempt
                 value['resume_exceptions'].append({'attempt':child.name,
                     'selection':str(selection_file), 'exception':exception})
     value['unselected_obligations']=unselected_obligations(scope_values)
+    value['independent_obligations'] = [scope_dict(scope) for scope in scope_values
+                                        if scope.selected and not scope.suspended
+                                        and scope.executor == 'independent']
+    value['delivery'] = independent_delivery(value, target, independent_results)
     output=exclusive(root/'compositions','composition')/'composition.json'
     write_record(output,value)
     return value,output
+
+
+def independent_delivery(composition, target, result_paths):
+    by_scope = {}
+    for path in result_paths:
+        record = read_json(path)
+        scope = record['scope']
+        if scope in by_scope:
+            raise ValueError('multiple independent results cited for ' + scope)
+        by_scope[scope] = (Path(path).resolve(), record)
+    rows = []
+    for scope in composition['independent_obligations']:
+        key = scope['key']
+        if key not in by_scope:
+            rows.append({'scope': key, 'status': 'not_run'})
+            continue
+        path, record = by_scope.pop(key)
+        if (record['source_start'] != target['source_start']
+                or record['source_end'] != target['source_start']
+                or record['run_id'] == target['run_id']):
+            raise ValueError('independent result does not bind the target source: ' + str(path))
+        status = record['status']
+        if status not in {'pass', 'fail', 'not_run'}:
+            raise ValueError('unsupported independent result status: ' + str(path))
+        native = Path(record['native_invocation']).resolve()
+        if path.parent not in native.parents or record['run_id'] != path.parent.name:
+            raise ValueError('independent native result is outside its owning run: ' + str(path))
+        invocation = read_json(native, 2)
+        if (invocation['run_id'] != record['run_id'] or invocation['attempt_id'] != record['run_id']
+                or invocation['units'] != [key] or invocation['exit'] != record['exit']
+                or invocation['cleanup']['summary'] != record['cleanup']):
+            raise ValueError('independent result conflicts with its native invocation: ' + str(path))
+        if status == 'pass' and (record['exit']['code'] != 0 or record['cleanup'] != 'ok'):
+            raise ValueError('independent result lacks a successful native exit and cleanup')
+        rows.append({'scope': key, 'status': status, 'run_id': record['run_id'], 'ref': str(path)})
+    if by_scope:
+        raise ValueError('independent result is outside the saved selection: ' + ', '.join(by_scope))
+    result = 'pass'
+    if not composition['layer_ok'] or any(row['status'] == 'fail' for row in rows):
+        result = 'fail'
+    elif any(row['status'] != 'pass' for row in rows):
+        result = 'incomplete'
+    return {'status': result, 'independent': rows}
+
+
+def execute_independent(repo, root, name):
+    native = {'inputs': str(root / 'unused')}
+    stages = json_command(['bash', str(repo / 'tools/ci/local-full-ci.sh'), '--list-stages'], repo)
+    item = next((item for item in stages['stages'] if item['name'] == name), None)
+    if item is None or native_stage_mode(item) == 'default':
+        raise ValueError('not a declared independent verification stage: ' + name)
+    mode = native_stage_mode(item)
+    unit = UnitKey('stage', name, mode)
+    attempt = exclusive(root / 'independent', mode)
+    source = identity_snapshot.source_snapshot(repo)
+    write_record(attempt / 'source-start.json', source)
+    env = dict(os.environ, NOVA_VERIFY_RUN_ID=attempt.name, NOVA_VERIFY_ATTEMPT_ID=attempt.name)
+    env.pop('NOVA_VERIFY_PREPARED', None)
+    spec = stage_spec(repo, native, item, attempt / 'stage-runtime', adopted=False)
+    if mode == 'miri':
+        toolchain = env.get('MIRI_TOOLCHAIN', 'nightly')
+        tools_argv = ['rustup', 'run', toolchain, 'rustc', '-vV']
+    else:
+        tools_argv = ['rustc', '-vV']
+    compiler = subprocess.run(tools_argv, cwd=repo, env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    write_record(attempt / 'toolchain.json', {'argv': tools_argv, 'exit': compiler.returncode,
+                                             'output': compiler.stdout})
+    code = invoke(attempt, repo, 'stage', name, [unit], stage_argv(repo, native, item, attempt / 'stage-runtime'),
+                  spec, {}, env)
+    end = identity_snapshot.source_snapshot(repo)
+    write_record(attempt / 'source-end.json', end)
+    evidence = owned_attempt(attempt, [Scope(str(unit), (unit,))], current=True)
+    observation = evidence.observations[0]
+    status = ('pass' if code == 0 and compiler.returncode == 0 and source == end
+              and observation.terminated and observation.cleanup == 'ok' else
+              'fail' if observation.terminated else 'not_run')
+    path = write_record(attempt / 'result.json', {
+        'schema': 1, 'run_id': attempt.name, 'scope': str(unit), 'mode': mode,
+        'source_start': source, 'source_end': end, 'status': status,
+        'exit': observation.detail['invocation']['exit'], 'cleanup': observation.cleanup,
+        'native_invocation': observation.ref, 'toolchain': str(attempt / 'toolchain.json'),
+    })
+    return status, path
 
 
 def _resource_checks(path, run_command):
@@ -510,10 +647,10 @@ def _producer_cleanup_checks(observation, attempt, run_command, cache):
                 raise ValueError('SQL cleanup reference does not identify the observed case')
             cases=[value for value in records if value.get('kind')=='case'
                    and value.get('suite')==suite_name and value.get('case')==case_name
-                   and value.get('lifecycle_id')==observation.lifecycle]
+                   and value.get('lifecycle_id')==observation.detail.get('native_lifecycle')]
             closures=[value for value in records if value.get('kind')=='suite'
                       and value.get('suite')==suite_name
-                      and value.get('lifecycle_id')==observation.lifecycle]
+                      and value.get('lifecycle_id')==observation.detail.get('native_lifecycle')]
             if len(cases)!=1 or len(closures)!=1:
                 checks.append({'ref':observation.ref,'domain':'case/suite','ok':False,
                                'reason':'exact SQL case and suite cleanup lifecycle records are missing or ambiguous'})
@@ -577,9 +714,13 @@ def _producer_cleanup_checks(observation, attempt, run_command, cache):
 def cleanup_confirmation(attempt,observation=None,run_command=subprocess.run):
     """Only observe exact resources named by producer materials; never clean them."""
     attempt=Path(attempt).resolve()
-    if not _is_attempt_root(attempt):
+    if not (attempt / 'source-start.json').is_file() and not (attempt / 'selection.json').is_file():
         raise ValueError('cleanup confirmation requires an existing verification attempt')
-    raw=owned_attempt(attempt)
+    run_id = attempt.name
+    selection = attempt / 'selection.json'
+    if selection.is_file():
+        run_id = read_json(selection, 2)['run_id']
+    raw = owned_attempt(attempt, run_id=run_id)
     if not raw.observations:
         raise ValueError('cleanup confirmation requires recorded native observations')
     confirmations_out=[];cache={}
@@ -631,8 +772,8 @@ def requirement_checks(requirements, environment, native, run_command=subprocess
         check={'requirement':requirement,'ok':False}
         if requirement=='binary:novarocks':
             binding=native['receipt']['novarocks']
-            try:check['ok']=identity_snapshot.digest(binding['path'])==binding['sha256']
-            except OSError as error:check['error']=str(error)
+            path = Path(binding['path'])
+            check.update(ok=path.is_file() and os.access(path, os.X_OK), path=str(path))
         elif requirement in {'toolchain:java','fixture:docker'}:
             check.update(ok=True, basis='delegated to the actual native command; no environment preflight')
         elif requirement in configured:
@@ -677,9 +818,8 @@ def _rust_expression(scope, bindings, metadata, listing=None):
     return '(package(={}) & binary(={}) & test(={}))'.format(package,binding['binary-name'],name)
 
 
-def _regular_expression(scopes, bindings, metadata, inputs, listing):
-    """Compress native binary sets, then verify exact native membership."""
-    wanted = {str(unit) for scope in scopes for unit in scope.units}
+def _regular_expression(scopes, bindings, metadata, listing):
+    """Compress native binary sets, before native batch verification."""
     groups = {}
     for scope in scopes:
         binary,name = _rust_binding(scope, bindings, listing)
@@ -700,80 +840,37 @@ def _regular_expression(scopes, bindings, metadata, inputs, listing):
             # binary. Keep the shorter exact set expression below argv limits.
             expressions.append(min((included, excluded), key=lambda value: len(value.encode())))
     expression = ' | '.join(expressions)
-    verified = native_list(inputs, expression)
-    actual = {'rust-test:'+binary+'::'+name
-              for binary, suite in verified['rust-suites'].items()
-              for name, case in suite['testcases'].items()
-              if not case.get('ignored') and case.get('filter-match', {}).get('status') == 'matches'}
-    if actual != wanted:
-        raise ValueError('compressed native filter changes requested regular scope membership')
-    return expression, sorted(actual)
+    return expression
 
 
-def _rust_batch(repo, attempt, output, expression, environment, ignored=False):
-    argv=[sys.executable,str(repo/'tools/ci/test-run.py'),'batch','--output',str(output),'--','-E',expression]
-    if ignored:argv+=['--run-ignored','only']
-    command=attempt/(output.name+'.command.json')
-    write_record(command,{'argv':argv,'cwd':str(repo)})
+def _rust_batch(repo, attempt, output, expression, environment, native, scopes, *, ignored=False, doctest=True):
+    expected = attempt / (output.name + '.expected.json')
+    write_record(expected, sorted(str(unit) for scope in scopes for unit in scope.units))
+    argv = [sys.executable, str(repo/'tools/ci/test-run.py'), 'batch', '--output', str(output),
+            '--prepared', native['inputs'], '--run-id', environment['NOVA_VERIFY_RUN_ID'],
+            '--attempt-id', attempt.name, '--expected-selection', str(expected)]
+    if not doctest:
+        argv.append('--no-doctest')
+    argv += ['--', '--profile', native['settings']['nextest_profile'], '-E', expression]
+    if ignored:
+        argv += ['--run-ignored', 'only']
+    write_record(attempt/(output.name+'.command.json'), {'argv': argv, 'cwd': str(repo)})
     with (attempt/(output.name+'.log')).open('xb') as log:
         try:
-            result=subprocess.run(argv,cwd=repo,env=environment,stdout=log,stderr=subprocess.STDOUT)
-            code=result.returncode
+            result = subprocess.run(argv, cwd=repo, env=environment, stdout=log, stderr=subprocess.STDOUT)
+            code = result.returncode
         except OSError as error:
-            code=None
-            log.write(('executor did not start: '+str(error)+'\n').encode())
-    write_record(attempt/(output.name+'.exit.json'),{'code':code})
+            code = None
+            log.write(('executor did not start: ' + str(error) + '\n').encode())
+    write_record(attempt/(output.name+'.exit.json'), {'code': code})
     return code
 
 
-# Owned environment keys in archived Java REST target receipts.
-JAVA_REST_OWNED_ENV = frozenset({
-    'NOVA_FIXTURE_RUN_CONTEXT', 'NOVA_FIXTURE_RUN_STORAGE', 'NOVA_ENV_MANIFEST',
-    'NOVA_ENV_REST_ENV_FILE', 'AWS_S3_ENDPOINT',
-    'AWS_S3_ACCESS_KEY_ID', 'AWS_S3_SECRET_ACCESS_KEY',
-    'NOVAROCKS_ICEBERG_REST_URI', 'NOVAROCKS_ICEBERG_REST_WAREHOUSE',
-    'NR_JAVA_REST_INTEROP_RUN_ROOT',
-    *('NR_' + family + '_INTEROP_' + suffix for family in ('IRU5', 'IRU13A', 'IRU13B')
-      for suffix in ('NAMESPACE', 'ARTIFACT_DIR')),
-})
-
-
-
-def _java_rest_target(root, scopes, target):
-    pointer = Path(root) / 'java-rest-target.json'
-    owned = [scope for scope in scopes if scope.key == 'rust-owner:iceberg-java-rest-interop']
-    if not owned or not pointer.is_file():
-        return target
-    ref = json.loads(pointer.read_text())
-    path = Path(ref['path']).resolve()
-    if Path(root).resolve() not in path.parents or identity_snapshot.digest(path) != ref['sha256']:
-        raise ValueError('Java REST pre-execution target reference differs')
-    saved = json.loads(path.read_text())
-    scope = owned[0]
-    if (saved.get('schema') != 1 or saved.get('phase') != 'before-execution'
-            or saved.get('scope') != scope.key or saved.get('units') != [str(unit) for unit in scope.units]):
-        raise ValueError('Java REST target declaration differs from its complete group')
-    if scope.identity is None:
-        return target
-    static_env = {key: item for key, item in scope.identity.get('env', {}).items()
-                  if key not in JAVA_REST_OWNED_ENV}
-    if saved['static_identity'] != dict(scope.identity, env=static_env):
-        return target
-    try:
-        if any(identity_snapshot.digest(path) != digest for path, digest in saved['files'].items()):
-            return target
-    except OSError:
-        return target
-    result = dict(target, identities=dict(target.get('identities', {})))
-    result['identities'][scope.key] = saved['identity']
-    return result
-
-
-def execute(repo,root,native,chosen,scope_values,pending=None):
+def execute(repo, root, native, chosen, scope_values, target, pending=None, prior=None):
     repo=Path(repo).resolve();root=Path(root).resolve()
     env=rust_environment(repo,native)
-    selected=[scope for scope in scope_values if scope.selected and not scope.suspended and not scope.deferred
-              and (pending is None or scope.key in pending)]
+    selected = [scope for scope in required_scopes('dev', scope_values)
+                if not scope.deferred and (pending is None or scope.key in pending)]
     bindings=json.loads((Path(native['inputs'])/'test-artifacts.json').read_text())['binaries']
     metadata={package['id']:package for package in native['metadata']['packages']}
     exception=None
@@ -781,9 +878,9 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
     # An explicit resume plus a fresh composition is required. A caller-provided
     # pending set alone cannot establish that another scope was satisfied.
     if pending is not None and {scope.key for scope in selected} == {'rust-doctest:workspace'}:
-        prior,prior_path=compose_root(root,scope_values,{'identities':{scope.key:scope.identity for scope in scope_values}})
-        if pending_scopes(prior) == {'rust-doctest:workspace'}:
-            satisfied={item['key']:item for item in prior['scopes'] if item['verdict']=='satisfied'
+        previous, prior_path = prior
+        if pending_scopes(previous) == {'rust-doctest:workspace'}:
+            satisfied={item['key']:item for item in previous['scopes'] if item['verdict']=='satisfied'
                        and item['accepted_execution'] and not item['cleanup_obligations']}
             candidates=sorted((scope for scope in scope_values if scope.selected and not scope.suspended
                                and scope.tier=='regular' and scope.units[0].kind=='rust-test'
@@ -802,21 +899,21 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
                     'prior_composition':str(prior_path),
                     'accepted_execution':satisfied[repeated.key]['accepted_execution']}
                 break
-    attempt=exclusive(root)
+    if not selected:
+        result, path = prior or compose_root(root, scope_values, target)
+        return result, path, None
+    attempt = exclusive(root / 'attempts')
+    env.update(NOVA_VERIFY_RUN_ID=target['run_id'], NOVA_VERIFY_ATTEMPT_ID=attempt.name,
+               NOVA_VERIFY_PREPARED=native['inputs'],
+               NEXTEST_PROFILE=native['settings']['nextest_profile'])
     if exception:
         exception['batch_output']=str(attempt/'rust')
     selected_keys={scope.key for scope in selected}
-    write_record(attempt/'selection.json',{'schema':1,'selection':chosen,
-        'scopes':[scope_dict(scope) for scope in scope_values],
+    write_record(attempt/'selection.json',{'schema':2, 'run_id':target['run_id'], 'attempt_id':attempt.name,
         'executed_scope_keys':sorted(selected_keys),'unselected_obligations':unselected_obligations(scope_values),
         'resume_exception':exception,'resume_candidate_refusals':candidate_refusals})
     errors=[]
-    source_start=None
-    try:
-        source_start=identity_snapshot.source_snapshot(repo)
-        identity_snapshot.atomic_json(attempt/'identity/source-start.json',source_start)
-    except (OSError,subprocess.SubprocessError) as error:
-        errors.append({'kind':'source-start','error':str(error)})
+    write_record(attempt / 'source-start.json', target['source_start'])
     rust=[scope for scope in selected if scope.units[0].kind=='rust-test']
     regular=[scope for scope in rust if scope.tier=='regular']
     heavy=[scope for scope in rust if scope.tier=='heavy']
@@ -834,11 +931,15 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
         unit=UnitKey('stage',item['name'],mode)
         output=attempt/'stage-runtime'/hashlib.sha256(item['name'].encode()).hexdigest()[:12]
         output.mkdir(parents=True,exist_ok=False)
-        spec=stage_spec(repo,native,item,output)
+        spec = native['stage_specs'][item['name']]
+        spec = dict(spec, native_command=[value.replace(STAGE_OUTPUT, str(output))
+                                         for value in spec['native_command']])
         materials={}
         if item['name']=='workspace nextest and doctests':
-            materials={'execution_index':str(output/'rust-stage/execution-index.json'),
-                       'execution_identity':[str(output/'rust-stage/identity/nextest.json'),str(output/'rust-stage/identity/doctest.json')]}
+            materials={'execution_index':str(output/'rust-stage/execution-index.json')}
+        elif item['name'] in {'joint tests and binaries preparation', 'main binary build information'}:
+            materials = {'preparation': str(Path(native['inputs']) / 'preparation.json'),
+                         'adopted': target['adopted_preparation']}
         code=invoke(attempt,repo,'stage',item['name'],[unit],stage_argv(repo,native,item,output),spec,materials,env)
         if code:record_error('stage',item['name'],code=code)
     try:
@@ -853,13 +954,10 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
             batch_attempted=True
             try:
                 if not exception and native.get('regular_inventory') is not None:
-                    expression,verified=_regular_expression(regular,bindings,metadata,Path(native['inputs']),native['regular_inventory'])
-                    write_record(attempt/'regular-filter.json',{'schema':1,'actual_filterset':expression,
-                        'requested_scopes':sorted(scope.key for scope in regular),'native_selected_scopes':verified,
-                        'membership_equal':True,'filter_utf8_bytes':len(expression.encode())})
+                    expression = _regular_expression(regular, bindings, metadata, native['regular_inventory'])
                 else:
                     expression=' | '.join(_rust_expression(scope,bindings,metadata,native.get('regular_inventory')) for scope in regular)
-                code=_rust_batch(repo,attempt,attempt/'rust',expression,env)
+                code=_rust_batch(repo, attempt, attempt/'rust', expression, env, native, regular, doctest=doc)
                 if code!=0:record_error('rust-batch','regular native tests',code=code,error='executor did not start' if code is None else None)
             except (OSError,ValueError,subprocess.SubprocessError) as error:
                 record_error('rust-batch','regular native tests',error=error)
@@ -883,7 +981,8 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
             output=attempt/('rust-heavy-%04d'%index)
             try:
                 expression=' | '.join(_rust_expression(scope,bindings,metadata,native.get('regular_inventory')) for scope in group)
-                code=_rust_batch(repo,attempt,output,expression,env,ignored=True)
+                code=_rust_batch(repo, attempt, output, expression, env, native, group, ignored=True,
+                                 doctest=doc and not batch_attempted)
                 batch_attempted=True
                 if code!=0:record_error('rust-heavy',output.name,code=code,error='executor did not start' if code is None else None)
             except (OSError,ValueError,subprocess.SubprocessError) as error:
@@ -899,12 +998,13 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
             if not group:continue
             try:
                 cases=None
-                if declaration.get('reuse',{}).get('scope')=='case':cases=[scope.units[0].id.split('/',1)[1] for scope in group]
+                if all(scope.key.startswith('sql-case:') for scope in group):
+                    cases = [scope.units[0].id.split('/',1)[1] for scope in group]
                 output=attempt/'sql'/(name+'.results.jsonl');output.parent.mkdir(exist_ok=True)
-                config=env.get('NOVAROCKS_SQL_TEST_CONFIG')
+                config = native['settings']['sql_config']
                 if not config:
                     record_error('sql-suite',name,error='NOVAROCKS_SQL_TEST_CONFIG is required');continue
-                argv=[native['receipt']['novarocks-sql-test']['path'],'--config',config,'--suite',name,'--mode','verify','--results-file',str(output),'--cluster-mode','cross-process','--cluster-size','3','-j','1']+sql_case_arguments(declaration,cases)
+                argv=[native['receipt']['novarocks-sql-test']['path'],'--config',config,'--suite',name,'--results-file',str(output)] + native['settings']['sql_arguments'] + sql_case_arguments(declaration,cases)
                 if declaration.get('prepared_dataset') is not None:
                     argv+=['--cluster-launch-profile','performance']
                 units=[unit for scope in group for unit in scope.units]
@@ -928,14 +1028,9 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
             try:run_stage(item)
             except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('stage',item['name'],error=error)
     finally:
-        try:identity_snapshot.atomic_json(attempt/'identity/source-end.json',identity_snapshot.source_snapshot(repo))
+        try:identity_snapshot.atomic_json(attempt/'source-end.json',identity_snapshot.source_snapshot(repo))
         except (OSError,subprocess.SubprocessError) as error:record_error('source-end','attempt source',error=error)
         write_record(attempt/'execution.json',{'schema':1,'errors':errors})
-    current=owned_attempt(attempt,scope_values,current=True)
-    identities={scope.key:scope.identity for scope in scope_values}
-    for obs in current.observations:
-        if obs.unit.kind=='sql-case' and obs.identity is not None:identities[obs.scope]=obs.identity
-    result,path=compose_root(root,scope_values,{'identities':identities},current=attempt.name)
-    result['execution_errors']=errors
+    result, path = compose_root(root, scope_values, target, current=attempt.name)
     write_record(attempt/'result.json',{'schema':1,'composition':str(path),'execution_errors':errors})
-    return result,path,attempt
+    return result, path, attempt

@@ -25,9 +25,8 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification.compose import compose
-from verification.identity import digest as identity_digest
 from verification.materials import (MaterialError, read_json, read_rust, read_sql,
-                                    read_invocation, sql_obligation, sql_scope_identity,
+                                    read_invocation, sql_obligation,
                                     system_cleanup, sql_cleanup, read_monitor_cleanup)
 from verification.model import Attempt, Scope, UnitKey
 from verification.record import write_record
@@ -46,7 +45,7 @@ class Materials(unittest.TestCase):
         return path
 
     def sql(self, **changes):
-        run = {'kind': 'run', 'schema': 1, 'platform': {'system':'Linux','machine':'x86_64','release':'test'}, 'runner': {'sha256': 'runner'}, 'server': {'sha256': 'server'},
+        run = {'kind': 'run', 'schema': 2, 'platform': {'system':'Linux','machine':'x86_64','release':'test'}, 'runner': {'path': '/programs/runner'}, 'server': {'path': '/programs/server'},
                'config': {'sha256': 'config'}, 'topology': {'cluster_mode': 'cross-process', 'cluster_size': 3},
                'mode': 'verify', 'verification': {'verify_enabled': True, 'float_epsilon': None,
                                                 'record_from': 'reference'}}
@@ -78,9 +77,8 @@ class Materials(unittest.TestCase):
             with path.open('ab') as stream:
                 stream.write(extra)
         observations, errors = read_sql(path, 'now')
-        identity = sql_scope_identity(records[0], records[1], records[1]['suites'][0])
-        scope = Scope('sql-suite:s', ('sql-case:s/a', 'sql-case:s/b'), identity=identity, initial_state='isolated')
-        value = compose({}, 'dev', [Attempt('now', observations, current=True, errors=errors)], [scope])
+        scope = Scope('sql-suite:s', ('sql-case:s/a', 'sql-case:s/b'), initial_state='isolated')
+        value = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations, current=True, errors=errors)], [scope])
         return value['scopes'][0]['verdict'], value, errors
 
     def test_sql_pure_expected_error_and_explain_oracles_satisfy(self):
@@ -108,12 +106,8 @@ class Materials(unittest.TestCase):
         records[2]['oracle']['executed'] = []
         self.assertEqual(self.sql_verdict(records)[0], 'diagnostic_only')
 
-    def test_platform_changes_sql_identity_and_legacy_material_stays_diagnostic(self):
-        records=self.sql()
-        suite=records[1]['suites'][0]
-        first=sql_scope_identity(records[0],records[1],suite)
-        records[0]['platform']=dict(records[0]['platform'],machine='aarch64')
-        self.assertNotEqual(identity_digest(first),identity_digest(sql_scope_identity(records[0],records[1],suite)))
+    def test_missing_platform_remains_diagnostic(self):
+        records = self.sql()
         for missing in (None,{}, {'system':'Linux'}, {'system':'Linux','machine':''}):
             records[0]['platform']=missing
             verdict,_,_=self.sql_verdict(records)
@@ -121,25 +115,21 @@ class Materials(unittest.TestCase):
             observations,_=read_sql(self.sql_file(records),'historical')
             self.assertTrue(all(value.applicability=='diagnostic' for value in observations))
         del records[0]['platform']
-        self.assertIsNone(sql_scope_identity(records[0],records[1],suite)['platform'])
         self.assertEqual(self.sql_verdict(records)[0],'diagnostic_only')
 
-    def test_legacy_system_and_stage_platform_is_never_invented(self):
+    def test_missing_system_and_stage_platform_is_never_invented(self):
         path=self.system()
         for kind,units in [('system-scenario',['system-scenario:test']),('stage',['stage:check'])]:
             value=json.loads(path.read_text());value.update(kind=kind,units=units)
-            value['inputs_start'].pop('platform',None);value['inputs_end'].pop('platform',None)
-            path=self.put('legacy-'+kind+'.json',value)
-            observations,_=read_invocation(path,'historical')
+            value.pop('platform', None)
+            value['invocation_id'] = 'missing-platform-' + kind
+            path=self.put('invocations/' + value['invocation_id'] + '.json',value)
+            observations,_=read_invocation(path,'now')
             self.assertEqual(observations[0].applicability,'diagnostic')
-            self.assertNotIn('platform',observations[0].identity)
 
-    def test_sql_actual_suite_switch_and_fixture_runtime_are_identity_inputs(self):
+    def test_sql_actual_suite_switch_and_oracle_are_required(self):
         records = self.sql()
         suite = records[1]['suites'][0]
-        first = sql_scope_identity(records[0], records[1], suite)
-        records[1]['fixture']['isolated_runtime'] = {'images': {'rest': 'new-image'}}
-        self.assertNotEqual(first, sql_scope_identity(records[0], records[1], suite))
         for switch in (False, None):
             suite['verify_enabled'] = switch
             self.assertEqual(self.sql_verdict(records)[0], 'diagnostic_only')
@@ -257,21 +247,16 @@ class Materials(unittest.TestCase):
                 self.assertTrue(all(o.cleanup=='violation' for o in observations))
 
     def rust(self, terminated=True, doctest=False, tool='[store]\ndir = "/attempt/A"\n'):
-        self.put('inputs/prepared.json', {'schema': 1, 'profile': 'default', 'config_sha256': 'config'})
-        self.put('inputs/test-artifacts.json', {'schema': 1, 'binaries': {'pkg::integration': {'sha256': 'binary'}}})
+        self.put('inputs/prepared.json', {'schema': 2, 'profile': 'default', 'config_sha256': 'config'})
+        self.put('inputs/test-artifacts.json', {'schema': 2, 'binaries': {'pkg::integration': {'path': '/test/binary'}}})
         self.put('inputs/selected-tests.json', {'rust-suites': {'pkg::integration': {'testcases': {
             'test_a': {'filter-match': {'status': 'matches'}}}}}})
         (self.root / 'inputs/tool-config.toml').write_text(tool)
-        identity = {'executable_sha256': 'binary', 'nextest_profile': 'default',
-                    'nextest_config_sha256': 'config', 'runtime_inputs': {}, 'env': {}}
-        self.put('identity/nextest.json', {'schema': 1, 'domain': 'nextest', 'scopes': {
-            'pkg::integration::test_a': {'declared': True, 'inputs_start': identity,
-                                       'inputs_end': identity, 'inputs_stable': True}}})
         self.put('rust-run/cleanup-summary.json', {'schema': 1, 'complete': True, 'ok': True, 'records': [], 'errors': []})
         junit = self.root / 'nextest/default/junit.xml'
         junit.parent.mkdir(parents=True)
         junit.write_text('<testsuites><testsuite name="pkg::integration"><testcase classname="pkg::integration" name="test_a"/></testsuite></testsuites>')
-        index = {'schema': 1, 'complete': False, 'stages': {'nextest': {'returncode': 0, 'errors': []}} if terminated else {},
+        index = {'schema': 2, 'run_id': 'now', 'attempt_id': 'now', 'batch_id': self.root.name, 'complete': False, 'stages': {'nextest': {'returncode': 0, 'errors': []}} if terminated else {},
                  'materials': {'inputs': {'path': 'inputs'}, 'selection': {'path': 'inputs/selected-tests.json'},
                                'test_bindings': {'path': 'inputs/test-artifacts.json'},
                                'tool_config': {'path': 'inputs/tool-config.toml'},
@@ -281,16 +266,13 @@ class Materials(unittest.TestCase):
             index['stages']['doctest'] = {'returncode': 0, 'errors': []}
             self.put('doctest-run/cleanup-summary.json', {'schema': 1, 'complete': True, 'ok': True, 'records': []})
             index['materials']['doctest_cleanup'] = {'path': 'doctest-run/cleanup-summary.json'}
-            self.put('identity/doctest.json', {'schema': 1, 'domain': 'doctest', 'scopes': {'workspace': {
-                'declared': True, 'inputs_start': {'worktree_tree': 'same'}, 'inputs_end': {'worktree_tree': 'same'}, 'inputs_stable': True}}})
         self.put('execution-index.json', index)
-        return identity
 
     def rust_verdicts(self):
         observations, errors = read_rust(self.root, 'now')
-        scopes = [Scope(value.scope, (value.unit,), identity=value.identity, initial_state='immutable')
+        scopes = [Scope(value.scope, (value.unit,), initial_state='immutable')
                   for value in observations]
-        value = compose({}, 'dev', [Attempt('now', observations, current=True, errors=errors)], scopes)
+        value = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations, current=True, errors=errors)], scopes)
         return {scope['key']: scope['verdict'] for scope in value['scopes']}, value
 
     def test_rust_checkpoint_preserves_closed_nextest_after_hard_kill_in_doctest(self):
@@ -309,22 +291,25 @@ class Materials(unittest.TestCase):
         verdicts, _ = self.rust_verdicts()
         self.assertEqual(verdicts['rust-test:pkg::integration::test_a'], 'diagnostic_only')
 
-    def test_rust_output_directory_does_not_enter_identity(self):
+    def test_rust_output_directory_does_not_influence_result(self):
         self.rust()
-        first, _ = read_rust(self.root, 'one')
+        first, _ = read_rust(self.root, 'now')
         (self.root / 'inputs/tool-config.toml').write_text('[store]\ndir = "/different/output"\n')
-        second, _ = read_rust(self.root, 'two')
-        self.assertEqual(first[0].identity, second[0].identity)
+        second, _ = read_rust(self.root, 'now')
+        self.assertEqual(first[0].result, second[0].result)
         self.assertTrue(first[0].record_complete and second[0].record_complete)
 
-    def test_rust_scope_input_confirmation_and_bound_hash_are_required(self):
+    def test_rust_batch_and_referenced_material_must_belong_to_owner(self):
         self.rust()
-        path = self.root / 'identity/nextest.json'
-        document = json.loads(path.read_text())
-        document['scopes']['pkg::integration::test_a']['inputs_end']['env'] = {'changed': 'value'}
-        path.write_text(json.dumps(document))
-        verdicts, _ = self.rust_verdicts()
-        self.assertEqual(verdicts['rust-test:pkg::integration::test_a'], 'not_run')
+        with self.assertRaisesRegex(MaterialError, 'another run, attempt or batch'):
+            read_rust(self.root, 'wrong')
+        path = self.root / 'execution-index.json'
+        index = json.loads(path.read_text())
+        index['materials']['selection'] = {'path': '../another/selected-tests.json'}
+        self.put('execution-index.json', index)
+        observations, errors = read_rust(self.root, 'now')
+        self.assertEqual(observations, [])
+        self.assertIn('outside its owning attempt or batch', errors[0])
 
     def test_rust_doctest_confirmation_is_domain_local(self):
         self.rust(doctest=True)
@@ -336,13 +321,13 @@ class Materials(unittest.TestCase):
         teardown = teardown or {'schema': 1, 'fixture': {'teardown': {'status': 'ok'}, 'resources': []},
                                  'cluster': {'launch': 'ok', 'shutdown': 'ok', 'partial_cleanup': None}}
         shutdown = self.put('scenario-teardown.json', teardown)
-        invocation = {'schema': 1, 'seq': 1, 'kind': 'system-scenario', 'name': 'test',
+        invocation = {'schema': 2, 'run_id': 'now', 'attempt_id': 'now',
+                      'invocation_id': '0001-test', 'seq': 1, 'kind': 'system-scenario', 'name': 'test',
                       'units': ['system-scenario:test'], 'ended_at': 'now', 'exit': {'code': code},
-                      'inputs_start': {'binary': 'server', 'platform':{'system':'Linux','machine':'x86_64'}},
-                      'inputs_end': {'binary': 'server', 'platform':{'system':'Linux','machine':'x86_64'}}, 'inputs_stable': True,
+                      'platform': {'system':'Linux','machine':'x86_64'},
                       'materials': {'evidence': str(evidence), 'teardown': str(shutdown)},
                       'cleanup': {'source': 'producer', 'summary': 'ok'}}
-        path = self.put('0001-test.json', invocation)
+        path = self.put('invocations/0001-test.json', invocation)
         return path
 
     def test_system_passed_evidence_and_actual_error_exit_is_failure(self):
@@ -420,8 +405,8 @@ class Materials(unittest.TestCase):
         paths = list(self.root.rglob('*'))
         before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths if path.is_file()}
         observations, _ = read_invocation(path, 'now')
-        scope = Scope('system-scenario:test', ('system-scenario:test',), identity=observations[0].identity)
-        value = compose({}, 'dev', [Attempt('now', observations, current=True)], [scope])
+        scope = Scope('system-scenario:test', ('system-scenario:test',), initial_state='isolated')
+        value = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations, current=True)], [scope])
         output = self.root / 'composition/result.json'
         write_record(output, value)
         with self.assertRaises(FileExistsError):

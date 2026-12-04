@@ -26,26 +26,26 @@ from verification.model import Attempt, Observation, Scope, UnitKey
 
 A = UnitKey('sql-case', 's/a')
 B = UnitKey('sql-case', 's/b')
-I = {'server_sha256': 'server-v1', 'suite_inputs_sha256': 'suite-v1'}
+RUN = 'verification-run'
 SOURCE = {'commit': 'a' * 40, 'dirty': False}
 
 
 def scope(**changes):
-    values = dict(key='sql-suite:s', units=(A, B), identity=I, initial_state='isolated')
+    values = dict(key='sql-suite:s', units=(A, B), initial_state='isolated')
     values.update(changes)
     return Scope(**values)
 
 
 def obs(unit=A, attempt='current', result='pass', **changes):
-    values = dict(unit=unit, scope='sql-suite:s', attempt=attempt, lifecycle='L', identity=I,
-                  result=result, identity_confirmed=True, record_complete=True,
+    values = dict(unit=unit, scope='sql-suite:s', attempt=attempt, lifecycle='L', run_id=RUN,
+                  result=result, record_complete=True,
                   terminated=result in {'pass', 'fail'}, cleanup='ok', ref=attempt + '/' + str(unit))
     values.update(changes)
     return Observation(**values)
 
 
 def attempt(name='current', results=None, formal=False):
-    return Attempt(name, results if results is not None else [obs(A, name), obs(B, name)],
+    return Attempt(name, RUN, results if results is not None else [obs(A, name), obs(B, name)],
                    formal=formal, current=name == 'current', source=SOURCE)
 
 
@@ -58,8 +58,8 @@ def dispositions(quarantine=False):
 
 
 class Composition(unittest.TestCase):
-    def run_case(self, attempts, scopes=None, layer='dev', baseline=None, confirmations=()):
-        value = compose({}, layer, attempts, scopes or [scope()], baseline, confirmations)
+    def run_case(self, attempts, scopes=None, layer='dev', baseline=None, confirmations=(), source_valid=True):
+        value = compose({'run_id': RUN, 'source_valid': source_valid}, layer, attempts, scopes or [scope()], baseline, confirmations)
         return value, value['scopes'][0]['verdict']
 
     def test_current_pass_and_failure_have_independent_source_and_result(self):
@@ -138,22 +138,20 @@ class Composition(unittest.TestCase):
         _, verdict = self.run_case([old, current])
         self.assertEqual(verdict, 'diagnostic_only')
 
-    def test_suite_identity_change_invalidates_every_case(self):
-        changed = scope(identity=dict(I, suite_inputs_sha256='suite-v2'))
-        _, verdict = self.run_case([attempt('old')], scopes=[changed])
+    def test_source_change_invalidates_every_case(self):
+        value, verdict = self.run_case([attempt('old')], source_valid=False)
         self.assertEqual(verdict, 'not_run')
+        self.assertFalse(value['layer_ok'])
 
-    def test_missing_initial_state_or_declared_inputs_blocks_history(self):
-        for changes in ({'initial_state': None}, {'inputs_declared': False}):
-            _, verdict = self.run_case([attempt('old')], scopes=[scope(**changes)])
-            self.assertEqual(verdict, 'diagnostic_only')
-        value, verdict = self.run_case([attempt()], scopes=[scope(initial_state=None, inputs_declared=False)])
+    def test_other_run_cannot_contribute_coverage(self):
+        other = Attempt('other', 'different-run')
+        with self.assertRaisesRegex(ValueError, 'another verification run'):
+            self.run_case([other])
+
+    def test_same_run_complete_lifecycle_does_not_require_a_reuse_contract(self):
+        value, verdict = self.run_case([attempt('old')], scopes=[scope(initial_state=None)])
         self.assertEqual(verdict, 'satisfied')
-
-    def test_unconfirmed_identity_never_supplies_coverage(self):
-        value, verdict = self.run_case([attempt(results=[obs(identity_confirmed=False), obs(B)])])
-        self.assertEqual(verdict, 'diagnostic_only')
-        self.assertEqual(value['scopes'][0]['observations'][0]['category'], 'coverage_gap')
+        self.assertTrue(value['layer_ok'])
 
     def test_per_scope_confirmation_survives_missing_attempt_end(self):
         # No source-end or batch completion appears in the model by design.
@@ -193,24 +191,25 @@ class Composition(unittest.TestCase):
         self.assertEqual(verdict, 'diagnostic_only')
 
     def test_stale_known_failure_requires_applicable_canonical_pass(self):
-        for changes in ({'identity': {'different': 'input'}}, {'identity_confirmed': False},
-                        {'applicability': 'diagnostic'}):
-            value, _ = self.run_case([attempt(results=[obs(**changes), obs(B)])], baseline=dispositions())
-            self.assertEqual(value['scopes'][0]['stale_known_failures'], [])
+        value, _ = self.run_case([attempt(results=[obs(applicability='diagnostic'), obs(B)])],
+                                 baseline=dispositions())
+        self.assertEqual(value['scopes'][0]['stale_known_failures'], [])
+        value, _ = self.run_case([attempt()], baseline=dispositions(), source_valid=False)
+        self.assertEqual(value['scopes'][0]['stale_known_failures'], [])
         value, _ = self.run_case([attempt()], baseline=dispositions())
         self.assertEqual(len(value['scopes'][0]['stale_known_failures']), 1)
 
     def test_scope_and_observation_inputs_are_not_mutated(self):
         current = attempt()
         before = copy.deepcopy(current)
-        compose({}, 'dev', [current], [scope()])
+        compose({'run_id': RUN}, 'dev', [current], [scope()])
         self.assertEqual(current, before)
 
     def test_deferred_and_modes_remain_explicit_gaps(self):
         loom = UnitKey('stage', 'memory-model:loom', 'loom')
-        declaration = Scope(str(loom), (loom,), identity={'mode': 'loom'})
-        value = compose({}, 'dev', [], [declaration])
-        self.assertEqual(value['scopes'][0]['verdict'], 'not_run')
+        declaration = Scope(str(loom), (loom,), executor='independent')
+        value = compose({'run_id': RUN}, 'dev', [], [declaration])
+        self.assertEqual(value['scopes'], [])
         _, verdict = self.run_case([], scopes=[scope(deferred={'reason': 'heavy input missing', 'backstop': 'full run'})])
         self.assertEqual(verdict, 'deferred')
 

@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -184,51 +184,18 @@ impl FailureArtifactRecorder {
 
     pub(crate) fn record_build_provenance(
         &self,
-        base_dir: &Path,
+        run: &serde_json::Value,
         profile: novarocks_cluster_harness::LaunchProfile,
         mode: crate::cluster::ClusterMode,
         backend_count: usize,
-    ) -> Result<()> {
-        let binary_fact = |path: PathBuf| -> Result<serde_json::Value> {
-            let path = path.canonicalize()?;
-            let mut file = fs::File::open(&path)?;
-            let mut hash = Sha256::new();
-            let mut buffer = [0_u8; 65536];
-            loop {
-                let read = file.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                hash.update(&buffer[..read]);
-            }
-            Ok(
-                serde_json::json!({"path": path, "sha256": format!("{:x}", hash.finalize()),
-                "compiled_capabilities": "unknown", "effective_cargo_profile": "unknown"}),
-            )
-        };
-        let git = |args: &[&str]| -> Option<String> {
-            std::process::Command::new("git")
-                .current_dir(base_dir)
-                .args(args)
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        };
-        let server = crate::cluster::discover_novarocks_binary(base_dir)
-            .and_then(&binary_fact)
-            .unwrap_or_else(|error| serde_json::json!({"source_error": format!("{error:#}")}));
-        let runner = std::env::current_exe()
-            .map_err(anyhow::Error::from)
-            .and_then(binary_fact)?;
+    ) {
         self.record_provenance("build-and-launch".to_string(), serde_json::json!({
-            "source_head": git(&["rev-parse", "HEAD"]), "source_worktree_status": git(&["status", "--porcelain"]),
-            "runner": runner, "server": server,
+            "source": run["source"], "verification_run": run["verification_run"],
+            "runner": run["runner"], "server": run["server"],
             "requested_launch_profile": format!("{profile:?}"), "cluster_mode": format!("{mode:?}"),
             "requested_backend_count": backend_count,
-            "capability_note": "Binary hashes identify content. Each actual cross-process role launch separately checks and retains its binary-native build-info before spawn; unknown compiler settings remain unknown and self-report does not certify release acceptance."
+            "capability_note": "Each cross-process role launch checks and retains the program's build-info before spawn. Compiler settings may be unknown."
         }));
-        Ok(())
     }
 
     fn provenance_json(&self) -> Result<String> {
