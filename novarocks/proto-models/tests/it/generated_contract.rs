@@ -223,46 +223,37 @@ fn the_catalog_contribution_is_carried_only_by_a_participation() {
 }
 
 #[test]
-fn native_compatibility_identity_fields_are_exact_and_append_only() {
+fn node_version_is_optional_on_the_wire_and_retired_identity_tags_are_reserved() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-    for (message_name, field_name, field_number) in [
-        (
-            "novarocks.BackendProcessDescriptor",
-            "native_compatibility_id",
-            5,
-        ),
-        (
-            "novarocks.EstablishParticipationRequest",
-            "native_compatibility_id",
-            7,
-        ),
+    for (message_name, retired_tag) in [
+        ("novarocks.BackendProcessDescriptor", 5),
+        ("novarocks.AcquireParticipationAdmissionTicketRequest", 3),
+        ("novarocks.EstablishParticipationRequest", 7),
     ] {
-        let message = pool
-            .get_message_by_name(message_name)
-            .unwrap_or_else(|| panic!("{message_name} descriptor"));
-        let field = message
-            .get_field_by_name(field_name)
-            .unwrap_or_else(|| panic!("{message_name}.{field_name} descriptor"));
-        assert_eq!(field.number(), field_number);
-        assert_eq!(
-            field.kind().as_message().unwrap().full_name(),
-            "novarocks.NativeCompatibilityId"
+        let message = pool.get_message_by_name(message_name).unwrap();
+        assert!(
+            message
+                .reserved_ranges()
+                .any(|range| range.contains(&retired_tag))
+        );
+        assert!(
+            message
+                .reserved_names()
+                .any(|name| name == "native_compatibility_id")
         );
     }
-    let identity = pool
-        .get_message_by_name("novarocks.NativeCompatibilityId")
-        .expect("NativeCompatibilityId descriptor");
-    assert_eq!(identity.fields().count(), 1);
-    let value = identity
-        .get_field_by_name("value")
-        .expect("identity value field");
-    assert_eq!(value.number(), 1);
+    let descriptor = pool
+        .get_message_by_name("novarocks.BackendProcessDescriptor")
+        .unwrap();
+    let version = descriptor.get_field_by_name("node_version").unwrap();
+    assert_eq!(version.number(), 10);
+    assert!(matches!(version.kind(), prost_reflect::Kind::String));
+    assert!(version.supports_presence());
 
     // The retired fragment lifecycle answered a mismatch with its own
     // `QUERY_INIT_REJECTED_COMPATIBILITY_MISMATCH`. That vocabulary went with
-    // the Init RPC; the identity itself still travels on the establish above,
-    // and a mismatch is refused through the task protocol's own outcome set.
+    // the Init RPC.
     assert!(
         pool.get_enum_by_name("novarocks.QueryInitOutcome")
             .is_none(),
@@ -1662,13 +1653,18 @@ fn the_operation_outcome_enum_reserves_the_client_only_category() {
         outcome.reserved_ranges().any(|range| range.contains(&16)),
         "the unknown-transport value must stay reserved"
     );
+    assert!(outcome.reserved_ranges().any(|range| range.contains(&17)));
+    assert!(
+        outcome
+            .reserved_names()
+            .any(|name| name == "TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH")
+    );
     // Every remaining value is a real category a backend can report.
     for expected in [
         "TASK_OPERATION_OUTCOME_ACCEPTED",
         "TASK_OPERATION_OUTCOME_IDEMPOTENT",
         "TASK_OPERATION_OUTCOME_OPERATION_TIMED_OUT",
         "TASK_OPERATION_OUTCOME_IDENTITY_MISMATCH",
-        "TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH",
         "TASK_OPERATION_OUTCOME_DOMAIN_CONFLICT",
         "TASK_OPERATION_OUTCOME_LEASE_EXPIRED",
         "TASK_OPERATION_OUTCOME_RELEASE_NOT_READY",
@@ -1681,13 +1677,6 @@ fn the_operation_outcome_enum_reserves_the_client_only_category() {
             "{expected} must exist"
         );
     }
-    assert_eq!(
-        outcome
-            .get_value_by_name("TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH")
-            .expect("compatibility mismatch outcome")
-            .number(),
-        17
-    );
     // A create replay is decided by identity and lifecycle, so a differing
     // body is not a category a backend can report. The retired value and name
     // stay reserved so neither can come back with another meaning.
@@ -1817,7 +1806,7 @@ fn admission_ticket_contract_is_exact_and_append_only() {
     let request = pool
         .get_message_by_name("novarocks.AcquireParticipationAdmissionTicketRequest")
         .expect("admission ticket request descriptor");
-    assert_eq!(request.fields().count(), 4);
+    assert_eq!(request.fields().count(), 3);
     assert_eq!(
         request
             .get_field_by_name("participation")
@@ -1832,14 +1821,6 @@ fn admission_ticket_contract_is_exact_and_append_only() {
             .number(),
         2
     );
-    let compatibility = request
-        .get_field_by_name("native_compatibility_id")
-        .expect("native compatibility identity");
-    assert_eq!(compatibility.number(), 3);
-    assert!(matches!(
-        compatibility.kind(),
-        prost_reflect::Kind::Message(_)
-    ));
     let admission_epoch = request
         .get_field_by_name("admission_epoch_capability")
         .expect("admission epoch capability");

@@ -365,7 +365,6 @@ enum TaskProtocolFailureReason {
     OwnerFailed,
     OperationTimedOut,
     IdentityMismatch,
-    CompatibilityMismatch,
     ParticipationNotEstablished,
     ParticipationConflict,
     DomainConflict,
@@ -383,7 +382,6 @@ impl TaskProtocolFailureReason {
             OperationOutcome::OwnerFailed => Self::OwnerFailed,
             OperationOutcome::OperationTimedOut => Self::OperationTimedOut,
             OperationOutcome::IdentityMismatch => Self::IdentityMismatch,
-            OperationOutcome::CompatibilityMismatch => Self::CompatibilityMismatch,
             OperationOutcome::ParticipationNotEstablished => Self::ParticipationNotEstablished,
             OperationOutcome::ParticipationConflict => Self::ParticipationConflict,
             OperationOutcome::DomainConflict => Self::DomainConflict,
@@ -419,7 +417,6 @@ impl novarocks_execution_contract::failure::FailureProjection for TaskProtocolFa
                     novarocks_coordination_contract::TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
                 );
             }
-            Self::CompatibilityMismatch => (FailureClass::Invariant, 16),
             Self::ParticipationNotEstablished => (FailureClass::Invariant, 17),
             Self::ParticipationConflict => (FailureClass::Invariant, 18),
             Self::DomainConflict => (FailureClass::Invariant, 19),
@@ -460,7 +457,6 @@ pub struct EstablishAuthorizationFacts {
     pub operation_id: TaskOperationId,
     pub ticket_id: novarocks_execution_contract::AdmissionTicketId,
     pub semantics: novarocks_execution_contract::EstablishSemanticIdentity,
-    pub native_compatibility_id: novarocks_types::NativeCompatibilityId,
 }
 /// A projection of one canonical Worker acknowledgement, with its original
 /// physical send generation. This value conveys no transport or issue authority.
@@ -660,7 +656,6 @@ pub fn project_attempt_message(
                         operation_id: *operation_id,
                         ticket_id: original.ticket_id,
                         semantics: original.semantics,
-                        native_compatibility_id: original.native_compatibility_id,
                     }
                 }
                 Auth::ReauthorizeEstablish {

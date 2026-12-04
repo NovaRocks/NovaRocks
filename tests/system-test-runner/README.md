@@ -33,7 +33,7 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 
 `--fixture-budget-secs` 表示整个CLI调用的预算（默认3600），先于scenario launch_config副作用准入；`--timeout-secs`进一步收窄每个scenario工作期限，不延长原完整期限。fixture、FE/BE首次启动/重启/执行、嵌套producer与teardown继承同一run identity和时钟，并通过独立 `NOVA_FIXTURE_RUN_STORAGE` 继承固定运行范围；普通JDBC位置不依赖namespace location，rename与显式/CTAS使用同一归属谓词。运行期到期由原monitor停止并等待真实进程组退出，即使payload原生exit0也保持FAIL；清理使用原完整期限的reserve，清理错误独立保留。每个prepared cluster有唯一deployment ID，重启稳定。vended保留私有REST，只有准确run scope的MinIO共享，真实双STS语义保持；未确认私有writer退出时不清共享IAM/S3。机器维护与TTL边界见 [ADR-0191](../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
 
-CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除兼容场景与其它显式专项。Paimon 及 mixed UEA4 暂停项继续显示 DISABLED 并在 fixture/launch 前拒绝显式选择，production provider 仍注册。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
+CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除显式专项与暂停场景。Paimon 及 mixed UEA4 暂停项继续显示 DISABLED 并在 fixture/launch 前拒绝显式选择，production provider 仍注册。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
 
 ## 声明与收束材料
 
@@ -51,7 +51,7 @@ UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/
 
 Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload 占用。只有原 owner `available=1` 才可用于界限和归零判断；不可观测不是零，也不跨时间拼装容量界。SQL 结果逐行核对独立唯一整数域。QueryOwner 的 deadline/cancel、原 RPC/解码/发送 guard 的退出、SQL actor join、query resource 收敛及角色 shutdown 各自保留，不能互相替代。本轮受影响场景验证不覆盖用户延后的 benchmark、完整默认或兼容集合。
 
-`--list-declarations` 不启动 fixture/cluster，输出 schema 1 的完整注册集合，包括 default、explicit、compatibility、paused/paused_reason，以及原生 `declaration` 中的 `impact.paths`、`env_inputs`（value/file-content）、`initial_state`、`basis`、`heavy`。它是 `dev-verify.sh` 的场景影响来源；shell 不另存场景表。声明初始状态只接受已有隔离、复位或不可变事实，未证明的状态保留 null。暂停项仍拒绝执行；显式/重项不能当作暂停。
+`--list-declarations` 不启动 fixture/cluster，输出 schema 1 的完整注册集合，包括 default、explicit、paused/paused_reason，以及原生 `declaration` 中的 `impact.paths`、`env_inputs`（value/file-content）、`initial_state`、`basis`、`heavy`。它是 `dev-verify.sh` 的场景影响来源；shell 不另存场景表。声明初始状态只接受已有隔离、复位或不可变事实，未证明的状态保留 null。暂停项仍拒绝执行；显式/重项不能当作暂停。
 
 每个场景在 cluster shutdown 和 fixture teardown 后另写 schema 1 `scenario-teardown.json`，无论断言通过还是失败；`scenario-evidence.json` schema 5 保持原合同。收束材料分别给出 fixture launch_config、teardown 状态/错误、外部 resources，cluster launch、shutdown、error 和 partial_cleanup。部分 cluster 启动失败会注明由 monitor 补证，不能由一次总退出码推断清理。缺记录或缺必需 monitor/资源终态一律未知。`tools/ci` 调用 owner 在执行前后写 invocation 和范围身份，关联这两份材料；直接 CLI 的本地输出仍需完整材料才能组合。
 
@@ -63,7 +63,7 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 ## 产物与有限授权
 
-普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。兼容变体从实际 Cargo artifact 独立复制，启动及 restart 前保持准确程序与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
+普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。各角色启动及重启都从主 Server 读取实际 build-info，并继续按准确角色与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
 
 ## 受管角色、诊断与材料
 
@@ -75,26 +75,12 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 本库只接管明确受管的 payload，不宣称 Docker、外部数据库实例、逃离组的后代或所有 raw spawn 已被 containment。容器中的锁/运行材料目录需显式挂载支持的本地 APFS/ext/XFS/Btrfs/tmpfs，overlay 拒绝受管登记。API、raw 调用范围及 native Linux x86_64 未验证状态见 [test-support README](../test-support/README.md)，正式结果的 `execution-index.json` schema 1 和原生报告位置见 [CI README](../../tools/ci/README.md)。
 
-## 兼容专项与程序需求
+## 集群成员与就绪
 
-原生 `--list-compatibility [--only <exact>]` 列举兼容集合，`--list-binary-requirements --only <exact>` 输出所选场景完整生命周期的需求并集。shell 不维护另一张场景注册表。独立入口为：
-
-```bash
-tools/ci/native-compatibility-ci.sh
-tools/ci/native-compatibility-ci.sh --only native-compatibility/mixed-build-same-island
-```
-
-| 场景（均在 native-compatibility/） | 性质与主 Server 以外的程序 |
-|---|---|
-| mixed-build-same-island | Compatible 共存；诊断 identity 不改变兼容材料 |
-| raw-establish-compatibility-admission | 原生准入/拒绝，无额外程序 |
-| other-island-hard-cut | Compatible 与 OtherIsland 的硬拒绝 |
-| target-island-cutover | Compatible、OtherIsland；后续目标岛启动也需要 OtherIsland |
-| island-drain-and-replacement | Compatible、OtherIsland；预冻结 replacement 程序与 grants，实际 restart |
-
-上述场景消费本地 SQLite/动态 catalog 基础配置、harness 私有端口/目录和 Native trust，无 REST/MinIO/Spark/外部 MySQL 前置。cutover 同时两套 1FE+3BE，需要容量和 peer 授权；drain/replacement 需要 Unix SIGTERM。缺前置保留失败或 required-but-not-run，不用 fake 编排结果替代。原生 owner 为新增场景声明实际 fixture 和后继 launch 需求。
-
-默认功能 CI 不准备变体；专项按需求并集每种只准备一次，不运行普通全量。何时选择专项与维护责任见 [兼容选择策略](../../docs/guides/development/test-governance.md#兼容专项的选择)。
+`membership/self-registration` 核对三个独立 BE 的进程身份、FE 与 SQL 节点版本和主 Server 自报。
+`membership/drain-and-replacement` 观察可调度 BE 从三个降到零，用同一程序在原地址重启一台
+BE，再核对新进程、集群就绪与分布式 SQL。版本不符的放置判断由 FE 拓扑测试覆盖。
+`exchange/unit-replay` 继续检查原生 BE 数据面的未知路由拒绝和有序重放。
 
 Most scenarios build their Iceberg warehouse on the local filesystem under
 the harness runtime directory. The vended credential scenarios and the default

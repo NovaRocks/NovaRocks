@@ -21,11 +21,11 @@ Kubernetes 可将目录作为只读 ConfigMap/Secret volume 挂载。SQLite carr
 只有 catalog bootstrap 完成且 FE 接收新 workload 时才返回 200。每个 catalog 的局部不可用不必让
 base readiness 失败，应从 state/metrics 另行观测。
 
-蓝绿切换顺序是：先等待 green `/readyz`，在 LB/Gateway external deactivate blue，再向 blue FE
-发送 `SIGTERM`。旧 FE 的 Trino 入口在 drain 后拒绝新 statement；已准入 attempt 继续到
-内部 deadline。不要依赖 LB 摘流本身实现这个线性化边界。
+用 `GET /cluster-readyz` 检查集群能否接受计算请求。FE 基础就绪且至少一个同发布版本的 BE 已可调度时返回 200。计划切换时还应核对预期 BE 数。
 
-Kubernetes 示例：
+蓝绿部署使用独立的发现端点和部署共享秘密。等待 green 集群就绪后，在负载均衡器或 Trino Gateway 激活 green。确认 green 已健康且可路由后停用 blue 的新查询路由。已提交查询的后续请求按 query id 送回原 FE。等 blue 的排队和运行查询归零后，向 blue FE 发送 `SIGTERM`。SIGTERM 关闭该 FE 的新语句准入，已准入 attempt 可以继续到原内部期限。
+
+Kubernetes FE Pod 使用基础就绪探针。外部路由在升级时另查集群就绪。
 
 ```yaml
 spec:

@@ -27,7 +27,7 @@ use novarocks_failpoint::session::DomainGrant;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Mutex,
     time::Instant,
 };
@@ -85,7 +85,7 @@ impl SelectedStatement {
         self.arm_client_query_on(context.handle(), client_query_id, sql, deadline)
     }
 
-    /// The explicit handle is the actual compatibility island, never a fallback.
+    /// The explicit handle is the selected secondary cluster.
     pub fn arm_client_query_on(
         &self,
         handle: &mut dyn TestClusterOwner,
@@ -196,10 +196,9 @@ impl SqlIntentOwner {
         specs: Vec<StatementSpec>,
         replacements: &[usize],
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
-        self.freeze_internal(specs, replacements, cluster_size, binary, deadline, None)
+        self.freeze_internal(specs, replacements, cluster_size, deadline, None)
     }
 
     /// Grants the target backend's first coordinated drain while the selected
@@ -209,14 +208,12 @@ impl SqlIntentOwner {
         spec: StatementSpec,
         backend: usize,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         self.freeze_internal(
             vec![spec],
             &[backend],
             cluster_size,
-            binary,
             deadline,
             Some(StatementRefinement::WorkerDrain(backend)),
         )
@@ -228,14 +225,12 @@ impl SqlIntentOwner {
         &self,
         specs: Vec<StatementSpec>,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         self.freeze_internal(
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
             Some(StatementRefinement::RootObservation),
         )
@@ -247,7 +242,6 @@ impl SqlIntentOwner {
         specs: Vec<StatementSpec>,
         replacements: &[usize],
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         ensure!(
@@ -261,7 +255,6 @@ impl SqlIntentOwner {
             specs,
             replacements,
             cluster_size,
-            binary,
             deadline,
             Some(StatementRefinement::BeforeSchemaFailure),
         )
@@ -273,7 +266,6 @@ impl SqlIntentOwner {
         specs: Vec<StatementSpec>,
         statement_index: usize,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         let selected = specs
@@ -295,7 +287,6 @@ impl SqlIntentOwner {
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
             Some(StatementRefinement::RemoteWriterSender(statement_index)),
         )
@@ -306,7 +297,6 @@ impl SqlIntentOwner {
         specs: Vec<StatementSpec>,
         statement_index: usize,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         let selected = specs
@@ -323,7 +313,6 @@ impl SqlIntentOwner {
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
             Some(StatementRefinement::MarkJoinBuild(statement_index)),
         )
@@ -335,7 +324,6 @@ impl SqlIntentOwner {
         specs: Vec<StatementSpec>,
         statement_index: usize,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
         let selected = specs
@@ -354,7 +342,6 @@ impl SqlIntentOwner {
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
             Some(StatementRefinement::TerminalSplitReplay(statement_index)),
         )
@@ -365,7 +352,6 @@ impl SqlIntentOwner {
         specs: Vec<StatementSpec>,
         replacements: &[usize],
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
         refinement: Option<StatementRefinement>,
     ) -> Result<ClusterTestSessionPlan> {
@@ -514,7 +500,7 @@ impl SqlIntentOwner {
             .collect();
         for (role, launch) in launches {
             if launch.grants.is_empty() {
-                plan.authorize_ordinary_launch(&launch.reference, binary.to_path_buf())?;
+                plan.authorize_ordinary_launch(&launch.reference)?;
             } else {
                 let owner = match role {
                     RoleSlot::Frontend => "novarocks-frontend-application",
@@ -528,7 +514,6 @@ impl SqlIntentOwner {
                         (owner.into(), "test-controls".into()),
                     ],
                 )?;
-                plan.set_launch_binary(&launch.reference, binary.to_path_buf())?;
             }
         }
         let mut unique = BTreeSet::new();
@@ -539,7 +524,7 @@ impl SqlIntentOwner {
                 "invalid or duplicate Native replacement role"
             );
             let reference = plan.reserve_launch(RoleSlot::Backend(index))?;
-            plan.authorize_ordinary_launch(&reference, binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&reference)?;
             replacement_references.push(reference);
         }
         plan.validate_selected_intents(cluster_size)?;
@@ -589,13 +574,12 @@ mod tests {
     #[test]
     fn remote_writer_selection_declares_both_candidates_before_launch_without_touching_other_statements()
      {
-        let binary = std::env::current_exe().unwrap();
         let owner = SqlIntentOwner::default();
         let mut incomplete = spec("INSERT INTO t SELECT * FROM s");
         incomplete.faults = vec![(0, "task-execution-failure")];
         assert!(
             owner
-                .freeze_remote_writer_sender(vec![incomplete], 0, 3, &binary, deadline())
+                .freeze_remote_writer_sender(vec![incomplete], 0, 3, deadline())
                 .is_err()
         );
         let mut selected = spec("INSERT INTO t SELECT * FROM s");
@@ -612,7 +596,6 @@ mod tests {
                 vec![selected, spec("INSERT INTO t VALUES (1)")],
                 0,
                 3,
-                &binary,
                 deadline(),
             )
             .unwrap();
@@ -642,18 +625,11 @@ mod tests {
 
     #[test]
     fn same_sql_has_separate_once_submissions_and_fault_does_not_spill_to_baseline() {
-        let binary = std::env::current_exe().unwrap();
         let owner = SqlIntentOwner::default();
         let mut fault = spec("SELECT sleep(10)");
         fault.faults.push((0, "create-task-rejected-after-apply"));
         let plan = owner
-            .freeze(
-                vec![fault, spec("SELECT sleep(10)")],
-                &[],
-                3,
-                &binary,
-                deadline(),
-            )
+            .freeze(vec![fault, spec("SELECT sleep(10)")], &[], 3, deadline())
             .unwrap();
         let selected = owner.take(0).unwrap();
         let baseline = owner.take(1).unwrap();
@@ -684,7 +660,6 @@ mod tests {
     }
     #[test]
     fn attempt_refinement_is_finite_and_never_mixes_first_actual_with_explicit() {
-        let binary = std::env::current_exe().unwrap();
         let owner = SqlIntentOwner::default();
         let mut statement = spec("SELECT 1");
         statement.observations = vec![
@@ -700,15 +675,10 @@ mod tests {
             ),
         ];
         let plan = owner
-            .freeze(vec![statement], &[0, 1, 2], 3, &binary, deadline())
+            .freeze(vec![statement], &[0, 1, 2], 3, deadline())
             .unwrap();
         let summaries = plan.planned_launch_summaries();
         let launches = summaries.as_array().unwrap();
-        assert!(
-            launches
-                .iter()
-                .all(|launch| launch["binary"] == json!(binary))
-        );
         for index in 0..3 {
             let backend_launches = launches
                 .iter()
@@ -743,16 +713,11 @@ mod tests {
                 Some(2),
             ),
         ];
-        assert!(
-            owner
-                .freeze(vec![mixed], &[], 3, &binary, deadline())
-                .is_err()
-        );
+        assert!(owner.freeze(vec![mixed], &[], 3, deadline()).is_err());
         assert!(owner.take(0).is_err());
     }
     #[test]
     fn oversized_role_declaration_is_rejected_before_owner_publication() {
-        let binary = std::env::current_exe().unwrap();
         let owner = SqlIntentOwner::default();
         use novarocks_failpoint::observation_marker::ObservationAction::{
             TaskProtocol, WriterMarker,
@@ -769,10 +734,7 @@ mod tests {
                 statement
             })
             .collect();
-        let error = owner
-            .freeze(statements, &[], 3, &binary, deadline())
-            .err()
-            .unwrap();
+        let error = owner.freeze(statements, &[], 3, deadline()).err().unwrap();
         assert_eq!(
             error.to_string(),
             "selected role declaration exceeds its bounded input size"

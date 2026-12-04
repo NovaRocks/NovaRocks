@@ -175,7 +175,6 @@ enum AbortInputRetirement {
 pub(super) struct OriginalPortJobs {
     pub(super) endpoints: Arc<AttemptPortEndpoints>,
     establish: Option<Arc<super::AttemptEstablishMaterial>>,
-    compatibility: novarocks_types::NativeCompatibilityId,
     receipts: Arc<super::super::port::abort::AbortReceiptTable>,
     reader: super::super::port::control::ControlReaderObligation,
     reader_closed: bool,
@@ -196,7 +195,6 @@ impl OriginalPortJobs {
     pub(super) fn new(
         endpoints: Arc<AttemptPortEndpoints>,
         establish: Arc<super::AttemptEstablishMaterial>,
-        compatibility: novarocks_types::NativeCompatibilityId,
         receipts: Arc<super::super::port::abort::AbortReceiptTable>,
         reader: super::super::port::control::ControlReaderObligation,
         logical: &crate::query_execution::logical_binding::BoundLogicalPorts,
@@ -216,7 +214,6 @@ impl OriginalPortJobs {
         Self {
             endpoints,
             establish: Some(establish),
-            compatibility,
             receipts,
             reader,
             reader_closed: false,
@@ -287,7 +284,7 @@ impl OriginalPortJobs {
                 self.establish
                     .as_ref()
                     .expect("original live Establish material")
-                    .authorization_facts(participation, operation_id, self.compatibility)
+                    .authorization_facts(participation, operation_id)
             },
             &mut |participation, operation, generation| {
                 self.receipts.resolve(participation, operation, generation)

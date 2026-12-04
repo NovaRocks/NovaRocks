@@ -24,7 +24,7 @@ use super::{PreparedKeyBatch, invariant};
 use crate::{exec::hash_table::allocation::AggregateVec, runtime::task::ExecutionResult};
 use novarocks_value_arrays::ValueViolation;
 
-// Frozen within the exact material island; not an instance-local hash seed.
+// Deterministic across instances of the same release.
 const CONTENT_FINGERPRINT_SEED: u64 = 0x4e52_434f_4e54_454e;
 
 impl PreparedKeyBatch<'_> {

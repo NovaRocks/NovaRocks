@@ -123,7 +123,6 @@ impl Scenario for AcceptedAfterAckDrop {
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -136,14 +135,12 @@ impl Scenario for AcceptedAfterAckDrop {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![retry_spec(), candidate_spec()],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -164,7 +161,6 @@ impl Scenario for CancelWithTerminalAckReplay {
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -177,14 +173,12 @@ impl Scenario for CancelWithTerminalAckReplay {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze_terminal_split_replay(
             vec![cancel_spec()],
             0,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -202,7 +196,6 @@ impl Scenario for Ncp5PartitionedFeedbackPruning {
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -226,7 +219,6 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -239,7 +231,6 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -248,7 +239,6 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
             )],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -269,7 +259,6 @@ impl Scenario for Ncp5FeedbackUnavailable {
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -282,14 +271,12 @@ impl Scenario for Ncp5FeedbackUnavailable {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![feedback_spec("runtime-filter-feedback-unavailable")],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -310,7 +297,6 @@ impl Scenario for Nid2ForeignAttemptRejection {
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -323,14 +309,12 @@ impl Scenario for Nid2ForeignAttemptRejection {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![feedback_spec("runtime-filter-feedback-foreign-attempt")],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -352,7 +336,6 @@ impl Scenario for NativeTrustDirectional {
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -372,14 +355,12 @@ impl Scenario for NativeTrustDirectional {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze_terminal_split_replay(
             vec![retry_spec(), cancel_spec(), candidate_spec()],
             1,
             cluster_size,
-            binary,
             deadline,
         )?))
     }

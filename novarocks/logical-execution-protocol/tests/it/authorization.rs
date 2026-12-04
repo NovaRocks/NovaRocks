@@ -23,7 +23,7 @@ use novarocks_execution_contract::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef,
 };
-use novarocks_types::{BackendProcessId, FrontendProcessId, NativeCompatibilityId};
+use novarocks_types::{BackendProcessId, FrontendProcessId};
 use std::{num::NonZeroU64, time::Duration};
 fn participation(index: u128) -> ParticipationRef {
     ParticipationRef::new(
@@ -51,7 +51,6 @@ fn closing_authority_rejects_new_issues_but_settles_the_original_admission() {
         OperationIds::new(IdSeed::new(300, 100)).issue(),
         p,
         LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
     );
     let token = AttemptRequestToken::new(NonZeroU64::new(1).unwrap());
@@ -148,7 +147,6 @@ fn contacted() -> (Fixture, ParticipationRef) {
         OperationIds::new(IdSeed::new(301, 100)).issue(),
         p,
         LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
     );
     f.port(AttemptToLogicalBody::AuthorizationRequest {
@@ -267,7 +265,6 @@ fn manifest_member_admission_resource_exhausted_is_retryable() {
         OperationIds::new(IdSeed::new(3301, 100)).issue(),
         p,
         LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
     );
     let token = AttemptRequestToken::new(NonZeroU64::new(1).unwrap());

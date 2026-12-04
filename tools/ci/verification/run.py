@@ -23,7 +23,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import subprocess
 import sys
 
@@ -214,12 +213,6 @@ def system_argv(native,item,output):
     # Match the native shell owner's argv order as well as its effective inputs.
     argv = [native['receipt']['novarocks-system-tests']['path'],
         '--binary',native['receipt']['novarocks']['path']]
-    for role in ('compatible','other-island'):
-        binding = native.get('system_variants', {}).get(role)
-        if binding:
-            if identity_snapshot.digest(binding['path']) != binding['sha256']:
-                raise ValueError('prepared System variant changed: ' + role)
-            argv += ['--' + role + '-binary', binding['path']]
     argv += ['--config',str(repo/'tools/ci/fixtures/system-scenarios-base.toml'),
         '--artifact-root',str(output),'--cluster-size','3','--timeout-secs','900','--only',item['name']]
     return argv
@@ -249,84 +242,6 @@ def system_spec(native,item):
             'declared':declaration.get('env_inputs') is not None}
 
 
-def prepare_system_variants(repo, native, chosen, root):
-    """Reuse the owner helper's variant builds and exact main-graph restoration."""
-    items = [item for item in chosen['system_scenarios'] if not item.get('paused')]
-    if not items:
-        native['system_variants_prepared']=True
-        return
-    argv = [native['receipt']['novarocks-system-tests']['path'], '--list-binary-requirements']
-    for item in items:
-        argv += ['--only', item['name']]
-    requirements = subprocess.check_output(argv, cwd=repo, text=True).splitlines()
-    if not requirements or any(role not in {'primary','compatible','other-island'} for role in requirements):
-        raise ValueError('invalid native System program requirements')
-    if set(requirements) == {'primary'}:
-        native['system_variants_prepared']=True
-        return
-    output = exclusive(Path(root) / 'preparations', 'system-variants')
-    (output / 'requirements.txt').write_text('\n'.join(requirements) + '\n')
-    shell = r'''source "$1/tools/ci/lib/system_scenarios.sh"
-REPO_ROOT="$1"
-NOVA_CI_ARTIFACT_RECEIPT="$2"
-export NOVA_CI_ARTIFACT_RECEIPT
-ci_prepare_system_scenario_binaries "$3" dev "$4/fixtures" "$5" "$4/build.log" "$4/requirements.txt" || exit $?
-python3 - "$4/bindings.json" "$SYSTEM_SCENARIO_PRIMARY_BINARY" "$SYSTEM_SCENARIO_COMPATIBLE_BINARY" "$SYSTEM_SCENARIO_OTHER_ISLAND_BINARY" "$1/tools/ci/lib" <<'BINDINGS'
-import json,sys
-sys.path.insert(0,sys.argv[5])
-from identity_snapshot import digest
-value={role:{'path':path,'sha256':digest(path)} for role,path in zip(['primary','compatible','other-island'],sys.argv[2:5]) if path}
-with open(sys.argv[1],'x') as stream:json.dump(value,stream,indent=2)
-BINDINGS
-'''
-    command = ['bash','-c',shell,'system-variants',str(Path(repo).resolve()),str(Path(native['inputs'])/'artifacts.json'),
-               native['receipt']['novarocks']['path'],str(output),output.name]
-    write_record(output/'command.json', {'argv':command,'cwd':str(repo)})
-    with (output/'stdout.log').open('xb') as out, (output/'stderr.log').open('xb') as err:
-        result = subprocess.run(command, cwd=repo, env=rust_environment(repo,native), stdout=out, stderr=err)
-    write_record(output/'exit.json', {'code':result.returncode})
-    if result.returncode:
-        raise ValueError('native System variant preparation failed; see ' + str(output))
-    bindings = json.loads((output/'bindings.json').read_text())
-    if any(role not in bindings for role in set(requirements)):
-        raise ValueError('native System helper did not bind all required programs')
-    native['system_variants'] = {role:binding for role,binding in bindings.items() if role != 'primary'}
-    native['receipt'] = json.loads((Path(native['inputs'])/'artifacts.json').read_text())
-    native['system_variants_prepared']=True
-
-
-def refresh_development_programs(repo, native, output):
-    """Let the existing main-graph producer renew its own receipt after variants."""
-    inputs=Path(native['inputs'])
-    output=Path(output)/'development-program-refresh'
-    output.mkdir(parents=True,exist_ok=False)
-    # Preserve the previous canonical inputs and raw Cargo streams before their
-    # owning producer updates artifacts.json in place. Never infer new hashes.
-    shutil.copytree(inputs,output/'before',symlinks=True)
-    shell = ('source "$1/tools/ci/lib/build_capabilities.sh"; REPO_ROOT="$1"; '
-             'ci_prepare_main "$2/artifacts.json" && ci_capture_main_builds "$2/artifacts.json" "$3/build-info"')
-    argv=['bash','-c',shell,'refresh-development-programs',str(Path(repo).resolve()),str(inputs),str(output)]
-    write_record(output/'command.json',{'argv':argv,'cwd':str(repo),
-        'previous_inputs':str(inputs),'previous_receipt':native['receipt'],
-        'meaning':'Original main-graph producer only; no test execution or target identity rewrite.'})
-    code=None
-    try:
-        with (output/'stdout.log').open('xb') as out,(output/'stderr.log').open('xb') as err:
-            code=subprocess.run(argv,cwd=repo,env=rust_environment(repo,native),stdout=out,stderr=err).returncode
-    finally:
-        write_record(output/'exit.json',{'code':code})
-        shutil.copytree(inputs,output/'after',symlinks=True)
-    if code:
-        raise ValueError('development main-program refresh failed; see '+str(output))
-    receipt=json.loads((inputs/'artifacts.json').read_text())
-    if set(receipt)!=set(native['receipt']):
-        raise ValueError('development main-program refresh changed the bound program set')
-    for entry in receipt.values():
-        if identity_snapshot.digest(entry['path'])!=entry['sha256']:
-            raise ValueError('refreshed development artifact changed: '+entry['path'])
-    native['receipt']=receipt
-
-
 def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
     environment=dict(os.environ if environment is None else environment)
     started=invocation_record.start(root,repo,kind,name,[str(unit) for unit in units],[str(a) for a in argv],spec,environment)
@@ -336,9 +251,7 @@ def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
     def binary(path):
         return {'path':str(path),'sha256':identity_snapshot.digest(path) if Path(path).is_file() else None}
     primary=files.get('--binary') or environment.get('NOVAROCKS_BIN')
-    binaries={'primary':binary(primary) if primary else None,
-              'variants':[dict(binary(path),role=role.removeprefix('--').removesuffix('-binary'))
-                          for role,path in files.items() if role in {'--compatible-binary','--other-island-binary'}]}
+    binaries={'primary':binary(primary) if primary else None}
     code=None
     spawn_error=None
     try:
@@ -362,7 +275,7 @@ def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
                 end={'error':str(error)}
             value.update(ended_at=invocation_record.now(),exit={'code':None,'signal_inferred':None},
                          execution={'started':False,'error':spawn_error},log=str(log),materials=materials,
-                         binaries={'primary':None,'variants':[]},inputs_end=end,
+                         binaries={'primary':None},inputs_end=end,
                          inputs_stable=value['inputs_start']==end,
                          cleanup={'source':'none','refs':[],'summary':'ok'})
             write_record(started.with_name(started.name.replace('.started.json','.json')),value)
@@ -911,7 +824,6 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
     workspace=next((item for item in chosen['stages'] if item['name']=='workspace nextest and doctests'
                     and 'stage:'+item['name'] in selected_keys),None)
     batch_attempted=False
-    system_ready=True
     def record_error(kind,name,code=None,error=None):
         value={'kind':kind,'name':name}
         if code is not None:value['exit']=code
@@ -929,24 +841,8 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
                        'execution_identity':[str(output/'rust-stage/identity/nextest.json'),str(output/'rust-stage/identity/doctest.json')]}
         code=invoke(attempt,repo,'stage',item['name'],[unit],stage_argv(repo,native,item,output),spec,materials,env)
         if code:record_error('stage',item['name'],code=code)
-        if item['name']=='native-compatibility' and code is not None:
-            # Its native owner restores main using a stage-local receipt. Renew
-            # the development owner's receipt through that same build producer;
-            # frozen scopes and all previous observations remain unchanged.
-            try:
-                refresh_development_programs(repo,native,output)
-            except (OSError,ValueError,subprocess.SubprocessError) as error:
-                record_error('artifact-preparation','development programs after native-compatibility',error=error)
-            else:
-                env.update(rust_environment(repo,native))
     try:
         system_items=[item for item in chosen['system_scenarios'] if 'system-scenario:'+item['name'] in selected_keys]
-        if system_items and not native.get('system_variants_prepared'):
-            try:
-                prepare_system_variants(repo,native,dict(chosen,system_scenarios=system_items),root)
-            except (OSError,ValueError,subprocess.SubprocessError) as error:
-                system_ready=False
-                record_error('system-preparation','selected native programs',error=error)
         if workspace:
             # This is an actual full-workspace command. A selected rdeps batch
             # can never stand in for the native orchestration stage.
@@ -1016,16 +912,15 @@ def execute(repo,root,native,chosen,scope_values,pending=None):
                 code=invoke(attempt,repo,'sql-suite',name,units,argv,spec,{'sql_results':str(output)},env)
                 if code:record_error('sql-suite',name,code=code)
             except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('sql-suite',name,error=error)
-        if system_ready:
-            for item in system_items:
-                try:
-                    output=attempt/'system'
-                    argv=system_argv(native,item,output)
-                    scene=output/item['name'].replace('/','-')
-                    code=invoke(attempt,repo,'system-scenario',item['name'],[UnitKey('system-scenario',item['name'])],argv,system_spec(native,item),
-                        {'evidence':str(scene/'scenario-evidence.json'),'teardown':str(scene/'scenario-teardown.json')},env)
-                    if code:record_error('system-scenario',item['name'],code=code)
-                except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('system-scenario',item['name'],error=error)
+        for item in system_items:
+            try:
+                output=attempt/'system'
+                argv=system_argv(native,item,output)
+                scene=output/item['name'].replace('/','-')
+                code=invoke(attempt,repo,'system-scenario',item['name'],[UnitKey('system-scenario',item['name'])],argv,system_spec(native,item),
+                    {'evidence':str(scene/'scenario-evidence.json'),'teardown':str(scene/'scenario-teardown.json')},env)
+                if code:record_error('system-scenario',item['name'],code=code)
+            except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('system-scenario',item['name'],error=error)
         for item in chosen['stages']:
             if item is workspace or item['name']=='workspace nextest and doctests':continue
             mode=native_stage_mode(item)

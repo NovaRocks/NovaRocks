@@ -96,8 +96,7 @@ impl Scenario for JsonMembership {
         true
     }
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_module("query_lifecycle", self.name(), true, false);
+        let mut declaration = super::declarations::for_module("query_lifecycle", self.name(), true);
         declaration.impact.paths.extend(
             [
                 "novarocks/execution/**",
@@ -131,7 +130,6 @@ impl Scenario for JsonMembership {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let held = !matches!(self.case, Case::Capacity);
@@ -153,10 +151,10 @@ impl Scenario for JsonMembership {
         };
         let plan = if held {
             self.intent
-                .freeze_mark_join_build(vec![spec], 0, cluster_size, binary, deadline)?
+                .freeze_mark_join_build(vec![spec], 0, cluster_size, deadline)?
         } else {
             self.intent
-                .freeze(vec![spec], &[], cluster_size, binary, deadline)?
+                .freeze(vec![spec], &[], cluster_size, deadline)?
         };
         Ok(Some(plan))
     }

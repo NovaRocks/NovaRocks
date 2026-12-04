@@ -1975,8 +1975,7 @@ mod tests {
     // Every literal cell of a multi-row VALUES adds type roots to the sender's
     // cumulative source invoice, which starts at the declared source floor,
     // and each constant record's writer charges whole-source metadata scans
-    // against that invoice. Seven three-column rows, the shape the candidate
-    // island first refused, take that charge past a fixed 1 GiB per-record
+    // against that invoice. Seven three-column rows, the shape the initial candidate refused, take that charge past a fixed 1 GiB per-record
     // cap; record work is sized like its namespace's, so the statement
     // freezes under the compiled carrier and compiles on the receiver.
     #[test]

@@ -127,7 +127,6 @@ pub trait TaskOperationBatchApplier: Send + Sync {
         operation_id: TaskOperationId,
         ticket_id: AdmissionTicketId,
         participation: ParticipationRef,
-        native_compatibility_id: Option<&proto::NativeCompatibilityId>,
         deadline: Instant,
     ) -> Result<Option<proto::TaskOperationReceipt>, tonic::Status>;
 
@@ -257,7 +256,6 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
                             envelopes[index].operation_id(),
                             ticket_id,
                             participation,
-                            establish.native_compatibility_id.as_ref(),
                             timing.operation_deadline(envelopes[index].max_wait().get()),
                         )
                         .await?

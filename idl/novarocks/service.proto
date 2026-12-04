@@ -110,10 +110,6 @@ message BackendProcessId {
   bytes value = 1;  // exactly 16 non-nil UUID-v7 bytes
 }
 
-message NativeCompatibilityId {
-  bytes value = 1;  // exactly 32 bytes
-}
-
 enum BackendReportedState {
   BACKEND_REPORTED_STATE_UNSPECIFIED = 0;
   BACKEND_REPORTED_STATE_RUNNING = 1;
@@ -212,15 +208,17 @@ message BackendProcessDescriptor {
   QueryControlEndpoint endpoint = 2;
   string deployment_id = 3;
   string build_identity = 4;
-  NativeCompatibilityId native_compatibility_id = 5;
+  reserved 5;
+  reserved "native_compatibility_id";
   // Exact immutable per-Context preparation capacity; missing or zero is invalid.
   uint64 preparing_positions = 6;
   // Absence declares no bounded-root capability; it never implies a default.
   BoundedRootSupport bounded_root_support = 7;
   // Mandatory independent lifecycle/control endpoint, even without root support.
   QueryControlEndpoint control_endpoint = 8;
-  // Required for the local compatibility island. Older other islands may omit it.
+  // The FE requires and interprets this commitment for the same node version.
   novarocks.catalog.CatalogManifestCommitment catalog_manifest = 9;
+  optional string node_version = 10;
 }
 
 message FetchCatalogManifestPageRequest {
@@ -1087,7 +1085,8 @@ message ParticipationLeaseGrant {
 message AcquireParticipationAdmissionTicketRequest {
   ParticipationRef participation = 1;
   uint64 valid_for_millis = 2;  // nonzero, <= 3600000
-  NativeCompatibilityId native_compatibility_id = 3;
+  reserved 3;
+  reserved "native_compatibility_id";
   AdmissionEpochCapability admission_epoch_capability = 4;
 }
 
@@ -1125,7 +1124,8 @@ message EstablishParticipationRequest {
   ParticipationCredentialDomain initial_credential = 4;
   ParticipationLeaseGrant initial_lease = 5;  // sequence must be 0
   QueryOptions query_options = 6;
-  NativeCompatibilityId native_compatibility_id = 7;
+  reserved 7;
+  reserved "native_compatibility_id";
   AdmissionTicketId admission_ticket_id = 8;
   novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 9;
 }
@@ -1287,10 +1287,8 @@ enum TaskOperationOutcome {
   // it is what the client concludes when no receipt arrives at all.
   reserved 16;
   reserved "TASK_OPERATION_OUTCOME_RETRYABLE_TRANSPORT_UNKNOWN";
-  // The request belongs to a different immutable Native compatibility island.
-  // The backend proves it did not apply the operation and the frontend fails
-  // the current attempt without retrying it on another process.
-  TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH = 17;
+  reserved 17;
+  reserved "TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH";
   // Admission found an older unredeemed ticket for the same context. The new
   // operation created no grant and may retry after bounded backoff.
   TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE = 18;

@@ -28,20 +28,23 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use novarocks_execution::task_execution::AdmissionEpochCapability;
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_execution_contract::{
     BackendProcessDescriptor, BackendReportedState, CatalogManagementMode, RuntimeEndpoint,
     VerifiedCatalogManifest,
 };
-use novarocks_types::{BackendProcessId, ClusterRole, NativeCompatibilityId};
+use novarocks_types::{BackendProcessId, ClusterRole};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 
 mod catalog_manifest;
 
-use crate::metrics::{record_backend_announce, record_backend_heartbeat};
+use crate::metrics::{
+    publish_backend_topology_metrics, record_backend_announce, record_backend_heartbeat,
+};
 use crate::native::data_runtime::FrontendDataRuntime;
 use crate::native::transport::heartbeat as native_heartbeat;
-use crate::topology_metrics::{BackendTopologyMetricsSnapshot, publish_backend_topology_metrics};
+use crate::topology_metrics::BackendTopologyMetricsSnapshot;
 use novarocks_query_application::api::{
     BackendProcessObservation, BackendProcessObservationPort, BackendTopologyError,
     BackendTopologyPort, BackendTopologySnapshot, BackendTopologyValidationError, HeartbeatOutcome,
@@ -51,69 +54,52 @@ use novarocks_query_application::api::{
 #[derive(Clone, Debug)]
 pub struct ClusterBackendOpenConfig {
     role: ClusterRole,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     heartbeat_interval: Duration,
     heartbeat_timeout_retries: u32,
     announce_lease_ttl: Duration,
     catalog_management_mode: Option<CatalogManagementMode>,
 }
 
-/// Sanitized compatibility-island facts read from the topology authority.
-///
-/// The topology lock supplies the revision and all counts as one observation.
-/// Management owns how these facts are composed with FE-local serving state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BackendIslandSnapshot {
-    native_compatibility_id: NativeCompatibilityId,
+/// Cluster readiness inputs from one topology observation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendClusterSnapshot {
+    node_version: NodeVersion,
     topology_revision: u64,
-    compatible_eligible_backend_count: usize,
-    other_island_backend_count: usize,
-    unknown_or_invalid_backend_count: usize,
+    eligible_backend_count: usize,
 }
 
-impl BackendIslandSnapshot {
+impl BackendClusterSnapshot {
     pub(crate) const fn new(
-        native_compatibility_id: NativeCompatibilityId,
+        node_version: NodeVersion,
         topology_revision: u64,
-        compatible_eligible_backend_count: usize,
-        other_island_backend_count: usize,
-        unknown_or_invalid_backend_count: usize,
+        eligible_backend_count: usize,
     ) -> Self {
         Self {
-            native_compatibility_id,
+            node_version,
             topology_revision,
-            compatible_eligible_backend_count,
-            other_island_backend_count,
-            unknown_or_invalid_backend_count,
+            eligible_backend_count,
         }
     }
 
-    pub const fn starting(native_compatibility_id: NativeCompatibilityId) -> Self {
-        Self::new(native_compatibility_id, 0, 0, 0, 0)
+    pub const fn starting(node_version: NodeVersion) -> Self {
+        Self::new(node_version, 0, 0)
     }
 
-    pub const fn native_compatibility_id(&self) -> NativeCompatibilityId {
-        self.native_compatibility_id
+    pub fn node_version(&self) -> &NodeVersion {
+        &self.node_version
     }
 
     pub const fn topology_revision(&self) -> u64 {
         self.topology_revision
     }
 
-    pub const fn compatible_eligible_backend_count(&self) -> usize {
-        self.compatible_eligible_backend_count
-    }
-
-    pub const fn other_island_backend_count(&self) -> usize {
-        self.other_island_backend_count
-    }
-
-    pub const fn unknown_or_invalid_backend_count(&self) -> usize {
-        self.unknown_or_invalid_backend_count
+    pub const fn eligible_backend_count(&self) -> usize {
+        self.eligible_backend_count
     }
 }
 
-/// One backend's read-only runtime facts, shared by SQL and management projection.
+/// One backend's read-only management and diagnostic facts.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct BackendTopologyRow {
     pub process_id: String,
@@ -121,14 +107,14 @@ pub struct BackendTopologyRow {
     pub lease_valid: bool,
     pub identity_verified: bool,
     pub reported_state: String,
-    pub compatible: bool,
     pub endpoint_owned: bool,
     pub eligible: bool,
     pub scheduled_fragments: u64,
     pub last_announce_ms: i64,
     pub last_heartbeat_ms: i64,
     pub build_identity: String,
-    pub native_compatibility_id: String,
+    pub node_version: String,
+    pub version_status: &'static str,
     pub diagnostic_status: String,
     pub status_detail: String,
 }
@@ -153,58 +139,61 @@ impl BackendNodeState {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BackendNodeFacts<'a> {
     pub(crate) process_id: BackendProcessId,
-    pub(crate) build_identity: &'a str,
+    pub(crate) node_version: &'a str,
     pub(crate) http_uri: Option<&'a str>,
     pub(crate) state: BackendNodeState,
 }
 
 /// Read-only topology capability used only by the Frontend management surface.
-pub trait BackendIslandSnapshotReader: Send + Sync {
-    fn backend_island_snapshot(&self) -> BackendIslandSnapshot;
+pub trait BackendClusterSnapshotReader: Send + Sync {
+    fn backend_cluster_snapshot(&self) -> BackendClusterSnapshot;
     fn backend_rows(&self) -> Result<Vec<BackendTopologyRow>, String>;
 }
 
-/// Starts management observability with the Server-materialized local identity,
+/// Starts management observability with the Server-materialized node version,
 /// then installs the topology owner exactly once after application open.
-pub struct LateBoundBackendIslandSnapshotReader {
-    starting: BackendIslandSnapshot,
-    reader: RwLock<Option<Arc<dyn BackendIslandSnapshotReader>>>,
+pub struct LateBoundBackendClusterSnapshotReader {
+    starting: BackendClusterSnapshot,
+    reader: RwLock<Option<Arc<dyn BackendClusterSnapshotReader>>>,
 }
 
-impl LateBoundBackendIslandSnapshotReader {
-    pub fn new(native_compatibility_id: NativeCompatibilityId) -> Self {
+impl LateBoundBackendClusterSnapshotReader {
+    pub fn new(node_version: NodeVersion) -> Self {
         Self {
-            starting: BackendIslandSnapshot::starting(native_compatibility_id),
+            starting: BackendClusterSnapshot::starting(node_version),
             reader: RwLock::new(None),
         }
     }
 
-    pub fn install(&self, reader: Arc<dyn BackendIslandSnapshotReader>) -> Result<(), String> {
+    pub fn install(&self, reader: Arc<dyn BackendClusterSnapshotReader>) -> Result<(), String> {
         let mut slot = self
             .reader
             .write()
-            .expect("frontend island reader lock poisoned");
+            .expect("frontend cluster reader lock poisoned");
         if slot.is_some() {
-            return Err("frontend island snapshot reader is already installed".to_string());
+            return Err("frontend cluster snapshot reader is already installed".to_string());
         }
         *slot = Some(reader);
         Ok(())
     }
 }
 
-impl BackendIslandSnapshotReader for LateBoundBackendIslandSnapshotReader {
-    fn backend_island_snapshot(&self) -> BackendIslandSnapshot {
+impl BackendClusterSnapshotReader for LateBoundBackendClusterSnapshotReader {
+    fn backend_cluster_snapshot(&self) -> BackendClusterSnapshot {
         self.reader
             .read()
-            .expect("frontend island reader lock poisoned")
+            .expect("frontend cluster reader lock poisoned")
             .as_ref()
-            .map_or(self.starting, |reader| reader.backend_island_snapshot())
+            .map_or_else(
+                || self.starting.clone(),
+                |reader| reader.backend_cluster_snapshot(),
+            )
     }
 
     fn backend_rows(&self) -> Result<Vec<BackendTopologyRow>, String> {
         self.reader
             .read()
-            .map_err(|_| "frontend island reader lock poisoned".to_string())?
+            .map_err(|_| "frontend cluster reader lock poisoned".to_string())?
             .as_ref()
             .ok_or_else(|| "frontend topology reader is not installed".to_string())?
             .backend_rows()
@@ -214,7 +203,7 @@ impl BackendIslandSnapshotReader for LateBoundBackendIslandSnapshotReader {
 impl ClusterBackendOpenConfig {
     pub fn new(
         role: ClusterRole,
-        native_compatibility_id: NativeCompatibilityId,
+        node_version: NodeVersion,
         heartbeat_interval: Duration,
         heartbeat_timeout_retries: u32,
         announce_lease_ttl: Duration,
@@ -230,7 +219,7 @@ impl ClusterBackendOpenConfig {
         }
         Ok(Self {
             role,
-            native_compatibility_id,
+            node_version,
             heartbeat_interval,
             heartbeat_timeout_retries,
             announce_lease_ttl,
@@ -246,8 +235,8 @@ impl ClusterBackendOpenConfig {
     pub const fn role(&self) -> ClusterRole {
         self.role
     }
-    pub const fn native_compatibility_id(&self) -> NativeCompatibilityId {
-        self.native_compatibility_id
+    pub fn node_version(&self) -> &NodeVersion {
+        &self.node_version
     }
     pub const fn heartbeat_interval(&self) -> Duration {
         self.heartbeat_interval
@@ -263,40 +252,26 @@ impl ClusterBackendOpenConfig {
 type HeartbeatProbe =
     dyn Fn(RuntimeEndpoint, BackendProcessId) -> HeartbeatOutcome + Send + Sync + 'static;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Compatibility {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NodeVersionStatus {
     Unknown,
-    Compatible,
-    /// The backend speaks a valid native protocol, but belongs to another
-    /// exact compatibility island. This is an expected rolling-upgrade state,
-    /// not a malformed deployment.
-    OtherIsland {
-        local: NativeCompatibilityId,
-        observed: NativeCompatibilityId,
-    },
-    Incompatible(String),
+    Match,
+    Mismatch,
+    InvalidDescriptor,
 }
-impl Compatibility {
-    fn is_compatible(&self) -> bool {
-        matches!(self, Self::Compatible)
-    }
-    fn detail(&self) -> String {
+
+impl NodeVersionStatus {
+    const fn as_str(self) -> &'static str {
         match self {
-            Self::Unknown => "awaiting exact heartbeat".to_string(),
-            Self::Compatible => String::new(),
-            Self::OtherIsland { local, observed } => {
-                // Keep the full identities out of labels/metrics, but make
-                // the read-only topology surface useful for rollout triage.
-                // The IDs are fixed-width and validated by the protocol
-                // boundary before a descriptor reaches this owner.
-                format!("other compatibility island (local {local}, observed {observed})")
-            }
-            Self::Incompatible(detail) => detail.clone(),
+            Self::Unknown => "Unknown",
+            Self::Match => "Match",
+            Self::Mismatch => "Mismatch",
+            Self::InvalidDescriptor => "InvalidDescriptor",
         }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct BackendFacts {
     descriptor: BackendProcessDescriptor,
     catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
@@ -305,7 +280,7 @@ struct BackendFacts {
     last_announce_ms: i64,
     exact_identity_verified: bool,
     reported_state: BackendReportedState,
-    compatibility: Compatibility,
+    version_status: NodeVersionStatus,
     endpoint_owned: bool,
     /// An exact replacement has transferred this endpoint to another process.
     /// A stale old process may not reclaim it by announcing again.
@@ -337,7 +312,7 @@ impl BackendFacts {
         self.announce_lease_valid
             && self.exact_identity_verified
             && self.reported_state == BackendReportedState::Running
-            && self.compatibility.is_compatible()
+            && self.version_status == NodeVersionStatus::Match
             && self.endpoint_owned
             && self.admission_epoch_capability.is_some()
             && (self.descriptor.catalog_manifest().is_none() || self.catalog_manifest.is_some())
@@ -364,7 +339,7 @@ struct HeartbeatSignal {
 
 pub(crate) struct ClusterBackendService {
     state: Mutex<TopologyState>,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     catalog_management_mode: Option<CatalogManagementMode>,
     heartbeat_interval: Duration,
     announce_lease_ttl: Duration,
@@ -377,6 +352,7 @@ pub(crate) struct ClusterBackendService {
     catalog_manifest_wake: Notify,
     catalog_manifest_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     topology_wake: Condvar,
+    placement_revision: watch::Sender<u64>,
     process_epoch: watch::Sender<u64>,
     #[cfg(test)]
     _test_runtime_owner: Option<Arc<tokio::runtime::Runtime>>,
@@ -390,10 +366,10 @@ impl ClusterBackendService {
             .unwrap_or(u64::MAX)
     }
 
-    pub(crate) fn required_catalog_manifest_island(&self) -> Option<NativeCompatibilityId> {
+    pub(crate) fn required_catalog_manifest_version(&self) -> Option<&NodeVersion> {
         self.catalog_management_mode
             .is_some()
-            .then_some(self.native_compatibility_id)
+            .then_some(&self.node_version)
     }
 
     pub(crate) async fn open(
@@ -407,10 +383,10 @@ impl ClusterBackendService {
         let heartbeat_runtime = data_runtime.clone();
         let manifest_runtime = data_runtime.clone();
         let heartbeat_timeout = config.heartbeat_interval();
-        let required_manifest_island = config
+        let required_manifest_version = config
             .catalog_management_mode
             .is_some()
-            .then_some(config.native_compatibility_id());
+            .then(|| config.node_version().clone());
         let catalog_limits =
             catalog_manifest::CatalogManifestFetchLimits::from_runtime(&data_runtime)?;
         let service = Arc::new(Self::new(
@@ -421,7 +397,7 @@ impl ClusterBackendService {
                     process_id,
                     endpoint,
                     heartbeat_timeout,
-                    required_manifest_island,
+                    required_manifest_version.as_ref(),
                 )
             },
             move |process_id| data_runtime.invalidate_peer(process_id),
@@ -445,7 +421,7 @@ impl ClusterBackendService {
         }));
         // Only a BE can create its immutable ProcessId descriptor through
         // AnnounceBackend.
-        service.publish_snapshot();
+        service.publish_observation(false, false);
         Ok(service)
     }
 
@@ -454,6 +430,7 @@ impl ClusterBackendService {
         F: Fn(RuntimeEndpoint, BackendProcessId) -> HeartbeatOutcome + Send + Sync + 'static,
         I: Fn(BackendProcessId) + Send + Sync + 'static,
     {
+        let (placement_revision, _) = watch::channel(0);
         let (process_epoch, _) = watch::channel(0);
         Self {
             state: Mutex::new(TopologyState {
@@ -464,7 +441,7 @@ impl ClusterBackendService {
                 endpoint_owners: BTreeMap::new(),
                 pending_endpoint_owners: BTreeMap::new(),
             }),
-            native_compatibility_id: config.native_compatibility_id(),
+            node_version: config.node_version().clone(),
             catalog_management_mode: config.catalog_management_mode,
             heartbeat_interval: config.heartbeat_interval(),
             announce_lease_ttl: config.announce_lease_ttl(),
@@ -480,6 +457,7 @@ impl ClusterBackendService {
             catalog_manifest_wake: Notify::new(),
             catalog_manifest_task: Mutex::new(None),
             topology_wake: Condvar::new(),
+            placement_revision,
             process_epoch,
             #[cfg(test)]
             _test_runtime_owner: None,
@@ -490,7 +468,7 @@ impl ClusterBackendService {
     pub(crate) fn new_transient_for_test(timeout_retries: u32) -> Self {
         let config = ClusterBackendOpenConfig::new(
             ClusterRole::Fe,
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
             Duration::from_millis(1),
             timeout_retries.max(1),
             Duration::from_secs(1),
@@ -536,11 +514,12 @@ impl ClusterBackendService {
         descriptor: BackendProcessDescriptor,
         reported_state: BackendReportedState,
     ) -> Result<(), String> {
-        if self.required_catalog_manifest_island() == Some(descriptor.native_compatibility_id())
+        if self.required_catalog_manifest_version() == Some(descriptor.node_version())
             && descriptor.catalog_manifest().is_none()
         {
             return Err(
-                "backend on the local island omitted its catalog manifest commitment".into(),
+                "backend with the local node version omitted its catalog manifest commitment"
+                    .into(),
             );
         }
         let endpoint = descriptor_runtime_endpoint(&descriptor)?;
@@ -551,36 +530,36 @@ impl ClusterBackendService {
             .lock()
             .map_err(|_| "lock frontend topology failed".to_string())?;
         let before = revision_members(&state);
-        let old = state.processes.get(&process_id).cloned();
-        if old.as_ref().is_some_and(|facts| facts.superseded) {
+        let old = state.processes.get(&process_id);
+        if old.is_some_and(|facts| facts.superseded) {
             return Err(format!(
                 "announced backend process {process_id} was already superseded at its endpoint"
             ));
         }
-        if old
-            .as_ref()
-            .is_some_and(|facts| facts.descriptor != descriptor)
-        {
+        if old.is_some_and(|facts| facts.descriptor != descriptor) {
             return Err(format!(
                 "announced backend process {process_id} changed its immutable descriptor"
             ));
         }
-        let same_descriptor = old
-            .as_ref()
-            .is_some_and(|facts| facts.descriptor == descriptor);
         let endpoint_owned = state.endpoint_owners.get(&endpoint) == Some(&process_id);
+        let metrics_changed = !old.is_some_and(|facts| {
+            facts.announce_lease_valid
+                && facts.endpoint_owned == endpoint_owned
+                && facts.reported_state
+                    == latched_reported_state(facts.reported_state, reported_state)
+        });
         let facts = state
             .processes
             .entry(process_id)
             .or_insert_with(|| BackendFacts {
-                descriptor: descriptor.clone(),
+                descriptor,
                 catalog_manifest: None,
                 announce_lease_valid: true,
                 announce_lease_expires_at: std::time::Instant::now() + self.announce_lease_ttl,
                 last_announce_ms: now_ms(),
                 exact_identity_verified: false,
                 reported_state,
-                compatibility: Compatibility::Unknown,
+                version_status: NodeVersionStatus::Unknown,
                 endpoint_owned,
                 superseded: false,
                 num_cores: 0,
@@ -590,16 +569,11 @@ impl ClusterBackendService {
                 scheduled_fragments: 0,
                 last_err: None,
             });
-        facts.descriptor = descriptor;
         facts.announce_lease_valid = true;
         facts.announce_lease_expires_at = std::time::Instant::now() + self.announce_lease_ttl;
         facts.last_announce_ms = now_ms();
         facts.reported_state = latched_reported_state(facts.reported_state, reported_state);
         facts.endpoint_owned = endpoint_owned;
-        if !same_descriptor {
-            facts.exact_identity_verified = false;
-            facts.compatibility = Compatibility::Unknown;
-        }
         if !endpoint_owned {
             state.pending_endpoint_owners.insert(endpoint, process_id);
         } else {
@@ -607,8 +581,8 @@ impl ClusterBackendService {
         }
         let changed = advance_if_membership_changed(&mut state, before)?;
         drop(state);
-        if changed {
-            self.publish_snapshot();
+        if changed || metrics_changed {
+            self.publish_observation(changed, false);
         }
         self.wake_heartbeat_manager();
         Ok(())
@@ -786,29 +760,28 @@ impl ClusterBackendService {
         self.refresh_expired_announce_leases(std::time::Instant::now());
         let mut state = self.state.lock().unwrap();
         let before = revision_members(&state);
-        let Some(announced) = state.processes.get(&process_id).cloned() else {
+        let Some(announced) = state.processes.get(&process_id) else {
             record_backend_heartbeat("unknown_process");
             return;
         };
         let exact = descriptor == announced.descriptor;
-        let compatibility = if !exact {
-            Compatibility::Incompatible("heartbeat descriptor does not match announce".to_string())
+        let version_status = if !exact {
+            NodeVersionStatus::InvalidDescriptor
+        } else if descriptor.node_version() == &self.node_version {
+            NodeVersionStatus::Match
         } else {
-            let observed = descriptor.native_compatibility_id();
-            if observed == self.native_compatibility_id {
-                Compatibility::Compatible
-            } else {
-                Compatibility::OtherIsland {
-                    local: self.native_compatibility_id,
-                    observed,
-                }
-            }
+            NodeVersionStatus::Mismatch
         };
+        let entered_mismatch = version_status == NodeVersionStatus::Mismatch
+            && announced.version_status != NodeVersionStatus::Mismatch;
+        let reported_state = latched_reported_state(announced.reported_state, reported_state);
+        let metrics_changed = announced.exact_identity_verified != exact
+            || announced.reported_state != reported_state;
         let Ok(endpoint) = descriptor_runtime_endpoint(&announced.descriptor) else {
             return;
         };
-        let transfer = exact
-            && compatibility.is_compatible()
+        let transfer = announced.announce_lease_valid
+            && version_status == NodeVersionStatus::Match
             && reported_state == BackendReportedState::Running
             && state.pending_endpoint_owners.get(&endpoint) == Some(&process_id);
         let old_owner = transfer
@@ -830,8 +803,8 @@ impl ClusterBackendService {
         let endpoint_owned = state.endpoint_owners.get(&endpoint) == Some(&process_id);
         if let Some(facts) = state.processes.get_mut(&process_id) {
             facts.exact_identity_verified = exact;
-            facts.reported_state = latched_reported_state(facts.reported_state, reported_state);
-            facts.compatibility = compatibility;
+            facts.reported_state = reported_state;
+            facts.version_status = version_status;
             facts.endpoint_owned = endpoint_owned;
             facts.num_cores = num_cores;
             facts.admission_epoch_capability = Some(admission_epoch_capability);
@@ -844,8 +817,16 @@ impl ClusterBackendService {
         if replaced {
             (self.channel_invalidator)(old_owner.expect("replaced process has an old owner"));
         }
-        if changed {
-            self.publish_snapshot();
+        if changed || metrics_changed || transfer {
+            self.publish_observation(changed, replaced);
+        }
+        if entered_mismatch {
+            tracing::warn!(
+                %process_id,
+                local_version = self.node_version.as_str(),
+                observed_version = descriptor.node_version().as_str(),
+                "Backend node version does not match the frontend"
+            );
         }
         record_backend_heartbeat(if exact {
             "verified"
@@ -874,37 +855,52 @@ impl ClusterBackendService {
         };
         facts.missed_heartbeats = facts.missed_heartbeats.saturating_add(1);
         facts.last_err = Some(error.into());
-        if facts.missed_heartbeats >= timeout {
+        let lost_identity = facts.exact_identity_verified && facts.missed_heartbeats >= timeout;
+        if lost_identity {
             facts.exact_identity_verified = false;
         }
         let changed = advance_if_membership_changed(&mut state, before).unwrap_or(false);
         drop(state);
         // Loss affects future admission but is not a query failure event.
-        if changed {
-            self.publish_snapshot();
+        if changed || lost_identity {
+            self.publish_observation(changed, false);
         }
         self.catalog_manifest_wake.notify_one();
         changed
     }
 
-    fn publish_snapshot(&self) {
-        let (metrics, revision) = {
+    fn publish_observation(&self, placement_changed: bool, process_replaced: bool) {
+        let revision = {
             let state = self.state.lock().unwrap();
-            (metrics_snapshot(&state), state.revision)
+            publish_backend_topology_metrics(metrics_snapshot(&state));
+            state.revision
         };
-        publish_backend_topology_metrics(metrics);
-        self.process_epoch.send_replace(revision);
-        self.topology_wake.notify_all();
+        if placement_changed
+            && self.placement_revision.send_if_modified(|published| {
+                if *published >= revision {
+                    return false;
+                }
+                *published = revision;
+                true
+            })
+        {
+            self.topology_wake.notify_all();
+        }
+        // An exact replacement is observable before its manifest makes it
+        // eligible. In-flight attempts and future placement have separate inputs.
+        if placement_changed || process_replaced {
+            self.process_epoch
+                .send_modify(|epoch| *epoch = epoch.saturating_add(1));
+        }
     }
 
-    fn refresh_expired_announce_leases(&self, now: std::time::Instant) -> bool {
+    fn refresh_expired_announce_leases(&self, now: std::time::Instant) {
         let mut state = self.state.lock().unwrap();
-        let changed = expire_announce_leases(&mut state, now);
+        let expiration = expire_announce_leases(&mut state, now);
         drop(state);
-        if changed {
-            self.publish_snapshot();
+        if let Some(placement_changed) = expiration {
+            self.publish_observation(placement_changed, false);
         }
-        changed
     }
 
     fn snapshot_inner(&self) -> Result<BackendTopologySnapshot, BackendTopologyError> {
@@ -947,22 +943,16 @@ impl ClusterBackendService {
                         lease_valid: facts.announce_lease_valid,
                         identity_verified: facts.exact_identity_verified,
                         reported_state: format!("{:?}", facts.reported_state),
-                        compatible: facts.compatibility.is_compatible(),
                         endpoint_owned: facts.endpoint_owned,
                         eligible: facts.eligible(),
                         scheduled_fragments: facts.scheduled_fragments,
                         last_announce_ms: facts.last_announce_ms,
                         last_heartbeat_ms: facts.last_heartbeat_ms,
                         build_identity: facts.descriptor.build_identity().to_string(),
-                        native_compatibility_id: facts
-                            .descriptor
-                            .native_compatibility_id()
-                            .to_string(),
+                        node_version: facts.descriptor.node_version().as_str().to_owned(),
+                        version_status: facts.version_status.as_str(),
                         diagnostic_status: diagnostic_status(facts),
-                        status_detail: facts
-                            .last_err
-                            .clone()
-                            .unwrap_or_else(|| facts.compatibility.detail().to_string()),
+                        status_detail: status_detail(facts, &self.node_version),
                     }
                 })
                 .collect()
@@ -976,14 +966,18 @@ impl ClusterBackendService {
         mut visit: impl FnMut(BackendNodeFacts<'_>) -> Result<(), E>,
     ) -> Result<Result<(), E>, String> {
         self.observe_backend_processes(|state| {
-            state.processes.iter().try_for_each(|(&process_id, facts)| {
-                visit(BackendNodeFacts {
-                    process_id,
-                    build_identity: facts.descriptor.build_identity(),
-                    http_uri: None,
-                    state: facts.node_state(),
+            state
+                .processes
+                .iter()
+                .filter(|(_, facts)| facts.version_status == NodeVersionStatus::Match)
+                .try_for_each(|(&process_id, facts)| {
+                    visit(BackendNodeFacts {
+                        process_id,
+                        node_version: facts.descriptor.node_version().as_str(),
+                        http_uri: None,
+                        state: facts.node_state(),
+                    })
                 })
-            })
         })
     }
 
@@ -995,43 +989,33 @@ impl ClusterBackendService {
             .state
             .lock()
             .map_err(|_| "lock frontend topology failed".to_string())?;
-        let changed = expire_announce_leases(&mut state, std::time::Instant::now());
+        let expiration = expire_announce_leases(&mut state, std::time::Instant::now());
         let observation = observe(&state);
         drop(state);
-        if changed {
-            self.publish_snapshot();
+        if let Some(placement_changed) = expiration {
+            self.publish_observation(placement_changed, false);
         }
         Ok(observation)
     }
 
-    fn island_snapshot_inner(&self) -> BackendIslandSnapshot {
+    fn cluster_snapshot_inner(&self) -> BackendClusterSnapshot {
         let state = self.state.lock().expect("frontend topology lock poisoned");
-        let mut snapshot = BackendIslandSnapshot {
-            native_compatibility_id: self.native_compatibility_id,
-            topology_revision: state.revision,
-            compatible_eligible_backend_count: 0,
-            other_island_backend_count: 0,
-            unknown_or_invalid_backend_count: 0,
-        };
-        for facts in state.processes.values() {
-            match facts.compatibility {
-                Compatibility::Compatible => {
-                    snapshot.compatible_eligible_backend_count += usize::from(facts.eligible());
-                }
-                Compatibility::OtherIsland { .. } => snapshot.other_island_backend_count += 1,
-                Compatibility::Unknown | Compatibility::Incompatible(_) => {
-                    snapshot.unknown_or_invalid_backend_count += 1;
-                }
-            }
-        }
-        snapshot
+        BackendClusterSnapshot::new(
+            self.node_version.clone(),
+            state.revision,
+            state
+                .processes
+                .values()
+                .filter(|facts| facts.eligible())
+                .count(),
+        )
     }
 }
 
-impl BackendIslandSnapshotReader for ClusterBackendService {
-    fn backend_island_snapshot(&self) -> BackendIslandSnapshot {
+impl BackendClusterSnapshotReader for ClusterBackendService {
+    fn backend_cluster_snapshot(&self) -> BackendClusterSnapshot {
         self.refresh_expired_announce_leases(std::time::Instant::now());
-        self.island_snapshot_inner()
+        self.cluster_snapshot_inner()
     }
 
     fn backend_rows(&self) -> Result<Vec<BackendTopologyRow>, String> {
@@ -1046,7 +1030,7 @@ impl BackendTopologyPort for ClusterBackendService {
     }
 
     fn subscribe_changes(&self) -> watch::Receiver<u64> {
-        self.process_epoch.subscribe()
+        self.placement_revision.subscribe()
     }
     fn validate_snapshot(
         &self,
@@ -1233,15 +1217,15 @@ fn diagnostic_status(facts: &BackendFacts) -> String {
     if facts.reported_state == BackendReportedState::Draining {
         states.push("Draining");
     }
-    match facts.compatibility {
-        Compatibility::OtherIsland { .. } => states.push("OtherIsland"),
-        Compatibility::Unknown => states.push("CompatibilityUnknown"),
-        Compatibility::Incompatible(_) => states.push("Incompatible"),
-        Compatibility::Compatible => {}
+    match facts.version_status {
+        NodeVersionStatus::Mismatch => states.push("VersionMismatch"),
+        NodeVersionStatus::Unknown => states.push("VersionUnknown"),
+        NodeVersionStatus::InvalidDescriptor => states.push("InvalidDescriptor"),
+        NodeVersionStatus::Match => {}
     }
     if facts.superseded {
         states.push("Replaced");
-    } else if facts.compatibility.is_compatible()
+    } else if facts.version_status == NodeVersionStatus::Match
         && facts.descriptor.catalog_manifest().is_some()
         && facts.catalog_manifest.is_none()
     {
@@ -1252,6 +1236,30 @@ fn diagnostic_status(facts: &BackendFacts) -> String {
     } else {
         states.join("|")
     }
+}
+
+fn status_detail(facts: &BackendFacts, local_version: &NodeVersion) -> String {
+    if facts.version_status == NodeVersionStatus::Mismatch {
+        let observed = facts.descriptor.node_version();
+        let detail = format!(
+            "node version mismatch (local {}, observed {})",
+            local_version.as_str(),
+            observed.as_str()
+        );
+        return match &facts.last_err {
+            Some(error) => format!("{error}. {detail}"),
+            None => detail,
+        };
+    }
+
+    facts.last_err.clone().unwrap_or_else(|| {
+        match facts.version_status {
+            NodeVersionStatus::Unknown => "awaiting exact heartbeat",
+            NodeVersionStatus::InvalidDescriptor => "heartbeat descriptor does not match announce",
+            NodeVersionStatus::Match | NodeVersionStatus::Mismatch => "",
+        }
+        .to_owned()
+    })
 }
 
 fn descriptor_runtime_endpoint(
@@ -1283,15 +1291,18 @@ fn live_targets(state: &TopologyState) -> Vec<LiveBackendTarget> {
         })
         .collect()
 }
-fn expire_announce_leases(state: &mut TopologyState, now: std::time::Instant) -> bool {
-    let before = revision_members(state);
-    for facts in state.processes.values_mut() {
-        if facts.announce_lease_valid && facts.announce_lease_expires_at <= now {
-            facts.announce_lease_valid = false;
-            facts.catalog_manifest = None;
-        }
+fn expire_announce_leases(state: &mut TopologyState, now: std::time::Instant) -> Option<bool> {
+    let expired =
+        |facts: &BackendFacts| facts.announce_lease_valid && facts.announce_lease_expires_at <= now;
+    if !state.processes.values().any(expired) {
+        return None;
     }
-    advance_if_membership_changed(state, before).unwrap_or(false)
+    let before = revision_members(state);
+    for facts in state.processes.values_mut().filter(|facts| expired(facts)) {
+        facts.announce_lease_valid = false;
+        facts.catalog_manifest = None;
+    }
+    Some(advance_if_membership_changed(state, before).unwrap_or(false))
 }
 
 fn metrics_snapshot(state: &TopologyState) -> BackendTopologyMetricsSnapshot {
@@ -1307,13 +1318,6 @@ fn metrics_snapshot(state: &TopologyState) -> BackendTopologyMetricsSnapshot {
             BackendReportedState::Running => metrics.reported_running += 1,
             BackendReportedState::Draining => metrics.reported_draining += 1,
         }
-        match facts.compatibility {
-            Compatibility::Compatible => metrics.compatibility_compatible += 1,
-            Compatibility::OtherIsland { .. } => metrics.compatibility_other_island += 1,
-            Compatibility::Unknown | Compatibility::Incompatible(_) => {
-                metrics.compatibility_unknown_or_invalid += 1
-            }
-        }
         metrics.endpoint_owned += usize::from(facts.endpoint_owned);
         metrics.endpoint_unowned += usize::from(!facts.endpoint_owned);
         if facts.eligible() {
@@ -1322,15 +1326,10 @@ fn metrics_snapshot(state: &TopologyState) -> BackendTopologyMetricsSnapshot {
     }
     metrics
 }
-/// A topology revision must make a captured execution snapshot stale whenever
-/// either its schedulable membership changes or an exact-heartbeat backend
-/// moves into/out of a different compatibility island.  The latter is not a
-/// target today, but publishing it makes a rolling-upgrade observation visible
-/// to the same immutable snapshot boundary without treating OtherIsland as an
-/// invalid deployment.
+/// A topology revision advances only when the current placement set changes.
 fn advance_if_membership_changed(
     state: &mut TopologyState,
-    before: BTreeSet<(BackendProcessId, RuntimeEndpoint, u8)>,
+    before: BTreeSet<(BackendProcessId, RuntimeEndpoint)>,
 ) -> Result<bool, String> {
     if before == revision_members(state) {
         return Ok(false);
@@ -1351,8 +1350,7 @@ fn advance_if_membership_changed(
 ///
 /// The revision advances when this changes, and a plan frozen against an older
 /// revision is refused -- so what belongs here is what would make a frozen
-/// placement wrong: which process, at which endpoint, in which compatibility
-/// category.
+/// placement wrong: which eligible process, at which endpoint.
 ///
 /// A backend's admission capability is deliberately not part of it. It is not
 /// a fact about membership but about how far that backend's admission ledger
@@ -1360,32 +1358,22 @@ fn advance_if_membership_changed(
 /// reclaim look like the cluster had changed shape, which failed in-flight
 /// attempts that had placed work on a backend that never went anywhere.
 /// Whether a backend has *reported* a capability at all still counts, through
-/// `eligible()` in the category above; a backend that has not is not placeable.
+/// `eligible()`; a backend that has not is not placeable.
 /// The value itself is read fresh from live state whenever a snapshot is taken.
-fn revision_members(state: &TopologyState) -> BTreeSet<(BackendProcessId, RuntimeEndpoint, u8)> {
+fn revision_members(state: &TopologyState) -> BTreeSet<(BackendProcessId, RuntimeEndpoint)> {
     state
         .processes
         .iter()
-        .filter_map(|(id, facts)| {
-            if !facts.announce_lease_valid || !facts.exact_identity_verified {
-                return None;
-            }
-            let category = match facts.compatibility {
-                Compatibility::Compatible if facts.eligible() => 1,
-                Compatibility::OtherIsland { .. } => 2,
-                _ => return None,
-            };
-            descriptor_runtime_endpoint(&facts.descriptor)
-                .ok()
-                .map(|endpoint| (*id, endpoint, category))
-        })
+        .filter(|(_, facts)| facts.eligible())
+        .map(|(&id, facts)| (id, facts.descriptor.endpoint().clone()))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendIslandSnapshotReader, ClusterBackendService};
+    use super::{BackendClusterSnapshotReader, ClusterBackendService, NodeVersionStatus};
     use novarocks_execution::task_execution::AdmissionEpochCapability;
+    use novarocks_execution_contract::membership::NodeVersion;
     use novarocks_execution_contract::{
         BackendProcessDescriptor, BackendReportedState, RuntimeEndpoint,
     };
@@ -1399,14 +1387,14 @@ mod tests {
         descriptor_with(
             endpoint,
             "fixture-build",
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
         )
     }
 
     fn descriptor_with(
         endpoint: SocketAddr,
         build_identity: impl Into<String>,
-        native_compatibility_id: novarocks_types::NativeCompatibilityId,
+        node_version: NodeVersion,
     ) -> BackendProcessDescriptor {
         let process = BackendProcessId::new_v7();
         BackendProcessDescriptor::try_new(
@@ -1415,7 +1403,7 @@ mod tests {
             RuntimeEndpoint::new(format!("control-{process}.test.invalid"), 19061).unwrap(),
             "test",
             build_identity,
-            native_compatibility_id,
+            node_version,
             4096,
         )
         .unwrap()
@@ -1468,7 +1456,7 @@ mod tests {
             RuntimeEndpoint::new("changed-control.test.invalid", 19062).unwrap(),
             announced.deployment_id(),
             announced.build_identity(),
-            announced.native_compatibility_id(),
+            announced.node_version().clone(),
             announced.preparing_positions(),
         )
         .unwrap();
@@ -1580,35 +1568,90 @@ mod tests {
     }
 
     #[test]
-    fn island_snapshot_counts_exact_eligible_and_other_island_from_one_revision() {
+    fn a_mismatched_backend_does_not_change_placement_or_its_watch() {
         let service = ClusterBackendService::new_transient_for_test(1);
-        let compatible = descriptor("127.0.0.1:9070".parse().unwrap());
-        let other = descriptor_with(
-            "127.0.0.1:9071".parse().unwrap(),
-            "fixture-build",
-            novarocks_types::NativeCompatibilityId::new([0x72; 32]),
-        );
+        let current = descriptor("127.0.0.1:9070".parse().unwrap());
         service
-            .record_announce(compatible.clone(), BackendReportedState::Running)
-            .expect("announce compatible backend");
-        service
-            .record_announce(other.clone(), BackendReportedState::Running)
-            .expect("announce other-island backend");
-        verify(&service, &compatible);
-        verify(&service, &other);
+            .record_announce(current.clone(), BackendReportedState::Running)
+            .unwrap();
+        verify(&service, &current);
+        let placement = service.snapshot().unwrap();
+        let mut changes = service.subscribe_changes();
 
-        let snapshot = service.backend_island_snapshot();
-        assert_eq!(
-            snapshot.native_compatibility_id(),
-            novarocks_types::NativeCompatibilityId::new([0x71; 32])
+        let foreign = descriptor_with(
+            "127.0.0.1:9070".parse().unwrap(),
+            "foreign-version-build",
+            NodeVersion::try_new("novarocks-00000072").unwrap(),
         );
-        assert_eq!(snapshot.compatible_eligible_backend_count(), 1);
-        assert_eq!(snapshot.other_island_backend_count(), 1);
-        assert_eq!(snapshot.unknown_or_invalid_backend_count(), 0);
-        assert_eq!(
-            snapshot.topology_revision(),
-            service.snapshot().unwrap().revision()
+        service
+            .record_announce(foreign.clone(), BackendReportedState::Running)
+            .unwrap();
+        for _ in 0..2 {
+            verify(&service, &foreign);
+            assert!(!changes.has_changed().unwrap());
+        }
+
+        assert!(!service.record_heartbeat_failure(foreign.process_id()));
+        let row = service
+            .backend_rows()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.process_id == foreign.process_id().to_string())
+            .unwrap();
+        assert!(!row.eligible);
+        assert_eq!(row.version_status, "Mismatch");
+        assert_eq!(row.node_version, "novarocks-00000072");
+        assert_eq!(row.build_identity, "foreign-version-build");
+        assert!(row.status_detail.contains("heartbeat failed"));
+        assert!(row.status_detail.contains("local novarocks-00000071"));
+        assert!(row.status_detail.contains("observed novarocks-00000072"));
+
+        {
+            let mut state = service.state.lock().unwrap();
+            state
+                .processes
+                .get_mut(&foreign.process_id())
+                .unwrap()
+                .announce_lease_expires_at = std::time::Instant::now();
+        }
+        let cluster = service.backend_cluster_snapshot();
+        assert_eq!(cluster.node_version().as_str(), "novarocks-00000071");
+        assert_eq!(cluster.eligible_backend_count(), 1);
+        assert_eq!(cluster.topology_revision(), placement.revision());
+        assert!(
+            service
+                .snapshot()
+                .unwrap()
+                .places_the_same_work_as(&placement)
         );
+        assert!(!changes.has_changed().unwrap());
+
+        let mut visible = Vec::new();
+        service
+            .visit_backend_nodes(|node| {
+                visible.push((node.process_id, node.node_version.to_owned()));
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            visible,
+            [(current.process_id(), "novarocks-00000071".to_owned())]
+        );
+
+        let replacement = descriptor("127.0.0.1:9070".parse().unwrap());
+        service
+            .record_announce(replacement.clone(), BackendReportedState::Running)
+            .unwrap();
+        assert!(!changes.has_changed().unwrap());
+        verify(&service, &replacement);
+        let changed = service.snapshot().unwrap();
+        assert_eq!(changed.revision(), placement.revision() + 1);
+        let [target] = changed.targets() else {
+            panic!("the replacement owns the data endpoint");
+        };
+        assert_eq!(target.process_id(), Ok(replacement.process_id()));
+        assert_eq!(*changes.borrow_and_update(), changed.revision());
     }
 
     #[test]
@@ -1813,9 +1856,9 @@ mod tests {
         verify(&service, &descriptor);
         let revision = service.snapshot().unwrap().revision();
 
-        assert!(service.refresh_expired_announce_leases(
-            std::time::Instant::now() + std::time::Duration::from_secs(2)
-        ));
+        service.refresh_expired_announce_leases(
+            std::time::Instant::now() + std::time::Duration::from_secs(2),
+        );
         let snapshot = service.snapshot().unwrap();
         assert!(snapshot.targets().is_empty());
         assert_eq!(snapshot.revision(), revision + 1);
@@ -1863,7 +1906,7 @@ mod tests {
         diagnostic_status: String,
         eligible: bool,
         build_identity: String,
-        compatibility_id: String,
+        node_version: String,
         status_detail: String,
     }
 
@@ -1872,7 +1915,7 @@ mod tests {
             self.diagnostic_status == "Live"
                 && self.eligible
                 && !self.build_identity.is_empty()
-                && !self.compatibility_id.is_empty()
+                && !self.node_version.is_empty()
                 && self.status_detail.is_empty()
         }
     }
@@ -1887,7 +1930,7 @@ mod tests {
                 diagnostic_status: row.diagnostic_status,
                 eligible: row.eligible,
                 build_identity: row.build_identity,
-                compatibility_id: row.native_compatibility_id,
+                node_version: row.node_version,
                 status_detail: row.status_detail,
             })
             .collect()
@@ -2033,14 +2076,14 @@ mod tests {
                 lease_valid: true,
                 identity_verified: true,
                 reported_state: "Running".into(),
-                compatible: true,
                 endpoint_owned: true,
                 eligible: true,
                 scheduled_fragments: 0,
                 last_announce_ms: row.last_announce_ms,
                 last_heartbeat_ms: 1,
                 build_identity: "fixture-build".into(),
-                native_compatibility_id: "71".repeat(32),
+                node_version: "novarocks-00000071".into(),
+                version_status: "Match",
                 diagnostic_status: "Live".into(),
                 status_detail: String::new(),
             }
@@ -2060,36 +2103,36 @@ mod tests {
         service
             .record_announce(announced.clone(), BackendReportedState::Running)
             .unwrap();
-        let assert_node = |expected| {
+        let assert_node = |expected: Option<&str>| {
             let mut seen = 0;
             service
                 .visit_backend_nodes(|node| {
                     seen += 1;
                     assert_eq!(node.process_id, announced.process_id());
                     assert_eq!(node.http_uri, None);
-                    assert_eq!(node.build_identity, announced.build_identity());
-                    assert_eq!(node.state.sql_name(), expected);
+                    assert_eq!(node.node_version, announced.node_version().as_str());
+                    assert_eq!(Some(node.state.sql_name()), expected);
                     Ok::<_, std::convert::Infallible>(())
                 })
                 .unwrap()
                 .unwrap();
-            assert_eq!(seen, 1);
+            assert_eq!(seen, usize::from(expected.is_some()));
         };
-        assert_node("inactive");
+        assert_node(None);
         verify(&service, &announced);
-        assert_node("active");
-        {
-            let mut state = service.state.lock().unwrap();
-            let facts = state.processes.get_mut(&announced.process_id()).unwrap();
-            facts.reported_state = BackendReportedState::Draining;
-        }
-        assert_node("draining");
-        {
-            let mut state = service.state.lock().unwrap();
-            let facts = state.processes.get_mut(&announced.process_id()).unwrap();
-            facts.endpoint_owned = false;
-        }
-        assert_node("inactive");
+        assert_node(Some("active"));
+
+        service.record_heartbeat_success(
+            announced.process_id(),
+            announced.clone(),
+            BackendReportedState::Draining,
+            2,
+            AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
+            3,
+        );
+        assert_node(Some("draining"));
+        assert!(!service.record_heartbeat_failure(announced.process_id()));
+        assert_node(Some("inactive"));
     }
 
     #[test]
@@ -2119,8 +2162,8 @@ mod tests {
 
     #[test]
     fn backend_rows_are_unavailable_until_topology_owner_is_installed() {
-        let reader = super::LateBoundBackendIslandSnapshotReader::new(
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+        let reader = super::LateBoundBackendClusterSnapshotReader::new(
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
         );
         assert!(reader.backend_rows().unwrap_err().contains("not installed"));
         let service = Arc::new(ClusterBackendService::new_transient_for_test(1));
@@ -2134,12 +2177,12 @@ mod tests {
     }
 
     #[test]
-    fn same_island_different_build_identity_is_eligible() {
+    fn same_node_version_with_a_different_build_identity_is_eligible() {
         let service = ClusterBackendService::new_transient_for_test(1);
         let descriptor = descriptor_with(
             "127.0.0.1:9070".parse().unwrap(),
             "different-build-for-rollout-diagnostics",
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
         );
         service
             .record_announce(descriptor.clone(), BackendReportedState::Running)
@@ -2149,59 +2192,109 @@ mod tests {
         assert_eq!(service.snapshot().unwrap().targets().len(), 1);
         let state = service.state.lock().unwrap();
         let facts = state.processes.values().next().expect("announced backend");
-        assert!(matches!(
-            &facts.compatibility,
-            super::Compatibility::Compatible
-        ));
+        assert_eq!(facts.version_status, NodeVersionStatus::Match);
     }
 
     #[test]
-    fn other_island_is_observable_but_never_eligible() {
+    fn the_same_process_cannot_change_its_node_version() {
         let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor_with(
-            "127.0.0.1:9070".parse().unwrap(),
-            "other-island-build",
-            novarocks_types::NativeCompatibilityId::new([0x72; 32]),
-        );
+        let announced = descriptor("127.0.0.1:9070".parse().unwrap());
+        let changed = BackendProcessDescriptor::try_new(
+            announced.process_id(),
+            announced.endpoint().clone(),
+            announced.control_endpoint().clone(),
+            announced.deployment_id(),
+            announced.build_identity(),
+            NodeVersion::try_new("novarocks-00000072").unwrap(),
+            announced.preparing_positions(),
+        )
+        .unwrap();
         service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
+            .record_announce(announced.clone(), BackendReportedState::Running)
             .unwrap();
-        let revision_before_heartbeat = service.snapshot().unwrap().revision();
-        verify(&service, &descriptor);
-
-        let snapshot = service.snapshot().unwrap();
-        assert!(snapshot.targets().is_empty());
-        assert!(snapshot.revision() > revision_before_heartbeat);
-        let state = service.state.lock().unwrap();
-        let facts = state.processes.values().next().expect("announced backend");
-        assert!(matches!(
-            &facts.compatibility,
-            super::Compatibility::OtherIsland { .. }
-        ));
-        assert_eq!(super::diagnostic_status(facts), "OtherIsland");
+        verify(&service, &announced);
+        assert_eq!(service.snapshot().unwrap().targets().len(), 1);
         assert!(
-            facts
-                .compatibility
-                .detail()
-                .contains("other compatibility island")
+            service
+                .record_announce(changed.clone(), BackendReportedState::Running)
+                .unwrap_err()
+                .contains("immutable descriptor")
         );
+        assert_eq!(service.snapshot().unwrap().targets().len(), 1);
+
+        verify(&service, &changed);
+        assert!(service.snapshot().unwrap().targets().is_empty());
+        let row = service.backend_rows().unwrap().pop().unwrap();
+        assert_eq!(row.version_status, "InvalidDescriptor");
+        assert_eq!(row.node_version, "novarocks-00000071");
+        assert!(row.status_detail.contains("does not match announce"));
     }
 
     #[test]
-    fn repeated_verified_other_island_heartbeat_does_not_advance_revision() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor_with(
-            "127.0.0.1:9070".parse().unwrap(),
-            "other-island-build",
-            novarocks_types::NativeCompatibilityId::new([0x72; 32]),
-        );
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &descriptor);
-        let revision = service.snapshot().unwrap().revision();
+    fn the_version_mismatch_warning_records_both_versions_once() {
+        type WarningFields = std::collections::BTreeMap<String, String>;
 
-        verify(&service, &descriptor);
-        assert_eq!(service.snapshot().unwrap().revision(), revision);
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<std::sync::Mutex<Vec<WarningFields>>>);
+
+        impl tracing::Subscriber for Warnings {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() == tracing::Level::WARN
+                    && metadata.fields().field("observed_version").is_some()
+            }
+
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+
+            fn event(&self, event: &tracing::Event<'_>) {
+                if !self.enabled(event.metadata()) {
+                    return;
+                }
+                #[derive(Default)]
+                struct Fields(WarningFields);
+                impl tracing::field::Visit for Fields {
+                    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                        self.0.insert(field.name().into(), value.into());
+                    }
+
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        self.0.insert(field.name().into(), format!("{value:?}"));
+                    }
+                }
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.0);
+            }
+        }
+
+        let service = ClusterBackendService::new_transient_for_test(1);
+        let foreign = descriptor_with(
+            "127.0.0.1:9070".parse().unwrap(),
+            "foreign-version-build",
+            NodeVersion::try_new("novarocks-00000072").unwrap(),
+        );
+        let warnings = Warnings::default();
+        tracing::subscriber::with_default(warnings.clone(), || {
+            service
+                .record_announce(foreign.clone(), BackendReportedState::Running)
+                .unwrap();
+            verify(&service, &foreign);
+            verify(&service, &foreign);
+        });
+        let warnings = warnings.0.lock().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0]["process_id"], foreign.process_id().to_string());
+        assert_eq!(warnings[0]["local_version"], "novarocks-00000071");
+        assert_eq!(warnings[0]["observed_version"], "novarocks-00000072");
     }
 }

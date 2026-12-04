@@ -308,7 +308,6 @@ impl Scenario for NativeRootReplyRefusal {
             "result_delivery_root_reply",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -337,7 +336,6 @@ impl Scenario for NativeRootReplyRefusal {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze_root_observation(
@@ -349,7 +347,6 @@ impl Scenario for NativeRootReplyRefusal {
                     .collect(),
             }],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

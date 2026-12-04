@@ -965,13 +965,9 @@ impl DormantNativeAttemptOwner for RecipeDormant {
                 })
                 .collect();
             let mut plans = SubmissionTaskPlans::index_manifest(submissions, &manifest).unwrap();
-            let mut original_inputs = ManifestAttemptInputs::freeze(
-                &manifest,
-                &mut plans,
-                self.descriptor.native_compatibility_id(),
-                TransportBudget::DEFAULT,
-            )
-            .unwrap();
+            let mut original_inputs =
+                ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT)
+                    .unwrap();
             // SAME graph identities reach both FrozenAttemptPlan and the
             // existing ProtocolFacts::for_graph author before any publication.
             self.root.bind_write_protocol_roles(&mut original_inputs);
@@ -1110,7 +1106,6 @@ impl DormantNativeAttemptOwner for RecipeDormant {
                     .collect::<Vec<_>>(),
                 FrozenSubscriptionStageInputs {
                     backends: &backends,
-                    compatibility: self.descriptor.native_compatibility_id(),
                     data: &self.data,
                     scope: &self.scope,
                     cohort: &self.cohort,

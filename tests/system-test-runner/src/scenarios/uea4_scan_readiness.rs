@@ -849,7 +849,6 @@ impl Scenario for ScanProducerReadiness {
             "uea4_scan_readiness",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -874,14 +873,12 @@ impl Scenario for ScanProducerReadiness {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             scan_specs(readiness_sqls(), cluster_size),
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1105,7 +1102,6 @@ impl Scenario for ScanProducerCancel {
             "uea4_scan_readiness",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1130,14 +1126,12 @@ impl Scenario for ScanProducerCancel {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             scan_specs(candidate_sqls(), cluster_size),
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1187,7 +1181,6 @@ mod tests {
 
     #[test]
     fn readiness_grants_fit_one_role_and_distinguish_repeated_peer_queries() {
-        let binary = std::env::current_exe().unwrap();
         let owner = SqlIntentOwner::default();
         let sqls = readiness_sqls();
         assert_eq!(sqls.len(), 14);
@@ -1196,7 +1189,6 @@ mod tests {
                 scan_specs(sqls, 3),
                 &[],
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .unwrap();
@@ -1221,14 +1213,12 @@ mod tests {
 
     #[test]
     fn cancel_scene_observes_only_five_bounded_candidate_probes() {
-        let binary = std::env::current_exe().unwrap();
         let owner = SqlIntentOwner::default();
         let plan = owner
             .freeze(
                 scan_specs(candidate_sqls(), 3),
                 &[],
                 3,
-                &binary,
                 Instant::now() + Duration::from_secs(5),
             )
             .unwrap();

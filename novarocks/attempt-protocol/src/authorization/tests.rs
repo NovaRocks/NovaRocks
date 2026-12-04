@@ -21,7 +21,6 @@ use novarocks_execution_contract::{
     AdmissionEpochCapability, AdmissionTicketId, LeaseValidFor, OperationOutcome,
     ParticipationAdmissionTicketReceipt, operation::OperationResult,
 };
-use novarocks_types::NativeCompatibilityId;
 use std::{num::NonZeroU64, time::Duration};
 
 fn token(n: u64) -> AttemptRequestToken {
@@ -38,7 +37,6 @@ fn gate() -> AdmissionAuthorization {
         ids.issue(),
         part,
         LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         AdmissionEpochCapability::try_from_bytes([7; 16]).unwrap(),
     ))
 }

@@ -4131,7 +4131,6 @@ dependencies = [
  "novarocks-trino-adapter",
  "novarocks-type-contract",
  "novarocks-types",
- "novarocks-version",
  "novarocks-worker",
  "novarocks-workload-control",
  "prost 0.13.5",
@@ -4400,7 +4399,6 @@ dependencies = [
  "novarocks-transport-io",
  "novarocks-type-contract",
  "novarocks-types",
- "novarocks-version",
  "parquet",
  "prost 0.13.5",
  "reqwest",
@@ -4583,15 +4581,6 @@ dependencies = [
  "arrow-schema",
  "novarocks-failure-contract",
  "novarocks-type-contract",
-]
-
-[[package]]
-name = "novarocks-version"
-version = "0.1.0"
-dependencies = [
- "novarocks-proto-models",
- "novarocks-types",
- "sha2 0.10.9",
 ]
 
 [[package]]

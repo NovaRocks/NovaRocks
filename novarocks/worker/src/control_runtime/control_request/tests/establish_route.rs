@@ -280,7 +280,6 @@ impl RouteFixture {
                         op(10),
                         this.f.participation,
                         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                        NativeCompatibilityId::new([3; 32]),
                         this.f.capability,
                     ),
                     ticket: this.ticket,

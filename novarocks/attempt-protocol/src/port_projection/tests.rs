@@ -502,7 +502,6 @@ fn establish_projection_requires_the_same_original_full_immutable_request_facts(
         operation_id: op,
         ticket_id: ticket,
         semantics: original.semantic_identity(),
-        native_compatibility_id: novarocks_types::NativeCompatibilityId::new([11; 32]),
     };
     let token = AttemptRequestToken::new(NonZeroU64::new(19).unwrap());
     let message = AttemptToLogical {
@@ -528,7 +527,7 @@ fn establish_projection_requires_the_same_original_full_immutable_request_facts(
     )
     .unwrap();
     assert!(
-        matches!(actual.body,lp::AttemptToLogicalBody::AuthorizationRequest{token:t,request:lp::AttemptAuthorization::Establish{participation,operation_id,ticket_id,semantics,native_compatibility_id}}if t==token&&participation==p&&operation_id==op&&ticket_id==ticket&&semantics==original.semantic_identity()&&native_compatibility_id==facts.native_compatibility_id)
+        matches!(actual.body,lp::AttemptToLogicalBody::AuthorizationRequest{token:t,request:lp::AttemptAuthorization::Establish{participation,operation_id,ticket_id,semantics}}if t==token&&participation==p&&operation_id==op&&ticket_id==ticket&&semantics==original.semantic_identity())
     );
     let mut wrong = facts;
     wrong.operation_id = crate::ids::OperationIds::new(crate::ids::IdSeed::new(999, 999)).issue();

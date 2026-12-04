@@ -38,7 +38,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::{ActorId, Generation};
 use novarocks_execution_contract::AdmissionEpochCapability;
-use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+use novarocks_types::BackendProcessId;
 use novarocks_worker_protocol::{
     admission::AdmissionTicketConfig,
     control::{ControlConfig, ControlCore},
@@ -76,7 +76,6 @@ pub(crate) struct NodeBootstrapConfig {
     pub observation: super::participation_host::observation::ObservationProjection,
     pub history: Option<novarocks_control_runtime::history::HistoryCapture>,
     pub backend: BackendProcessId,
-    pub compatibility: NativeCompatibilityId,
     pub admission_epoch: AdmissionEpochCapability,
     pub root_actor: ActorId,
     pub next_actor: NonZeroU64,
@@ -667,9 +666,6 @@ impl OwnedNodeRuntime {
     pub(crate) fn backend(&self) -> BackendProcessId {
         self.state.config.backend
     }
-    pub(crate) fn compatibility(&self) -> NativeCompatibilityId {
-        self.state.config.compatibility
-    }
     pub(crate) fn execution_ports(&self) -> &TaskExecutionPorts {
         &self.state.config.execution_ports
     }
@@ -755,7 +751,6 @@ pub const NODE_PARTICIPATION_STEP_BUDGET: usize = ParticipationCore::MAX_STEP_WO
 pub struct WorkerNodeConfig {
     pub observation: super::participation_host::observation::ObservationProjection,
     pub backend: BackendProcessId,
-    pub compatibility: NativeCompatibilityId,
     pub initial_admission_epoch: AdmissionEpochCapability,
     pub clock: Arc<dyn crate::WorkerMonotonicClock>,
     pub participation_factory: Arc<dyn ParticipationHostFactory>,
@@ -904,7 +899,6 @@ impl WorkerNodeRuntime {
             observation: config.observation,
             history,
             backend: config.backend,
-            compatibility: config.compatibility,
             admission_epoch: config.initial_admission_epoch,
             // This owner creates a fresh actual runtime and ledger. The first
             // Root and generation, and its next-ID source, belong to it.
@@ -945,9 +939,6 @@ impl WorkerNodeRuntime {
     }
     pub fn backend(&self) -> BackendProcessId {
         self.original.backend()
-    }
-    pub fn compatibility(&self) -> NativeCompatibilityId {
-        self.original.compatibility()
     }
     pub fn execution_ports(&self) -> &TaskExecutionPorts {
         self.original.execution_ports()

@@ -99,7 +99,6 @@ impl Scenario for WarehouseAdmission {
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -142,7 +141,6 @@ impl Scenario for TerminalReleasesSlot {
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -159,7 +157,6 @@ impl Scenario for TerminalReleasesSlot {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let statement = StatementSpec {
@@ -180,7 +177,6 @@ impl Scenario for TerminalReleasesSlot {
             vec![statement],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -260,7 +256,6 @@ impl Scenario for RemoteCleanupRetires {
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -277,7 +272,6 @@ impl Scenario for RemoteCleanupRetires {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let statement = StatementSpec {
@@ -298,7 +292,6 @@ impl Scenario for RemoteCleanupRetires {
             vec![statement],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -373,7 +366,6 @@ impl Scenario for LateParticipationLeaseExpiry {
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -390,7 +382,6 @@ impl Scenario for LateParticipationLeaseExpiry {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let statement = StatementSpec {
@@ -411,7 +402,6 @@ impl Scenario for LateParticipationLeaseExpiry {
             vec![statement],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -478,7 +468,6 @@ impl Scenario for QueryConcurrency {
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

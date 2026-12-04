@@ -1064,10 +1064,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         fragments,
     )
     .unwrap();
-    let compatibility = manifest.participations()[0]
-        .backend()
-        .native_compatibility_id();
-
     // Passive values are supplied by the LP activation owner. This test checks
     // their unchanged projection; authorization decisions are checked by LP.
     let activation = AttemptActivationIdentity::from_parts(1, manifest.execution(), 1);
@@ -1094,15 +1090,11 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         })
         .collect::<Vec<_>>();
     let mut next = NonZeroU64::new(10).unwrap();
-    let mut prepared = ManifestAttemptInputs::freeze(
-        &manifest,
-        &mut plans,
-        compatibility,
-        TransportBudget::DEFAULT,
-    )
-    .unwrap()
-    .prepare_publications()
-    .unwrap();
+    let mut prepared =
+        ManifestAttemptInputs::freeze(&manifest, &mut plans, TransportBudget::DEFAULT)
+            .unwrap()
+            .prepare_publications()
+            .unwrap();
     let mut protocol_facts = prepared.publications.protocol_facts.take().unwrap();
     drop(manifest);
 

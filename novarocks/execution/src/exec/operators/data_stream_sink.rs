@@ -1583,8 +1583,9 @@ mod data_stream_sink_hash_partition {
                 &|| Ok(()),
             )
             .unwrap();
-            for pair in typed.as_slice().chunks_exact(2) {
-                assert_eq!(pair[0], pair[1]);
+            let (pairs, _) = typed.as_slice().as_chunks::<2>();
+            for [left, right] in pairs {
+                assert_eq!(left, right);
             }
             let placement = partition_chunk_by_hash_arrays_created_with(
                 &source,

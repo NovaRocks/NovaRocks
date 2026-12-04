@@ -41,7 +41,6 @@ impl Scenario for CatalogPartialReadiness {
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -142,7 +141,6 @@ impl Scenario for StaticFileDisposableCarrier {
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -317,7 +315,6 @@ impl Scenario for BlueGreenSessionCutover {
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -361,7 +358,6 @@ impl Scenario for ForcedDrain {
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -425,7 +421,6 @@ impl Scenario for GracefulDrain {
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

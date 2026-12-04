@@ -38,7 +38,7 @@ pub(super) struct MvPendingReleaseProof {
 
 impl Scenario for MvPendingReleaseProof {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false, false)
+        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {

@@ -323,7 +323,9 @@ async fn run() {
             &bootstrap.process,
             &mut bootstrap.joint,
             async {
-                while !peer.single_root_first_reply_waiting() {
+                while !peer.single_root_first_reply_waiting()
+                    || peer.subscription_requests().is_empty()
+                {
                     tokio::task::yield_now().await;
                 }
             },

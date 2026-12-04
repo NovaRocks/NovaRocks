@@ -27,7 +27,6 @@ fn release_is_withheld_while_the_third_create_remains_unresolved() {
     let mut owner = ParticipationOwner::new(
         seed.participation,
         3,
-        NativeCompatibilityId::new([0x71; 32]),
         AdmissionEpochCapability::try_from_bytes([0x72; 16]).unwrap(),
         RequestedLeaseDurations::DEFAULT,
     );

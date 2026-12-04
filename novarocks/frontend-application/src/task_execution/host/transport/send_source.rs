@@ -30,7 +30,6 @@ use crate::{
     },
     native::{
         apply_send_owner::{ApplySendPort, shared_apply_layouts},
-        task_transport::wire::AttemptWireFacts,
         transport::Client,
         transport_capacity::{
             NativeTransportCapacity, TransportCapacityError, TransportCapacityLane,
@@ -93,7 +92,6 @@ pub(crate) struct SendContext {
     pub(crate) layout: NativeTransportCapacity,
     pub(crate) transport: TransportBudget,
     pub(crate) authority: NativeAsyncActionAuthority,
-    pub(crate) wire: AttemptWireFacts,
     pub(crate) client: Client,
     pub(crate) apply: ApplySendPort,
     pub(crate) clock: Arc<dyn MonotonicClock>,
@@ -308,7 +306,6 @@ impl PreparedActorSend {
                     authority: context.authority,
                     original_quote: self.quote,
                     encoding: self.encoding,
-                    wire: context.wire,
                     client: context.client,
                     apply: context.apply,
                     reports: super::send_reports::SendReports::Actor(self.reports),

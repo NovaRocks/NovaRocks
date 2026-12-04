@@ -291,7 +291,6 @@ fn the_original_paid_rpc_survives_a_blocked_getter_and_a_blocked_raw_destructor(
                     other_operation,
                     f.participation,
                     LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    NativeCompatibilityId::new([3; 32]),
                     f.capability,
                 ),
                 ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
@@ -498,7 +497,6 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
                     acquisition,
                     f.participation,
                     LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                    NativeCompatibilityId::new([3; 32]),
                     f.capability,
                 ),
                 ticket: AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
@@ -883,7 +881,6 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
                     // The second Root's real five-second rule yields a refusal,
                     // without asking for an unpaid ticket holder.
                     LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    NativeCompatibilityId::new([3; 32]),
                     foreign_capability,
                 ),
                 ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),

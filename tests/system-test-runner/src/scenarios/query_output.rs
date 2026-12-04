@@ -100,7 +100,7 @@ struct OrderedAggregateDepth {
 
 impl Scenario for TypedLayout {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), false, false)
+        crate::scenarios::declarations::for_module("query_output", self.name(), false)
     }
     fn name(&self) -> &'static str {
         "query-output/typed-layout"
@@ -132,7 +132,6 @@ impl Scenario for TypedLayout {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         if !self.observe.load(Ordering::Relaxed) {
@@ -157,7 +156,6 @@ impl Scenario for TypedLayout {
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1122,7 +1120,7 @@ fn cancel_json_path(
 
 impl Scenario for DeepWideTypes {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), true, false)
+        crate::scenarios::declarations::for_module("query_output", self.name(), true)
     }
 
     fn name(&self) -> &'static str {
@@ -1151,7 +1149,6 @@ impl Scenario for DeepWideTypes {
         _: &crate::scenario::ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         if !self.observe.load(Ordering::Relaxed) {
@@ -1174,7 +1171,6 @@ impl Scenario for DeepWideTypes {
             }],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1210,7 +1206,7 @@ impl Scenario for DeepWideTypes {
 
 impl Scenario for OrderedAggregateDepth {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), true, false)
+        crate::scenarios::declarations::for_module("query_output", self.name(), true)
     }
 
     fn name(&self) -> &'static str {
@@ -1239,7 +1235,6 @@ impl Scenario for OrderedAggregateDepth {
         _: &crate::scenario::ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         if !self.observe.load(Ordering::Relaxed) {
@@ -1256,7 +1251,6 @@ impl Scenario for OrderedAggregateDepth {
             }],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -2053,7 +2047,7 @@ fn deep_exchange_metrics(
 
 impl Scenario for SingleStatementEffects {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), false, false)
+        crate::scenarios::declarations::for_module("query_output", self.name(), false)
     }
     fn name(&self) -> &'static str {
         "query-output/single-statement-and-effects"

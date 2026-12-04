@@ -1617,8 +1617,7 @@ mod tests {
             ParticipationRef, TaskOperationId,
         };
         use novarocks_types::{
-            AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId,
-            QueryExecutionId, QueryId,
+            AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
         };
         use novarocks_worker_protocol::control::{ControlEffect, ControlInput};
 
@@ -1683,7 +1682,6 @@ mod tests {
                             operation,
                             participation,
                             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                            NativeCompatibilityId::new([3; 32]),
                             capability,
                         ),
                         // A new issuer candidate is not immutable request semantics;

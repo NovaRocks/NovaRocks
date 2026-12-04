@@ -68,7 +68,6 @@ use novarocks_query_application::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::NativeCompatibilityId;
 use novarocks_workload_control::WorkOwner;
 use tokio::sync::watch;
 
@@ -79,7 +78,6 @@ use crate::native::fragment_encoder::submission::encode_native_submission;
 use crate::native::task_result_transport::{
     NativeBoundedRootReadPort, NativeTaskResultTransport, TaskReadGrace,
 };
-use crate::native::task_transport::wire::AttemptWireFacts;
 use crate::native::transport::Client;
 use crate::query_execution::artifact::{
     ManifestBoundNativeAttemptInputs, PreparedDistributedAttemptTemplate, PreparedDistributedQuery,
@@ -592,9 +590,6 @@ async fn acquire_replacement_admissions(
     let layout = attempt_runtime.transport_capacity();
     let executor = runtime.data_runtime.handle();
     let expiry = tokio::time::Instant::from_std(qualification.absolute_expiry());
-    let wire = AttemptWireFacts {
-        native_compatibility_id: runtime.native_compatibility_id,
-    };
     let mut admissions = PendingReplacementAdmissions::new(runtime.data_runtime.clone());
     let mut unresolved = None;
     let acquire = async {
@@ -610,7 +605,6 @@ async fn acquire_replacement_admissions(
                 TaskOperationId::new_v7(),
                 *participation,
                 valid_for,
-                runtime.native_compatibility_id,
                 candidate
                     .targets
                     .get(&participation.backend_process_id())
@@ -632,7 +626,6 @@ async fn acquire_replacement_admissions(
                     layout,
                     transport: layout.transport_budget(),
                     authority,
-                    wire: &wire,
                     client: &client,
                     apply: runtime.data_runtime.apply_send_port(),
                     clock: &runtime.clock,
@@ -836,7 +829,6 @@ pub(crate) struct FrontendNativeLogicalExecutionRuntime {
     data_runtime: FrontendDataRuntime,
     attempt_runtime: Weak<crate::control_runtime::FrontendAttemptRuntime>,
     transport_budget: TransportBudget,
-    native_compatibility_id: NativeCompatibilityId,
     runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
@@ -849,7 +841,6 @@ impl std::fmt::Debug for FrontendNativeLogicalExecutionRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("FrontendNativeLogicalExecutionRuntime")
-            .field("native_compatibility_id", &self.native_compatibility_id)
             .field(
                 "runtime_filter_worker_count",
                 &self.runtime_filter_worker_count,
@@ -926,16 +917,11 @@ impl FrontendNativeLogicalExecutionRuntime {
         self
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "server composition supplies each independent Native runtime policy"
-    )]
     pub(crate) fn new(
         topology: BackendTopologyService,
         process_observation: BackendProcessObservationService,
         data_runtime: FrontendDataRuntime,
         attempt_runtime: Arc<crate::control_runtime::FrontendAttemptRuntime>,
-        native_compatibility_id: NativeCompatibilityId,
         runtime_filter_worker_count: NonZeroUsize,
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Duration,
@@ -961,7 +947,6 @@ impl FrontendNativeLogicalExecutionRuntime {
             data_runtime,
             attempt_runtime: Arc::downgrade(&attempt_runtime),
             transport_budget,
-            native_compatibility_id,
             runtime_filter_worker_count,
             task_update_retry_policy,
             split_initial_wait_cap,
@@ -2458,7 +2443,6 @@ impl ProductionManifestAttemptProjection {
             .collect::<Vec<_>>();
         let options = QueryInitOptions::new(
             execution,
-            self.runtime.native_compatibility_id,
             live_backends,
             &self.options,
             ProtocolQueryOptions::from_proto(encode_query_options(self.options.runtime_options())),
@@ -2542,13 +2526,8 @@ impl ProductionManifestAttemptProjection {
         let inputs = {
             let mut plans = SubmissionTaskPlans::index_manifest(submissions, manifest)
                 .map_err(|error| projection_message(error.to_string()))?;
-            ManifestAttemptInputs::freeze(
-                manifest,
-                &mut plans,
-                self.runtime.native_compatibility_id,
-                self.runtime.transport_budget(),
-            )
-            .map_err(|error| projection_message(error.to_string()))?
+            ManifestAttemptInputs::freeze(manifest, &mut plans, self.runtime.transport_budget())
+                .map_err(|error| projection_message(error.to_string()))?
         };
         if let Some(admissions) = replacement_admissions.as_deref() {
             crate::task_execution::manifest_projection::validate_replacement_admissions(
@@ -2627,7 +2606,6 @@ impl ProductionManifestAttemptProjection {
             &inputs.members,
             FrozenSubscriptionStageInputs {
                 backends: &inputs.backends,
-                compatibility: self.runtime.native_compatibility_id,
                 data: &self.runtime.data_runtime,
                 scope: &self.work_scope,
                 cohort: &cohort,
@@ -3482,7 +3460,6 @@ mod tests {
         BackendTopologyError, BackendTopologyPort, BackendTopologyService, BackendTopologySnapshot,
         BackendTopologyValidationError, LiveBackendTarget,
     };
-    use novarocks_types::NativeCompatibilityId;
 
     #[derive(Debug)]
     struct FixedLiveTopology {
@@ -3532,7 +3509,10 @@ mod tests {
                     RuntimeEndpoint::new(format!("control-{index}.test.invalid"), 19061).unwrap(),
                     "test-deployment",
                     "test-build",
-                    NativeCompatibilityId::new([0x71; 32]),
+                    novarocks_execution_contract::membership::NodeVersion::try_new(
+                        "novarocks-test",
+                    )
+                    .unwrap(),
                     8,
                 )
                 .unwrap(),
@@ -3650,7 +3630,10 @@ mod tests {
                         .expect("test control endpoint"),
                     "test-deployment",
                     "test-build",
-                    NativeCompatibilityId::new([0x71; 32]),
+                    novarocks_execution_contract::membership::NodeVersion::try_new(
+                        "novarocks-test",
+                    )
+                    .unwrap(),
                     8,
                 )
                 .expect("test descriptor");

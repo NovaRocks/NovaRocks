@@ -48,8 +48,8 @@ use crate::actors::sql::SqlSession;
 use crate::actors::trino_protocol::{HeldHttpResponse, TrinoClient as RawTrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 
-use super::native_compatibility::{
-    HEARTBEAT_PATH, RawUnaryResponse, authorization_header, decode_hex_32, heartbeat_catalog_mode,
+use super::native_rpc::{
+    HEARTBEAT_PATH, RawUnaryResponse, authorization_header, heartbeat_catalog_mode,
     only_successful_receipt, raw_acquire_admission_ticket, raw_apply_task_operations_until,
     raw_establish, raw_operation_envelope, raw_unary, raw_unary_response, raw_unary_until,
 };
@@ -132,7 +132,6 @@ impl Scenario for FrozenReplayAndMembership {
             "native_creation",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -145,14 +144,9 @@ impl Scenario for FrozenReplayAndMembership {
         _launch: &ScenarioLaunchConfig,
         _root: &std::path::Path,
         cluster_size: usize,
-        binary: &std::path::Path,
         deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.observation.freeze(
-            cluster_size,
-            binary,
-            deadline,
-        )?))
+        Ok(Some(self.observation.freeze(cluster_size, deadline)?))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -494,7 +488,6 @@ impl RawBackendSession {
             expected_backend.is_none_or(|expected| expected == backend),
             "BE[{index}] topology process {backend} differs from authenticated launch {expected_backend:?}"
         );
-        let compatibility = decode_hex_32(&row.native_compatibility_id)?;
         let control_endpoint = context.handle().native_be_control_endpoint(index)?;
         let (endpoint, control_endpoint) = if expected_backend.is_some() {
             let installed = &context.handle().runtime().be[index];
@@ -543,11 +536,7 @@ impl RawBackendSession {
         };
         let target_participation = session.participation_under(session.frontend, 1);
         let acquisition = session.apply(
-            raw_acquire_admission_ticket(
-                target_participation.clone(),
-                compatibility,
-                admission_epoch,
-            ),
+            raw_acquire_admission_ticket(target_participation.clone(), admission_epoch),
             "admission ticket acquisition",
         )?;
         let Some(proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(ticket)) =
@@ -558,12 +547,7 @@ impl RawBackendSession {
         let ticket = ticket
             .ticket_id
             .context("the admission acknowledgement omitted its ticket id")?;
-        let establish_request = raw_establish(
-            target_participation,
-            ticket,
-            Some(compatibility.to_vec()),
-            catalog_mode,
-        );
+        let establish_request = raw_establish(target_participation, ticket, catalog_mode);
         let establish = session.apply(establish_request.clone(), "Establish")?;
         session.establish_request = Some(establish_request);
         ensure!(
@@ -1340,7 +1324,6 @@ impl Scenario for CreationPayloadLifetime {
             "native_creation",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1353,7 +1336,6 @@ impl Scenario for CreationPayloadLifetime {
         _launch: &ScenarioLaunchConfig,
         _root: &std::path::Path,
         cluster_size: usize,
-        binary: &std::path::Path,
         deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -1364,7 +1346,6 @@ impl Scenario for CreationPayloadLifetime {
             ],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1955,7 +1936,6 @@ impl Scenario for FixedPlanRecovery {
             "native_creation",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1968,7 +1948,6 @@ impl Scenario for FixedPlanRecovery {
         _launch: &ScenarioLaunchConfig,
         _root: &std::path::Path,
         cluster_size: usize,
-        binary: &std::path::Path,
         deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -1978,7 +1957,6 @@ impl Scenario for FixedPlanRecovery {
             ],
             &[0, 1, 2],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -2171,7 +2149,6 @@ impl Scenario for NormalCloseRetainedAdmission {
             "native_creation",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -2477,7 +2454,6 @@ impl Scenario for AcceptedPreparationControlRaces {
             "native_creation",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -2999,7 +2975,6 @@ mod finite_sql_authorization_tests {
                 &ScenarioLaunchConfig::default(),
                 std::path::Path::new("/unused"),
                 3,
-                &std::env::current_exe().unwrap(),
                 deadline,
             )
             .unwrap()
@@ -3033,7 +3008,6 @@ mod finite_sql_authorization_tests {
                 &ScenarioLaunchConfig::default(),
                 std::path::Path::new("/unused"),
                 3,
-                &std::env::current_exe().unwrap(),
                 deadline,
             )
             .unwrap()

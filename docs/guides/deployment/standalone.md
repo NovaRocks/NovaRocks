@@ -97,7 +97,7 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 
 两个角色的主监听均开放匿名 `GET/HEAD /v1/info`。`nodeId` 取本角色的安装标识。
 `starting` 在本次角色完成启动后保持 `false`，排空与最终清理阶段的 `state` 为
-`SHUTTING_DOWN`。FE 用 `/readyz` 摘流，用 `/island-readyz` 检查原生兼容组是否有可调度的 BE。
+`SHUTTING_DOWN`。FE 用 `/readyz` 摘流，用 `/cluster-readyz` 检查是否有可放置的同版本 BE。
 Trino 484 健康脚本从配置取主端口并访问 localhost，适用于固定非零端口且主监听可从 localhost 访问的部署。
 
 `/metrics` 等管理读取需要 `X-Trino-User`。默认返回 OpenMetrics 1.0，旧抓取器可发送

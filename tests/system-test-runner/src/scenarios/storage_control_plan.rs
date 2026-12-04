@@ -78,7 +78,6 @@ pub(super) fn held_sql(catalog: &str, database: &str, table: &str) -> String {
 
 pub(super) fn plan(
     cluster_size: usize,
-    binary: &Path,
     original_deadline: Instant,
     authority: AuthorityIntent,
     queries: &[QueryIntent],
@@ -134,9 +133,8 @@ pub(super) fn plan(
         }
     }
     if fe_grants.is_empty() {
-        plan.authorize_ordinary_launch(&frontend, binary.to_path_buf())?;
+        plan.authorize_ordinary_launch(&frontend)?;
     } else {
-        plan.set_launch_binary(&frontend, binary.to_path_buf())?;
         plan.authorize_launch(
             &frontend,
             fe_grants,
@@ -149,7 +147,7 @@ pub(super) fn plan(
     }
     for (index, grants) in be_grants.into_iter().enumerate() {
         if grants.is_empty() {
-            plan.authorize_ordinary_launch(&backends[index], binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&backends[index])?;
         } else {
             let mut owners = vec![
                 "novarocks-server",
@@ -160,7 +158,6 @@ pub(super) fn plan(
             if index == 0 {
                 owners.push("novarocks-fs");
             }
-            plan.set_launch_binary(&backends[index], binary.to_path_buf())?;
             plan.authorize_launch(&backends[index], grants, requirements(&owners))?;
         }
     }
@@ -1184,12 +1181,8 @@ mod tests {
 
     #[test]
     fn storage_only_plan_keeps_unrelated_roles_ordinary() {
-        let directory = tempfile::tempdir().unwrap();
-        let binary = directory.path().join("binary");
-        fs::write(&binary, []).unwrap();
         let (plan, _) = plan(
             3,
-            &binary,
             Instant::now() + Duration::from_secs(5),
             authority(false),
             &[],
@@ -1198,7 +1191,6 @@ mod tests {
         let summaries = plan.planned_launch_summaries();
         let roles = summaries.as_array().unwrap();
         assert_eq!(roles.len(), 4);
-        assert!(roles.iter().all(|role| role["binary"] == json!(binary)));
         for role in roles.iter().filter(|role| role["ordinary"] == true) {
             assert!(role["grants"].as_array().unwrap().is_empty());
         }
@@ -1214,14 +1206,10 @@ mod tests {
 
     #[test]
     fn held_query_declares_reader_and_lease_actions_for_three_finite_roles() {
-        let directory = tempfile::tempdir().unwrap();
-        let binary = directory.path().join("binary");
-        fs::write(&binary, []).unwrap();
         let sql = held_sql("c", "d", "t");
         let deadline = Instant::now() + Duration::from_secs(5);
         let (plan, inputs) = plan(
             3,
-            &binary,
             deadline,
             authority(false),
             &[QueryIntent {
@@ -1262,12 +1250,8 @@ mod tests {
 
     #[test]
     fn duplicate_query_tokens_reject_prelaunch_instead_of_redirecting_target() {
-        let directory = tempfile::tempdir().unwrap();
-        let binary = directory.path().join("binary");
-        fs::write(&binary, []).unwrap();
         let result = plan(
             3,
-            &binary,
             Instant::now() + Duration::from_secs(5),
             authority(false),
             &[

@@ -55,7 +55,6 @@ impl Scenario for MvStorageContract {
             "mv_uea7_storage",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -88,12 +87,10 @@ impl Scenario for MvStorageContract {
         _launch: &ScenarioLaunchConfig,
         scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         control_plan::plan(
             cluster_size,
-            binary,
             original_deadline,
             vec![
                 FeLaunchIntent::ObservedMvActions(vec![control_plan::rewrite(

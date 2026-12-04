@@ -29,14 +29,12 @@ use novarocks_execution_contract::{
 use novarocks_proto_models::novarocks as proto;
 use novarocks_task_codec::{
     operation::{
-        DecodedOperation, DecodedUpdateParticipation, encode_abort_cause_field,
-        encode_create_task_ack, encode_participation_ack,
-        encode_participation_admission_ticket_ack, encode_quiesce_ack, encode_receipt,
-        encode_release_ack,
+        DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
+        encode_participation_ack, encode_participation_admission_ticket_ack, encode_quiesce_ack,
+        encode_receipt, encode_release_ack,
     },
     status::encode_task_status,
 };
-use novarocks_types::NativeCompatibilityId;
 use novarocks_worker::{
     NodeAdmissionTicketObservation, ReleasedParticipationEvidence, WorkerCancelOutcome,
     WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply,
@@ -58,7 +56,6 @@ type Receipt = proto::TaskOperationReceipt;
 /// This object owns no alternate runtime, request index or recovery policy.
 pub struct WorkerNodeTaskIngress {
     control: WorkerTaskControl,
-    compatibility: NativeCompatibilityId,
     static_package_admission: Arc<StaticPackageAdmission>,
     #[cfg(novarocks_dev_controls)]
     test_controls: std::sync::OnceLock<Arc<crate::test_controls::NativeTestControls>>,
@@ -70,12 +67,10 @@ pub struct WorkerNodeTaskIngress {
 impl WorkerNodeTaskIngress {
     pub fn new(
         control: WorkerTaskControl,
-        compatibility: NativeCompatibilityId,
         static_package_admission: Arc<StaticPackageAdmission>,
     ) -> Arc<Self> {
         Arc::new(Self {
             control,
-            compatibility,
             static_package_admission,
             #[cfg(novarocks_dev_controls)]
             test_controls: std::sync::OnceLock::new(),
@@ -111,23 +106,6 @@ impl WorkerNodeTaskIngress {
             .now()
             .saturating_add(original.saturating_duration_since(Instant::now()))
     }
-    fn compatibility_refusal(&self, request: &DecodedOperation) -> Option<Receipt> {
-        let (operation, compatibility) = match request {
-            DecodedOperation::AcquireParticipationAdmissionTicket(request) => (
-                request.envelope().operation_id(),
-                request.native_compatibility_id(),
-            ),
-            DecodedOperation::UpdateParticipation(DecodedUpdateParticipation::Establish(
-                request,
-            )) => (
-                request.envelope().operation_id(),
-                request.native_compatibility_id(),
-            ),
-            _ => return None,
-        };
-        (compatibility != self.compatibility)
-            .then(|| verdict(operation, OperationOutcome::CompatibilityMismatch, None))
-    }
 }
 
 #[tonic::async_trait]
@@ -154,9 +132,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 "the actual Worker operation requires original Native ingress ownership",
             )
         })?;
-        if let Some(receipt) = self.compatibility_refusal(&operation) {
-            return Ok(receipt);
-        }
         let identity = operation.envelope().operation_id();
         #[cfg(novarocks_dev_controls)]
         let original_deadline = deadline;
@@ -528,18 +503,8 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         operation: TaskOperationId,
         ticket: AdmissionTicketId,
         participation: ParticipationRef,
-        compatibility: Option<&proto::NativeCompatibilityId>,
         deadline: Instant,
     ) -> Result<Option<Receipt>, Status> {
-        let Some(compatibility) = compatibility else {
-            return Ok(None);
-        };
-        let Ok(compatibility) = NativeCompatibilityId::try_from_slice(&compatibility.value) else {
-            return Ok(None);
-        };
-        if compatibility != self.compatibility {
-            return Ok(None);
-        }
         let original = match self
             .control
             .preflight_expired_establish_ticket(

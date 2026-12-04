@@ -696,7 +696,6 @@ impl Scenario for RealRestListing {
             "listing_real_rest",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

@@ -703,7 +703,10 @@ mod tests {
                         RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
                         "test-deployment",
                         "test-build",
-                        novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+                        novarocks_execution_contract::membership::NodeVersion::try_new(
+                            "novarocks-test",
+                        )
+                        .unwrap(),
                         4096,
                     )
                     .unwrap(),

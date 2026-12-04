@@ -121,7 +121,7 @@ mod tests {
     use super::BackendHeartbeatResponder;
     use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
     use novarocks_proto_models::novarocks as proto;
-    use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+    use novarocks_types::BackendProcessId;
     use novarocks_worker::{
         AdmissionEpochCapability, WorkerAdmissionEpochAuthority, WorkerDrainState,
     };
@@ -142,7 +142,8 @@ mod tests {
             RuntimeEndpoint::new("be-control.test.invalid", 19061).expect("control endpoint"),
             "warehouse-a",
             "build-identity",
-            NativeCompatibilityId::new([7; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             4096,
         )
         .expect("descriptor");

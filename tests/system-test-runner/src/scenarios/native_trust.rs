@@ -130,7 +130,6 @@ impl Scenario for NativeTrustPositive {
             "native_trust",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -150,7 +149,6 @@ impl Scenario for NativeTrustPositive {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         self.intent
@@ -158,7 +156,6 @@ impl Scenario for NativeTrustPositive {
                 native_trust_controls::baseline_statements(),
                 &[],
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -367,7 +364,6 @@ impl Scenario for NativeTrustNegative {
             "native_trust",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -484,7 +480,6 @@ impl Scenario for VendedCredentialTransportParity {
             "native_trust",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -572,7 +567,6 @@ impl Scenario for VendedCredentialTransportParity {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         self.intent
@@ -582,7 +576,6 @@ impl Scenario for VendedCredentialTransportParity {
                 )],
                 &[],
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -1059,7 +1052,6 @@ mod tests {
                         &ScenarioLaunchConfig::default(),
                         Path::new("/unused"),
                         REQUIRED_BACKENDS,
-                        Path::new("/unused/primary"),
                         deadline,
                     )
                     .unwrap()

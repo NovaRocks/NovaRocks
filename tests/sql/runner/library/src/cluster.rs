@@ -75,9 +75,6 @@ pub(crate) fn launch_server(
             };
             let options = CrossProcessClusterOptions {
                 binary: discover_novarocks_binary(repo_root)?,
-                fe_binary: None,
-                be_binaries: Vec::new(),
-                expected_eligible_backend_count: None,
                 base_config_path: resolve_cluster_settings(repo_root)?,
                 runtime_root: repo_root
                     .join("tests/sql/.runtime/cluster")

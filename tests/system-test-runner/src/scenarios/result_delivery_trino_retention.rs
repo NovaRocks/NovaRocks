@@ -65,7 +65,6 @@ impl Scenario for RetainedRoot {
             "result_delivery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
     fn name(&self) -> &'static str {
@@ -96,7 +95,6 @@ impl Scenario for RetainedRoot {
         _: &ScenarioLaunchConfig,
         _: &Path,
         backends: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze_root_observation(
@@ -105,7 +103,6 @@ impl Scenario for RetainedRoot {
             observations: (0..backends).map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None)).collect(),
         }],
             backends,
-            binary,
             deadline,
         )?))
     }

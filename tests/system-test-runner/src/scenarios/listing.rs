@@ -164,12 +164,7 @@ fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
 
 impl Scenario for CatalogListing {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "listing",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -581,12 +576,7 @@ pub struct ObjectStoreListingBoundary {
 
 impl Scenario for ObjectStoreListingBoundary {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "listing",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {
@@ -667,12 +657,7 @@ impl Scenario for ObjectStoreListingBoundary {
 
 impl Scenario for CatalogListingCancellation {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "listing",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
     }
 
     fn name(&self) -> &'static str {

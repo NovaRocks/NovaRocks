@@ -255,12 +255,8 @@ impl AggregateOverloadIdentity {
     }
 }
 
-/// Stable compatibility identity of one executable aggregate implementation.
-///
-/// This is not a provider ABI, dynamic loading contract, or callable handle.
-/// It is immutable process-composition metadata used to keep two native roles
-/// out of the same compatibility island when their aggregate implementations
-/// cannot safely participate in one distributed aggregation.
+/// Stable identity of one executable aggregate implementation.
+/// The process function catalogue retains it as definition metadata.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AggregateImplementationIdentity(Box<str>);
 
@@ -315,7 +311,7 @@ impl AggregateOverloadDeclaration {
     }
 }
 
-/// Complete native-compatibility metadata for one exact aggregate overload.
+/// Complete execution metadata for one exact aggregate overload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AggregateOverloadMetadata {
     pub identity: AggregateOverloadIdentity,

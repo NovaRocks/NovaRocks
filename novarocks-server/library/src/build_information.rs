@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_execution_contract::membership::{EmptyNodeVersion, NodeVersion};
+
 #[cfg(novarocks_dev_controls)]
 const BUILD_KIND: &str = "test-controls";
 #[cfg(not(novarocks_dev_controls))]
@@ -23,6 +25,12 @@ const BUILD_KIND: &str = "normal-build";
 #[path = "../../../build-support/information.rs"]
 mod information;
 pub use information::BuildInformation;
+
+impl BuildInformation {
+    pub(crate) fn node_version(&self) -> Result<NodeVersion, EmptyNodeVersion> {
+        NodeVersion::try_new(self.short_version)
+    }
+}
 
 fn owners() -> Vec<(&'static str, &'static [&'static str])> {
     vec![
@@ -36,7 +44,6 @@ fn owners() -> Vec<(&'static str, &'static [&'static str])> {
         novarocks_fs::compiled_test_capabilities(),
         novarocks_connector_iceberg::compiled_test_capabilities(),
         novarocks_mv_application::compiled_test_capabilities(),
-        novarocks_version::compiled_test_capabilities(),
     ]
 }
 
@@ -49,15 +56,17 @@ fn known(value: &str) -> serde_json::Value {
 }
 
 // Design: ADR-0174 (docs/adr/ADR-0174-test-capabilities-and-finite-role-authorization.md)
-pub fn value(build: &BuildInformation) -> serde_json::Value {
+pub fn value(build: &BuildInformation) -> Result<serde_json::Value, EmptyNodeVersion> {
+    let node_version = build.node_version()?;
     let mut capabilities = owners().into_iter().map(|(owner, compiled)|
         serde_json::json!({"owner": owner, "compiled_capabilities": compiled}))
         .collect::<Vec<_>>();
     capabilities.sort_by(|a, b| a["owner"].as_str().cmp(&b["owner"].as_str()));
-    serde_json::json!({
+    Ok(serde_json::json!({
         "schema_version": 1,
         "package": build.package,
         "version": build.version,
+        "node_version": node_version.as_str(),
         "source_commit": known(build.source_commit),
         "explicit_build_identity": known(build.explicit_identity),
         "native_build_identity": known(build.native_build_identity),
@@ -79,17 +88,18 @@ pub fn value(build: &BuildInformation) -> serde_json::Value {
         "rustc_identity": known(build.rustc_identity),
         "explicitly_unknown_settings": ["final_lto", "final_codegen_units", "dependency_profile_overrides", "additional_compiler_flag_effects"],
         "release_certification": "not-certified-by-self-report"
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn local_cfg_and_unknown_facts_remain_separate() {
-        let value = super::value(&super::BuildInformation::fixture());
+        let value = super::value(&super::BuildInformation::fixture()).unwrap();
         assert_eq!(value["schema_version"], 1);
         assert_eq!(value["package"], "fixture-cli");
         assert_eq!(value["version"], "0.1.0");
+        assert_eq!(value["node_version"], "novarocks-fixture");
         assert_eq!(value["source_commit"], serde_json::Value::Null);
         assert_eq!(value["explicit_build_identity"], "fixture-identity");
         assert_eq!(value["native_build_identity"], "fixture-identity");

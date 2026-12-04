@@ -195,7 +195,6 @@ fn acquire(
                     operation,
                     participation,
                     LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                    NativeCompatibilityId::new([3; 32]),
                     capability,
                 ),
                 ticket,

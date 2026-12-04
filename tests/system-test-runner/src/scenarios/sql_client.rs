@@ -52,7 +52,7 @@ impl Scenario for SharedSqlClient {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("sql_client", self.name(), false, false)
+        super::declarations::for_module("sql_client", self.name(), false)
     }
 
     fn test_session_plan(
@@ -60,7 +60,6 @@ impl Scenario for SharedSqlClient {
         _: &ScenarioLaunchConfig,
         _: &Path,
         size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         self.intent
@@ -74,7 +73,6 @@ impl Scenario for SharedSqlClient {
                     .collect(),
                 &[],
                 size,
-                binary,
                 deadline,
             )
             .map(Some)

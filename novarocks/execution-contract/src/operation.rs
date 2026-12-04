@@ -33,8 +33,6 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use novarocks_types::NativeCompatibilityId;
-
 use crate::task_execution::descriptor::TaskDescriptor;
 use crate::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
@@ -307,9 +305,6 @@ pub enum OperationOutcome {
     OperationTimedOut,
     /// A different task, stage, query, or backend process.
     IdentityMismatch,
-    /// The backend rejected the request before side effects because its
-    /// immutable Native compatibility identity differs from the request.
-    CompatibilityMismatch,
     /// Advance or renew reached a genuinely absent participation with no
     /// retirement fence.
     ParticipationNotEstablished,
@@ -921,7 +916,6 @@ pub struct AcquireParticipationAdmissionTicket {
     envelope: OperationEnvelope,
     participation: ParticipationRef,
     valid_for: LeaseValidFor,
-    native_compatibility_id: NativeCompatibilityId,
     admission_epoch_capability: AdmissionEpochCapability,
 }
 
@@ -930,7 +924,6 @@ impl AcquireParticipationAdmissionTicket {
         operation_id: TaskOperationId,
         participation: ParticipationRef,
         valid_for: LeaseValidFor,
-        native_compatibility_id: NativeCompatibilityId,
         admission_epoch_capability: AdmissionEpochCapability,
     ) -> Self {
         Self {
@@ -940,7 +933,6 @@ impl AcquireParticipationAdmissionTicket {
             ),
             participation,
             valid_for,
-            native_compatibility_id,
             admission_epoch_capability,
         }
     }
@@ -957,10 +949,6 @@ impl AcquireParticipationAdmissionTicket {
         self.valid_for
     }
 
-    pub const fn native_compatibility_id(self) -> NativeCompatibilityId {
-        self.native_compatibility_id
-    }
-
     pub const fn admission_epoch_capability(self) -> AdmissionEpochCapability {
         self.admission_epoch_capability
     }
@@ -969,8 +957,7 @@ impl AcquireParticipationAdmissionTicket {
 /// Secret-free, typed equality projection for the semantic content of one
 /// establish request.
 ///
-/// Operation, participation, admission ticket, and transport compatibility remain
-/// separate identities. Credential material is deliberately absent.
+/// Operation, participation, and admission ticket remain separate identities. Credential material is deliberately absent.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct EstablishSemanticIdentity {
     catalog_binding: ContentFingerprint,
@@ -1169,7 +1156,7 @@ impl EstablishParticipation {
     /// requests have the same execution semantics.
     ///
     /// Routing and replay coordinates remain separate: operation, participation,
-    /// admission ticket, and transport compatibility are deliberately absent.
+    /// and admission ticket are deliberately absent.
     /// Credential material is confidential and therefore cannot participate.
     pub fn semantic_identity(&self) -> EstablishSemanticIdentity {
         EstablishSemanticIdentity {
@@ -1619,10 +1606,10 @@ mod request_tests {
     };
     use crate::task_execution::lease::{LeaseSequence, LeaseValidFor};
     use crate::task_execution::status::{AbortCause, CancelReason};
+    use novarocks_types::UniqueId;
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
-    use novarocks_types::{NativeCompatibilityId, UniqueId};
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::time::Duration;
@@ -2065,12 +2052,10 @@ mod request_tests {
             BackendProcessId::new_v7(),
         );
         let valid_for = valid_for();
-        let native_compatibility_id = NativeCompatibilityId::new([0x47; 32]);
         let request = AcquireParticipationAdmissionTicket::new(
             TaskOperationId::new_v7(),
             participation,
             valid_for,
-            native_compatibility_id,
             AdmissionEpochCapability::try_from_bytes([0x51; 16]).expect("nonzero epoch"),
         );
         assert_eq!(
@@ -2079,7 +2064,6 @@ mod request_tests {
         );
         assert_eq!(request.participation(), participation);
         assert_eq!(request.valid_for(), valid_for);
-        assert_eq!(request.native_compatibility_id(), native_compatibility_id);
 
         let ticket_id = AdmissionTicketId::try_from_bytes([0x53; 16]).expect("nonzero ticket");
         let receipt = ParticipationAdmissionTicketReceipt::new(ticket_id, participation, valid_for);

@@ -12,8 +12,8 @@ use novarocks_cluster_harness::{
 };
 use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, mpsc};
+use std::path::Path;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -98,7 +98,6 @@ impl Scenario for LiveBackendPartition {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -125,7 +124,6 @@ impl Scenario for LiveBackendPartition {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -135,7 +133,6 @@ impl Scenario for LiveBackendPartition {
             ],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -337,28 +334,21 @@ fn ordinary_call_refusal_matches(message: &str, controls_compiled: bool) -> bool
 #[derive(Default)]
 struct DistributedBaseline {
     intent: SqlIntentOwner,
-    binary: Mutex<Option<PathBuf>>,
 }
 
 impl DistributedBaseline {
-    fn run_ordinary_baseline(&self, context: &mut ScenarioContext) -> Result<()> {
+    fn run_ordinary_baseline(context: &mut ScenarioContext) -> Result<()> {
         use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 
-        let binary = self
-            .binary
-            .lock()
-            .map_err(|_| anyhow::anyhow!("binary baseline artifact owner poisoned"))?
-            .take()
-            .context("binary baseline artifact was not frozen before launch")?;
         let deadline = context.deadline();
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
         let backends = (0..REQUIRED_BACKENDS)
             .map(|index| plan.reserve_launch(RoleSlot::Backend(index)))
             .collect::<Result<Vec<_>>>()?;
-        plan.authorize_ordinary_launch(&frontend, binary.clone())?;
+        plan.authorize_ordinary_launch(&frontend)?;
         for backend in &backends {
-            plan.authorize_ordinary_launch(backend, binary.clone())?;
+            plan.authorize_ordinary_launch(backend)?;
         }
         let mut peer = context.launch_peer_cluster_with_test_session(
             "ordinary-baseline",
@@ -507,7 +497,6 @@ impl Scenario for DistributedBaseline {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -520,31 +509,20 @@ impl Scenario for DistributedBaseline {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let mut frozen_binary = self
-            .binary
-            .lock()
-            .map_err(|_| anyhow::anyhow!("binary baseline artifact owner poisoned"))?;
-        ensure!(
-            frozen_binary.is_none(),
-            "ordinary baseline artifact was already frozen"
-        );
         let plan = self.intent.freeze(
             (0..3).map(|_| observed_statement(BASELINE_QUERY)).collect(),
             &[],
             cluster_size,
-            binary,
             deadline,
         )?;
-        *frozen_binary = Some(binary.to_path_buf());
         Ok(Some(plan))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        self.run_ordinary_baseline(context)?;
+        Self::run_ordinary_baseline(context)?;
         let baseline = resource_snapshot(context)?;
         context.action("captured query-resource baseline");
 
@@ -585,7 +563,6 @@ impl Scenario for ClientAbandonment {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -702,7 +679,6 @@ impl Scenario for QueryTimeout {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -821,7 +797,6 @@ impl Scenario for NoEffectReadAfterBackendExit {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -834,7 +809,6 @@ impl Scenario for NoEffectReadAfterBackendExit {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let statement = StatementSpec {
@@ -850,7 +824,6 @@ impl Scenario for NoEffectReadAfterBackendExit {
             vec![statement],
             &[0, 1, 2],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1065,7 +1038,6 @@ impl Scenario for Nid2CreateRejected {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1078,7 +1050,6 @@ impl Scenario for Nid2CreateRejected {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -1088,7 +1059,6 @@ impl Scenario for Nid2CreateRejected {
             )],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1156,7 +1126,6 @@ impl Scenario for Nid2CreateReceiptForeignTask {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1169,7 +1138,6 @@ impl Scenario for Nid2CreateReceiptForeignTask {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -1179,7 +1147,6 @@ impl Scenario for Nid2CreateReceiptForeignTask {
             )],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -1249,7 +1216,6 @@ impl Scenario for Nid2ForeignStatusProcess {
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1262,7 +1228,6 @@ impl Scenario for Nid2ForeignStatusProcess {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
@@ -1272,7 +1237,6 @@ impl Scenario for Nid2ForeignStatusProcess {
             )],
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

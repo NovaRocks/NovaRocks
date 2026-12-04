@@ -91,8 +91,8 @@ use novarocks_result_contract::{
     RenderPresentation, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-    QueryId, StageId, TaskId, UniqueId,
+    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    UniqueId,
 };
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::RootResultChannel;
@@ -677,7 +677,6 @@ impl Fixture {
                 TaskOperationId::new_v7(),
                 participation,
                 lease(),
-                NativeCompatibilityId::new([0x71; 32]),
                 control.admission_epoch_capability(),
             ),
             ticket,
@@ -976,7 +975,6 @@ fn start_node(
     let config = WorkerNodeConfig {
         observation: observation_projection(),
         backend,
-        compatibility: NativeCompatibilityId::new([0x71; 32]),
         initial_admission_epoch: AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap(),
         clock,
         participation_factory: Arc::new(FixtureParticipationFactory),

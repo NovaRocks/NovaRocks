@@ -28,7 +28,6 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_proto_models::novarocks as proto;
 
-use super::native_compatibility::raw_apply_task_operations_until;
 use super::native_creation::{
     RawBackendSession, RawCreate, await_installed, ensure_accepted,
     observe_all_canceled_and_stopped, outcome, quiesce_session, raw_create_identity,
@@ -37,6 +36,7 @@ use super::native_creation::{
 use super::native_direct_controls::{
     DirectIntent, DirectIntentOwner, close_hold, read_marker, release_hold,
 };
+use super::native_rpc::raw_apply_task_operations_until;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -67,12 +67,16 @@ struct PreparationCapacity {
 
 impl Scenario for PreparationCapacity {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        let mut declaration = crate::scenarios::declarations::for_module(
             "preparation_capacity",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
+        );
+        declaration
+            .impact
+            .paths
+            .push("tests/system-test-runner/src/scenarios/native_rpc.rs".into());
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -88,7 +92,6 @@ impl Scenario for PreparationCapacity {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let targets = if self.bytes {
@@ -114,7 +117,6 @@ impl Scenario for PreparationCapacity {
             &targets,
             true,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -163,7 +165,6 @@ impl Scenario for PreparationInterleaving {
             "preparation_capacity",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -180,7 +181,6 @@ impl Scenario for PreparationInterleaving {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let targets = if self.same_batch {
@@ -199,7 +199,6 @@ impl Scenario for PreparationInterleaving {
             &targets,
             true,
             cluster_size,
-            binary,
             deadline,
         )?))
     }

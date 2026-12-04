@@ -550,8 +550,8 @@ impl NovaRocksGrpc for FrontendReportService {
         request: tonic::Request<proto::AnnounceBackendRequest>,
     ) -> Result<tonic::Response<proto::AnnounceBackendResponse>, tonic::Status> {
         let raw = request.into_inner();
-        let announce = match self.membership.required_catalog_manifest_island() {
-            Some(local) => BackendAnnounceRequest::parse_for_island(raw, local),
+        let announce = match self.membership.required_catalog_manifest_version() {
+            Some(local) => BackendAnnounceRequest::parse_for_version(raw, local),
             None => BackendAnnounceRequest::parse(raw),
         }
         .map_err(status_from_contract_error)?;

@@ -77,7 +77,6 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
             "execution_failure_prepared",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
     fn name(&self) -> &'static str {
@@ -88,7 +87,6 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(cluster_size == 3, "prepared exit requires native 1FE+3BE");
@@ -98,7 +96,6 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
             &[(0, 0, Some(1))],
             false,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -742,10 +739,10 @@ fn hex(bytes: &[u8]) -> String {
 // remains unchanged: a typed host failure is not a Context actor panic.
 mod participation_owner_panic {
     use super::*;
-    use crate::scenarios::native_compatibility::{
+    use crate::scenarios::native_creation::{await_installed, outcome};
+    use crate::scenarios::native_rpc::{
         RawUnaryResponse, only_successful_receipt, raw_operation_envelope, raw_unary_response,
     };
-    use crate::scenarios::native_creation::{await_installed, outcome};
 
     const OWNER_ACTION: &str = "participation-owner-panic-on-renew";
     const REMOVED: &str = "Worker Participation execution custody retired";
@@ -781,7 +778,6 @@ mod participation_owner_panic {
                 "execution_failure_prepared",
                 self.name(),
                 self.is_explicit_stage(),
-                self.is_compatibility_stage(),
             )
         }
         fn name(&self) -> &'static str {
@@ -799,7 +795,6 @@ mod participation_owner_panic {
             _launch: &ScenarioLaunchConfig,
             _root: &Path,
             cluster_size: usize,
-            binary: &Path,
             deadline: Instant,
         ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>>
         {
@@ -813,7 +808,6 @@ mod participation_owner_panic {
                     &[(OWNER_ACTION, 0, 0, None), (ACTION, 0, 0, Some(1))],
                     false,
                     cluster_size,
-                    binary,
                     deadline,
                 )?));
             }
@@ -823,7 +817,6 @@ mod participation_owner_panic {
                 &[(0, 0, None)],
                 false,
                 cluster_size,
-                binary,
                 deadline,
             )?))
         }
@@ -1090,7 +1083,6 @@ mod participation_owner_panic {
                 "execution_failure_prepared",
                 self.name(),
                 self.is_explicit_stage(),
-                self.is_compatibility_stage(),
             )
         }
         fn name(&self) -> &'static str {
@@ -1108,7 +1100,6 @@ mod participation_owner_panic {
             _launch: &ScenarioLaunchConfig,
             _root: &Path,
             cluster_size: usize,
-            binary: &Path,
             deadline: Instant,
         ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>>
         {
@@ -1122,7 +1113,6 @@ mod participation_owner_panic {
                 &[(0, 0, None)],
                 false,
                 cluster_size,
-                binary,
                 deadline,
             )?))
         }

@@ -244,13 +244,11 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
             endpoint: backend.endpoint().clone(),
         })
         .collect::<Vec<_>>();
-    let compatibility = backends[0].native_compatibility_id();
     assert!(matches!(
         stage_subscription_endpoints(
             &roster,
             FrozenSubscriptionStageInputs {
                 backends: &backends,
-                compatibility,
                 data: &data,
                 scope: &scope,
                 cohort: &cohort,
@@ -272,7 +270,6 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
         &roster[..1],
         FrozenSubscriptionStageInputs {
             backends: &one_backend,
-            compatibility,
             data: &data,
             scope: &scope,
             cohort: &pending_cohort,
@@ -658,7 +655,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     let descriptor = &backends[0];
     let frozen = || FrozenSubscriptionStageInputs {
         backends: &backends,
-        compatibility: descriptor.native_compatibility_id(),
         data: &data,
         scope: &wc_scope,
         cohort: &cohort,
@@ -823,18 +819,12 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     requests.bind_ingress(&ingress).unwrap();
     let weak_ingress = ingress.weak();
     assert!(matches!(
-        refused.bind(
-            &wrong_roster,
-            descriptor.native_compatibility_id(),
-            &ingress
-        ),
+        refused.bind(&wrong_roster, &ingress),
         Err(SubscriptionEndpointError::Roster)
     ));
     wc::drive(&mut wc_driver);
     assert_eq!(wc_owner.snapshot().scopes.len(), 2);
-    let endpoints = staged
-        .bind(&roster, descriptor.native_compatibility_id(), &ingress)
-        .unwrap();
+    let endpoints = staged.bind(&roster, &ingress).unwrap();
     assert_eq!(cohort.remaining(), 0);
     let original = endpoints[&participation].source.clone();
     assert_eq!(original.scope().unwrap().id(), staged_id);

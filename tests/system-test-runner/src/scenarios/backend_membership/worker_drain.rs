@@ -8,11 +8,11 @@ use super::{
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
-use crate::scenarios::native_compatibility::{
-    HEARTBEAT_PATH, authorization_header, decode_hex_32, only_successful_receipt,
-    raw_acquire_admission_ticket, raw_apply_task_operations, raw_participation, raw_unary,
-};
 use crate::scenarios::native_creation::receipt_verdict;
+use crate::scenarios::native_rpc::{
+    HEARTBEAT_PATH, authorization_header, only_successful_receipt, raw_acquire_admission_ticket,
+    raw_apply_task_operations_until, raw_participation, raw_unary,
+};
 use crate::scenarios::native_sql_controls::SqlIntentOwner;
 use crate::scenarios::role_startup::RoleRendezvous;
 use crate::scenarios::static_catalog_placement::new_catalog;
@@ -50,12 +50,8 @@ impl Scenario for WorkerDrainShutdown {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = crate::scenarios::declarations::for_module(
-            "backend_membership",
-            self.name(),
-            true,
-            false,
-        );
+        let mut declaration =
+            crate::scenarios::declarations::for_module("backend_membership", self.name(), true);
         declaration.impact.paths.extend([
             "novarocks/worker/src/control_runtime/**".into(),
             "novarocks/native-adapter/src/backend_*.rs".into(),
@@ -94,14 +90,12 @@ impl Scenario for WorkerDrainShutdown {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze_worker_drain(
             membership_statement(SELECT),
             BACKEND,
             cluster_size,
-            binary,
             deadline,
         )?))
     }
@@ -187,7 +181,6 @@ impl Scenario for WorkerDrainShutdown {
             .into_iter()
             .find(|row| row.process_id == backend.to_string() && row.is_eligible_live())
             .context("target is not eligible from its original Native observations")?;
-        let compatibility = decode_hex_32(&expected.native_compatibility_id)?;
         let epoch = initial_heartbeat
             .admission_epoch_capability
             .clone()
@@ -195,18 +188,14 @@ impl Scenario for WorkerDrainShutdown {
         let initial_epoch =
             AdmissionEpochCapability::try_from_bytes(epoch.value.as_slice().try_into()?)?;
         ensure!(
-            original
-                .native_compatibility_id
-                .as_ref()
-                .is_some_and(|id| id.value == compatibility),
-            "target Native compatibility differs between its exact heartbeat and FE"
+            original.node_version.as_ref() == Some(&expected.node_version),
+            "target node version differs between its exact heartbeat and FE"
         );
         retain_heartbeat(context, "before", &initial_heartbeat)?;
         let probe = raw_participation(backend);
-        let initial_acquire =
-            raw_acquire_admission_ticket(probe.clone(), compatibility, epoch.clone());
+        let initial_acquire = raw_acquire_admission_ticket(probe.clone(), epoch.clone());
         let initial_receipt = only_successful_receipt(
-            raw_apply_task_operations(
+            raw_apply_task_operations_until(
                 &connector,
                 &authorization,
                 vec![initial_acquire.clone()],
@@ -329,8 +318,7 @@ impl Scenario for WorkerDrainShutdown {
                 .and_then(|execution| execution.query_id.as_mut())
                 .context("original raw probe omitted query identity")?
                 .lo += 1;
-            let fresh_acquire =
-                raw_acquire_admission_ticket(fresh_participation, compatibility, draining_epoch);
+            let fresh_acquire = raw_acquire_admission_ticket(fresh_participation, draining_epoch);
             let fresh_id = fresh_acquire
                 .envelope
                 .as_ref()
@@ -341,7 +329,7 @@ impl Scenario for WorkerDrainShutdown {
                 "drain witness reused an old Acquire"
             );
             let fresh_id = TaskOperationId::try_from_bytes(fresh_id.value.as_slice().try_into()?)?;
-            let refused = raw_apply_task_operations(
+            let refused = raw_apply_task_operations_until(
                 &connector,
                 &authorization,
                 vec![fresh_acquire.clone()],

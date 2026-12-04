@@ -956,7 +956,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
         "test",
-        novarocks_types::NativeCompatibilityId::new([1; 32]),
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
     )
     .unwrap();
@@ -1422,7 +1422,7 @@ fn start_real_unit_receiver_service(
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
         "test",
-        novarocks_types::NativeCompatibilityId::new([1; 32]),
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
     )
     .unwrap();
@@ -1756,7 +1756,7 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
         "test",
-        novarocks_types::NativeCompatibilityId::new([1; 32]),
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
     )
     .unwrap();

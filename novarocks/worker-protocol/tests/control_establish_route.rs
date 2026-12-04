@@ -28,9 +28,8 @@ use novarocks_execution_contract::{
     CredentialEpoch, LeaseValidFor, OperationOutcome, ParticipationRef, ParticipationState,
     TaskOperationId,
 };
-use novarocks_types::{
-    NativeCompatibilityId,
-    identity::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId},
+use novarocks_types::identity::{
+    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
 };
 use novarocks_worker_protocol::{
     admission::AdmissionTicketConfig,
@@ -147,7 +146,6 @@ impl Fixture {
             acquiring.operation,
             participation(1),
             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-            NativeCompatibilityId::new([3; 32]),
             f.root.admission().capability(),
         );
         let granted = f
@@ -632,7 +630,6 @@ fn routed_waiters_share_the_original_r_inventory_and_overflow_is_owner_failure()
                     excess.operation,
                     participation(2),
                     LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                    NativeCompatibilityId::new([3; 32]),
                     f.root.admission().capability(),
                 ),
                 ticket: ticket(8),
@@ -706,7 +703,6 @@ fn foreign_process_rpc_requests_are_fenced_before_admission_or_context_lookup() 
         operation(3),
         foreign,
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         f.root.admission().capability(),
     );
     let acquire = f
@@ -818,7 +814,6 @@ fn administrative_control_inputs_keep_the_same_process_fence() {
         operation(3),
         foreign,
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         f.root.admission().capability(),
     );
     let acquire = f

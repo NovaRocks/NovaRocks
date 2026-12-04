@@ -1755,8 +1755,7 @@ mod tests {
         AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-        QueryId,
+        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
     };
     use novarocks_worker_protocol::{admission::AdmissionTicketConfig, control::ControlConfig};
     use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
@@ -1914,7 +1913,6 @@ mod tests {
                     // Core's five-second ticket limit produces the genuine
                     // neutral AdmissionReply without an unpaid ticket holder.
                     LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    NativeCompatibilityId::new([3; 32]),
                     self.capability,
                 ),
                 ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
@@ -2528,7 +2526,6 @@ mod tests {
                 operation(),
                 f.participation,
                 LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                NativeCompatibilityId::new([3; 32]),
                 f.capability,
             ),
             ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),

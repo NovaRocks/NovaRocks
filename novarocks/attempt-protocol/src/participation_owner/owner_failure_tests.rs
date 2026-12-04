@@ -31,7 +31,6 @@ fn owner() -> ParticipationOwner {
     ParticipationOwner::new(
         participation,
         1,
-        NativeCompatibilityId::new([0x71; 32]),
         AdmissionEpochCapability::try_from_bytes([0x72; 16]).unwrap(),
         RequestedLeaseDurations::DEFAULT,
     )

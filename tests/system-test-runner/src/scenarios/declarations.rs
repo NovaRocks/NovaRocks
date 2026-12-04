@@ -22,12 +22,7 @@ use crate::scenario::{
     ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioHeavyReason, ScenarioImpact,
 };
 
-pub(super) fn for_module(
-    module: &str,
-    name: &str,
-    explicit: bool,
-    compatibility: bool,
-) -> ScenarioDeclaration {
+pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDeclaration {
     let domains: &[&str] = match module {
         "query_output" => &[
             "novarocks/trino-adapter/**",
@@ -102,7 +97,7 @@ pub(super) fn for_module(
             "novarocks/execution-contract/**",
             "novarocks-server/**",
         ],
-        "native_trust" | "native_compatibility" => &[
+        "native_trust" => &[
             "novarocks/trino-adapter/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "novarocks/native-trust/**",
@@ -558,8 +553,7 @@ pub(super) fn for_module(
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
         "execution_failure_prepared" => &[
-            "tests/system-test-runner/src/scenarios/compatibility_sql_intent.rs",
-            "tests/system-test-runner/src/scenarios/native_compatibility.rs",
+            "tests/system-test-runner/src/scenarios/native_rpc.rs",
             "tests/system-test-runner/src/scenarios/native_creation.rs",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
         ],
@@ -622,19 +616,12 @@ pub(super) fn for_module(
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs",
         ],
-        "native_compatibility" => &[
-            "tests/system-test-runner/src/scenarios/compatibility_sql_intent.rs",
-            "tests/system-test-runner/src/scenarios/native_creation.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
-        ],
         "native_creation" => &[
-            "tests/system-test-runner/src/scenarios/compatibility_sql_intent.rs",
-            "tests/system-test-runner/src/scenarios/native_compatibility.rs",
+            "tests/system-test-runner/src/scenarios/native_rpc.rs",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
         ],
         "native_ingress" => &[
-            "tests/system-test-runner/src/scenarios/compatibility_sql_intent.rs",
-            "tests/system-test-runner/src/scenarios/native_compatibility.rs",
+            "tests/system-test-runner/src/scenarios/native_rpc.rs",
             "tests/system-test-runner/src/scenarios/native_creation.rs",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
         ],
@@ -729,7 +716,7 @@ pub(super) fn for_module(
             "novarocks/local-compiler/**".into(),
             "novarocks/task-codec/**".into(),
             "tests/system-test-runner/src/scenarios/exchange_flow.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_compatibility.rs".into(),
+            "tests/system-test-runner/src/scenarios/native_rpc.rs".into(),
             "tests/system-test-runner/src/scenarios/native_creation.rs".into(),
             "tests/system-test-runner/src/scenarios/query_lifecycle.rs".into(),
             "tests/system-test-runner/src/scenarios/result_delivery_root_protocol.rs".into(),
@@ -1028,11 +1015,6 @@ pub(super) fn for_module(
             (
                 "cost",
                 "Generates and transports two large static VALUES inputs with an isolated FE SQL text length overlay.",
-            )
-        } else if compatibility {
-            (
-                "variant-binary",
-                "Requires compatible or alternate-island server artifacts across the complete distributed lifecycle.",
             )
         } else if matches!(
             module,

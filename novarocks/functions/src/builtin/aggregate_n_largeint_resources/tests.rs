@@ -94,6 +94,9 @@ impl AggregateStateAllocator for Host {
 }
 impl OpaqueAllocationHost for Host {
     fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
+        if bytes == 0 {
+            return Ok(());
+        }
         let mut ledger = self.ledger.lock().unwrap();
         let at = ledger.attempts;
         ledger.attempts += 1;

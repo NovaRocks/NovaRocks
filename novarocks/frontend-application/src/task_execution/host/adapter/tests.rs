@@ -44,7 +44,6 @@ use novarocks_coordination_contract::{
     AttemptCompletionPolicy, AttemptLifecyclePolicy, LogicalToAttemptBody,
 };
 use novarocks_execution_contract::{AdmissionEpochCapability, OperationKind};
-use novarocks_types::NativeCompatibilityId;
 use std::num::NonZeroUsize;
 
 pub(crate) fn start() -> AttemptStart {
@@ -94,7 +93,6 @@ pub(crate) fn start() -> AttemptStart {
             },
             writers: Default::default(),
             summary_sources: Default::default(),
-            compatibility: NativeCompatibilityId::new([0x41; 32]),
             admission_epochs: [(
                 backend,
                 AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),

@@ -71,7 +71,6 @@ fn request(participation: ParticipationRef, tag: u8) -> AcquireParticipationAdmi
         operation(u64::from(tag)),
         participation,
         LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        NativeCompatibilityId::new([tag; 32]),
         AdmissionEpochCapability::try_from_bytes([tag; 16]).unwrap(),
     )
 }
@@ -132,7 +131,6 @@ fn establish(
         operation_id: original.envelope().operation_id(),
         ticket_id: original.admission_ticket_id(),
         semantics: original.semantic_identity(),
-        native_compatibility_id: NativeCompatibilityId::new([tag; 32]),
     }
 }
 fn begin(
@@ -506,16 +504,10 @@ fn identity_is_typed_and_rejects_a_foreign_activation() {
     assert_eq!(identity.participation, p);
     assert_eq!(identity.operation_id, op);
     assert_eq!(identity.ticket_id, ticket(p, 1).ticket_id());
-    let AttemptAuthorization::Establish {
-        semantics,
-        native_compatibility_id,
-        ..
-    } = establish(p, ticket(p, 1), 1)
-    else {
+    let AttemptAuthorization::Establish { semantics, .. } = establish(p, ticket(p, 1), 1) else {
         unreachable!()
     };
     assert_eq!(identity.semantics, semantics);
-    assert_eq!(identity.native_compatibility_id, native_compatibility_id);
 }
 
 #[test]
@@ -552,8 +544,7 @@ fn admission_replay_retains_the_first_issue_time_and_operation() {
     let changed = AcquireParticipationAdmissionTicket::new(
         req.envelope().operation_id(),
         p,
-        req.valid_for(),
-        NativeCompatibilityId::new([2; 32]),
+        LeaseValidFor::new(Duration::from_secs(9)).unwrap(),
         req.admission_epoch_capability(),
     );
     assert_eq!(

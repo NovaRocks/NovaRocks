@@ -115,7 +115,7 @@ impl Scenario for ManagedOutputStorage {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration =
-            super::declarations::for_module("managed_output_storage", self.name(), true, false);
+            super::declarations::for_module("managed_output_storage", self.name(), true);
         declaration.basis = Some(
             "Fresh native 1FE+3BE, a private REST catalog and an exclusive scratch range on the ready shared MinIO publication. Input and cleanup belong to this invocation.",
         );
@@ -170,7 +170,6 @@ impl Scenario for ManagedOutputStorage {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let observed = || {
@@ -201,7 +200,6 @@ impl Scenario for ManagedOutputStorage {
             specs,
             &[],
             cluster_size,
-            binary,
             deadline,
         )?))
     }

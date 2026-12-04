@@ -34,7 +34,6 @@ use novarocks_spi::connector::{
     CredentialLeaseSecretEnvelope, ResolvedVendedS3Access, StorageAccessRequest,
     StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution, VendedS3SeedMaterial,
 };
-use novarocks_types::NativeCompatibilityId;
 use sha2::{Digest, Sha256};
 
 const ATTEMPT_CREDENTIAL_LEASE_ID_DOMAIN: &[u8] = b"novarocks.attempt-credential-lease-id.v1";
@@ -1028,7 +1027,6 @@ pub struct QueryInitOptions {
 impl QueryInitOptions {
     pub fn new(
         execution_id: QueryExecutionId,
-        native_compatibility_id: NativeCompatibilityId,
         live_backends: Vec<LiveBackendTarget>,
         native_submission_options: &ResolvedQueryOptions,
         query_options: ProtocolQueryOptions,
@@ -1044,13 +1042,6 @@ impl QueryInitOptions {
             target
                 .process_id()
                 .map_err(|error| contract_error(error.to_string()))?;
-            let backend_compatibility_id = target.descriptor().native_compatibility_id();
-            if backend_compatibility_id != native_compatibility_id {
-                return Err(contract_error(format!(
-                    "query initialization live snapshot contains backend {} from another compatibility island",
-                    target.backend_idx()
-                )));
-            }
             if !backend_indices.insert(target.backend_idx()) {
                 return Err(contract_error(format!(
                     "query initialization live snapshot repeats backend {}",
@@ -1171,13 +1162,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use super::{AttemptCredentialLeaseCollector, QueryCatalogPin, QueryInitOptions};
-    use crate::query_execution::contract::ResolvedQueryOptions;
-    use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
+    use super::{AttemptCredentialLeaseCollector, QueryCatalogPin};
     use novarocks_proto_codec::catalog::CatalogSet;
-    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId, QueryOptions};
-    use novarocks_proto_models::novarocks;
-    use novarocks_query_application::api::LiveBackendTarget;
+    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
     use novarocks_secret::SecretValue;
     use novarocks_spi::connector::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
@@ -1187,7 +1174,6 @@ mod tests {
         StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
         VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
     };
-    use novarocks_types::BackendProcessId;
     use novarocks_types::QueryId;
 
     fn execution_id() -> QueryExecutionId {
@@ -1196,10 +1182,6 @@ mod tests {
             AttemptId::new(7).expect("nonzero attempt"),
         )
         .expect("nonzero query id")
-    }
-
-    fn wire_query_options() -> QueryOptions {
-        QueryOptions::from_proto(novarocks::QueryOptions::default())
     }
 
     fn catalog_set() -> CatalogSet {
@@ -2268,44 +2250,5 @@ mod tests {
 
         drop(catalog_pin);
         assert_eq!(releases.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn query_init_options_reject_other_island_target_before_manifest_construction() {
-        let resolved = ResolvedQueryOptions::from_upstream(None);
-        let other_island = LiveBackendTarget::new(
-            0,
-            BackendProcessDescriptor::try_new(
-                BackendProcessId::new_v7(),
-                RuntimeEndpoint::new("127.0.0.1", 19040).expect("valid endpoint"),
-                RuntimeEndpoint::new("control-0.test.invalid", 19061)
-                    .expect("valid control endpoint"),
-                "test-deployment",
-                "different-build",
-                novarocks_types::NativeCompatibilityId::new([0x72; 32]),
-                4096,
-            )
-            .expect("valid descriptor"),
-            novarocks_execution::task_execution::AdmissionEpochCapability::try_from_bytes(
-                [0x61; 16],
-            )
-            .expect("nonzero epoch"),
-        );
-
-        let error = match QueryInitOptions::new(
-            execution_id(),
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
-            vec![other_island],
-            &resolved,
-            wire_query_options(),
-        ) {
-            Ok(_) => panic!("other-island target must not produce a participant manifest"),
-            Err(error) => error,
-        };
-
-        assert!(
-            error.message().contains("another compatibility island"),
-            "{error}"
-        );
     }
 }

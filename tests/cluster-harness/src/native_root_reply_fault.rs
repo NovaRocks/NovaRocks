@@ -5510,6 +5510,7 @@ mod tests {
             let mut actor = None;
             let mut control = None;
             let mut held_downstream_body = None;
+            let mut held_downstream_request = None;
             // All setup/verification errors pass through the original handle
             // cleanup below. JoinSet completion is awaited, not just aborted.
             let outcome = async {
@@ -5785,11 +5786,12 @@ mod tests {
                         ensure!(c.release_exact_original(&held.identity).is_err()
                             && c.observation().claimed == 0 && c.observation().emitted_messages == 0,
                             "expired hold minted an original release");
+                        held_downstream_request = Some((sender, send, Some(reply)));
                     }
                     OriginalHoldCase::SendDeadline => {
+                        held_downstream_request = Some((sender, send, None));
                         c.release_exact_original(&held.identity)?;
-                        let response = reply.await?;
-                        let _unread_original_body = response.into_body();
+                        held_downstream_body = Some(reply.await?.into_body());
                         ensure!(c.observation().claimed == 0 && c.observation().emitted_messages == 0
                             && c.observation().owned_buffer_bytes > 0
                             && c.core.state.lock().unwrap().deadline == Some(deadline),
@@ -5807,6 +5809,7 @@ mod tests {
                         c.disarm();
                         ensure!(c.release_exact_original(&held.identity).is_err()
                             && c.observation().claimed == 0, "disarm became original release");
+                        held_downstream_request = Some((sender, send, Some(reply)));
                     }
                     OriginalHoldCase::Cancel | OriginalHoldCase::OtherReset | OriginalHoldCase::DeclaredCancelThenConnectionClose
                     | OriginalHoldCase::DeclaredCancelThenGracefulConnectionClose
@@ -5988,7 +5991,6 @@ mod tests {
             {
                 cleanup = Some(error.into());
             }
-            drop(held_downstream_body.take());
             fixture_core.stop.send_replace(true);
             if let Some(upstream) = upstream_owner {
                 match upstream.await {
@@ -5997,7 +5999,12 @@ mod tests {
                     Err(error) => { cleanup.get_or_insert(error.into()); },
                 }
             }
+            // Retain the pending request or unread body until the fixture owns
+            // the client driver's stop. Their drop can otherwise send a reset
+            // and GOAWAY on the proxy's closing connection.
             tasks.abort_all();
+            drop(held_downstream_body.take());
+            drop(held_downstream_request.take());
             while let Some(joined) = tasks.join_next().await {
                 match joined {
                     Ok(Ok(())) => {},

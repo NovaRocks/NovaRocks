@@ -200,7 +200,6 @@ impl AttemptEstablishMaterial {
         &self,
         participation: ParticipationRef,
         operation_id: TaskOperationId,
-        compatibility: novarocks_types::NativeCompatibilityId,
     ) -> Option<novarocks_attempt_protocol::port_projection::EstablishAuthorizationFacts> {
         let row = self.rows.get(&participation)?;
         let original = row.original.get()?;
@@ -221,7 +220,6 @@ impl AttemptEstablishMaterial {
                     original.initial_lease_valid_for(),
                 )
                 .with_required_task_catalogs(row.facts.requires_task_catalogs),
-                native_compatibility_id: compatibility,
             },
         )
     }

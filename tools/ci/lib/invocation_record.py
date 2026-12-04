@@ -142,7 +142,7 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None):
 
 
 def system_execution_args(argv):
-    excluded = {'--artifact-root', '--binary', '--compatible-binary', '--other-island-binary', '--config'}
+    excluded = {'--artifact-root', '--binary', '--config'}
     result = []
     index = 1
     while index < len(argv):
@@ -293,7 +293,7 @@ def finish(path, code, log=None, materials=None, binaries=None, environment=None
         except ValueError:
             pass
     record.update(ended_at=now(), exit={'code': code, 'signal_inferred': inferred}, log=log,
-                  materials=materials, binaries=binaries or {'primary': None, 'variants': []},
+                  materials=materials, binaries=binaries or {'primary': None},
                   inputs_end=end, inputs_stable=record['inputs_start'] == end and not any(k.endswith('_error') for k in end),
                   cleanup=cleanup_facts(record['kind'], materials))
     destination = path.with_name(path.name.replace('.started.json', '.json'))
@@ -309,7 +309,7 @@ def command_inputs(argv):
             files['executor'] = arg
             break
     for index, arg in enumerate(argv[:-1]):
-        if arg in ('--binary', '--compatible-binary', '--other-island-binary', '--config', '--external-fixture-proof'):
+        if arg in ('--binary', '--config', '--external-fixture-proof'):
             files[arg] = argv[index + 1]
         elif arg.startswith(('NOVAROCKS_BIN=', 'NOVA_ENV_REST_ENV_FILE=')):
             name, value = arg.split('=', 1)
@@ -395,8 +395,7 @@ def main():
         primary = files.get('--binary') or files.get('NOVAROCKS_BIN')
         def binary(path):
             return {'path': path, 'sha256': next((value for key,value in start_record['inputs_start']['files_explicit'].items() if files.get(key)==path),None)}
-        variants = [dict(binary(path), role=role.removeprefix('--')) for role, path in files.items() if role in ('--compatible-binary', '--other-island-binary')]
-        print(finish(path, options.code, options.log, json.loads(options.materials), {'primary': binary(primary) if primary else None, 'variants': variants}))
+        print(finish(path, options.code, options.log, json.loads(options.materials), {'primary': binary(primary) if primary else None}))
 
 
 if __name__ == '__main__':

@@ -62,11 +62,11 @@ use novarocks_spi::connector::{
     MvSourceFieldPath, MvSourceSchemaObservation, MvStorageColumnRequest, MvStorageObservationPort,
 };
 
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_state_store_runtime::{
     StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,
 };
 use novarocks_state_store_sqlite::SqliteStateStoreContribution;
-use novarocks_types::NativeCompatibilityId;
 use novarocks_worker::{LeaseBounds, OperationWaitCaps};
 use novarocks_workload_control::WorkloadConfig;
 
@@ -411,7 +411,7 @@ pub(crate) fn compose_backend_server_config(
     native_trust: &NativeTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
     started_at: std::time::Instant,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
@@ -476,7 +476,6 @@ pub(crate) fn compose_backend_server_config(
     };
     Ok(BackendServerConfig {
         build_identity: build.native_build_identity.to_owned(),
-        server_version: build.short_version.to_owned(),
         started_at,
         catalog_deployment: Some(catalog_deployment),
         #[cfg(novarocks_dev_controls)]
@@ -500,7 +499,7 @@ pub(crate) fn compose_backend_server_config(
         advertise_endpoint,
         advertise_control_endpoint,
         native_trust: std::sync::Arc::clone(native_trust.trust()),
-        native_compatibility_id,
+        node_version,
         function_set,
         memory_authority: std::sync::Arc::clone(&memory_authority),
         query_work_limit: Some(query_work_limit),
@@ -624,11 +623,10 @@ fn frontend_process_memory_observation()
 )]
 pub(crate) fn compose_frontend_role_config(
     config: &NovaRocksConfig,
-    build: &crate::build_information::BuildInformation,
     native_trust: &NativeTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
     started_at: std::time::Instant,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     provider_manifest: std::sync::Arc<ServerProviderManifest>,
@@ -680,11 +678,10 @@ pub(crate) fn compose_frontend_role_config(
         result_profile,
         capacity_profile,
     );
-    // The frontend freezes the one carrier its island's backends interpret,
-    // under the same structural package admission as their receiver.
+    // The frontend freezes packages under the same structural admission
+    // the backend receiver uses.
     let execution = FrontendExecutionConfig::new(
         runtime_filter_worker_count,
-        native_compatibility_id,
         function_catalog,
         logical_runtime,
         novarocks_functions::ConstantValidation::INPUT_DERIVED,
@@ -741,7 +738,7 @@ pub(crate) fn compose_frontend_role_config(
     .with_query_blocking_executor_config(query_blocking_config);
     let backend_open = ClusterBackendOpenConfig::new(
         config.cluster.role,
-        native_compatibility_id,
+        node_version.clone(),
         Duration::from_millis(config.cluster.heartbeat_interval_ms()),
         config.cluster.heartbeat_timeout_retries(),
         Duration::from_millis(config.cluster.backend_announce_lease_ttl_ms()),
@@ -790,17 +787,16 @@ pub(crate) fn compose_frontend_role_config(
             reference_host: http.reference_host.clone(),
             installation_id: http.installation_id.clone(),
             environment: http.environment.clone(),
-            server_version: build.short_version.to_owned(),
+            node_version: node_version.clone(),
             started_at,
             forwarded: http.forwarded,
             management_read_enabled: http.management_read_enabled,
             http_port: config.server.http_port,
-            native_compatibility_id,
             memory_authority: std::sync::Arc::clone(&memory_authority),
             process_memory: Some(frontend_process_memory_observation()),
         },
         serving: FrontendServingConfig {
-            server_version: build.short_version.to_owned(),
+            node_version,
             report_bind_host: config.server.host.clone(),
             report_grpc_port: config.server.grpc_port,
             frontend_drain_timeout: Duration::from_millis(config.server.frontend_drain_timeout_ms),

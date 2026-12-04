@@ -51,6 +51,11 @@ and SHA-256
 These are local workflow-repository references, not commits in this source
 repository or evidence uploaded with the PR.
 
+The variant builds and mixed-build cases below are historical results for the
+recorded source boundary. Current CI prepares a single Server and checks release
+version at FE placement. The current drain-and-replacement scenario uses that
+same Server for every process. [ADR-0295](../../adr/ADR-0295-admit-native-backends-by-release-version.md)
+
 ## Completed verification
 
 | Scope | Actual result | Evidence boundary |

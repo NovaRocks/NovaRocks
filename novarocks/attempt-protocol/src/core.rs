@@ -144,7 +144,6 @@ impl Core {
             authorization_limits,
             writers,
             summary_sources,
-            compatibility,
             admission_epochs,
             preparation_positions,
             deployment_window,
@@ -246,7 +245,6 @@ impl Core {
             graph,
             coordination.dispatch,
             transport,
-            compatibility,
             &admission_epochs,
             &preparing_positions,
             initial_now,
@@ -1070,7 +1068,7 @@ mod tests {
         AbortCause, AdmissionEpochCapability, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
         TaskStatusVersion, TerminationDetail,
     };
-    use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+    use novarocks_types::BackendProcessId;
     use std::{
         num::{NonZeroU64, NonZeroUsize},
         time::Duration,
@@ -1120,7 +1118,6 @@ mod tests {
                 },
                 writers: Default::default(),
                 summary_sources: Default::default(),
-                compatibility: NativeCompatibilityId::new([0x41; 32]),
                 admission_epochs,
                 preparation_positions,
                 deployment_window,

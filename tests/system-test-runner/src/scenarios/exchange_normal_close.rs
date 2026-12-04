@@ -46,11 +46,11 @@ use super::exchange_flow::{
     FlowSnapshot, Park, await_fault_exit, await_flow_idle, capture_healthy, flow_snapshots,
     original_still_held, parked, scalar,
 };
-use super::native_compatibility::raw_operation_envelope;
 use super::native_creation::{
     RawBackendSession, RawCreate, RawSink, compiled_fragment, observe_task_terminal_and_stopped,
     outcome, receipt_verdict, session_control,
 };
+use super::native_rpc::raw_operation_envelope;
 use super::query_lifecycle::{await_resource_convergence, resource_snapshot};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 
@@ -110,7 +110,6 @@ impl ExchangeObservationOwner {
     fn freeze(
         &self,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
         multicast: bool,
     ) -> Result<ClusterTestSessionPlan> {
@@ -130,7 +129,7 @@ impl ExchangeObservationOwner {
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let root = plan.reserve_transport("exact-exchange-observations")?;
         let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
-        plan.authorize_ordinary_launch(&frontend, binary.to_path_buf())?;
+        plan.authorize_ordinary_launch(&frontend)?;
         let mut references = Vec::new();
         for index in 0..cluster_size {
             let reference = plan.reserve_launch(RoleSlot::Backend(index))?;
@@ -157,7 +156,6 @@ impl ExchangeObservationOwner {
                     ("novarocks-native-adapter".into(), "test-controls".into()),
                 ],
             )?;
-            plan.set_launch_binary(&reference, binary.to_path_buf())?;
             references.push(reference);
         }
         plan.validate_selected_intents(cluster_size)?;
@@ -229,7 +227,6 @@ impl Scenario for SameProducerNormalClose {
             "exchange_normal_close",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -246,12 +243,10 @@ impl Scenario for SameProducerNormalClose {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         Ok(Some(self.observation.freeze(
             cluster_size,
-            binary,
             deadline,
             self.multicast,
         )?))
@@ -1167,8 +1162,7 @@ mod observation_authorization_tests {
     fn exchange_request_identity_is_predeclared_once_and_each_process_is_exact() {
         let owner = ExchangeObservationOwner::default();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let binary = std::env::current_exe().unwrap();
-        let plan = owner.freeze(3, &binary, deadline, true).unwrap();
+        let plan = owner.freeze(3, deadline, true).unwrap();
         plan.validate_selected_intents(3).unwrap();
         let (identity, in_flight_identity) = {
             let guard = owner.0.lock().unwrap();
@@ -1208,7 +1202,7 @@ mod observation_authorization_tests {
                 .take_identity(deadline, CloseTiming::InFlight)
                 .is_err()
         );
-        assert!(owner.freeze(3, &binary, deadline, true).is_err());
+        assert!(owner.freeze(3, deadline, true).is_err());
         let references = owner.0.lock().unwrap().as_ref().unwrap().references.clone();
         for (index, reference) in references.iter().enumerate() {
             let process = BackendProcessId::new_v7();

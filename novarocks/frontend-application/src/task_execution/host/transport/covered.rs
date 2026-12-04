@@ -64,7 +64,7 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_contract::AttemptActionId;
 use novarocks_execution_contract::{BackendProcessDescriptor, ParticipationRef};
 use novarocks_query_application::execution_error::ExecutionFailureInput;
-use novarocks_types::{BackendProcessId, NativeCompatibilityId, QueryExecutionId};
+use novarocks_types::{BackendProcessId, QueryExecutionId};
 use novarocks_workload_control::{WorkOwner, WorkScope};
 use std::{
     any::Any,
@@ -83,7 +83,6 @@ pub(crate) type SubscriptionEndpoints = BTreeMap<ParticipationRef, SubscriptionE
 
 pub(crate) struct FrozenSubscriptionStageInputs<'a> {
     pub(crate) backends: &'a Arc<[BackendProcessDescriptor]>,
-    pub(crate) compatibility: NativeCompatibilityId,
     pub(crate) data: &'a FrontendDataRuntime,
     pub(crate) scope: &'a WorkScope,
     pub(crate) cohort: &'a NativeSourceCohort,
@@ -100,7 +99,6 @@ struct StagedSubscriptionEndpoint {
 /// no channels, registered generations, or ingress aliases in this holder.
 pub(crate) struct StagedSubscriptionEndpoints {
     backends: Arc<[BackendProcessDescriptor]>,
-    compatibility: NativeCompatibilityId,
     data: FrontendDataRuntime,
     execution: QueryExecutionId,
     entries: Vec<StagedSubscriptionEndpoint>,
@@ -114,11 +112,9 @@ impl StagedSubscriptionEndpoints {
     pub(crate) fn bind(
         mut self,
         roster: &[FrozenMember],
-        compatibility: NativeCompatibilityId,
         ingress: &OrderedObservationInput<FrontendActor>,
     ) -> Result<Arc<SubscriptionEndpoints>, SubscriptionEndpointError> {
         if self.execution != ingress.root_binding().activation().execution()
-            || self.compatibility != compatibility
             || self.entries.len() != roster.len()
             || !self.entries.iter().zip(roster).all(|(entry, member)| {
                 entry.participation == member.participation
@@ -195,18 +191,13 @@ pub(crate) fn stage_subscription_endpoints(
             member.participation.query_execution_id() == original.execution
                 && backends
                     .get(&member.participation.backend_process_id())
-                    .is_some_and(|&index| {
-                        let backend = &original.backends[index];
-                        backend.endpoint() == &member.endpoint
-                            && backend.native_compatibility_id() == original.compatibility
-                    })
+                    .is_some_and(|&index| original.backends[index].endpoint() == &member.endpoint)
         })
     {
         return Err(SubscriptionEndpointError::Roster);
     }
     let mut staged = StagedSubscriptionEndpoints {
         backends: original.backends.clone(),
-        compatibility: original.compatibility,
         data: original.data.clone(),
         execution: original.execution,
         entries: Vec::with_capacity(roster.len()),

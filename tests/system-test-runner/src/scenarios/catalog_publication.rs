@@ -106,7 +106,6 @@ impl Scenario for PublicationScenario {
             "catalog_publication",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -174,7 +173,6 @@ impl Scenario for PublicationScenario {
         _: &ScenarioLaunchConfig,
         _: &Path,
         size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         if !matches!(self.property, Property::ExpiryConcurrency) {
@@ -200,10 +198,9 @@ impl Scenario for PublicationScenario {
                 ),
             ],
         )?;
-        plan.set_launch_binary(&frontend, binary.to_path_buf())?;
         for index in 0..size {
             let backend = plan.reserve_launch(RoleSlot::Backend(index))?;
-            plan.authorize_ordinary_launch(&backend, binary.to_path_buf())?;
+            plan.authorize_ordinary_launch(&backend)?;
         }
         *observer = Some(owner);
         Ok(Some(plan))

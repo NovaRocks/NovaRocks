@@ -52,8 +52,7 @@
       "selector": {
         "kind": "stage",
         "names": [
-          "functional default scenario selection",
-          "selected system program preparation"
+          "functional default scenario selection"
         ]
       },
       "owner": "System execution owner",

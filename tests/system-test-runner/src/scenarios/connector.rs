@@ -178,7 +178,6 @@ impl Scenario for Uea5dMultiSplitDop {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -203,7 +202,6 @@ impl Scenario for Uea5dMultiSplitDop {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -213,7 +211,6 @@ impl Scenario for Uea5dMultiSplitDop {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -341,7 +338,6 @@ impl Scenario for TypedReadData {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -362,7 +358,6 @@ impl Scenario for TypedReadData {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -372,7 +367,6 @@ impl Scenario for TypedReadData {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -512,7 +506,6 @@ impl Scenario for DistributedReaderCancel {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -533,7 +526,6 @@ impl Scenario for DistributedReaderCancel {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -543,7 +535,6 @@ impl Scenario for DistributedReaderCancel {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -648,7 +639,6 @@ impl Scenario for DistributedReaderKillConnection {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -669,7 +659,6 @@ impl Scenario for DistributedReaderKillConnection {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -679,7 +668,6 @@ impl Scenario for DistributedReaderKillConnection {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -786,7 +774,6 @@ impl Scenario for CatalogReadyLifecycle {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -803,7 +790,6 @@ impl Scenario for CatalogReadyLifecycle {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -813,7 +799,6 @@ impl Scenario for CatalogReadyLifecycle {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -1226,7 +1211,6 @@ impl Scenario for CatalogReadWriteRuntime {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1247,7 +1231,6 @@ impl Scenario for CatalogReadWriteRuntime {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -1257,7 +1240,6 @@ impl Scenario for CatalogReadWriteRuntime {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -1390,7 +1372,6 @@ impl Scenario for VendedRestReadWritePem {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1475,7 +1456,6 @@ impl Scenario for VendedRestReadWritePem {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -1485,7 +1465,6 @@ impl Scenario for VendedRestReadWritePem {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -1623,7 +1602,6 @@ impl Scenario for VendedRestWriteOutcomePem {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -1921,7 +1899,6 @@ impl Scenario for VendedRestPostPublishAnswerPem {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -2246,7 +2223,6 @@ impl Scenario for VendedRestRefreshPem {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -2329,7 +2305,6 @@ impl Scenario for VendedRestRefreshPem {
         _launch: &ScenarioLaunchConfig,
         _scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (scope, endpoint) = {
@@ -2372,13 +2347,8 @@ impl Scenario for VendedRestRefreshPem {
             ),
             task_protocol_markers: true,
         }];
-        let (plan, inputs) = storage_control_plan::plan(
-            cluster_size,
-            binary,
-            original_deadline,
-            authority,
-            &queries,
-        )?;
+        let (plan, inputs) =
+            storage_control_plan::plan(cluster_size, original_deadline, authority, &queries)?;
         let mut controls = self
             .controls
             .lock()
@@ -2732,7 +2702,6 @@ impl Scenario for VendedCredentialFaultPem {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -2865,7 +2834,6 @@ impl Scenario for VendedCredentialFaultPem {
         _launch: &ScenarioLaunchConfig,
         _scenario_root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (scope, mut endpoint) = self.with_fixture(|fixture| {
@@ -2923,13 +2891,8 @@ impl Scenario for VendedCredentialFaultPem {
                 task_protocol_markers: false,
             });
         }
-        let (plan, inputs) = storage_control_plan::plan(
-            cluster_size,
-            binary,
-            original_deadline,
-            authority,
-            &queries,
-        )?;
+        let (plan, inputs) =
+            storage_control_plan::plan(cluster_size, original_deadline, authority, &queries)?;
         let mut controls = self
             .controls
             .lock()
@@ -3326,7 +3289,6 @@ impl Scenario for CatalogFeRestartCache {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -3354,7 +3316,6 @@ impl Scenario for CatalogFeRestartCache {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -3364,7 +3325,6 @@ impl Scenario for CatalogFeRestartCache {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -3543,7 +3503,6 @@ impl Scenario for StaticCredentialGeneration {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -3564,7 +3523,6 @@ impl Scenario for StaticCredentialGeneration {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -3574,7 +3532,6 @@ impl Scenario for StaticCredentialGeneration {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -3604,7 +3561,6 @@ impl Scenario for AccessDomainCacheIsolation {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -3625,7 +3581,6 @@ impl Scenario for AccessDomainCacheIsolation {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -3635,7 +3590,6 @@ impl Scenario for AccessDomainCacheIsolation {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)
@@ -4127,7 +4081,6 @@ impl Scenario for PredicatePageIndexPruning {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -4209,7 +4162,6 @@ impl Scenario for CatalogVersionDrain {
             "connector",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -4244,7 +4196,6 @@ impl Scenario for CatalogVersionDrain {
         _launch: &ScenarioLaunchConfig,
         _root: &Path,
         cluster_size: usize,
-        binary: &Path,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
@@ -4254,7 +4205,6 @@ impl Scenario for CatalogVersionDrain {
                 fe_restart,
                 &be_restarts,
                 cluster_size,
-                binary,
                 original_deadline,
             )
             .map(Some)

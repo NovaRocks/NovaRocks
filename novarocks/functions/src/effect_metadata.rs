@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Canonical full base-declaration compatibility material.
+//! Canonical encoding of base effect declarations for function catalogue digests.
 
 use novarocks_type_contract::{
     ArgumentControl, EvaluationDemand, FunctionEffectDeclaration, FunctionInstanceState,

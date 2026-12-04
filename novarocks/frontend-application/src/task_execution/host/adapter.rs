@@ -41,7 +41,6 @@ use crate::{
     },
     native::{
         data_runtime::FrontendDataRuntime,
-        task_transport::wire::AttemptWireFacts,
         transport_capacity::{
             NativeTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
         },
@@ -83,7 +82,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_contract::{LogicalToAttemptBody, MonotonicClock, MonotonicInstant};
 use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
-use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+use novarocks_types::BackendProcessId;
 use novarocks_workload_control::joint_admission::NativeAsyncActionAuthority;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -110,7 +109,6 @@ pub(crate) struct AttemptActorRegistration {
     pub(crate) original: ActorRegistration,
     scope: ScopeHandle,
     transport_capacity: NativeTransportCapacity,
-    compatibility: NativeCompatibilityId,
     native_source: ActorId,
     transport_source: ActorId,
     subscription_source: ActorId,
@@ -716,7 +714,7 @@ impl AttemptActorRegistration {
         }
         let data = staged.data().clone();
         let endpoints = staged
-            .bind(&self.failure_members, self.compatibility, ingress)
+            .bind(&self.failure_members, ingress)
             .map_err(AttemptRegistrationError::Subscription)?;
         let mut control = match self.prepare_call_source(
             runtime,
@@ -796,9 +794,6 @@ impl AttemptActorRegistration {
                     layout: self.transport_capacity.clone(),
                     transport: self.transport_capacity.transport_budget(),
                     authority: inputs.authority.clone(),
-                    wire: AttemptWireFacts {
-                        native_compatibility_id: self.compatibility,
-                    },
                     client: endpoint.client.clone(),
                     apply: subscriptions.data.apply_send_port().clone(),
                     clock: inputs.clock.clone(),
@@ -1142,15 +1137,7 @@ impl AttemptActorRegistration {
         .with_releases(native.0.clone(), retirement.host_waker())
         .with_pumps(pumps, diagnostics, next_payload)
         .with_failure_residual(residual, self.root_control.activation())
-        .with_ports(
-            endpoints,
-            establish,
-            self.compatibility,
-            receipts,
-            reader,
-            logical,
-            link,
-        )
+        .with_ports(endpoints, establish, receipts, reader, logical, link)
         .with_original_observation(observation);
         let source = match originals {
             Some(originals) => source.with_native_originals(originals),
@@ -1648,7 +1635,6 @@ impl AttemptActor {
             ));
         }
         let binding = Arc::new(OnceLock::new());
-        let compatibility = start.plan.compatibility;
         let dynamic_pump = start
             .plan
             .pumps
@@ -1691,7 +1677,6 @@ impl AttemptActor {
             original,
             scope,
             transport_capacity: capacity,
-            compatibility,
             native_source: native,
             transport_source,
             subscription_source,

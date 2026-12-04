@@ -1467,8 +1467,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         ParticipationAdmissionTicketReceipt, ParticipationRef, RuntimeEndpoint, TaskOperationId,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-        QueryId,
+        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
     };
     use std::{num::NonZeroU64, time::Duration};
 
@@ -1661,7 +1660,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         requests: Arc<AttemptRequests>,
         bank: Arc<AttemptFactBank>,
         material: Arc<AttemptEstablishMaterial>,
-        compatibility: NativeCompatibilityId,
         executor: ActorTransportExecutor,
         published: Arc<AtomicUsize>,
         loan: Option<FactPositionLoanObligation>,
@@ -1739,7 +1737,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             let message = novarocks_attempt_protocol::port_projection::project_attempt_message(
                 original,
                 &mut |_| None,
-                &mut |p, op| self.material.authorization_facts(p, op, self.compatibility),
+                &mut |p, op| self.material.authorization_facts(p, op),
                 &mut |_, _, _| None,
             )
             .unwrap();
@@ -1888,13 +1886,11 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         FrontendProcessId::new_v7(),
         BackendProcessId::new_v7(),
     );
-    let compatibility = NativeCompatibilityId::new([31; 32]);
     let lease = LeaseValidFor::new(Duration::from_secs(30)).unwrap();
     let admission = AcquireParticipationAdmissionTicket::new(
         TaskOperationId::new_v7(),
         participation,
         lease,
-        compatibility,
         AdmissionEpochCapability::try_from_bytes([9; 16]).unwrap(),
     );
     let ticket = AdmissionTicketId::try_from_bytes([31; 16]).unwrap();
@@ -2213,7 +2209,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
                 requests: requests.clone(),
                 bank: bank.clone(),
                 material: material.clone(),
-                compatibility,
                 executor: ActorTransportExecutor(handle.clone()),
                 published: published.clone(),
                 loan: None,
@@ -2392,7 +2387,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         request: novarocks_coordination_contract::logical_port::AttemptAuthorization::BeginAdmission(original),
     } if t == token(1) && original.envelope() == admission.envelope()
         && original.participation() == participation && original.valid_for() == lease
-        && original.native_compatibility_id() == compatibility
         && original.admission_epoch_capability() == admission.admission_epoch_capability())
     );
     drive_host();
@@ -2457,24 +2451,22 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
                 operation_id: op,
                 ticket_id,
                 semantics,
-                native_compatibility_id,
             },
     } = establish.body
     else {
         panic!("same original complete Establish metadata")
     };
     let expected = material
-        .authorization_facts(participation, operation_id, compatibility)
+        .authorization_facts(participation, operation_id)
         .unwrap();
     assert_eq!(
-        (t, p, op, ticket_id, semantics, native_compatibility_id),
+        (t, p, op, ticket_id, semantics),
         (
             token(3),
             participation,
             operation_id,
             ticket,
-            expected.semantics,
-            compatibility
+            expected.semantics
         )
     );
     drive_host();

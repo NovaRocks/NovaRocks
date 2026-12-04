@@ -23,11 +23,7 @@ use crate::workload_lifecycle::{FrontendCatalogSourceMode, FrontendServingSnapsh
 use novarocks_query_application::serving_admission::FrontendServingState;
 
 /// Projects all serving metrics from the observations owned by this scrape.
-pub(super) fn serving_families(
-    snapshot: FrontendServingSnapshot,
-    island_ready: bool,
-    compatible_eligible_backends: usize,
-) -> Vec<MetricFamily> {
+pub(super) fn serving_families(snapshot: FrontendServingSnapshot) -> Vec<MetricFamily> {
     let serving_state = IntGaugeVec::new(
         Opts::new(
             "novarocks_frontend_serving_state",
@@ -41,16 +37,6 @@ pub(super) fn serving_families(
         "Whether this Frontend currently admits base workloads.",
     ))
     .expect("register novarocks_frontend_base_ready");
-    let island_ready_gauge = IntGauge::with_opts(Opts::new(
-        "novarocks_frontend_island_ready",
-        "Whether this Frontend is base-ready and has at least one compatible eligible Backend.",
-    ))
-    .expect("register novarocks_frontend_island_ready");
-    let compatible_eligible_backends_gauge = IntGauge::with_opts(Opts::new(
-        "novarocks_frontend_compatible_eligible_backends",
-        "Number of compatible eligible Backends in this Frontend compatibility island.",
-    ))
-    .expect("register novarocks_frontend_compatible_eligible_backends");
     let catalog_source_mode = IntGaugeVec::new(
         Opts::new(
             "novarocks_frontend_catalog_source_mode",
@@ -189,13 +175,9 @@ pub(super) fn serving_families(
             .map_or(0, |millis| (millis / 1_000) as i64),
     );
     drain_elapsed_seconds.set((snapshot.drain.elapsed_ms / 1_000) as i64);
-    island_ready_gauge.set(island_ready as i64);
-    compatible_eligible_backends_gauge.set(compatible_eligible_backends as i64);
-    let mut families = Vec::with_capacity(13);
+    let mut families = Vec::with_capacity(11);
     families.extend(serving_state.collect());
     families.extend(base_ready.collect());
-    families.extend(island_ready_gauge.collect());
-    families.extend(compatible_eligible_backends_gauge.collect());
     families.extend(catalog_source_mode.collect());
     families.extend(catalogs.collect());
     families.extend(workload_active.collect());

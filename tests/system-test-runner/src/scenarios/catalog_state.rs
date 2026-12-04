@@ -39,7 +39,6 @@ impl Scenario for CatalogAttachmentRestart {
             "catalog_state",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 
@@ -56,7 +55,6 @@ impl Scenario for CatalogAttachmentRestart {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let reads = vec![
@@ -64,7 +62,7 @@ impl Scenario for CatalogAttachmentRestart {
             Spec::observed(ATTACHMENT_READ.into(), &[READER]).after_fe_restart(),
         ];
         self.controls
-            .freeze(reads, true, &[], cluster_size, binary, deadline)
+            .freeze(reads, true, &[], cluster_size, deadline)
             .map(Some)
     }
 
@@ -211,8 +209,7 @@ impl Scenario for CatalogDropBlockedByMv {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_module("catalog_state", self.name(), true, false);
+        let mut declaration = super::declarations::for_module("catalog_state", self.name(), true);
         declaration.basis = Some(
             "Two native 1FE+3BE deployments use the same private rest-mv catalog and absolute local warehouse. A static peer creates the MV. The development catalog refreshes it, survives the MV reference rejection, and drops after SQL cleanup.",
         );

@@ -1,9 +1,6 @@
 use crate::cli::Cli;
 use crate::config::RunnerConfig;
-use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioContextParams, ScenarioEvidenceOutcome,
-    resolve_backend_binaries, resolve_binary,
-};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioContextParams, ScenarioEvidenceOutcome};
 use crate::scenario_settlement::ScenarioSettlement;
 use crate::scenarios;
 use anyhow::{Context, Result, bail};
@@ -45,46 +42,6 @@ fn run_dispatch_with_reference_resolver(
         }
         return Ok(());
     }
-    if cli.list_compatibility {
-        let selected = if cli.only.is_empty() {
-            scenarios
-                .iter()
-                .filter(|scenario| scenario.is_compatibility_stage())
-                .map(|scenario| scenario.as_ref())
-                .collect::<Vec<_>>()
-        } else {
-            select(&scenarios, &cli.only)?
-        };
-        anyhow::ensure!(!selected.is_empty(), "no compatibility scenarios selected");
-        for scenario in selected {
-            anyhow::ensure!(
-                scenario.is_compatibility_stage(),
-                "scenario is outside compatibility stages: {}",
-                scenario.name()
-            );
-            println!("{}", scenario.name());
-        }
-        return Ok(());
-    }
-    if cli.list_binary_requirements {
-        let selected = select(&scenarios, &cli.only)?;
-        anyhow::ensure!(!selected.is_empty(), "no scenarios selected");
-        let requirements = selected
-            .iter()
-            .flat_map(|scenario| scenario.binary_requirements().iter().copied())
-            .collect::<std::collections::BTreeSet<_>>();
-        for required in requirements {
-            println!(
-                "{}",
-                match required {
-                    crate::scenario::ScenarioBinary::Primary => "primary",
-                    crate::scenario::ScenarioBinary::Compatible => "compatible",
-                    crate::scenario::ScenarioBinary::OtherIsland => "other-island",
-                }
-            );
-        }
-        return Ok(());
-    }
     let mut config = RunnerConfig::from_cli(&cli, build)?;
     let selected = select(&scenarios, &cli.only)?;
     if selected.is_empty() {
@@ -98,7 +55,6 @@ fn run_dispatch_with_reference_resolver(
     )?;
     for scenario in &selected {
         scenario.validate_runner_inputs(config.launch_profile)?;
-        validate_required_programs(*scenario, &config)?;
     }
     for scenario in selected {
         run_one(scenario, &config)?;
@@ -158,7 +114,6 @@ fn scenario_declarations(
                 "name": scenario.name(),
                 "default": !scenario.is_explicit_stage() && paused_reason.is_none(),
                 "explicit": scenario.is_explicit_stage(),
-                "compatibility": scenario.is_compatibility_stage(),
                 "paused": paused_reason.is_some(),
                 "paused_reason": paused_reason,
                 "declaration": declaration,
@@ -195,28 +150,6 @@ fn select<'a>(
         selected.push(scenario);
     }
     Ok(selected)
-}
-
-fn validate_required_programs(scenario: &dyn Scenario, config: &RunnerConfig) -> Result<()> {
-    use crate::scenario::ScenarioBinary;
-    for required in scenario.binary_requirements() {
-        let (binary, flag) = match required {
-            ScenarioBinary::Primary => (Some(config.binary.as_path()), "--binary"),
-            ScenarioBinary::Compatible => {
-                (config.compatible_binary.as_deref(), "--compatible-binary")
-            }
-            ScenarioBinary::OtherIsland => (
-                config.other_island_binary.as_deref(),
-                "--other-island-binary",
-            ),
-        };
-        anyhow::ensure!(
-            binary.is_some_and(std::path::Path::is_file),
-            "scenario {} requires an existing {flag} for its complete lifecycle",
-            scenario.name()
-        );
-    }
-    Ok(())
 }
 
 fn run_one(scenario: &dyn Scenario, config: &RunnerConfig) -> Result<()> {
@@ -279,7 +212,7 @@ fn run_one_inner(
         .fixture_budget
         .clone()
         .with_work_deadline_limit(scenario_deadline);
-    let mut launch_config =
+    let launch_config =
         match scenario.launch_config_with_fixture_run(&scenario_root, &scenario_budget) {
             Ok(config) => config,
             Err(error) => {
@@ -308,57 +241,22 @@ fn run_one_inner(
         deadline.min(scenario_deadline)
     });
 
-    let preparation = (|| -> Result<_> {
-        if bounded_original {
-            anyhow::ensure!(
-                config.launch_profile == novarocks_cluster_harness::LaunchProfile::FaultScenario
-                    && config.cluster_size == 3,
+    if bounded_original
+        && (config.launch_profile != novarocks_cluster_harness::LaunchProfile::FaultScenario
+            || config.cluster_size != 3)
+    {
+        return finish_observed_scenario(
+            Some(anyhow::anyhow!(
                 "original root observation requires fault-scenario 1FE+3BE before role launch"
-            );
-        }
-        let fe_binary = resolve_binary(
-            launch_config.binary_layout.frontend,
-            config.compatible_binary.as_ref(),
-            config.other_island_binary.as_ref(),
-        )?;
-        let be_binaries = resolve_backend_binaries(
-            &launch_config.binary_layout.backends,
-            &config.binary,
-            config.compatible_binary.as_ref(),
-            config.other_island_binary.as_ref(),
-            config.cluster_size,
-        )?;
-        Ok((fe_binary, be_binaries))
-    })();
-    let (fe_binary, be_binaries) = match preparation {
-        Ok(binaries) => binaries,
-        Err(error) if bounded_original => {
-            return finish_observed_scenario(Some(error), Ok(()), settlement.teardown(scenario));
-        }
-        Err(error) => {
-            return finish_prelaunch_scenario(
-                bounded_binding,
-                Some(error),
-                Ok(()),
-                settlement.teardown(scenario),
-            );
-        }
-    };
-    launch_config.resolved_artifacts = Some(crate::scenario::ResolvedScenarioArtifacts {
-        frontend: fe_binary.clone().unwrap_or_else(|| config.binary.clone()),
-        backends: if be_binaries.is_empty() {
-            vec![config.binary.clone(); config.cluster_size]
-        } else {
-            be_binaries.clone()
-        },
-        compatible: config.compatible_binary.clone(),
-        other_island: config.other_island_binary.clone(),
-    });
+            )),
+            Ok(()),
+            settlement.teardown(scenario),
+        );
+    }
     let test_sessions = match scenario.test_session_plan(
         &launch_config,
         &scenario_root,
         config.cluster_size,
-        &config.binary,
         original_deadline,
     ) {
         Ok(plan) => plan,
@@ -374,9 +272,6 @@ fn run_one_inner(
 
     let cluster_options = CrossProcessClusterOptions {
         binary: config.binary.clone(),
-        fe_binary,
-        be_binaries,
-        expected_eligible_backend_count: launch_config.expected_eligible_backend_count,
         base_config_path: config.base_config_path.clone(),
         // Reports and the retained scenario evidence live at `scenario_root`.
         // The harness may remove only this disposable child directory after a
@@ -465,8 +360,6 @@ fn run_one_inner(
         original_deadline,
         fixture_budget: scenario_budget.with_work_deadline_limit(original_deadline),
         binary: config.binary.clone(),
-        compatible_binary: config.compatible_binary.clone(),
-        other_island_binary: config.other_island_binary.clone(),
         base_config_path: config.base_config_path.clone(),
         cluster_size: config.cluster_size,
         launch_profile: config.launch_profile,
@@ -596,7 +489,6 @@ mod tests {
         for (entry, scenario) in entries.iter().zip(&scenarios) {
             assert_eq!(entry["name"], scenario.name());
             assert_eq!(entry["explicit"], scenario.is_explicit_stage());
-            assert_eq!(entry["compatibility"], scenario.is_compatibility_stage());
             assert_eq!(
                 entry["paused"],
                 scenarios::disabled_reason(scenario.name()).is_some()
@@ -710,40 +602,6 @@ mod tests {
     }
 
     #[test]
-    fn compatibility_stages_are_explicit_and_declare_complete_lifecycle_programs() {
-        use crate::scenario::ScenarioBinary::{Compatible, OtherIsland, Primary};
-        let scenarios = crate::scenarios::all();
-        let defaults = select(&scenarios, &[]).unwrap();
-        assert!(
-            defaults
-                .iter()
-                .all(|scenario| !scenario.is_compatibility_stage())
-        );
-        for scenario in scenarios
-            .iter()
-            .filter(|scenario| scenario.is_compatibility_stage())
-        {
-            assert!(scenario.is_explicit_stage());
-            assert_eq!(
-                select(&scenarios, &[scenario.name().into()]).unwrap()[0].name(),
-                scenario.name()
-            );
-            assert!(scenario.binary_requirements().contains(&Primary));
-        }
-        // These stages start additional programs after initial layout resolution.
-        // Their requirements must cover those later launches before any process starts.
-        for name in [
-            "native-compatibility/target-island-cutover",
-            "native-compatibility/island-drain-and-replacement",
-        ] {
-            let selected = select(&scenarios, &[name.into()]).unwrap();
-            assert!(selected[0].binary_requirements().contains(&Compatible));
-            assert!(selected[0].binary_requirements().contains(&OtherIsland));
-        }
-        assert!(select(&scenarios, &[String::new()]).is_err());
-    }
-
-    #[test]
     fn selected_reference_components_are_unioned_and_resolved_once() {
         use ReferenceInput::{TrinoImage, TrinoJdbcDriver};
         let scenarios = crate::scenarios::all();
@@ -833,13 +691,7 @@ mod tests {
 
     #[test]
     fn listing_options_never_resolve_reference_inputs() {
-        for flag in [
-            "--list",
-            "--list-default",
-            "--list-declarations",
-            "--list-binary-requirements",
-            "--list-compatibility",
-        ] {
+        for flag in ["--list", "--list-default", "--list-declarations"] {
             let cli = Cli::parse([flag.to_owned()]).unwrap();
             run_dispatch_with_reference_resolver(
                 cli,
@@ -1057,7 +909,7 @@ mod observed_presentation_tests {
 #[cfg(test)]
 mod neutral_root_prelaunch_tests {
     use super::*;
-    use crate::scenario::{ScenarioBinary, ScenarioLaunchConfig};
+    use crate::scenario::ScenarioLaunchConfig;
     use novarocks_cluster_harness::LaunchProfile;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1109,11 +961,7 @@ mod neutral_root_prelaunch_tests {
             let mut clock = self.clock.lock().unwrap();
             assert!(clock.is_none());
             *clock = Some(Instant::now() + Duration::from_secs(20));
-            let mut config = ScenarioLaunchConfig::default();
-            // An absent compatible binary makes any missed early guard fail at
-            // a different branch without ever starting a role.
-            config.binary_layout.frontend = ScenarioBinary::Compatible;
-            Ok(config)
+            Ok(ScenarioLaunchConfig::default())
         }
         fn root_observation_deadline(&self) -> Result<Option<Instant>> {
             if matches!(self.mode, Mode::ClockFailure) {
@@ -1138,8 +986,6 @@ mod neutral_root_prelaunch_tests {
             reference: Default::default(),
             build: crate::build_information::BuildInformation::fixture(),
             binary: root.join("no-binary"),
-            compatible_binary: None,
-            other_island_binary: None,
             base_config_path: root.join("no-config"),
             artifact_root: root.into(),
             cluster_size: 3,
@@ -1234,13 +1080,12 @@ mod neutral_root_prelaunch_tests {
     }
 
     #[test]
-    fn neutral_topology_and_binary_refusals_keep_one_original_teardown() {
+    fn neutral_topology_refusals_keep_one_original_teardown() {
         let root =
             std::env::temp_dir().join(format!("novarocks-neutral-topology-{}", std::process::id()));
         for (profile, count) in [
             (LaunchProfile::FaultScenario, 2),
             (LaunchProfile::Performance, 3),
-            (LaunchProfile::FaultScenario, 3),
         ] {
             let fixture = Fixture::new(Mode::Neutral);
             let mut config = configuration(&root);
@@ -1336,8 +1181,6 @@ mod settlement_integration_tests {
             reference: Default::default(),
             build: crate::build_information::BuildInformation::fixture(),
             binary: root.join("deliberately-missing-binary"),
-            compatible_binary: None,
-            other_island_binary: None,
             base_config_path: root.join("deliberately-missing-config"),
             artifact_root: root.to_owned(),
             cluster_size: 3,

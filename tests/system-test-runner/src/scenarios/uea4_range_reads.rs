@@ -230,7 +230,6 @@ impl Scenario for RangeFunctional {
             "uea4_range_reads",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

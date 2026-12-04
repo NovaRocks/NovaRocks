@@ -437,8 +437,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/src/runtime/function_set.rs`
   只封存真实 EngineFunctionCatalog metadata；不持有旧实现 map、legacy registry 或 implementation manifest。
-  `novarocks/version/src/lib.rs` 的 material encoding domain 为 v8，生产 epoch 为 18、test-only 为 13；旧执行实现摘要不再参与，
-  函数目录、pure 目录、descriptor、plan contract 与 Provider/carrier 事实仍保持 exact-island 判定。
+  安装事实及计划修订沿各自的作者与校验路径保留。FE 放置比较薄 CLI 发布版本的完整文本，
+  版本相符的 BE 仍须通过原认证、进程与 catalog 条件。详见
+  [ADR-0295](docs/adr/ADR-0295-admit-native-backends-by-release-version.md)。
 
 - `novarocks/execution/src/exec/operators/**`
   compiled 算子与 factory；`compiled_expression.rs` 直接运行 compiled expression，
@@ -1656,10 +1657,9 @@ Server CLI 保留 `novarocks-server`，SQL CLI 保留原 manifest/package；Syst
 `novarocks-system-test-cli`，原 `novarocks-system-test-runner` 为库。来源仅薄入口冻结，库不监听 Git。
 不要用源码 HEAD、路径、identity 或 runner profile 代替实际 FE/BE 自报。
 
-默认功能 CI 排除兼容专项且不准备变体；独立 [兼容入口](tools/ci/native-compatibility-ci.sh)
-按原生所选集合的完整生命周期需求准备 Compatible/OtherIsland，每种一次，然后恢复主输入并刷新产物。
-选择策略、IDE 与保留/回收见 [测试治理](docs/guides/development/test-governance.md#兼容专项的选择)，
-场景性质和 fixture 需求见 [System README](tests/system-test-runner/README.md#兼容专项与程序需求)。
+默认功能 CI 使用原生 `--list-default` 场景集。开发与完整验证都从同一个显式 Server 启动
+各角色及其后继。显式和暂停场景由原生声明列举，选择和保留规则见
+[测试治理](docs/guides/development/test-governance.md#构建选择与控制授权)。
 HMS/MySQL 私有完整矩阵缺输入仍记 `NOT_RUN`，局部单测不替代原输入与真实退出。
 
 RWM-10c 承接 LNP-3A/LNP-3D、MV storage-contract 与 System 中非聚合冷恢复、配置/paused、Unknown、

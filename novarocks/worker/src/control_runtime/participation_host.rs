@@ -1270,8 +1270,7 @@ mod tests {
         ParticipationState, TaskOperationId,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, NativeCompatibilityId, QueryExecutionId,
-        QueryId,
+        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
     };
     use novarocks_worker_protocol::{
         admission::AdmissionTicketConfig,
@@ -1840,7 +1839,6 @@ mod tests {
                             operation(1),
                             self.identity,
                             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                            NativeCompatibilityId::new([3; 32]),
                             self.capability,
                         ),
                         ticket,

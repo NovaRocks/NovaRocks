@@ -45,7 +45,7 @@ impl PureImplementationId {
 
 /// Each variant names a complete typed lifecycle ABI, including aggregate
 /// OVER support from the same aggregate owner. The version is independent of
-/// any implementation identity and participates in native compatibility.
+/// any implementation identity and contributes to the sealed pure catalogue digest.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum PureKernelAbi {
     ScalarV1,

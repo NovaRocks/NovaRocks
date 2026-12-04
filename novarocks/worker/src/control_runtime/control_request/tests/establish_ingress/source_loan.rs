@@ -155,7 +155,6 @@ fn an_unsubmitted_request_rejects_a_real_non_materialize_ticket_without_losing_i
                     other_operation,
                     f.participation,
                     LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    NativeCompatibilityId::new([3; 32]),
                     f.capability,
                 ),
                 ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),

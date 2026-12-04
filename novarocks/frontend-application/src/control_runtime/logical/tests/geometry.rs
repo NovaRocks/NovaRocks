@@ -168,7 +168,6 @@ fn original_establish(grant: AttemptInheritedAdmission, tag: u8) -> AttemptAutho
         operation_id: original.envelope().operation_id(),
         ticket_id: original.admission_ticket_id(),
         semantics: original.semantic_identity(),
-        native_compatibility_id: LogicalScript::native_compatibility_id(),
     }
 }
 async fn establish_all(

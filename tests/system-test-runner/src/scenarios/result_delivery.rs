@@ -209,7 +209,6 @@ impl Scenario for RootReadRefusal {
             "result_delivery",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

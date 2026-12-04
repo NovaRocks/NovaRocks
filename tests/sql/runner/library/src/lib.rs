@@ -7725,7 +7725,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         launch_cluster_mode == ClusterMode::CrossProcess,
                         "internal SQL controls require a runner-owned native cross-process launch"
                     );
-                    let binary = cluster::discover_novarocks_binary(&base_dir)?;
                     let auto_case_db = suite_configs
                         .iter()
                         .map(|(name, suite)| (name.clone(), suite.auto_case_db))
@@ -7734,7 +7733,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         &prepared_inputs,
                         launch_cluster_size,
                         cluster::startup_timeout(),
-                        &binary,
                         &auto_case_db,
                         &cli.target_session_sql,
                         Some(fixture_budget.work_deadline()),

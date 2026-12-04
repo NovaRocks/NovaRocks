@@ -32,7 +32,6 @@ use novarocks_execution_contract::{
     EstablishSemanticIdentity, OperationOutcome, ParticipationAdmissionTicketReceipt,
     ParticipationRef, ParticipationState, TaskIdentity, TaskOperationId,
 };
-use novarocks_types::NativeCompatibilityId;
 
 /// Only Worker states proving admission closure can cross this settlement port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,7 +98,6 @@ pub enum AttemptAuthorization {
         operation_id: TaskOperationId,
         ticket_id: AdmissionTicketId,
         semantics: EstablishSemanticIdentity,
-        native_compatibility_id: NativeCompatibilityId,
     },
     ReauthorizeEstablish {
         participation: ParticipationRef,

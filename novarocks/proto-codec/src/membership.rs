@@ -6,14 +6,13 @@
 
 use crate::lifecycle::QueryControlEndpoint;
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_execution_contract::{
     BackendProcessDescriptor as ContractBackendProcessDescriptor, CATALOG_MANIFEST_ROOT_BYTES,
     CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, RuntimeEndpoint,
 };
 use novarocks_proto_models::{catalog, novarocks};
-use novarocks_types::{
-    BackendProcessId as DomainBackendProcessId, BackendProcessIdentityError, NativeCompatibilityId,
-};
+use novarocks_types::{BackendProcessId as DomainBackendProcessId, BackendProcessIdentityError};
 
 const MAX_SAFE_DETAIL_BYTES: usize = 512;
 
@@ -62,7 +61,7 @@ impl BackendProcessDescriptor {
         control_endpoint: QueryControlEndpoint,
         deployment_id: impl Into<String>,
         build_identity: impl Into<String>,
-        native_compatibility_id: NativeCompatibilityId,
+        node_version: NodeVersion,
         preparing_positions: usize,
     ) -> Result<Self, ProtocolError> {
         let endpoint =
@@ -86,7 +85,7 @@ impl BackendProcessDescriptor {
             control_endpoint,
             deployment_id,
             build_identity,
-            native_compatibility_id,
+            node_version,
             preparing_positions,
         )
         .map(Self::from_contract)
@@ -102,18 +101,18 @@ impl BackendProcessDescriptor {
         Self::decode(&raw, None).map(Self::from_contract)
     }
 
-    /// A peer on the local island must advertise its manifest. Only common
-    /// descriptor facts are comparable with a peer on another island.
-    pub fn parse_for_island(
+    /// A peer with the same version must advertise its manifest. Compare only
+    /// common descriptor facts for a different version.
+    pub fn parse_for_version(
         raw: novarocks::BackendProcessDescriptor,
-        local_island: NativeCompatibilityId,
+        local_version: &NodeVersion,
     ) -> Result<Self, ProtocolError> {
-        Self::decode(&raw, Some(local_island)).map(Self::from_contract)
+        Self::decode(&raw, Some(local_version)).map(Self::from_contract)
     }
 
     fn decode(
         raw: &novarocks::BackendProcessDescriptor,
-        local_island: Option<NativeCompatibilityId>,
+        local_version: Option<&NodeVersion>,
     ) -> Result<ContractBackendProcessDescriptor, ProtocolError> {
         let process_id = required_process_id(
             &raw.process_id,
@@ -131,9 +130,9 @@ impl BackendProcessDescriptor {
                 error,
             )
         })?;
-        let native_compatibility_id = required_native_compatibility_id(
-            &raw.native_compatibility_id,
-            FieldPath::root("backend_process_descriptor").field("native_compatibility_id"),
+        let node_version = required_node_version(
+            raw.node_version.as_deref(),
+            FieldPath::root("backend_process_descriptor").field("node_version"),
         )?;
         let control_endpoint = raw.control_endpoint.clone().ok_or_else(|| {
             missing(
@@ -184,7 +183,7 @@ impl BackendProcessDescriptor {
             control_endpoint,
             raw.deployment_id.as_str(),
             raw.build_identity.as_str(),
-            native_compatibility_id,
+            node_version,
             preparing_positions,
         )
         .map_err(|error| {
@@ -204,15 +203,15 @@ impl BackendProcessDescriptor {
                 })?,
             None => descriptor,
         };
-        if local_island.is_some_and(|local| local != native_compatibility_id) {
+        if local_version.is_some_and(|local| local != descriptor.node_version()) {
             return Ok(descriptor);
         }
         let path = FieldPath::root("backend_process_descriptor").field("catalog_manifest");
         let Some(manifest) = raw.catalog_manifest.as_ref() else {
-            if local_island.is_some() {
+            if local_version.is_some() {
                 return Err(missing(
                     path,
-                    "a backend on the local compatibility island must advertise a catalog manifest",
+                    "a backend with the local node version must advertise a catalog manifest",
                 ));
             }
             return Ok(descriptor);
@@ -258,9 +257,7 @@ impl BackendProcessDescriptor {
                 }),
                 deployment_id: descriptor.deployment_id().to_string(),
                 build_identity: descriptor.build_identity().to_string(),
-                native_compatibility_id: Some(novarocks::NativeCompatibilityId {
-                    value: descriptor.native_compatibility_id().as_bytes().to_vec(),
-                }),
+                node_version: Some(descriptor.node_version().as_str().to_owned()),
             },
         }
     }
@@ -308,10 +305,10 @@ impl BackendProcessDescriptor {
         &self.raw.build_identity
     }
 
-    pub fn native_compatibility_id(&self) -> Result<NativeCompatibilityId, ProtocolError> {
-        required_native_compatibility_id(
-            &self.raw.native_compatibility_id,
-            FieldPath::root("backend_process_descriptor").field("native_compatibility_id"),
+    pub fn node_version(&self) -> Result<NodeVersion, ProtocolError> {
+        required_node_version(
+            self.raw.node_version.as_deref(),
+            FieldPath::root("backend_process_descriptor").field("node_version"),
         )
     }
 }
@@ -355,19 +352,19 @@ impl BackendAnnounceRequest {
     }
 
     pub fn parse(raw: novarocks::AnnounceBackendRequest) -> Result<Self, ProtocolError> {
-        Self::parse_with_island(raw, None)
+        Self::parse_with_version(raw, None)
     }
 
-    pub fn parse_for_island(
+    pub fn parse_for_version(
         raw: novarocks::AnnounceBackendRequest,
-        local_island: NativeCompatibilityId,
+        local_version: &NodeVersion,
     ) -> Result<Self, ProtocolError> {
-        Self::parse_with_island(raw, Some(local_island))
+        Self::parse_with_version(raw, Some(local_version))
     }
 
-    fn parse_with_island(
+    fn parse_with_version(
         mut raw: novarocks::AnnounceBackendRequest,
-        local_island: Option<NativeCompatibilityId>,
+        local_version: Option<&NodeVersion>,
     ) -> Result<Self, ProtocolError> {
         let descriptor = raw.descriptor.as_mut().ok_or_else(|| {
             missing(
@@ -375,8 +372,8 @@ impl BackendAnnounceRequest {
                 "backend descriptor is required",
             )
         })?;
-        let validated = BackendProcessDescriptor::decode(descriptor, local_island)?;
-        if local_island.is_some_and(|local| local != validated.native_compatibility_id()) {
+        let validated = BackendProcessDescriptor::decode(descriptor, local_version)?;
+        if local_version.is_some_and(|local| local != validated.node_version()) {
             descriptor.catalog_manifest = None;
         }
         parse_reported_state(raw.reported_state)?;
@@ -573,19 +570,9 @@ pub(crate) fn required_process_id(
         .map_err(|error| ProtocolError::new(path, error.kind().clone(), error.detail().to_owned()))
 }
 
-pub(crate) fn required_native_compatibility_id(
-    raw: &Option<novarocks::NativeCompatibilityId>,
-    path: FieldPath,
-) -> Result<NativeCompatibilityId, ProtocolError> {
-    let raw = raw
-        .as_ref()
-        .ok_or_else(|| missing(path.clone(), "native compatibility id is required"))?;
-    NativeCompatibilityId::try_from_slice(&raw.value).map_err(|error| {
-        invalid(
-            path.field("value"),
-            format!("native compatibility id must contain exactly 32 bytes: {error}"),
-        )
-    })
+fn required_node_version(raw: Option<&str>, path: FieldPath) -> Result<NodeVersion, ProtocolError> {
+    let raw = raw.ok_or_else(|| missing(path.clone(), "node version is required"))?;
+    NodeVersion::try_new(raw).map_err(|error| invalid(path, error.to_string()))
 }
 
 fn domain_process_id(raw: &[u8]) -> Result<DomainBackendProcessId, ProtocolError> {
@@ -803,11 +790,12 @@ mod tests {
         BackendReportedState,
     };
     use crate::lifecycle::QueryControlEndpoint;
+    use novarocks_execution_contract::membership::NodeVersion;
     use novarocks_execution_contract::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
     use novarocks_proto_models::{catalog, novarocks};
-    use novarocks_types::{BackendProcessId as DomainBackendProcessId, NativeCompatibilityId};
+    use novarocks_types::BackendProcessId as DomainBackendProcessId;
 
     fn descriptor() -> BackendProcessDescriptor {
         BackendProcessDescriptor::new(
@@ -816,7 +804,7 @@ mod tests {
             QueryControlEndpoint::new("be-0.internal", 9091).expect("control endpoint"),
             "warehouse-a",
             "build-identity",
-            NativeCompatibilityId::new([7; 32]),
+            NodeVersion::try_new("NovaRocks-β07").unwrap(),
             4096,
         )
         .expect("descriptor")
@@ -859,9 +847,9 @@ mod tests {
     }
 
     #[test]
-    fn the_local_island_compares_exact_manifest_facts() {
+    fn the_local_version_compares_exact_manifest_facts() {
         let baseline = descriptor().to_contract().unwrap();
-        let island = baseline.native_compatibility_id();
+        let version = baseline.node_version();
         let root = CatalogManifestRoot::from_bytes([42; 32]);
         let mut projected = Vec::new();
         for mode in [
@@ -885,10 +873,10 @@ mod tests {
                 .host
                 .make_ascii_uppercase();
             let wire =
-                BackendAnnounceRequest::parse_for_island(raw_announce.clone(), island).unwrap();
+                BackendAnnounceRequest::parse_for_version(raw_announce.clone(), version).unwrap();
             assert_eq!(wire.as_proto(), &raw_announce);
             let announced = wire.descriptor().unwrap().to_contract().unwrap();
-            let heartbeat = BackendProcessDescriptor::parse_for_island(raw, island)
+            let heartbeat = BackendProcessDescriptor::parse_for_version(raw, version)
                 .unwrap()
                 .to_contract()
                 .unwrap();
@@ -901,10 +889,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_local_island_interprets_the_manifest_wire_fields() {
+    fn only_the_local_version_interprets_the_manifest_wire_fields() {
         let descriptor = descriptor();
-        let matching_island = descriptor.native_compatibility_id().unwrap();
-        let other_island = NativeCompatibilityId::new([8; 32]);
+        let matching_version = descriptor.node_version().unwrap();
+        let other_version = NodeVersion::try_new("novarocks-β07").unwrap();
         let static_mode = catalog::CatalogManagementMode::Static as i32;
         for (mode, root, invalid_field) in [
             (0, vec![7; 32], "mode"),
@@ -915,47 +903,41 @@ mod tests {
         ] {
             let mut raw = descriptor.as_proto().clone();
             raw.catalog_manifest = Some(catalog::CatalogManifestCommitment { mode, root });
-            let error = BackendProcessDescriptor::parse_for_island(raw.clone(), matching_island)
+            let error = BackendProcessDescriptor::parse_for_version(raw.clone(), &matching_version)
                 .unwrap_err();
             assert_eq!(error.kind(), &crate::ProtocolErrorKind::InvalidValue);
             assert_eq!(
                 error.path().to_string(),
                 format!("backend_process_descriptor.catalog_manifest.{invalid_field}")
             );
-            let projected = BackendProcessDescriptor::parse_for_island(raw, other_island).unwrap();
+            let projected =
+                BackendProcessDescriptor::parse_for_version(raw, &other_version).unwrap();
             assert_eq!(projected, descriptor);
         }
     }
 
     #[test]
-    fn descriptor_requires_an_exact_width_native_compatibility_id() {
-        let mut missing = descriptor().as_proto().clone();
-        missing.native_compatibility_id = None;
-        let error = BackendProcessDescriptor::parse(missing).expect_err("missing id rejects");
-        assert_eq!(error.kind().clone(), crate::ProtocolErrorKind::MissingField);
-        assert_eq!(
-            error.path().to_string(),
-            "backend_process_descriptor.native_compatibility_id"
-        );
-
-        for width in [31, 33] {
-            let mut malformed = descriptor().as_proto().clone();
-            malformed.native_compatibility_id = Some(novarocks::NativeCompatibilityId {
-                value: vec![7; width],
-            });
-            let error = BackendProcessDescriptor::parse(malformed).expect_err("bad id rejects");
-            assert_eq!(error.kind().clone(), crate::ProtocolErrorKind::InvalidValue);
+    fn descriptor_requires_a_nonempty_node_version() {
+        for (version, kind) in [
+            (None, crate::ProtocolErrorKind::MissingField),
+            (Some(String::new()), crate::ProtocolErrorKind::InvalidValue),
+        ] {
+            let mut raw = descriptor().as_proto().clone();
+            raw.node_version = version;
+            let error = BackendProcessDescriptor::parse(raw).unwrap_err();
+            assert_eq!(error.kind(), &kind);
             assert_eq!(
                 error.path().to_string(),
-                "backend_process_descriptor.native_compatibility_id.value"
+                "backend_process_descriptor.node_version"
             );
         }
 
         assert_eq!(
-            descriptor().native_compatibility_id().expect("exact id"),
-            NativeCompatibilityId::new([7; 32])
+            descriptor().node_version().unwrap().as_str(),
+            "NovaRocks-β07"
         );
     }
+
     #[test]
     fn backend_preparation_capacity_is_exact_and_missing_is_rejected() {
         let descriptor = descriptor();

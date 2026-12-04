@@ -184,7 +184,6 @@ impl AuthorizationGate {
                 if frozen.envelope() != request.envelope()
                     || frozen.participation() != request.participation()
                     || frozen.valid_for() != request.valid_for()
-                    || frozen.native_compatibility_id() != request.native_compatibility_id()
                     || frozen.admission_epoch_capability() != request.admission_epoch_capability()
                 {
                     return Err(schedule("admission replay changed its frozen request"));

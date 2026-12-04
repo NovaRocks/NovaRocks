@@ -94,7 +94,6 @@ ci_list_stages() {
     {"name": "main binary build information", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "SQL error manifest freshness", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "functional default scenario selection", "tier": "admission", "domain": ["tools/ci/**"]},
-    {"name": "selected system program preparation", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "workspace nextest and doctests", "tier": "admission", "domain": ["**"]},
     {"name": "identity snapshot tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "invocation record tests", "tier": "admission", "domain": ["tools/ci/**"]},
@@ -103,8 +102,7 @@ ci_list_stages() {
     {"name": "disabled SQL suite tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "control-runtime:loom", "mode": "loom", "tier": "full", "domain": ["novarocks/control-runtime/**", "novarocks/control-runtime-core/**", "tools/ci/control-runtime-model-checks.sh"], "env_inputs": [{"name": "RUSTFLAGS", "kind": "value"}, {"name": "CARGO_ENCODED_RUSTFLAGS", "kind": "value"}, {"name": "CARGO_BUILD_JOBS", "kind": "value"}, {"name": "RUSTUP_TOOLCHAIN", "kind": "value"}, {"name": "RUSTC", "kind": "value"}, {"name": "RUSTC_WRAPPER", "kind": "value"}, {"name": "RUSTC_WORKSPACE_WRAPPER", "kind": "value"}, {"name": "CARGO_BUILD_TARGET", "kind": "value"}, {"name": "LOOM_MAX_BRANCHES", "kind": "value"}, {"name": "LOOM_MAX_PERMUTATIONS", "kind": "value"}, {"name": "LOOM_MAX_DURATION", "kind": "value"}, {"name": "LOOM_MAX_PREEMPTIONS", "kind": "value"}, {"name": "LOOM_CHECKPOINT_FILE", "kind": "value"}, {"name": "LOOM_CHECKPOINT_INTERVAL", "kind": "value"}, {"name": "LOOM_LOCATION", "kind": "value"}, {"name": "LOOM_LOG", "kind": "value"}]},
     {"name": "memory-model:loom", "tier": "full", "domain": ["novarocks/memory/**", "tools/ci/memory-model-checks.sh"]},
-    {"name": "memory-model:miri", "tier": "full", "domain": ["novarocks/memory/**", "tools/ci/memory-model-checks.sh"]},
-    {"name": "native-compatibility", "tier": "full", "domain": ["tools/ci/**"]}
+    {"name": "memory-model:miri", "tier": "full", "domain": ["novarocks/memory/**", "tools/ci/memory-model-checks.sh"]}
   ]
 }
 STAGES
@@ -717,18 +715,14 @@ run_cargo_gates() {
 
 }
 
-run_system_scenario_fixture_stage() {
+run_system_scenario_selection_stage() {
   [ "$SKIP_SYSTEM_SCENARIOS" != true ] || return 0
-  local runner binary
+  local runner
   runner="$(ci_bound_binary novarocks-system-tests)" || return $?
-  binary="$(ci_bound_binary novarocks)" || return $?
   if [ "${CI_DESCRIBE_STAGE:-false}" != true ]; then mkdir -p "$CI_RUN_DIR/system"; fi
   SYSTEM_SCENARIO_SELECTION="$CI_RUN_DIR/system/selected.txt"
-  CI_STAGE_OUTPUT_ARGS=3,4 run_fail_fast_stage "functional default scenario selection" "system-selection.log" \
-    ci_select_system_scenarios "$runner" functional "$SYSTEM_SCENARIO_SELECTION" "$CI_RUN_DIR/system/requirements.txt"
-  CI_STAGE_INPUT_ARGS=6 CI_STAGE_OUTPUT_ARGS=3,5 run_fail_fast_stage "selected system program preparation" "system-preparation.log" \
-    ci_prepare_system_scenario_binaries "$binary" dev "$CI_RUN_DIR/system/fixtures" "${CI_COMMIT_SHA:0:12}" \
-    "$CI_RUN_DIR/system-scenario-fixtures.log" "$CI_RUN_DIR/system/requirements.txt"
+  CI_STAGE_OUTPUT_ARGS=2 run_fail_fast_stage "functional default scenario selection" "system-selection.log" \
+    ci_select_system_scenarios "$runner" "$SYSTEM_SCENARIO_SELECTION"
 }
 
 run_system_scenarios_stage() {
@@ -739,21 +733,20 @@ run_system_scenarios_stage() {
     return 0
   fi
 
-  local runner
+  local runner binary
   runner="$(ci_bound_binary novarocks-system-tests)" || return $?
+  binary="$(ci_bound_binary novarocks)" || return $?
   local start
   local code
   local duration
 
-  [ -x "$runner" ] && [ -x "$SYSTEM_SCENARIO_PRIMARY_BINARY" ] || return 1
+  [ -x "$runner" ] && [ -x "$binary" ] || return 1
   local collection_policy=fail-fast
   [ "$CI_COLLECT_ALL" != true ] || collection_policy=collect-all
   start="$(ci_epoch)"
   ci_run_system_scenarios \
     "$runner" \
-    "$SYSTEM_SCENARIO_PRIMARY_BINARY" \
-    "$SYSTEM_SCENARIO_COMPATIBLE_BINARY" \
-    "$SYSTEM_SCENARIO_OTHER_ISLAND_BINARY" \
+    "$binary" \
     "$SYSTEM_SCENARIO_BASE_CONFIG" \
     "$CI_RUN_DIR/system/artifacts" \
     "$SYSTEM_SCENARIO_CLUSTER_SIZE" \
@@ -1249,9 +1242,8 @@ ci_execute_selected_stage() (
     control-runtime:loom) ci_stage_native_command "$CI_SELECTED_STAGE" bash "$SCRIPT_DIR/control-runtime-model-checks.sh" --loom --output "$CI_RUN_DIR/control-runtime-models"; return $? ;;
     memory-model:loom) ci_stage_native_command "$CI_SELECTED_STAGE" bash "$SCRIPT_DIR/memory-model-checks.sh" --loom; return $? ;;
     memory-model:miri) ci_stage_native_command "$CI_SELECTED_STAGE" bash "$SCRIPT_DIR/memory-model-checks.sh" --miri; return $? ;;
-    native-compatibility) ci_stage_native_command "$CI_SELECTED_STAGE" bash "$SCRIPT_DIR/native-compatibility-ci.sh"; return $? ;;
-    'functional default scenario selection'|'selected system program preparation')
-      run_system_scenario_fixture_stage ;;
+    'functional default scenario selection')
+      run_system_scenario_selection_stage ;;
     *) run_cargo_gates ;;
   esac
   [ "$CI_STAGE_EXECUTED" = true ] || { echo "error: stage has no native command: $CI_SELECTED_STAGE" >&2; return 2; }
@@ -1297,7 +1289,7 @@ main() {
   # restart, fault or cleanup break surfaces before the much longer SQL tier.
   # Most default scenarios use local warehouses. Target replacement owns an
   # isolated REST/S3 fixture through its original fixture owner.
-  run_system_scenario_fixture_stage || return $?
+  run_system_scenario_selection_stage || return $?
   run_system_scenarios_stage || return $?
   if [ "$SQL_CLUSTER_MODE" = "cross-process" ]; then
     ci_record_stage "standalone" "SKIP" "0" ""

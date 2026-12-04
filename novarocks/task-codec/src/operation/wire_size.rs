@@ -271,10 +271,6 @@ pub fn acquire(value: AcquireParticipationAdmissionTicket) -> SizeResult {
         sum([
             message(1, participation(value.participation())?)?,
             uint(2, value.valid_for().get().as_millis() as u64),
-            message(
-                3,
-                message(1, value.native_compatibility_id().as_bytes().len())?,
-            )?,
             message(4, message(1, 16)?)?,
         ])?,
     )
@@ -324,8 +320,6 @@ pub fn establish(value: &EstablishParticipation) -> SizeResult {
         message(4, credential(value.initial_credential())?)?,
         message(5, lease)?,
         message(6, options.encoded_len())?,
-        // Compatibility IDs have the original fixed 32-byte representation.
-        message(7, message(1, 32)?)?,
         message(8, message(1, 16)?)?,
     ])?;
     operation(value.envelope(), 4, message(1, body)?)

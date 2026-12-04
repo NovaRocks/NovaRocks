@@ -1020,14 +1020,6 @@ impl std::str::FromStr for LaunchProfile {
 #[derive(Debug, Clone)]
 pub struct CrossProcessClusterOptions {
     pub binary: PathBuf,
-    /// Optional frontend override. `None` preserves the primary `binary`.
-    pub fe_binary: Option<PathBuf>,
-    /// Optional per-index backend overrides. An empty vector preserves the
-    /// primary `binary` for every backend.
-    pub be_binaries: Vec<PathBuf>,
-    /// Number of same-island backends required by the startup topology
-    /// barrier. `None` preserves the normal `cluster_size` requirement.
-    pub expected_eligible_backend_count: Option<usize>,
     /// Runner settings used to author role properties for generated clusters.
     pub base_config_path: PathBuf,
     pub runtime_root: PathBuf,
@@ -2005,16 +1997,16 @@ pub struct BackendTopologyRow {
     pub alive: bool,
     pub scheduled_fragments: u64,
     pub build_identity: String,
-    pub native_compatibility_id: String,
+    pub node_version: String,
+    pub version_status: String,
     pub status_detail: String,
 }
 
 impl BackendTopologyRow {
     pub fn is_eligible_live(&self) -> bool {
-        self.state == "Live"
-            && self.alive
+        self.alive
+            && self.state == "Live"
             && !self.build_identity.is_empty()
-            && !self.native_compatibility_id.is_empty()
             && self.status_detail.is_empty()
     }
 }
@@ -2032,7 +2024,8 @@ struct FrontendBackendRowWire {
     eligible: bool,
     scheduled_fragments: u64,
     build_identity: String,
-    native_compatibility_id: String,
+    node_version: String,
+    version_status: String,
     diagnostic_status: String,
     status_detail: String,
 }
@@ -2041,7 +2034,7 @@ fn decode_frontend_backend_topology(
     wire: FrontendBackendTopologyWire,
 ) -> Result<Vec<BackendTopologyRow>> {
     ensure!(
-        wire.schema_version == 1,
+        wire.schema_version == 2,
         "unsupported frontend backend topology schema"
     );
     wire.backends
@@ -2061,7 +2054,8 @@ fn decode_frontend_backend_topology(
                 alive: row.eligible,
                 scheduled_fragments: row.scheduled_fragments,
                 build_identity: row.build_identity,
-                native_compatibility_id: row.native_compatibility_id,
+                node_version: row.node_version,
+                version_status: row.version_status,
                 status_detail: row.status_detail,
             })
         })
@@ -2192,30 +2186,19 @@ fn remaining_until(deadline: Instant, operation: &str) -> Result<Duration> {
 
 fn validate_live_backend_topology(
     expected_ports: &[u16],
-    expected_eligible_backend_count: usize,
     rows: &[BackendTopologyRow],
 ) -> Result<()> {
-    let expected = expected_eligible_backend_count;
-    let live_rows = rows
-        .iter()
-        .filter(|row| row.is_eligible_live())
-        .collect::<Vec<_>>();
-    let live = live_rows.len();
-    let compatibility_ids = live_rows
-        .iter()
-        .map(|row| row.native_compatibility_id.as_str())
-        .collect::<BTreeSet<_>>();
+    let expected = expected_ports.len();
     let mut configured_ports = expected_ports.to_vec();
     configured_ports.sort_unstable();
-    let mut observed_ports = live_rows
+    let mut observed_ports = rows
         .iter()
+        .filter(|row| row.alive)
         .map(|row| row.grpc_port)
         .collect::<Vec<_>>();
+    let live = observed_ports.len();
     observed_ports.sort_unstable();
-    if live == expected
-        && (expected != expected_ports.len() || observed_ports == configured_ports)
-        && (expected == 0 || compatibility_ids.len() == 1)
-    {
+    if observed_ports == configured_ports {
         return Ok(());
     }
 
@@ -2223,19 +2206,21 @@ fn validate_live_backend_topology(
         .iter()
         .map(|row| {
             format!(
-                "{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}",
                 row.grpc_port,
                 row.state,
                 row.alive,
                 row.build_identity,
-                row.native_compatibility_id,
+                row.process_id,
+                row.node_version,
+                row.version_status,
                 row.status_detail
             )
         })
         .collect::<Vec<_>>()
         .join(",");
     bail!(
-        "frontend backend topology is not ready: registered={} expected={}; live={} expected={}; compatibility_ids={compatibility_ids:?}; configured_ports={configured_ports:?} observed_ports={observed_ports:?}; rows=[{}]",
+        "frontend backend topology is not ready: registered={} expected={}; live={} expected={}; configured_ports={configured_ports:?} observed_ports={observed_ports:?}; rows=[{}]",
         rows.len(),
         expected,
         live,
@@ -2246,7 +2231,6 @@ fn validate_live_backend_topology(
 
 fn wait_for_live_backend_topology_with<Q, S, H>(
     expected_ports: &[u16],
-    expected_eligible_backend_count: usize,
     timeout: Duration,
     mut process_health: H,
     mut query: Q,
@@ -2265,11 +2249,7 @@ where
         let remaining = deadline.saturating_duration_since(Instant::now());
         let io_timeout = topology_io_timeout(remaining);
         let last_observation = match query(io_timeout) {
-            Ok(rows) => match validate_live_backend_topology(
-                expected_ports,
-                expected_eligible_backend_count,
-                &rows,
-            ) {
+            Ok(rows) => match validate_live_backend_topology(expected_ports, &rows) {
                 Ok(()) => return Ok(rows),
                 Err(error) => error.to_string(),
             },
@@ -2296,7 +2276,7 @@ where
 struct LiveBackendTopologyWait<'a> {
     runtime: &'a CrossProcessRuntime,
     expected_ports: &'a [u16],
-    expected_eligible_backend_count: usize,
+    drained_backends: &'a BTreeSet<usize>,
     fe_config_path: &'a Path,
     be_config_paths: &'a [PathBuf],
     timeout: Duration,
@@ -2307,13 +2287,11 @@ fn wait_for_live_backend_topology(
     fe_process: &mut ManagedProcess,
     be_processes: &mut [ManagedProcess],
 ) -> Result<()> {
-    let expected = wait.expected_eligible_backend_count;
-    let allow_drained_backend_exit = expected < wait.expected_ports.len();
+    let expected = wait.expected_ports.len();
     let host = "127.0.0.1";
     let port = wait.runtime.fe_http_port;
     let rows = wait_for_live_backend_topology_with(
         wait.expected_ports,
-        wait.expected_eligible_backend_count,
         wait.timeout,
         || {
             process_runtime_diagnostics_with_drained_backends(
@@ -2322,7 +2300,7 @@ fn wait_for_live_backend_topology(
                 wait.fe_config_path,
                 wait.be_config_paths,
                 wait.runtime,
-                allow_drained_backend_exit,
+                wait.drained_backends,
             )
         },
         |io_timeout| query_frontend_backend_topology(host, port, io_timeout),
@@ -2334,23 +2312,23 @@ fn wait_for_live_backend_topology(
         wait.fe_config_path,
         wait.be_config_paths,
         wait.runtime,
-        allow_drained_backend_exit,
+        wait.drained_backends,
     )?;
     let build_identities = rows
         .iter()
         .map(|row| row.build_identity.as_str())
         .collect::<BTreeSet<_>>();
-    let native_compatibility_ids = rows
+    let node_versions = rows
         .iter()
-        .map(|row| row.native_compatibility_id.as_str())
+        .map(|row| row.node_version.as_str())
         .collect::<BTreeSet<_>>();
     let status_details = rows
         .iter()
         .map(|row| row.status_detail.as_str())
         .collect::<BTreeSet<_>>();
     println!(
-        "cross-process topology barrier PASS: frontend backend topology {}/{} Live; build_identities={build_identities:?}; native_compatibility_ids={native_compatibility_ids:?}; status_details={status_details:?}; {}",
-        rows.len(),
+        "cross-process topology barrier PASS: frontend backend topology {}/{} Live; build_identities={build_identities:?}; node_versions={node_versions:?}; status_details={status_details:?}; {}",
+        rows.iter().filter(|row| row.alive).count(),
         expected,
         diagnostics
     );
@@ -2443,7 +2421,7 @@ const FRONTEND_METRIC_FAMILIES: [&str; 10] = [
     "novarocks_backend_announce_lease_valid",
     "novarocks_backend_identity_verified",
     "novarocks_backend_reported_state",
-    "novarocks_backend_compatibility",
+    "novarocks_frontend_eligible_backends",
     "novarocks_backend_endpoint_ownership",
     "novarocks_backend_eligible",
     "novarocks_backend_topology_revision",
@@ -3794,11 +3772,10 @@ pub struct CrossProcessCluster {
     runtime: CrossProcessRuntime,
     effective_launch_config_evidence: EffectiveLaunchConfigEvidence,
     native_trust_fixture: PreparedNativeTrustFixture,
-    fe_binary: PathBuf,
-    be_binaries: Vec<PathBuf>,
+    binary: PathBuf,
     fe_launch_identity: process_resources::ProcessLaunchIdentity,
     be_launch_identities: Vec<process_resources::ProcessLaunchIdentity>,
-    expected_eligible_backend_count: usize,
+    drained_backends: BTreeSet<usize>,
     be_config_paths: Vec<PathBuf>,
     fe_config_path: PathBuf,
     fe_server_info_log: Option<PathBuf>,
@@ -4098,10 +4075,7 @@ impl CrossProcessCluster {
             .as_ref()
             .map(fixture_run::RunBudget::work_deadline);
         let CrossProcessClusterOptions {
-            binary: novarocks_bin,
-            fe_binary,
-            be_binaries,
-            expected_eligible_backend_count,
+            binary,
             base_config_path,
             runtime_root,
             cluster_size,
@@ -4116,25 +4090,6 @@ impl CrossProcessCluster {
         }
         let query_lifecycle_faults_enabled = test_sessions.is_some();
         let cleanup_faults_enabled = false;
-        let fe_binary = fe_binary.unwrap_or_else(|| novarocks_bin.clone());
-        let be_binaries = if be_binaries.is_empty() {
-            vec![novarocks_bin; cluster_size]
-        } else {
-            if be_binaries.len() != cluster_size {
-                bail!(
-                    "expected {cluster_size} backend binaries, got {}",
-                    be_binaries.len()
-                );
-            }
-            be_binaries
-        };
-        let expected_eligible_backend_count =
-            expected_eligible_backend_count.unwrap_or(cluster_size);
-        if expected_eligible_backend_count > cluster_size {
-            bail!(
-                "expected eligible backend count {expected_eligible_backend_count} exceeds cluster size {cluster_size}"
-            );
-        }
         let mut fe_environment = child_environment.fe;
         let mut be_environments = resolve_be_environments(
             &child_environment.be,
@@ -4362,7 +4317,6 @@ impl CrossProcessCluster {
                     effective_launch_config::EffectiveLaunchConfigInput {
                         launch_profile,
                         cluster_size,
-                        expected_eligible_backend_count,
                         runtime: &runtime,
                         runtime_dir: runtime_dir.path(),
                         advertise_host: native_trust_fixture.fixture.advertise_host(),
@@ -4394,30 +4348,16 @@ impl CrossProcessCluster {
         );
         let initial_deadline =
             fixture_deadline.map_or(initial_deadline, |end| end.min(initial_deadline));
-        let fe_binary = test_sessions.as_ref().map_or_else(
-            || Ok(fe_binary.clone()),
-            |plan| plan.binary_for_next_launch(RoleSlot::Frontend, &fe_binary),
-        )?;
-        let be_binaries = be_binaries
-            .iter()
-            .enumerate()
-            .map(|(index, binary)| {
-                test_sessions.as_ref().map_or_else(
-                    || Ok(binary.clone()),
-                    |plan| plan.binary_for_next_launch(RoleSlot::Backend(index), binary),
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
         let fe_declaration = if let Some(plan) = &mut test_sessions {
             plan.prepare_launch(
                 RoleSlot::Frontend,
-                &fe_binary,
+                &binary,
                 &runtime_dir.path().join("fe.build-info.json"),
                 initial_deadline,
             )?
         } else {
             test_sessions::check_binary(
-                &fe_binary,
+                &binary,
                 false,
                 &[],
                 initial_deadline,
@@ -4426,19 +4366,19 @@ impl CrossProcessCluster {
             None
         };
         let mut be_declarations = Vec::with_capacity(cluster_size);
-        for (index, binary) in be_binaries.iter().enumerate() {
+        for index in 0..cluster_size {
             let evidence = runtime_dir
                 .path()
                 .join(format!("be-{index}.build-info.json"));
             be_declarations.push(if let Some(plan) = &mut test_sessions {
                 plan.prepare_launch(
                     RoleSlot::Backend(index),
-                    binary,
+                    &binary,
                     &evidence,
                     initial_deadline,
                 )?
             } else {
-                test_sessions::check_binary(binary, false, &[], initial_deadline, &evidence)?;
+                test_sessions::check_binary(&binary, false, &[], initial_deadline, &evidence)?;
                 None
             });
         }
@@ -4456,7 +4396,7 @@ impl CrossProcessCluster {
                 (0..cluster_size).map(|_| None).collect()
             };
             let (fe_process, fe_launch_identity) = spawn_novarocks_process(ProcessLaunch {
-                binary: &fe_binary,
+                binary: &binary,
                 role: "fe",
                 identity_role: "fe",
                 config_path: &fe_config_path,
@@ -4519,7 +4459,7 @@ impl CrossProcessCluster {
                 }
                 let identity_role = format!("be-{i}");
                 let (be_process, be_launch_identity) = spawn_novarocks_process(ProcessLaunch {
-                    binary: &be_binaries[i],
+                    binary: &binary,
                     role: "be",
                     identity_role: &identity_role,
                     config_path: be_config_path,
@@ -4566,7 +4506,7 @@ impl CrossProcessCluster {
                 LiveBackendTopologyWait {
                     runtime: &runtime,
                     expected_ports: &be_grpc_ports,
-                    expected_eligible_backend_count,
+                    drained_backends: &BTreeSet::new(),
                     fe_config_path: &fe_config_path,
                     be_config_paths: &be_config_paths,
                     timeout: startup_timeout.min(remaining_until(
@@ -4637,11 +4577,10 @@ impl CrossProcessCluster {
             runtime,
             effective_launch_config_evidence,
             native_trust_fixture,
-            fe_binary,
-            be_binaries,
+            binary,
             fe_launch_identity,
             be_launch_identities,
-            expected_eligible_backend_count,
+            drained_backends: BTreeSet::new(),
             be_config_paths,
             fe_config_path,
             fe_server_info_log,
@@ -4817,9 +4756,7 @@ impl CrossProcessCluster {
         Ok(observed)
     }
 
-    /// Read the frontend's current backend topology projection without changing
-    /// cluster state. Scenarios use this to assert compatibility-island
-    /// diagnostics after the launch barrier has completed.
+    /// Read the frontend's current backend topology projection and diagnostics.
     pub fn frontend_backend_topology(&self) -> Result<Vec<BackendTopologyRow>> {
         query_frontend_backend_topology(
             &self.target_host,
@@ -5240,27 +5177,13 @@ impl CrossProcessCluster {
         get_frontend_management(self.runtime.fe_trino_port, path, timeout)
     }
 
-    /// Replace one BE with an explicitly selected binary and wait for its new
-    /// process identity to enter the requested exact compatibility island.
-    /// This is a system-test-only launch control; the server still derives its
-    /// compatibility ID entirely from the selected binary.
-    pub fn restart_be_with_binary_until(
-        &mut self,
-        index: usize,
-        binary: PathBuf,
-        expected_eligible_backend_count: usize,
-        deadline: Instant,
-    ) -> Result<()> {
-        self.ensure_be_index(index)?;
-        if expected_eligible_backend_count > self.be_processes.len() {
-            bail!(
-                "replacement expected eligible count {expected_eligible_backend_count} exceeds cluster size {}",
-                self.be_processes.len()
-            );
-        }
-        self.be_binaries[index] = binary;
-        self.expected_eligible_backend_count = expected_eligible_backend_count;
-        TestClusterOwner::restart_be_until(self, index, deadline)
+    fn expected_eligible_backend_ports(&self) -> Vec<u16> {
+        self.be_grpc_ports
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !self.drained_backends.contains(index))
+            .map(|(_, port)| *port)
+            .collect()
     }
 
     /// Begin a BE SIGTERM drain without synchronously reaping the process.
@@ -5280,8 +5203,9 @@ impl CrossProcessCluster {
         self.ensure_be_index(index)?;
         self.be_processes[index]
             .wait_for_successful_exit_until(deadline)
-            .with_context(|| format!("wait for cross-process BE[{index}] graceful exit"))
-            .map(|_| ())
+            .with_context(|| format!("wait for cross-process BE[{index}] graceful exit"))?;
+        self.drained_backends.insert(index);
+        Ok(())
     }
 
     /// Keep generated config and logs when the handle is dropped.
@@ -5524,12 +5448,8 @@ impl CrossProcessCluster {
             "{} role=fe trino_port=",
             novarocks_failpoint::observation_marker::READY
         );
-        let binary = self.test_sessions.as_ref().map_or_else(
-            || Ok(self.fe_binary.clone()),
-            |plan| plan.binary_for_next_launch(RoleSlot::Frontend, &self.fe_binary),
-        )?;
         let mut command = build_novarocks_command_with_profile(
-            &binary,
+            &self.binary,
             "fe",
             &self.fe_config_path,
             self.launch_profile,
@@ -5546,12 +5466,12 @@ impl CrossProcessCluster {
         self.role_sessions_joined = false;
         if let Some(plan) = &mut self.test_sessions {
             if let Some(declaration) =
-                plan.prepare_launch(RoleSlot::Frontend, &binary, &evidence, deadline)?
+                plan.prepare_launch(RoleSlot::Frontend, &self.binary, &evidence, deadline)?
             {
                 command.arg("--test-session").arg(declaration);
             }
         } else {
-            test_sessions::check_binary(&binary, false, &[], deadline, &evidence)?;
+            test_sessions::check_binary(&self.binary, false, &[], deadline, &evidence)?;
         }
         apply_child_environment(&mut command, &self.fe_environment);
         apply_launch_profile(&mut command, self.launch_profile);
@@ -5567,7 +5487,7 @@ impl CrossProcessCluster {
                 remaining_until(deadline, "FE readiness")?,
                 self.runtime_dir.join("fe.log"),
             )
-            .map_err(|error| map_novarocks_process_error(&self.fe_binary, "fe", marker, error))
+            .map_err(|error| map_novarocks_process_error(&self.binary, "fe", marker, error))
             .context("restart cross-process FE")?;
         self.unconfirmed_role_launch = previous_unconfirmed_launch;
         self.fe_launch_identity =
@@ -5588,8 +5508,8 @@ impl CrossProcessCluster {
         wait_for_live_backend_topology(
             LiveBackendTopologyWait {
                 runtime: &self.runtime,
-                expected_ports: &self.be_grpc_ports,
-                expected_eligible_backend_count: self.expected_eligible_backend_count,
+                expected_ports: &self.expected_eligible_backend_ports(),
+                drained_backends: &self.drained_backends,
                 fe_config_path: &self.fe_config_path,
                 be_config_paths: &self.be_config_paths,
                 timeout: remaining_until(deadline, "FE topology barrier")?,
@@ -6433,17 +6353,12 @@ impl TestClusterOwner for CrossProcessCluster {
             })?
             .clone();
         let marker = &*format!("{} role=be", novarocks_failpoint::observation_marker::READY);
-        let binary = self
-            .be_binaries
-            .get(index)
-            .ok_or_else(|| anyhow::anyhow!("missing binary for cross-process BE[{index}]"))?
-            .clone();
-        let binary = self.test_sessions.as_ref().map_or_else(
-            || Ok(binary.clone()),
-            |plan| plan.binary_for_next_launch(RoleSlot::Backend(index), &binary),
-        )?;
-        let mut command =
-            build_novarocks_command_with_profile(&binary, "be", &config_path, self.launch_profile);
+        let mut command = build_novarocks_command_with_profile(
+            &self.binary,
+            "be",
+            &config_path,
+            self.launch_profile,
+        );
         if let Some(directory) = &self.role_working_directory {
             command.current_dir(directory);
         }
@@ -6456,12 +6371,12 @@ impl TestClusterOwner for CrossProcessCluster {
         self.role_sessions_joined = false;
         if let Some(plan) = &mut self.test_sessions {
             if let Some(declaration) =
-                plan.prepare_launch(RoleSlot::Backend(index), &binary, &evidence, deadline)?
+                plan.prepare_launch(RoleSlot::Backend(index), &self.binary, &evidence, deadline)?
             {
                 command.arg("--test-session").arg(declaration);
             }
         } else {
-            test_sessions::check_binary(&binary, false, &[], deadline, &evidence)?;
+            test_sessions::check_binary(&self.binary, false, &[], deadline, &evidence)?;
         }
         apply_child_environment(&mut command, &self.be_environments[index]);
         apply_launch_profile(&mut command, self.launch_profile);
@@ -6482,7 +6397,7 @@ impl TestClusterOwner for CrossProcessCluster {
                 remaining_until(deadline, "BE readiness")?,
                 log_path,
             )
-            .map_err(|error| map_novarocks_process_error(&binary, "be", marker, error))
+            .map_err(|error| map_novarocks_process_error(&self.binary, "be", marker, error))
             .with_context(|| format!("restart cross-process BE[{index}]"))?;
         self.unconfirmed_role_launch = previous_unconfirmed_launch;
         let launch_identity =
@@ -6501,11 +6416,12 @@ impl TestClusterOwner for CrossProcessCluster {
             config_path.display()
         );
         self.be_launch_identities[index] = launch_identity;
+        self.drained_backends.remove(&index);
         wait_for_live_backend_topology(
             LiveBackendTopologyWait {
                 runtime: &self.runtime,
-                expected_ports: &self.be_grpc_ports,
-                expected_eligible_backend_count: self.expected_eligible_backend_count,
+                expected_ports: &self.expected_eligible_backend_ports(),
+                drained_backends: &self.drained_backends,
                 fe_config_path: &self.fe_config_path,
                 be_config_paths: &self.be_config_paths,
                 timeout: remaining_until(deadline, "BE topology barrier")?,
@@ -6538,12 +6454,13 @@ impl TestClusterOwner for CrossProcessCluster {
                 break;
             }
             if Instant::now() >= deadline {
-                let diagnostics = process_runtime_diagnostics(
+                let diagnostics = process_runtime_diagnostics_with_drained_backends(
                     &mut self.fe_process,
                     &mut self.be_processes,
                     &self.fe_config_path,
                     &self.be_config_paths,
                     &self.runtime,
+                    &self.drained_backends,
                 )?;
                 bail!(
                     "timed out waiting for BE[{index}] process identity to change from {old_process_id}; observed={observed:?}; {diagnostics}"
@@ -6569,21 +6486,16 @@ impl TestClusterOwner for CrossProcessCluster {
             .stop()
             .with_context(|| format!("send SIGTERM to cross-process BE[{index}]"));
         combine_role_cleanup(stopped, cleanup.map(|_| ()))?;
-        let expected_eligible = self
-            .be_processes
-            .iter()
-            .enumerate()
-            .filter(|(candidate, process)| {
-                *candidate != index && process.is_running().unwrap_or(false)
-            })
-            .count();
+        self.drained_backends.insert(index);
+        let expected_ports = self.expected_eligible_backend_ports();
+        let expected_eligible = expected_ports.len();
         loop {
             let rows = query_frontend_backend_topology(
                 &self.target_host,
                 self.runtime.fe_http_port,
                 topology_io_timeout(remaining_until(deadline, "drain topology query")?),
             )?;
-            if rows.iter().filter(|row| row.alive).count() == expected_eligible {
+            if validate_live_backend_topology(&expected_ports, &rows).is_ok() {
                 println!(
                     "cross-process BE[{index}] drain barrier PASS: eligible_backends={expected_eligible}"
                 );
@@ -6654,30 +6566,13 @@ impl Drop for CrossProcessCluster {
     }
 }
 
-fn process_runtime_diagnostics(
-    fe_process: &mut ManagedProcess,
-    be_processes: &mut [ManagedProcess],
-    fe_config_path: &Path,
-    be_config_paths: &[PathBuf],
-    runtime: &CrossProcessRuntime,
-) -> Result<String> {
-    process_runtime_diagnostics_with_drained_backends(
-        fe_process,
-        be_processes,
-        fe_config_path,
-        be_config_paths,
-        runtime,
-        false,
-    )
-}
-
 fn process_runtime_diagnostics_with_drained_backends(
     fe_process: &mut ManagedProcess,
     be_processes: &mut [ManagedProcess],
     fe_config_path: &Path,
     be_config_paths: &[PathBuf],
     runtime: &CrossProcessRuntime,
-    allow_drained_backend_exit: bool,
+    drained_backends: &BTreeSet<usize>,
 ) -> Result<String> {
     if be_processes.len() != runtime.be.len() || be_config_paths.len() != runtime.be.len() {
         bail!(
@@ -6714,7 +6609,7 @@ fn process_runtime_diagnostics_with_drained_backends(
         ) {
             Ok(diagnostic) => diagnostics.push(diagnostic),
             Err(error) => {
-                if allow_drained_backend_exit {
+                if drained_backends.contains(&index) {
                     diagnostics.push(format!("drained {error:#}"));
                 } else {
                     exited = true;
@@ -8640,7 +8535,8 @@ mod tests {
             alive,
             scheduled_fragments: 0,
             build_identity: "test-build-identity".to_string(),
-            native_compatibility_id: "test-native-compatibility".to_string(),
+            node_version: "novarocks-test".to_string(),
+            version_status: "Match".to_string(),
             status_detail: String::new(),
         }
     }
@@ -8648,14 +8544,14 @@ mod tests {
     #[test]
     fn frontend_backend_projection_parses_membership_diagnostics_by_name() {
         let wire = serde_json::from_value(serde_json::json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "backends": [{
                 "process_id": "01900000-0000-7000-8000-000000000001",
                 "endpoint": "127.0.0.1:19070",
                 "lease_valid": true, "identity_verified": true, "reported_state": "Running",
-                "compatible": true, "endpoint_owned": true, "eligible": true,
+                "endpoint_owned": true, "eligible": true,
                 "scheduled_fragments": 41, "last_announce_ms": 1000, "last_heartbeat_ms": 1001,
-                "build_identity": "test-build-identity", "native_compatibility_id": "test-native-compatibility",
+                "build_identity": "test-build-identity", "node_version": "novarocks-test", "version_status": "Match",
                 "diagnostic_status": "Live", "status_detail": ""
             }]
         })).unwrap();
@@ -8667,7 +8563,8 @@ mod tests {
         assert!(row.alive);
         assert_eq!(row.scheduled_fragments, 41);
         assert_eq!(row.build_identity, "test-build-identity");
-        assert_eq!(row.native_compatibility_id, "test-native-compatibility");
+        assert_eq!(row.node_version, "novarocks-test");
+        assert_eq!(row.version_status, "Match");
         assert!(row.status_detail.is_empty());
     }
 
@@ -8710,7 +8607,7 @@ mod tests {
                     .unwrap()
                     .starts_with("GET /v1/frontend/backends HTTP/1.1\r\n")
             );
-            let body = r#"{"schema_version":1,"backends":[]}"#;
+            let body = r#"{"schema_version":2,"backends":[]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
         let rows = query_frontend_backend_topology("127.0.0.1", port, Duration::from_secs(3));
@@ -8721,13 +8618,13 @@ mod tests {
     #[test]
     fn backend_topology_projection_rejects_unknown_schema_and_untyped_eligibility() {
         let schema = FrontendBackendTopologyWire {
-            schema_version: 2,
+            schema_version: 1,
             backends: vec![],
         };
         assert!(decode_frontend_backend_topology(schema).is_err());
         assert!(serde_json::from_value::<FrontendBackendTopologyWire>(serde_json::json!({
-            "schema_version":1,"backends":[{"process_id":"p","endpoint":"127.0.0.1:1",
-            "eligible":"true","scheduled_fragments":0,"build_identity":"b","native_compatibility_id":"c",
+            "schema_version":2,"backends":[{"process_id":"p","endpoint":"127.0.0.1:1",
+            "eligible":"true","scheduled_fragments":0,"build_identity":"b","node_version":"v","version_status":"Match",
             "diagnostic_status":"Live","status_detail":""}]
         })).is_err());
     }
@@ -8739,15 +8636,14 @@ mod tests {
             backend_row(19070, "Live", true),
             backend_row(19071, "Live", true),
         ];
-        validate_live_backend_topology(&expected, expected.len(), &ready)
-            .expect("2/2 Live should pass");
+        validate_live_backend_topology(&expected, &ready).expect("2/2 Live should pass");
 
         let extra = vec![
             backend_row(19070, "Live", true),
             backend_row(19071, "Live", true),
             backend_row(19072, "Live", true),
         ];
-        let err = validate_live_backend_topology(&expected, expected.len(), &extra)
+        let err = validate_live_backend_topology(&expected, &extra)
             .expect_err("an extra registered backend must fail the exact topology");
         assert!(err.to_string().contains("registered=3 expected=2"), "{err}");
 
@@ -8755,7 +8651,7 @@ mod tests {
             backend_row(19070, "Live", true),
             backend_row(19071, "Registering", false),
         ];
-        let err = validate_live_backend_topology(&expected, expected.len(), &registering)
+        let err = validate_live_backend_topology(&expected, &registering)
             .expect_err("a non-Live configured backend must fail readiness");
         assert!(err.to_string().contains("live=1 expected=2"), "{err}");
         assert!(err.to_string().contains("19071:Registering:false"), "{err}");
@@ -8764,7 +8660,7 @@ mod tests {
             backend_row(19070, "Live", true),
             backend_row(19072, "Live", true),
         ];
-        let err = validate_live_backend_topology(&expected, expected.len(), &stale_replacement)
+        let err = validate_live_backend_topology(&expected, &stale_replacement)
             .expect_err("a stale Live backend must not replace a configured endpoint");
         assert!(
             err.to_string()
@@ -8772,64 +8668,16 @@ mod tests {
             "{err}"
         );
 
-        let same_island_different_builds = vec![
+        let version_mismatch = vec![
             backend_row(19070, "Live", true),
             BackendTopologyRow {
-                build_identity: "other-build-identity".to_string(),
-                ..backend_row(19071, "Live", true)
-            },
-        ];
-        validate_live_backend_topology(&expected, expected.len(), &same_island_different_builds)
-            .expect("different builds in one compatibility island must pass the barrier");
-
-        let island_split = vec![
-            backend_row(19070, "Live", true),
-            BackendTopologyRow {
-                native_compatibility_id: "other-native-compatibility".to_string(),
-                ..backend_row(19071, "Live", true)
-            },
-        ];
-        let err = validate_live_backend_topology(&expected, expected.len(), &island_split)
-            .expect_err("mixed native compatibility islands must fail the barrier");
-        assert!(
-            err.to_string().contains(
-                "compatibility_ids={\"other-native-compatibility\", \"test-native-compatibility\"}"
-            ),
-            "{err}"
-        );
-
-        let empty_identity = vec![
-            backend_row(19070, "Live", true),
-            BackendTopologyRow {
-                native_compatibility_id: String::new(),
-                ..backend_row(19071, "Live", true)
-            },
-        ];
-        assert!(
-            validate_live_backend_topology(&expected, expected.len(), &empty_identity).is_err()
-        );
-
-        let detail_on_live = vec![
-            backend_row(19070, "Live", true),
-            BackendTopologyRow {
-                status_detail: "unexpected admission failure".to_string(),
-                ..backend_row(19071, "Live", true)
-            },
-        ];
-        assert!(
-            validate_live_backend_topology(&expected, expected.len(), &detail_on_live).is_err()
-        );
-
-        let incompatible = vec![
-            backend_row(19070, "Live", true),
-            BackendTopologyRow {
-                state: "Incompatible".to_string(),
+                state: "VersionMismatch".to_string(),
                 alive: false,
-                status_detail: "native build identity mismatch".to_string(),
+                status_detail: "node version mismatch".to_string(),
                 ..backend_row(19071, "Live", true)
             },
         ];
-        assert!(validate_live_backend_topology(&expected, expected.len(), &incompatible).is_err());
+        assert!(validate_live_backend_topology(&expected, &version_mismatch).is_err());
 
         let retained_replacement = vec![
             backend_row(19070, "Live", true),
@@ -8841,12 +8689,13 @@ mod tests {
                 alive: false,
                 scheduled_fragments: 0,
                 build_identity: "test-build-identity".to_string(),
-                native_compatibility_id: "test-native-compatibility".to_string(),
+                node_version: "novarocks-test".to_string(),
+                version_status: "Match".to_string(),
                 status_detail: "heartbeat expected backend process id does not match this backend"
                     .to_string(),
             },
         ];
-        validate_live_backend_topology(&expected, expected.len(), &retained_replacement)
+        validate_live_backend_topology(&expected, &retained_replacement)
             .expect("a retained replaced process must not alter the live topology");
         let selected = retained_replacement
             .iter()
@@ -8856,29 +8705,27 @@ mod tests {
     }
 
     #[test]
-    fn topology_barrier_allows_an_explicit_smaller_compatibility_island() {
-        let expected_ports = [19070, 19071, 19072];
-        let mut other_island = backend_row(19072, "OtherIsland", false);
-        other_island.native_compatibility_id = "other-native-compatibility".to_string();
-        validate_live_backend_topology(
-            &expected_ports,
-            2,
-            &[
-                backend_row(19070, "Live", true),
-                backend_row(19071, "Live", true),
-                other_island,
-            ],
-        )
-        .expect("two same-island backends may satisfy an explicit two-backend barrier");
+    fn topology_barrier_requires_the_expected_ports_after_a_drain() {
+        let rows = [
+            backend_row(19070, "Live", true),
+            backend_row(19071, "Live", true),
+            backend_row(19072, "Stale", false),
+        ];
+        validate_live_backend_topology(&[19070, 19071], &rows)
+            .expect("the two non-drained endpoints satisfy readiness");
+        assert!(validate_live_backend_topology(&[19071, 19072], &rows).is_err());
     }
 
     #[test]
-    fn empty_backend_topology_is_ready_only_when_projection_is_empty() {
-        validate_live_backend_topology(&[], 0, &[])
+    fn zero_eligible_backends_ignores_retained_history() {
+        validate_live_backend_topology(&[], &[])
             .expect("an empty self-registration registry should be ready before any BE announces");
 
+        let retained = [backend_row(19070, "Stale", false)];
+        validate_live_backend_topology(&[], &retained).expect("retain the drained process");
+
         let unexpected = vec![backend_row(19070, "Live", true)];
-        let error = validate_live_backend_topology(&[], 0, &unexpected)
+        let error = validate_live_backend_topology(&[], &unexpected)
             .expect_err("an empty topology expectation must reject an announced backend row");
         assert!(
             error.to_string().contains("registered=1 expected=0"),
@@ -8892,7 +8739,6 @@ mod tests {
         let mut io_timeouts = Vec::new();
         let snapshot = wait_for_live_backend_topology_with(
             &[19070, 19071],
-            2,
             Duration::from_secs(1),
             || Ok("fe=running be=[running,running]".to_string()),
             |io_timeout| {
@@ -8928,7 +8774,6 @@ mod tests {
     fn backend_topology_barrier_timeout_includes_pid_and_endpoint_diagnostics() {
         let err = wait_for_live_backend_topology_with(
             &[19070, 19071, 19072],
-            3,
             Duration::ZERO,
             || Ok("fe_pid=11 be_pids=[21,22,23] fe_mysql=127.0.0.1:29030 be_grpc=[127.0.0.1:19070,127.0.0.1:19071,127.0.0.1:19072]".to_string()),
             |_| Ok(vec![backend_row(19070, "Live", true)]),
@@ -8953,7 +8798,6 @@ mod tests {
         let mut queries = 0;
         let err = wait_for_live_backend_topology_with(
             &[19070],
-            1,
             Duration::from_secs(30),
             || {
                 bail!(
@@ -8986,7 +8830,6 @@ mod tests {
         let mut health_checks = 0;
         let err = wait_for_live_backend_topology_with(
             &[19070],
-            1,
             Duration::ZERO,
             || {
                 health_checks += 1;
@@ -9277,8 +9120,8 @@ mod tests {
             backend_row(advertised[0], "Live", true),
             backend_row(advertised[1], "Live", true),
         ];
-        validate_live_backend_topology(&advertised, 2, &rows).unwrap();
-        assert!(validate_live_backend_topology(&[19070, 19071], 2, &rows).is_err());
+        validate_live_backend_topology(&advertised, &rows).unwrap();
+        assert!(validate_live_backend_topology(&[19070, 19071], &rows).is_err());
         let control = proxies.proxies[&1].control();
         let lifecycle_control = proxies.control_proxies[&1].control();
         proxies.stop();

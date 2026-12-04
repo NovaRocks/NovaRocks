@@ -756,7 +756,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     let mut data = FrontendDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let descriptor = peer.bounded_root_descriptor(BackendProcessId::new_v7());
-    let compatibility = descriptor.native_compatibility_id();
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,
@@ -922,7 +921,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         establish_per_participation: binding.start.budgets.establish_per_participation,
         abort_per_participation: binding.start.budgets.abort_per_participation,
     };
-    start.plan.compatibility = compatibility;
     drop(binding);
     start.plan.graph = FrozenTaskGraph {
         root,

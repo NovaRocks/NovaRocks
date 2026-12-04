@@ -35,7 +35,10 @@ use novarocks_proto_codec::catalog_manifest::{
 };
 use novarocks_types::BackendProcessId;
 
-use super::{BackendFacts, ClusterBackendService, advance_if_membership_changed, revision_members};
+use super::{
+    BackendFacts, ClusterBackendService, NodeVersionStatus, advance_if_membership_changed,
+    revision_members,
+};
 use crate::native::data_runtime::FrontendDataRuntime;
 
 #[derive(Clone, Copy)]
@@ -81,7 +84,7 @@ impl ManifestSource {
         if !facts.announce_lease_valid
             || facts.announce_lease_expires_at <= now
             || !facts.exact_identity_verified
-            || !facts.compatibility.is_compatible()
+            || facts.version_status != NodeVersionStatus::Match
             || facts.reported_state != BackendReportedState::Running
             || !facts.endpoint_owned
             || facts.superseded
@@ -210,9 +213,7 @@ impl ClusterBackendService {
         let changed = advance_if_membership_changed(&mut state, before).unwrap_or(false);
         drop(state);
         drop(lifecycle);
-        if changed {
-            self.publish_snapshot();
-        }
+        self.publish_observation(changed, false);
     }
 
     pub(super) async fn join_catalog_manifest_collector_until(

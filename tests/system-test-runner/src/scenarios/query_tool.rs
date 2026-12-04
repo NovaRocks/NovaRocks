@@ -36,7 +36,7 @@ impl Scenario for QueryTool {
         true
     }
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("query_tool", self.name(), true, false)
+        super::declarations::for_module("query_tool", self.name(), true)
     }
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(

@@ -32,8 +32,8 @@ use novarocks_query_application::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
 use novarocks_spi::connector::CatalogHandle;
+use novarocks_types::UniqueId;
 use novarocks_types::identity::{BackendProcessId, QueryExecutionId, StageId};
-use novarocks_types::{NativeCompatibilityId, UniqueId};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query_application::api::{BackendTopologySnapshot, LiveBackendTarget};
@@ -42,7 +42,7 @@ use super::{PreparedDistributedNativeTemplate, RequestBoundNativeTemplate, deriv
 
 /// Exact process-local facts frozen with one backend in the dormant attempt.
 /// Acquire/establish code consumes this value without consulting live
-/// membership or reconstructing a compatibility decision.
+/// membership.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BoundManifestBackend {
     target: LiveBackendTarget,
@@ -50,7 +50,6 @@ pub(crate) struct BoundManifestBackend {
     process_id: BackendProcessId,
     endpoint: RuntimeEndpoint,
     admission_epoch_capability: AdmissionEpochCapability,
-    native_compatibility_id: NativeCompatibilityId,
 }
 
 impl BoundManifestBackend {
@@ -72,10 +71,6 @@ impl BoundManifestBackend {
 
     pub(crate) const fn admission_epoch_capability(&self) -> AdmissionEpochCapability {
         self.admission_epoch_capability
-    }
-
-    pub(crate) const fn native_compatibility_id(&self) -> NativeCompatibilityId {
-        self.native_compatibility_id
     }
 }
 
@@ -311,7 +306,7 @@ impl BoundManifestEdge {
 ///
 /// Query Application obtains its eligible process identities from the dormant
 /// owner that retains this value. Activation then consumes the same value to
-/// bind endpoint, admission epoch, and compatibility facts into the Task
+/// bind endpoint and admission epoch into the Task
 /// manifest. There is no API that accepts a later live snapshot at activation.
 pub(crate) struct FrozenAttemptTopology {
     snapshot: BackendTopologySnapshot,
@@ -1392,14 +1387,12 @@ fn validate_backend_snapshot(
                 "attempt manifest frozen endpoint snapshot has invalid endpoint: {error}"
             ))
         })?;
-        let native_compatibility_id = target.descriptor().native_compatibility_id();
         let backend = BoundManifestBackend {
             target: target.clone(),
             backend_idx: target.backend_idx(),
             process_id: process,
             endpoint: endpoint.clone(),
             admission_epoch_capability: target.admission_epoch_capability(),
-            native_compatibility_id,
         };
         if by_process.insert(process, backend).is_some() {
             return Err(contract_error(format!(
@@ -1959,7 +1952,7 @@ fn protocol_fixture_material(
                         "protocol fixture placement differs from its actual backend endpoint",
                     ));
                 }
-                // Preserve control endpoint, compatibility, bounded-root support
+                // Preserve control endpoint, node version, bounded-root support
                 // and all other actual peer descriptor facts without rebuilding.
                 descriptor.clone()
             } else {
@@ -1975,7 +1968,7 @@ fn protocol_fixture_material(
                     control_endpoint.clone(),
                     "test-deployment",
                     "test-build",
-                    NativeCompatibilityId::new([0x71; 32]),
+                    novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
                     4096,
                 )
                 .map_err(|error| contract_error(error.to_string()))?;
@@ -2013,10 +2006,10 @@ mod tests {
     use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
     use novarocks_execution_contract::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
     use novarocks_query_application::api::{PlanScanIdentity, PlanSeal};
+    use novarocks_types::UniqueId;
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
-    use novarocks_types::{NativeCompatibilityId, UniqueId};
 
     use super::{
         BoundManifestFrozenUnits, BoundManifestPartitionKind, FrozenAttemptTopology,
@@ -2130,7 +2123,8 @@ mod tests {
                 .expect("valid control endpoint"),
             "test-deployment",
             "test-build",
-            NativeCompatibilityId::new([0x71; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             4096,
         )
         .expect("valid descriptor");
@@ -2888,10 +2882,6 @@ mod tests {
         assert_eq!(retained.endpoint().host(), "127.0.0.1");
         assert_eq!(retained.endpoint().port(), 18999);
         assert_eq!(retained.admission_epoch_capability().to_bytes(), [0x61; 16]);
-        assert_eq!(
-            retained.native_compatibility_id(),
-            NativeCompatibilityId::new([0x71; 32])
-        );
 
         let process = BackendProcessId::new_v7();
         let duplicate_process = [
@@ -3340,7 +3330,8 @@ mod tests {
             RuntimeEndpoint::new("CONTROL.EXAMPLE", 443).unwrap(),
             "test-deployment",
             "test-build",
-            NativeCompatibilityId::new([0x71; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             4096,
         )
         .unwrap();

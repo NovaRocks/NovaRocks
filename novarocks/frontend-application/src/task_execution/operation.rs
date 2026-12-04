@@ -92,7 +92,6 @@ pub fn frontend_action(result: OperationDispatchResult) -> FrontendAction {
         | OperationOutcome::TerminalRejected => FrontendAction::StopSendingAndReconcile,
         OperationOutcome::OwnerFailed
         | OperationOutcome::IdentityMismatch
-        | OperationOutcome::CompatibilityMismatch
         | OperationOutcome::ParticipationNotEstablished
         | OperationOutcome::ParticipationConflict
         | OperationOutcome::DomainConflict

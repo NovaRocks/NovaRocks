@@ -29,7 +29,6 @@ pub mod largeint;
 pub mod logical;
 pub mod mv_aggregate_layout;
 pub mod naming;
-pub mod native_compatibility;
 pub mod network;
 pub mod primitive;
 pub mod schema;
@@ -46,7 +45,6 @@ pub use identity::{
     FrontendProcessId, FrontendProcessIdentityError, LocalQuerySequence, QueryExecutionId, QueryId,
     QueryIdAttribution, QueryProcessNamespace, StageId, TaskId, UniqueId, format_uuid,
 };
-pub use native_compatibility::{NativeCompatibilityId, NativeCompatibilityIdError};
 pub use network::{
     AdvertiseEndpoint, CanonicalDnsName, NativeEndpoint, NativeReferenceHost, format_host_for_url,
 };

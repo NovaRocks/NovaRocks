@@ -202,7 +202,6 @@ async fn original_settlement_crosses_wire_after_last_result_window_alias_exits()
     let sink = NativeTaskOperationSink::new(
         &[peer.descriptor(backend)],
         TransportBudget::DEFAULT,
-        test_attempt_facts(),
         acks.handle(),
         runtime.clone(),
         authority.clone(),
@@ -313,7 +312,6 @@ async fn unpublished_paid_input_withdrawal_recycles_queue_but_keeps_retained_pay
     let sink = NativeTaskOperationSink::new(
         &[peer.descriptor(backend)],
         TransportBudget::DEFAULT,
-        test_attempt_facts(),
         acks.handle(),
         runtime.clone(),
         governed.authority(),
@@ -454,7 +452,6 @@ async fn same_sink_pending_preparations_keep_original_requests_without_quota_wai
     let sink = NativeTaskOperationSink::new(
         &[peer.descriptor(backend)],
         TransportBudget::DEFAULT,
-        test_attempt_facts(),
         acks.handle(),
         runtime.clone(),
         governed.authority(),

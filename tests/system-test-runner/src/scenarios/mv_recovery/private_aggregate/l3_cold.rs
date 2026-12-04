@@ -38,7 +38,7 @@ impl Scenario for AggregateResetColdRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), true, false)
+        crate::scenarios::declarations::for_module("mv_recovery", self.name(), true)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -61,7 +61,6 @@ impl Scenario for AggregateResetColdRecovery {
         _launch: &ScenarioLaunchConfig,
         root: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let directory = hold_directory(root, HOLD);
@@ -77,7 +76,6 @@ impl Scenario for AggregateResetColdRecovery {
         )?;
         control_plan::plan(
             cluster_size,
-            binary,
             deadline,
             vec![
                 FeLaunchIntent::Ordinary,

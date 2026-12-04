@@ -22,8 +22,9 @@
 //! only this immutable vocabulary, never a protobuf wrapper.
 
 use std::fmt;
+use std::sync::Arc;
 
-use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+use novarocks_types::BackendProcessId;
 
 use crate::RuntimeEndpoint;
 use crate::native_result_support::BoundedRootSupport;
@@ -38,6 +39,35 @@ pub use novarocks_connector_contract::CatalogManagementMode;
 
 const MAX_DEPLOYMENT_ID_BYTES: usize = 256;
 const MAX_BUILD_IDENTITY_BYTES: usize = 256;
+
+// Design: ADR-0295 (docs/adr/ADR-0295-admit-native-backends-by-release-version.md)
+/// The immutable release version a node advertises for FE placement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NodeVersion(Arc<str>);
+
+impl NodeVersion {
+    pub fn try_new(value: &str) -> Result<Self, EmptyNodeVersion> {
+        if value.is_empty() {
+            return Err(EmptyNodeVersion);
+        }
+        Ok(Self(Arc::from(value)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EmptyNodeVersion;
+
+impl fmt::Display for EmptyNodeVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("node version must be non-empty")
+    }
+}
+
+impl std::error::Error for EmptyNodeVersion {}
 
 /// The only backend liveness states a membership authority may admit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,7 +105,7 @@ pub struct BackendProcessDescriptor {
     control_endpoint: RuntimeEndpoint,
     deployment_id: String,
     build_identity: String,
-    native_compatibility_id: NativeCompatibilityId,
+    node_version: NodeVersion,
     preparing_positions: usize,
     bounded_root_support: Option<BoundedRootSupport>,
     catalog_manifest: Option<CatalogManifestCommitment>,
@@ -88,7 +118,7 @@ impl BackendProcessDescriptor {
         control_endpoint: RuntimeEndpoint,
         deployment_id: impl Into<String>,
         build_identity: impl Into<String>,
-        native_compatibility_id: NativeCompatibilityId,
+        node_version: NodeVersion,
         preparing_positions: usize,
     ) -> Result<Self, BackendProcessDescriptorError> {
         if endpoint == control_endpoint {
@@ -115,7 +145,7 @@ impl BackendProcessDescriptor {
             control_endpoint,
             deployment_id,
             build_identity,
-            native_compatibility_id,
+            node_version,
             preparing_positions,
             bounded_root_support: None,
             catalog_manifest: None,
@@ -166,7 +196,7 @@ impl BackendProcessDescriptor {
         Ok(self)
     }
 
-    /// The field may be absent in an older backend from a different island.
+    /// The FE does not interpret this commitment for a different node version.
     pub const fn catalog_manifest(&self) -> Option<CatalogManifestCommitment> {
         self.catalog_manifest
     }
@@ -196,8 +226,8 @@ impl BackendProcessDescriptor {
         self.preparing_positions
     }
 
-    pub const fn native_compatibility_id(&self) -> NativeCompatibilityId {
-        self.native_compatibility_id
+    pub fn node_version(&self) -> &NodeVersion {
+        &self.node_version
     }
 }
 
@@ -260,10 +290,10 @@ fn validate_text(
 mod tests {
     use super::{
         BackendProcessDescriptor, BackendProcessDescriptorError, CatalogManagementMode,
-        CatalogManifestCommitment, CatalogManifestRoot,
+        CatalogManifestCommitment, CatalogManifestRoot, NodeVersion,
     };
     use crate::RuntimeEndpoint;
-    use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+    use novarocks_types::BackendProcessId;
 
     #[test]
     fn a_backend_cannot_change_its_manifest_mode_or_root() {
@@ -273,7 +303,7 @@ mod tests {
             RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
             "warehouse-a",
             "build",
-            NativeCompatibilityId::new([7; 32]),
+            NodeVersion::try_new("novarocks-00000007").unwrap(),
             4096,
         )
         .unwrap();
@@ -314,7 +344,7 @@ mod tests {
                 RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
                 "",
                 "build",
-                NativeCompatibilityId::new([7; 32]),
+                NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
             ),
             Err(BackendProcessDescriptorError::DeploymentId)
@@ -326,7 +356,7 @@ mod tests {
                 RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
                 "deployment",
                 "b".repeat(257),
-                NativeCompatibilityId::new([7; 32]),
+                NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
             ),
             Err(BackendProcessDescriptorError::BuildIdentity)
@@ -343,7 +373,7 @@ mod tests {
             RuntimeEndpoint::new("be", 9061).unwrap(),
             "deployment",
             "build",
-            NativeCompatibilityId::new([7; 32]),
+            NodeVersion::try_new("novarocks-00000007").unwrap(),
             4096,
         )
         .unwrap();
@@ -390,7 +420,7 @@ mod tests {
                 data.clone(),
                 "deployment",
                 "build",
-                NativeCompatibilityId::new([7; 32]),
+                NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
             ),
             Err(BackendProcessDescriptorError::IndependentEndpoints),
@@ -402,7 +432,7 @@ mod tests {
                 RuntimeEndpoint::new("be", port).unwrap(),
                 "deployment",
                 "build",
-                NativeCompatibilityId::new([7; 32]),
+                NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
             )
             .unwrap()

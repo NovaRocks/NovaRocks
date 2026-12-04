@@ -89,17 +89,6 @@ static BACKEND_REPORTED_STATE: Lazy<IntGaugeVec> = Lazy::new(|| {
     .expect("register novarocks_backend_reported_state")
 });
 
-static BACKEND_COMPATIBILITY: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_backend_compatibility",
-            "Number of BE entries by FE compatibility result.",
-        ),
-        &["state"],
-    )
-    .expect("register novarocks_backend_compatibility")
-});
-
 static BACKEND_ENDPOINT_OWNERSHIP: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
@@ -162,6 +151,14 @@ static NATIVE_TRUST_TRANSPORT_REJECTIONS: Lazy<IntCounterVec> = Lazy::new(|| {
     .expect("register novarocks_native_trust_transport_rejections_total")
 });
 
+static FRONTEND_ELIGIBLE_BACKENDS: Lazy<IntGauge> = Lazy::new(|| {
+    IntGauge::with_opts(Opts::new(
+        "novarocks_frontend_eligible_backends",
+        "Number of Backends eligible for placement by this Frontend.",
+    ))
+    .expect("register novarocks_frontend_eligible_backends")
+});
+
 /// Explicit collector registry owned by one Frontend management host.
 ///
 /// This keeps FE's metrics surface role-local even when a process supervises
@@ -195,13 +192,13 @@ impl FrontendMetricsRegistry {
             Box::new(BACKEND_ANNOUNCE_LEASE_VALID.clone()),
             Box::new(BACKEND_IDENTITY_VERIFIED.clone()),
             Box::new(BACKEND_REPORTED_STATE.clone()),
-            Box::new(BACKEND_COMPATIBILITY.clone()),
             Box::new(BACKEND_ENDPOINT_OWNERSHIP.clone()),
             Box::new(BACKEND_ELIGIBLE.clone()),
             Box::new(BACKEND_TOPOLOGY_REVISION.clone()),
             Box::new(BACKEND_ANNOUNCE_TOTAL.clone()),
             Box::new(BACKEND_HEARTBEAT_TOTAL.clone()),
             Box::new(NATIVE_TRUST_TRANSPORT_REJECTIONS.clone()),
+            Box::new(FRONTEND_ELIGIBLE_BACKENDS.clone()),
         ] {
             registry
                 .register(collector)
@@ -294,28 +291,25 @@ pub(crate) fn record_backend_heartbeat(outcome: &'static str) {
 /// The runtime registry remains the membership owner. This module owns only
 /// the stable metric names and label sets, so observability does not become a
 /// second membership authority.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Each value is a separately owned topology observation with independent availability; a bundle would obscure which observations were actually published."
-)]
 pub(crate) fn publish_backend_topology_metrics(
-    entries: usize,
-    announce_lease_valid: usize,
-    identity_verified: usize,
-    reported_running: usize,
-    reported_draining: usize,
-    compatibility_compatible: usize,
-    compatibility_other_island: usize,
-    compatibility_unknown_or_invalid: usize,
-    endpoint_owned: usize,
-    endpoint_unowned: usize,
-    eligible: usize,
-    revision: u64,
+    snapshot: crate::topology_metrics::BackendTopologyMetricsSnapshot,
 ) {
+    let crate::topology_metrics::BackendTopologyMetricsSnapshot {
+        entries,
+        announce_lease_valid,
+        identity_verified,
+        reported_running,
+        reported_draining,
+        endpoint_owned,
+        endpoint_unowned,
+        eligible,
+        revision,
+    } = snapshot;
     Lazy::force(&BACKEND_REGISTRY_ENTRIES).set(entries as i64);
     Lazy::force(&BACKEND_ANNOUNCE_LEASE_VALID).set(announce_lease_valid as i64);
     Lazy::force(&BACKEND_IDENTITY_VERIFIED).set(identity_verified as i64);
     Lazy::force(&BACKEND_ELIGIBLE).set(eligible as i64);
+    Lazy::force(&FRONTEND_ELIGIBLE_BACKENDS).set(eligible as i64);
     Lazy::force(&BACKEND_TOPOLOGY_REVISION).set(revision as i64);
     for (metric, states) in [
         (
@@ -324,14 +318,6 @@ pub(crate) fn publish_backend_topology_metrics(
                 ("running", reported_running),
                 ("draining", reported_draining),
                 ("unspecified", 0),
-            ],
-        ),
-        (
-            &*BACKEND_COMPATIBILITY,
-            [
-                ("compatible", compatibility_compatible),
-                ("other_island", compatibility_other_island),
-                ("unknown_or_invalid", compatibility_unknown_or_invalid),
             ],
         ),
         (
@@ -368,12 +354,12 @@ fn refresh_frontend_gauges() {
     Lazy::force(&BACKEND_ANNOUNCE_LEASE_VALID);
     Lazy::force(&BACKEND_IDENTITY_VERIFIED);
     Lazy::force(&BACKEND_REPORTED_STATE);
-    Lazy::force(&BACKEND_COMPATIBILITY);
     Lazy::force(&BACKEND_ENDPOINT_OWNERSHIP);
     Lazy::force(&BACKEND_ELIGIBLE);
     Lazy::force(&BACKEND_TOPOLOGY_REVISION);
     Lazy::force(&BACKEND_ANNOUNCE_TOTAL);
     Lazy::force(&BACKEND_HEARTBEAT_TOTAL);
+    Lazy::force(&FRONTEND_ELIGIBLE_BACKENDS);
     dml_publication::ensure_label_families();
     ensure_frontend_metric_label_families();
 }
@@ -383,9 +369,6 @@ fn refresh_frontend_gauges() {
 fn ensure_frontend_metric_label_families() {
     for state in ["running", "draining", "unspecified"] {
         let _ = BACKEND_REPORTED_STATE.get_metric_with_label_values(&[state]);
-    }
-    for state in ["compatible", "other_island", "unknown_or_invalid"] {
-        let _ = BACKEND_COMPATIBILITY.get_metric_with_label_values(&[state]);
     }
     for state in ["owned", "unowned", "unknown"] {
         let _ = BACKEND_ENDPOINT_OWNERSHIP.get_metric_with_label_values(&[state]);
@@ -504,7 +487,17 @@ mod tests {
 
     #[test]
     fn backend_topology_gauges_preserve_the_last_nonzero_frontend_snapshot() {
-        publish_backend_topology_metrics(11, 7, 6, 5, 4, 3, 2, 1, 9, 2, 5, 42);
+        publish_backend_topology_metrics(crate::topology_metrics::BackendTopologyMetricsSnapshot {
+            entries: 11,
+            announce_lease_valid: 7,
+            identity_verified: 6,
+            reported_running: 5,
+            reported_draining: 4,
+            endpoint_owned: 9,
+            endpoint_unowned: 2,
+            eligible: 5,
+            revision: 42,
+        });
 
         let registry = frontend_registry();
         let first = render_metrics(registry.as_ref()).expect("render first metrics snapshot");
@@ -528,7 +521,7 @@ mod tests {
                 "{body}"
             );
             assert!(
-                body.contains("novarocks_backend_compatibility{state=\"compatible\"} 3"),
+                body.contains("novarocks_frontend_eligible_backends 5"),
                 "{body}"
             );
             assert!(

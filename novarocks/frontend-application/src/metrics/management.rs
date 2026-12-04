@@ -29,7 +29,7 @@ use axum::{Json, Router, routing::get};
 use novarocks_http_access::{AccessLevel, HttpAccess};
 
 use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
-use crate::topology::{BackendIslandSnapshot, BackendIslandSnapshotReader, BackendTopologyRow};
+use crate::topology::{BackendClusterSnapshot, BackendClusterSnapshotReader, BackendTopologyRow};
 use crate::workload_lifecycle::{
     FrontendCatalogServingSnapshot, FrontendDrainServingSnapshot, FrontendServingSnapshot,
     FrontendServingSnapshotReader, FrontendWorkloadServingSnapshot,
@@ -47,7 +47,7 @@ struct FrontendManagementState {
     registry: Arc<FrontendMetricsRegistry>,
     work: ManagementWork,
     serving_reader: Arc<dyn FrontendServingSnapshotReader>,
-    island_reader: Arc<dyn BackendIslandSnapshotReader>,
+    cluster_reader: Arc<dyn BackendClusterSnapshotReader>,
     memory_authority: Arc<MemoryAuthority>,
     catalog_activity: Option<Weak<dyn novarocks_catalog_application::CatalogApplicationPort>>,
     #[cfg(novarocks_dev_controls)]
@@ -64,16 +64,14 @@ struct FrontendManagementSnapshot {
     catalog: FrontendCatalogServingSnapshot,
     workload: FrontendWorkloadServingSnapshot,
     drain: FrontendDrainServingSnapshot,
-    island: FrontendIslandManagementSnapshot,
+    cluster: FrontendClusterManagementSnapshot,
 }
 
 #[derive(serde::Serialize)]
-struct FrontendIslandManagementSnapshot {
-    native_compatibility_id: String,
+struct FrontendClusterManagementSnapshot {
+    node_version: String,
     topology_revision: u64,
-    compatible_eligible_backend_count: usize,
-    other_island_backend_count: usize,
-    unknown_or_invalid_backend_count: usize,
+    eligible_backend_count: usize,
     ready: bool,
 }
 
@@ -90,9 +88,9 @@ async fn frontend_backends(
     state
         .work
         .clone()
-        .observe(move || match state.island_reader.backend_rows() {
+        .observe(move || match state.cluster_reader.backend_rows() {
             Ok(backends) => Json(FrontendBackendsSnapshot {
-                schema_version: 1,
+                schema_version: 2,
                 backends,
             })
             .into_response(),
@@ -102,20 +100,18 @@ async fn frontend_backends(
 }
 
 impl FrontendManagementSnapshot {
-    fn compose(serving: FrontendServingSnapshot, island: BackendIslandSnapshot) -> Self {
-        let ready = serving.base_ready() && island.compatible_eligible_backend_count() >= 1;
+    fn compose(serving: FrontendServingSnapshot, cluster: BackendClusterSnapshot) -> Self {
+        let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
-            schema_version: 2,
+            schema_version: 3,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
             workload: serving.workload,
             drain: serving.drain,
-            island: FrontendIslandManagementSnapshot {
-                native_compatibility_id: island.native_compatibility_id().to_string(),
-                topology_revision: island.topology_revision(),
-                compatible_eligible_backend_count: island.compatible_eligible_backend_count(),
-                other_island_backend_count: island.other_island_backend_count(),
-                unknown_or_invalid_backend_count: island.unknown_or_invalid_backend_count(),
+            cluster: FrontendClusterManagementSnapshot {
+                node_version: cluster.node_version().as_str().to_owned(),
+                topology_revision: cluster.topology_revision(),
+                eligible_backend_count: cluster.eligible_backend_count(),
                 ready,
             },
         }
@@ -357,7 +353,7 @@ pub(crate) fn frontend_management_router_with_readers(
     registry: Arc<FrontendMetricsRegistry>,
     work: ManagementWork,
     serving_reader: Arc<dyn FrontendServingSnapshotReader>,
-    island_reader: Arc<dyn BackendIslandSnapshotReader>,
+    cluster_reader: Arc<dyn BackendClusterSnapshotReader>,
     #[cfg(novarocks_dev_controls)] convergence_reader: Option<
         Arc<dyn QueryLifecycleConvergenceReader>,
     >,
@@ -372,7 +368,7 @@ pub(crate) fn frontend_management_router_with_readers(
         registry,
         work,
         serving_reader,
-        island_reader,
+        cluster_reader,
         memory_authority,
         catalog_activity,
         #[cfg(novarocks_dev_controls)]
@@ -388,9 +384,9 @@ pub(crate) fn frontend_management_router_with_readers(
     let router = access.route(router, "/readyz", AccessLevel::Public, get(readyz));
     let router = access.route(
         router,
-        "/island-readyz",
+        "/cluster-readyz",
         AccessLevel::Public,
-        get(island_readyz),
+        get(cluster_readyz),
     );
     let router = access.route(
         router,
@@ -541,17 +537,9 @@ async fn handle_management_metrics(
             params.get("type").map(String::as_str),
             move || {
                 let serving = state.serving_reader.frontend_serving_snapshot();
-                let eligible = state
-                    .island_reader
-                    .backend_island_snapshot()
-                    .compatible_eligible_backend_count();
-                let island_ready = serving.base_ready() && eligible > 0;
+                state.cluster_reader.backend_cluster_snapshot();
                 let mut families = state.registry.gather();
-                families.extend(super::serving::serving_families(
-                    serving,
-                    island_ready,
-                    eligible,
-                ));
+                families.extend(super::serving::serving_families(serving));
                 families.sort_by(|left, right| left.get_name().cmp(right.get_name()));
                 Ok(families)
             },
@@ -582,19 +570,19 @@ async fn frontend_state(State(state): State<FrontendManagementState>) -> axum::r
         .observe(move || {
             Json(FrontendManagementSnapshot::compose(
                 state.serving_reader.frontend_serving_snapshot(),
-                state.island_reader.backend_island_snapshot(),
+                state.cluster_reader.backend_cluster_snapshot(),
             ))
             .into_response()
         })
         .await
 }
 
-async fn island_readyz(State(state): State<FrontendManagementState>) -> StatusCode {
+async fn cluster_readyz(State(state): State<FrontendManagementState>) -> StatusCode {
     if state.serving_reader.frontend_base_ready()
         && state
-            .island_reader
-            .backend_island_snapshot()
-            .compatible_eligible_backend_count()
+            .cluster_reader
+            .backend_cluster_snapshot()
+            .eligible_backend_count()
             > 0
     {
         StatusCode::OK
@@ -634,11 +622,12 @@ mod tests {
     use crate::query_execution::lifecycle_diagnostics::{
         QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
     };
-    use crate::topology::{BackendIslandSnapshot, BackendIslandSnapshotReader};
+    use crate::topology::{BackendClusterSnapshot, BackendClusterSnapshotReader};
     use crate::workload_lifecycle::{
         FrontendCatalogCounts, FrontendCatalogSnapshotIdentity, FrontendCatalogSourceMode,
         FrontendServingLifecycle,
     };
+    use novarocks_execution_contract::membership::NodeVersion;
 
     struct EmptyConvergenceReader;
 
@@ -648,25 +637,28 @@ mod tests {
         }
     }
 
-    struct TestIslandReader {
-        snapshot: RwLock<BackendIslandSnapshot>,
+    struct TestClusterReader {
+        snapshot: RwLock<BackendClusterSnapshot>,
     }
 
-    impl TestIslandReader {
-        fn new(snapshot: BackendIslandSnapshot) -> Self {
+    impl TestClusterReader {
+        fn new(snapshot: BackendClusterSnapshot) -> Self {
             Self {
                 snapshot: RwLock::new(snapshot),
             }
         }
 
-        fn set(&self, snapshot: BackendIslandSnapshot) {
-            *self.snapshot.write().expect("test island reader lock") = snapshot;
+        fn set(&self, snapshot: BackendClusterSnapshot) {
+            *self.snapshot.write().expect("test cluster reader lock") = snapshot;
         }
     }
 
-    impl BackendIslandSnapshotReader for TestIslandReader {
-        fn backend_island_snapshot(&self) -> BackendIslandSnapshot {
-            *self.snapshot.read().expect("test island reader lock")
+    impl BackendClusterSnapshotReader for TestClusterReader {
+        fn backend_cluster_snapshot(&self) -> BackendClusterSnapshot {
+            self.snapshot
+                .read()
+                .expect("test cluster reader lock")
+                .clone()
         }
 
         fn backend_rows(&self) -> Result<Vec<crate::topology::BackendTopologyRow>, String> {
@@ -674,18 +666,11 @@ mod tests {
         }
     }
 
-    fn island_snapshot(
-        revision: u64,
-        compatible_eligible: usize,
-        other_island: usize,
-        unknown_or_invalid: usize,
-    ) -> BackendIslandSnapshot {
-        BackendIslandSnapshot::new(
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+    fn cluster_snapshot(revision: u64, eligible: usize) -> BackendClusterSnapshot {
+        BackendClusterSnapshot::new(
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
             revision,
-            compatible_eligible,
-            other_island,
-            unknown_or_invalid,
+            eligible,
         )
     }
 
@@ -716,13 +701,13 @@ mod tests {
     fn router(
         _debug_enabled: bool,
         lifecycle: Arc<FrontendServingLifecycle>,
-        island: Arc<TestIslandReader>,
+        cluster: Arc<TestClusterReader>,
     ) -> axum::Router {
         frontend_management_router_with_readers(
             FrontendMetricsRegistry::new().expect("create frontend metrics registry"),
             ManagementWork::default(),
             lifecycle,
-            island,
+            cluster,
             #[cfg(novarocks_dev_controls)]
             Some(Arc::new(EmptyConvergenceReader)),
             test_memory_authority(),
@@ -739,7 +724,7 @@ mod tests {
         use novarocks_execution_contract::{
             BackendProcessDescriptor, BackendReportedState, RuntimeEndpoint,
         };
-        use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+        use novarocks_types::BackendProcessId;
 
         let service = Arc::new(crate::topology::ClusterBackendService::new_transient_for_test(1));
         let descriptor = BackendProcessDescriptor::try_new(
@@ -748,7 +733,7 @@ mod tests {
             RuntimeEndpoint::new("127.0.0.1", 9071).unwrap(),
             "test",
             "management-build",
-            NativeCompatibilityId::new([0x71; 32]),
+            NodeVersion::try_new("novarocks-00000071").unwrap(),
             4096,
         )
         .unwrap();
@@ -799,7 +784,7 @@ mod tests {
                 .unwrap();
             serde_json::from_slice(&bytes).unwrap()
         });
-        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["schema_version"], 2);
         let backends = json["backends"].as_array().expect("backend rows");
         assert_eq!(backends.len(), 1);
         let backend = &backends[0];
@@ -809,21 +794,24 @@ mod tests {
             "lease_valid",
             "identity_verified",
             "reported_state",
-            "compatible",
             "endpoint_owned",
             "eligible",
             "scheduled_fragments",
             "last_announce_ms",
             "last_heartbeat_ms",
             "build_identity",
-            "native_compatibility_id",
+            "node_version",
+            "version_status",
             "diagnostic_status",
             "status_detail",
         ];
         assert_eq!(backend.as_object().unwrap().len(), fields.len());
+        assert!(fields.iter().all(|field| backend.get(*field).is_some()));
         assert_eq!(json["backends"], expected);
         assert_eq!(backend["process_id"], descriptor.process_id().to_string());
         assert_eq!(backend["eligible"], true);
+        assert_eq!(backend["node_version"], "novarocks-00000071");
+        assert_eq!(backend["version_status"], "Match");
         assert_eq!(backend["last_heartbeat_ms"], 17);
     }
 
@@ -877,8 +865,8 @@ mod tests {
             FrontendMetricsRegistry::new().unwrap(),
             ManagementWork::default(),
             Arc::new(FrontendServingLifecycle::new()),
-            Arc::new(crate::topology::LateBoundBackendIslandSnapshotReader::new(
-                novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            Arc::new(crate::topology::LateBoundBackendClusterSnapshotReader::new(
+                NodeVersion::try_new("novarocks-00000071").unwrap(),
             )),
             #[cfg(novarocks_dev_controls)]
             None,
@@ -999,14 +987,14 @@ mod tests {
             });
         }
         let lifecycle = Arc::new(FrontendServingLifecycle::new());
-        let island = Arc::new(TestIslandReader::new(island_snapshot(0, 0, 0, 0)));
+        let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(0, 0)));
         let owner: Arc<dyn novarocks_catalog_application::CatalogApplicationPort> =
             Arc::new(ActivityCatalogPort { sources });
         let app = frontend_management_router_with_readers(
             FrontendMetricsRegistry::new().unwrap(),
             ManagementWork::default(),
             lifecycle,
-            island,
+            cluster,
             #[cfg(novarocks_dev_controls)]
             None,
             test_memory_authority(),
@@ -1115,7 +1103,7 @@ mod tests {
         let unavailable = router(
             false,
             Arc::new(FrontendServingLifecycle::new()),
-            Arc::new(TestIslandReader::new(island_snapshot(0, 0, 0, 0))),
+            Arc::new(TestClusterReader::new(cluster_snapshot(0, 0))),
         )
         .oneshot(
             Request::builder()
@@ -1132,8 +1120,8 @@ mod tests {
     #[tokio::test]
     async fn the_management_surface_reports_both_memory_tiers_without_adding_them() {
         let lifecycle = Arc::new(FrontendServingLifecycle::new());
-        let island = Arc::new(TestIslandReader::new(island_snapshot(0, 0, 0, 0)));
-        let response = router(false, lifecycle, island)
+        let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(0, 0)));
+        let response = router(false, lifecycle, cluster)
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/v1/memory/authority")
@@ -1254,8 +1242,8 @@ mod tests {
     #[tokio::test]
     async fn management_router_serves_metrics_and_gates_lifecycle_debug_route() {
         let lifecycle = Arc::new(FrontendServingLifecycle::new());
-        let island = Arc::new(TestIslandReader::new(island_snapshot(0, 0, 0, 0)));
-        let metrics = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(0, 0)));
+        let metrics = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
                     .uri("/metrics")
@@ -1267,7 +1255,7 @@ mod tests {
             .expect("metrics response");
         assert_eq!(metrics.status(), StatusCode::OK);
 
-        let debug_off = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        let debug_off = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
@@ -1280,7 +1268,7 @@ mod tests {
             .expect("debug-off response");
         assert_eq!(debug_off.status(), StatusCode::NOT_FOUND);
 
-        let debug_on = router(true, lifecycle, island)
+        let debug_on = router(true, lifecycle, cluster)
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
@@ -1297,7 +1285,7 @@ mod tests {
     #[tokio::test]
     async fn management_routes_report_liveness_readiness_and_sanitized_state() {
         let lifecycle = Arc::new(FrontendServingLifecycle::new());
-        let island = Arc::new(TestIslandReader::new(island_snapshot(3, 0, 1, 2)));
+        let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(3, 0)));
         lifecycle.publish_catalog_bootstrap(
             FrontendCatalogSourceMode::StaticFile,
             true,
@@ -1311,7 +1299,7 @@ mod tests {
                 unavailable: 1,
             },
         );
-        let live = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        let live = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
                     .uri("/livez")
@@ -1322,7 +1310,7 @@ mod tests {
             .await
             .expect("live response");
         assert_eq!(live.status(), StatusCode::OK);
-        let not_ready = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        let not_ready = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
                     .uri("/readyz")
@@ -1335,7 +1323,7 @@ mod tests {
         assert_eq!(not_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         lifecycle.mark_ready().expect("mark ready");
-        let state = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        let state = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
                     .uri("/v1/frontend/state")
@@ -1350,18 +1338,21 @@ mod tests {
             .await
             .expect("state body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("state json");
-        assert_eq!(json["schema_version"], 2);
+        assert_eq!(json["schema_version"], 3);
         assert_eq!(json["catalog"]["counts"]["desired"], 2);
         assert!(json.get("properties").is_none());
         assert!(json.to_string().contains("0123456789abcdef"));
-        assert_eq!(json["island"]["native_compatibility_id"], "71".repeat(32));
-        assert_eq!(json["island"]["topology_revision"], 3);
-        assert_eq!(json["island"]["compatible_eligible_backend_count"], 0);
-        assert_eq!(json["island"]["other_island_backend_count"], 1);
-        assert_eq!(json["island"]["unknown_or_invalid_backend_count"], 2);
-        assert_eq!(json["island"]["ready"], false);
+        assert_eq!(
+            json["cluster"],
+            serde_json::json!({
+                "node_version": "novarocks-00000071",
+                "topology_revision": 3,
+                "eligible_backend_count": 0,
+                "ready": false
+            })
+        );
 
-        let ready = router(false, lifecycle, island)
+        let ready = router(false, lifecycle, cluster)
             .oneshot(
                 Request::builder()
                     .uri("/readyz")
@@ -1375,19 +1366,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn island_readyz_requires_base_readiness_and_a_compatible_eligible_backend() {
+    async fn cluster_readyz_requires_base_readiness_and_an_eligible_backend() {
         let lifecycle = Arc::new(FrontendServingLifecycle::new());
-        let island = Arc::new(TestIslandReader::new(island_snapshot(0, 0, 0, 0)));
-        let base_false = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(1, 1)));
+        let base_false = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
-                    .uri("/island-readyz")
+                    .uri("/cluster-readyz")
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
-                    .expect("island ready request"),
+                    .expect("cluster ready request"),
             )
             .await
-            .expect("island ready response");
+            .expect("cluster ready response");
         assert_eq!(base_false.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         lifecycle.publish_catalog_bootstrap(
@@ -1397,42 +1388,46 @@ mod tests {
             FrontendCatalogCounts::default(),
         );
         lifecycle.mark_ready().expect("mark ready");
-        let no_backend = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        cluster.set(cluster_snapshot(2, 0));
+        let no_backend = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
-                    .uri("/island-readyz")
+                    .uri("/cluster-readyz")
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
-                    .expect("island ready request"),
+                    .expect("cluster ready request"),
             )
             .await
-            .expect("island ready response");
+            .expect("cluster ready response");
         assert_eq!(no_backend.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-        island.set(island_snapshot(1, 1, 0, 0));
-        let compatible_backend = router(false, Arc::clone(&lifecycle), Arc::clone(&island))
+        cluster.set(cluster_snapshot(3, 1));
+        let eligible_backend = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
-                    .uri("/island-readyz")
+                    .uri("/cluster-readyz")
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
-                    .expect("island ready request"),
+                    .expect("cluster ready request"),
             )
             .await
-            .expect("island ready response");
-        assert_eq!(compatible_backend.status(), StatusCode::OK);
+            .expect("cluster ready response");
+        assert_eq!(eligible_backend.status(), StatusCode::OK);
 
-        island.set(island_snapshot(2, 0, 1, 0));
-        let other_island_only = router(false, lifecycle, island)
+        cluster.set(cluster_snapshot(4, 0));
+        let no_eligible_backend = router(false, lifecycle, cluster)
             .oneshot(
                 Request::builder()
-                    .uri("/island-readyz")
+                    .uri("/cluster-readyz")
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
-                    .expect("island ready request"),
+                    .expect("cluster ready request"),
             )
             .await
-            .expect("island ready response");
-        assert_eq!(other_island_only.status(), StatusCode::SERVICE_UNAVAILABLE);
+            .expect("cluster ready response");
+        assert_eq!(
+            no_eligible_backend.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

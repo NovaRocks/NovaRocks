@@ -33,7 +33,6 @@ impl Scenario for WipeStartRebuild {
             "state_family",
             self.name(),
             self.is_explicit_stage(),
-            self.is_compatibility_stage(),
         )
     }
 

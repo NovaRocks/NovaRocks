@@ -23,12 +23,6 @@
     )
 )]
 
-#[cfg(all(
-    feature = "native-compatibility-test-fixture",
-    not(novarocks_dev_controls)
-))]
-compile_error!("native-compatibility-test-fixture requires test-controls");
-
 /// Capabilities compiled by this owner; activation still requires a role session.
 pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static str]) {
     (
@@ -36,8 +30,6 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
         &[
             #[cfg(novarocks_dev_controls)]
             "test-controls",
-            #[cfg(feature = "native-compatibility-test-fixture")]
-            "native-compatibility-test-fixture",
         ],
     )
 }
@@ -57,7 +49,6 @@ pub mod launch;
 pub mod logging;
 pub mod memory_limit;
 pub mod memory_observation;
-pub mod native_compatibility;
 pub mod native_trust;
 pub mod network;
 pub mod provider_manifest;

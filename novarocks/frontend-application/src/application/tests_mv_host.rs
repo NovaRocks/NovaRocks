@@ -46,7 +46,6 @@ fn state_store_input() -> StateStoreHostInput {
 fn execution_config() -> FrontendExecutionConfig {
     FrontendExecutionConfig::new_for_test(
         std::num::NonZeroUsize::new(1).unwrap(),
-        novarocks_types::NativeCompatibilityId::new([0x71; 32]),
         std::sync::Arc::new(
             novarocks_sql::compiler::build_builtin_engine_function_catalog()
                 .expect("builtin function catalog"),
@@ -77,7 +76,7 @@ async fn open_host(
 fn backend_config() -> ClusterBackendOpenConfig {
     ClusterBackendOpenConfig::new(
         novarocks_types::ClusterRole::Fe,
-        novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         Duration::from_secs(1),
         1,
         Duration::from_secs(1),

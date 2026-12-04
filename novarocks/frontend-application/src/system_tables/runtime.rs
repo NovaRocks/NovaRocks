@@ -17,6 +17,7 @@
 
 //! Statement projections of the FE topology and query-control owners.
 use crate::topology::ClusterBackendService;
+use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_query_application::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query_application::query_control::{
     ClientQueryColumns, ClientQueryObservation, ClientQueryTime,
@@ -44,7 +45,7 @@ use super::source::SystemValueRef as V;
 
 pub(crate) struct FrontendRuntimeMetadata {
     frontend: FrontendProcessId,
-    version: String,
+    version: NodeVersion,
     http: OnceLock<String>,
     serving: FrontendServingAdmission,
     backends: Arc<ClusterBackendService>,
@@ -54,7 +55,7 @@ pub(crate) struct FrontendRuntimeMetadata {
 impl FrontendRuntimeMetadata {
     pub(crate) fn new(
         frontend: FrontendProcessId,
-        version: String,
+        version: NodeVersion,
         serving: FrontendServingAdmission,
         backends: Arc<ClusterBackendService>,
         queries: QueryControlService,
@@ -92,7 +93,7 @@ impl FrontendRuntimeMetadata {
             }
             backends.push(
                 node.process_id,
-                request.requires(2).then_some(node.build_identity),
+                request.requires(2).then_some(node.node_version),
                 request.requires(1).then_some(node.http_uri).flatten(),
                 node.state.sql_name(),
             )
@@ -104,7 +105,7 @@ impl FrontendRuntimeMetadata {
                 .push_values(&[
                     V::FormattedText(&self.frontend),
                     http.into(),
-                    V::Utf8(&self.version),
+                    V::Utf8(self.version.as_str()),
                     V::Boolean(true),
                     V::Utf8(serving.state.node_state_name()),
                 ])

@@ -46,8 +46,7 @@ impl Scenario for RoleLocalRestMv {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_module("connector", self.name(), true, false);
+        let mut declaration = super::declarations::for_module("connector", self.name(), true);
         declaration.impact.paths.extend([
             "novarocks/catalog-application/**".into(),
             "novarocks/mv-application/**".into(),
@@ -144,7 +143,6 @@ impl Scenario for RoleLocalRestMv {
         _: &ScenarioLaunchConfig,
         _: &Path,
         cluster_size: usize,
-        binary: &Path,
         deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         self.controls
@@ -153,7 +151,6 @@ impl Scenario for RoleLocalRestMv {
                 false,
                 &[],
                 cluster_size,
-                binary,
                 deadline,
             )
             .map(Some)

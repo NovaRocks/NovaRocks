@@ -514,7 +514,8 @@ mod tests {
                 .expect("valid control endpoint"),
             "test-deployment",
             "test-build",
-            novarocks_types::NativeCompatibilityId::new([0x71; 32]),
+            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
+                .unwrap(),
             4096,
         )
         .expect("valid descriptor")

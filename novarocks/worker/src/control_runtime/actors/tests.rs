@@ -1556,7 +1556,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         AcquireParticipationAdmissionTicket, AdmissionTicketId, ContentFingerprint,
         CredentialDomainId, CredentialEpoch, ParticipationState,
     };
-    use novarocks_types::NativeCompatibilityId;
     use novarocks_worker_protocol::{
         admission::AdmissionTicketConfig,
         control::{
@@ -1717,7 +1716,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         operation(3),
         next,
         LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        NativeCompatibilityId::new([3; 32]),
         capability,
     );
     let work_before_grant = control_scope.snapshot().unwrap().work;
@@ -1826,7 +1824,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
                 operation(5),
                 healthy_participation,
                 LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                NativeCompatibilityId::new([3; 32]),
                 capability,
             ),
             ticket: AdmissionTicketId::try_from_bytes([5; 16]).unwrap(),
