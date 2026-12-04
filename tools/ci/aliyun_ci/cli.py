@@ -74,8 +74,9 @@ def parser():
     root.add_argument('--github-token-env', default='GH_TOKEN', help='Name of explicitly provided token environment variable')
     sub = root.add_subparsers(dest='command', required=True)
     sub.add_parser('validate-config')
-    from . import dev_task
+    from . import dev_task, dev_image
     dev_task.add_commands(sub)
+    dev_image.add_commands(sub)
     run = sub.add_parser('plan-run'); add_run_options(run)
     start = sub.add_parser('start'); add_run_options(start)
     start.add_argument('--sha', required=True)
@@ -124,6 +125,9 @@ def execute(config, args):
     if args.command.startswith('dev-'):
         if config.data.get('execution_kind') != 'dev-task':
             raise ValueError('development commands require execution_kind dev-task')
+        if args.command == 'dev-image':
+            from . import dev_image
+            return dev_image.execute(config, args)
         from . import dev_task
         return dev_task.execute(config, args)
     if config.data.get('execution_kind') == 'dev-task':
