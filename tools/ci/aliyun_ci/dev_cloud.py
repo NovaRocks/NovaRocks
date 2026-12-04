@@ -18,13 +18,13 @@
 
 """Cloud-side ownership of a development attempt and its fixed launch request."""
 from __future__ import annotations
-
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
 from types import SimpleNamespace
 
+from . import dev_image_binding as image_binding
 from .dev_config import read_public_key
 from .lifecycle import NO_STOCK, UNKNOWN, describe_instances, owned, tag_query, verify_instance, wait_running
 from .plan import identity_tags, parse_time, timestamp
@@ -116,6 +116,10 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False):
         opening['ssh']['transport'] = 'workbench'
     if key_file := config['ssh'].get('public_key_file'):
         opening['ssh']['public_key'] = read_public_key(key_file)
+    if opening['template']['mode'] == 'prebaked':
+        bound = optional(oss, image_binding.target_root(config, opening['template']) + '/binding.json')
+        if bound is not None:
+            opening['image_binding'] = bound
     actual = elect(oss, attempt_root(config, opening) + '/open.json', opening)
     if actual['purpose'] != purpose or actual['qualify'] != bool(qualifier):
         raise ValueError('another controller opened this task with a different purpose')
@@ -130,11 +134,14 @@ def validate_launch(config, ecs, oss, opening):
             int(versions[0].get('VersionNumber', -1)) != template['version']):
         raise ValueError('could not confirm the fixed numeric launch template')
     launch = versions[0]['LaunchTemplateData']
-    allowed_images = (None, '', opening['base_image_id']) if template['mode'] == 'cold' else (template['image_id'],)
+    bound = opening.get('image_binding')
+    allowed_images = ((None, '', bound['template_image_id']) if bound else
+                      (None, '', opening['base_image_id']) if template['mode'] == 'cold' else (template['image_id'],))
     if launch.get('ImageId') not in allowed_images or launch.get('RamRoleName') not in (None, '', opening['role_name']):
         raise ValueError('launch template image or instance role differs')
     overrides = launch_parameters(opening)
-    if any(launch.get(key) not in (None, '', value) for key, value in overrides.items()):
+    if any(launch.get(key) not in (None, '', value) for key, value in overrides.items()
+           if not (bound and key in ('ImageId','DataDisk'))):
         raise ValueError('explicit development bindings conflict with the fixed template')
     groups = launch.get('SecurityGroupIds', {})
     groups = groups.get('SecurityGroupId', []) if isinstance(groups, dict) else groups
@@ -145,36 +152,37 @@ def validate_launch(config, ecs, oss, opening):
     if not (opening['ssh'].get('transport') == 'workbench' or opening['ssh'].get('public_key')
             or overrides.get('KeyPairName') or launch.get('KeyPairName') or launch.get('UserData')):
         raise ValueError('bind an SSH public_key_file, regional key pair or trusted SSH bootstrap before allocation')
-    images = ecs.call('DescribeImages', RegionId=region, ImageId=opening['base_image_id'],
-                      ImageOwnerAlias='system')['Images']['Image']
-    if len(images) != 1 or images[0].get('ImageId') != opening['base_image_id'] or (
-            images[0].get('ImageOwnerAlias') != 'system' or images[0].get('Architecture') != 'x86_64'
-            or images[0].get('ImageFamily') != 'acs:ubuntu_24_04_x64'):
-        raise ValueError('base image is not the official Ubuntu 24.04 x86_64 release')
+    official = {opening['base_image_id']} - {None}
+    if bound:
+        root = image_binding.target_root(config, template)
+        candidate = optional(oss, image_binding.image_root(config, template['image_id']) + '/candidate.json')
+        if (not candidate or template['mode'] != 'prebaked' or candidate.get('image_id') != template['image_id']
+                or candidate.get('base_image_id') != opening['base_image_id'] or candidate.get('region') != region
+                or candidate.get('preparation_sha') != opening['preparation_sha']
+                or bound != optional(oss, root + '/binding.json') or bound != image_binding.make_binding(launch, candidate, template)):
+            raise ValueError('warm launch differs from its immutable capture or numeric target binding')
+        image_binding.captured_image(ecs, region, candidate)
+        if bound['template_image_id'] and bound['template_image_id'] != template['image_id']:
+            official.add(bound['template_image_id'])
+    elif template['mode'] == 'prebaked' and (opening['qualify'] or not opening['base_image_id']):
+        raise ValueError('fresh qualification and imported images require an immutable numeric target binding')
+    for image_id in sorted(official):
+        images = ecs.call('DescribeImages', RegionId=region, ImageId=image_id, ImageOwnerAlias='system')['Images']['Image']
+        if len(images) != 1 or images[0].get('ImageId') != image_id or (
+                images[0].get('ImageOwnerAlias') != 'system' or images[0].get('Architecture') != 'x86_64'
+                or images[0].get('ImageFamily') != 'acs:ubuntu_24_04_x64'):
+            raise ValueError('base image is not the official Ubuntu 24.04 x86_64 release')
     if template['mode'] == 'prebaked' and not opening['qualify']:
-        key = f"{config['oss']['prefix']}/dev-images/{template['image_id']}/qualified.json"
+        # Existing warm templates embedded the custom image and its snapshots directly.
+        root = image_binding.target_root(config, template) if bound else image_binding.image_root(config, template['image_id'])
+        key = root + '/qualified.json'
         release = optional(oss, key)
-        expected = {'schema': 1, 'region': region, 'image_id': template['image_id'],
-                    'base_image_id': opening['base_image_id'], 'preparation_sha': opening['preparation_sha'],
-                    'template_id': template['id'], 'template_version': template['version']}
-        if not release or any(release.get(k) != v for k, v in expected.items()):
-            raise ValueError('image and fixed template have no matching qualified release record')
-        qualification = release.get('qualification', {})
-        archive = qualification.get('archive', {})
-        archive_root = config['oss']['prefix'] + '/dev-tasks/'
-        if (not isinstance(qualification.get('instance_id'), str) or not qualification['instance_id'].startswith('i-')
-                or not re.fullmatch(r'[0-9a-f]{40}', str(qualification.get('candidate_sha', '')))
-                or any(qualification.get(k) != 'passed' for k in ('sql', 'sdk_probe', 'cleanup'))
-                or qualification.get('compute') != 'released'
-                or not str(archive.get('key', '')).startswith(archive_root)
-                or not str(archive.get('key', '')).endswith('/evidence.tar.gz')
-                or not re.fullmatch(r'[0-9a-f]{64}', str(archive.get('sha256', '')))):
-            raise ValueError('qualified release lacks the original archived SQL, SDK, cleanup and release proof')
+        image_binding.verify_release(config, release, template, opening['base_image_id'], opening['preparation_sha'], bound)
     fields = ('ImageId', 'InstanceType', 'ZoneId', 'VSwitchId', 'SecurityGroupId', 'RamRoleName',
               'SystemDisk', 'SystemDisk.Size', 'SystemDisk.Category', 'SystemDisk.PerformanceLevel',
               'SystemDisk.DeleteWithInstance', 'DataDisks', 'VpcId', 'SpotStrategy', 'SpotDuration', 'InstanceChargeType', 'InternetMaxBandwidthOut')
     return {'template_id': template['id'], 'template_version': template['version'],
-            'launch': {k: launch[k] for k in fields if k in launch}, 'overrides': overrides, 'base_image_id': images[0]['ImageId']}
+            'launch': {k: launch[k] for k in fields if k in launch}, 'overrides': overrides, 'base_image_id': opening['base_image_id']}
 
 
 def launch_parameters(opening):
@@ -182,6 +190,10 @@ def launch_parameters(opening):
     overrides = {'RamRoleName': opening['role_name'], **{fields[k]: v for k, v in opening['launch_overrides'].items()}}
     if opening['template']['mode'] == 'cold':
         overrides['ImageId'] = opening['base_image_id']
+    elif bound := opening.get('image_binding'):
+        overrides['ImageId'] = bound['image_id']
+        if bound['data_disks']:
+            overrides['DataDisk'] = bound['data_disks']
     return overrides
 
 
@@ -298,6 +310,14 @@ def allocate(config, ecs, oss, opening, timeline, now, sleep):
     if 'Tapi' in timeline.marks and optional(oss, root + '/allocation-peer.json'):
         timeline.allocation_observation = 'concurrent_submission'
     check_role(ecs, opening, identifier)
+    if bound := opening.get('image_binding'):
+        if instance.get('InstanceType') != bound['instance_type']:
+            raise ValueError('actual instance type differs from its qualified numeric hardware template')
+        from .dev_storage import original_disks
+        disks = original_disks(config, ecs, identifier)
+        image_binding.verify_attached(bound, disks)
+        oss.put(root + '/running-disks.json', encode({'instance_id': identifier, 'disks': disks,
+                'binding_sha256': image_binding.digest(bound)}), write_once=True)
     overrides = opening['launch_overrides']
     if 'security_group_id' in overrides and overrides['security_group_id'] not in instance.get('SecurityGroupIds', {}).get('SecurityGroupId', []):
         raise ValueError('running instance security group differs from its explicit binding')

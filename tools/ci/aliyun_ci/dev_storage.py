@@ -32,8 +32,8 @@ def original_disks(config, ecs, instance_id):
         raise ValueError('ECS disk inventory is incomplete or belongs to another instance')
     if len([d for d in rows if d['Type'] == 'system']) != 1:
         raise ValueError('cannot identify the original system disk')
-    return [{k: d.get(k) for k in ('DiskId', 'Type', 'Device', 'Size', 'Category', 'PerformanceLevel',
-             'DeleteWithInstance', 'SourceSnapshotId')} for d in rows]
+    return sorted(({k: d.get(k) for k in ('DiskId', 'Type', 'Device', 'Size', 'Category', 'PerformanceLevel',
+                   'DeleteWithInstance', 'SourceSnapshotId', 'ImageId')} for d in rows), key=lambda disk: disk['Device'])
 
 
 def prepare_guest(config, ecs, opening, instance_id, execute_command):
@@ -45,6 +45,10 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command):
     if len(versions) != 1 or versions[0]['LaunchTemplateId'] != template['id'] or int(versions[0]['VersionNumber']) != template['version']:
         raise ValueError('data disk configuration belongs to another launch template')
     expected = (versions[0]['LaunchTemplateData'].get('DataDisks') or {}).get('DataDisk', [])
+    if bound := opening.get('image_binding'):
+        from .dev_image_binding import verify_attached
+        verify_attached(bound, disks)
+        expected = bound['data_disks']
     attached = [d for d in disks if d['Type'] == 'data']
     if not expected and not attached:
         return {'layout': 'system-only', 'disks': disks}

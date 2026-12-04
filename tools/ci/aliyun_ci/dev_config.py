@@ -61,6 +61,8 @@ def validate_development(data):
                   'base_image_id', 'instance_ram_role', 'oss', 'data', 'preparation_sha',
                   'template', 'ssh', 'deadline'), 'development deployment')
     for key in ('deployment_id', 'region', 'base_image_id', 'instance_ram_role'):
+        if key == 'base_image_id' and data[key] is None:
+            continue
         if not isinstance(data[key], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', data[key]):
             raise ValueError(f'invalid development {key}')
     if not re.fullmatch(r'[0-9]+', str(data['account_id'])):

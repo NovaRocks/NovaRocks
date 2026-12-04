@@ -18,7 +18,6 @@
 """Evidence constraints for the immutable development image and selected data disk."""
 import copy
 import hashlib
-from itertools import count
 import importlib.util
 import io
 import json
@@ -54,17 +53,22 @@ class ImageTest(unittest.TestCase):
         self.candidate={'image_id':'m-example','disks':dev_image.capture_disks(mappings,self.disks),
                         'builder_instance_id':'i-builder','preparation_sha':'a'*40,'home':'/home/dev',
                         'uid':1001,'gid':1001,'sdk_python':'/home/dev/venv/bin/python',
+                        'cargo_build_jobs':6,
+                        'worker_swap':{'path':'/swapfile','file_bytes':16*1024**3,'swappiness':60,
+                                       'activate_on_boot':True,'active':False},
                         'images':{k:{'id':'sha256:'+chr(97+i)*64} for i,k in enumerate(
                             ('iceberg-rest-oss','iceberg-spark-oss','rest-mv-oss'))}}
 
-    def test_warm_template_restores_all_data_and_preserves_original(self):
-        original=copy.deepcopy(self.base)
-        warm=dev_image.warm_parameters(self.base,self.candidate)
-        self.assertEqual(self.base,original)
-        self.assertEqual(warm['DataDisk'],[{**original['DataDisks']['DataDisk'][0],
-                                           'Device':'/dev/xvdb','SnapshotId':'s-data'}])
-        self.assertEqual((warm['SystemDisk.Size'],warm['ImageId'],warm['ImageOwnerAlias'],warm['SpotDuration']),
-                         (40,'m-example','self',0))
+    def test_numeric_template_preserves_hardware_and_restores_original_snapshots(self):
+        original = copy.deepcopy(self.base)
+        selected = {'id': 'lt-target', 'version': 5}
+        candidate = {**self.candidate, 'region': 'cn-beijing'}
+        bound = dev_image.binding.make_binding(self.base, candidate, selected)
+        self.assertEqual(self.base, original)
+        self.assertEqual(bound['data_disks'], [{**original['DataDisks']['DataDisk'][0],
+                                               'Device': '/dev/xvdb', 'SnapshotId': 's-data'}])
+        self.assertEqual((bound['system_disk']['Size'], bound['image_id'], bound['instance_type']),
+                         (40, 'm-example', 'ecs.e-c1m2.2xlarge'))
         with self.assertRaises(ValueError):
             dev_image.capture_disks([{'Device':'/dev/xvda','Size':'40','SnapshotId':'s-system'}], self.disks)
 
@@ -76,12 +80,15 @@ class ImageTest(unittest.TestCase):
                  'sha':'b'*40,'preparation_sha':candidate['preparation_sha'],'qualification_probe_uri':uri}
         reuse={k:candidate[k] for k in ('home','uid','gid','sdk_python')}
         reuse['images']={k:v['id'] for k,v in candidate['images'].items()}
+        fixture = {'cargo_build_jobs': '6', 'worker_swap': {
+            'path': '/swapfile', 'file_bytes': 16*1024**3, 'swappiness': 60, 'active': True}}
         probe={'uri':uri,'sha256':'a'*64,**{k:{'ok':True} for k in ('put','get','delete')},
                'stat':{'ok':True,'status':404,'exists':False}}
         def check(log=b'', new='i-new'):
             out=io.BytesIO()
             with tarfile.open(fileobj=out,mode='w:gz') as archive:
-                rows={'request.json':request,'end.json':end,'image-reuse.json':reuse,'sdk-probe.json':probe}
+                rows={'request.json':request,'end.json':end,'image-reuse.json':reuse,'sdk-probe.json':probe,
+                      'fixture.json':fixture}
                 for name,data in [(name,json.dumps(value).encode()) for name,value in rows.items()]+[('workload.log',log)]:
                     header=tarfile.TarInfo(name); header.size=len(data)
                     archive.addfile(header,io.BytesIO(data))
@@ -94,6 +101,10 @@ class ImageTest(unittest.TestCase):
             check(b'NOVA_FIXTURE_INPUT {"action":"derived_build"}\n')
         with self.assertRaises(ValueError):
             check(new='i-builder')
+        for different in ({'cargo_build_jobs': '12'}, {'worker_swap': {**fixture['worker_swap'], 'active': False}}):
+            with self.subTest(different=different), patch.dict(fixture, different), self.assertRaisesRegex(
+                    ValueError, 'worker resources'):
+                check()
         probe['stat']={'ok':False,'status':403}
         with self.assertRaises(ValueError):
             check()
@@ -123,23 +134,6 @@ class ImageTest(unittest.TestCase):
                 ecs, 'call', return_value=response), self.assertRaisesRegex(ValueError, 'captured template snapshot'):
             dev_storage.prepare_guest(deployment, ecs, {'template': selected}, 'i-warm',
                                       lambda *args: self.fail('must not touch a mismatched disk'))
-
-    def test_template_search_recovers_a_version_beyond_the_first_page(self):
-        ecs = ECS(config())
-        sequence = count(1)
-
-        def versions(action, **params):
-            self.assertEqual(action, 'DescribeLaunchTemplateVersions')
-            page = next(sequence)
-            self.assertEqual(params['PageNumber'], page)
-            rows = [{'LaunchTemplateId': 'lt-original', 'VersionNumber': i} for i in range(1, 51)]
-            if page == 2:
-                rows = [{'LaunchTemplateId': 'lt-original', 'VersionNumber': 51, 'VersionDescription': 'capture'}]
-            return {'TotalCount': 51, 'LaunchTemplateVersionSets': {'LaunchTemplateVersionSet': rows}}
-
-        with patch.object(ecs, 'call', side_effect=versions):
-            self.assertEqual(dev_image.template_version_by_description(ecs, 'cn-beijing', 'lt-original', 'capture'), 51)
-
 
 class CaptureECS(ECS):
     def __init__(self, deployment):

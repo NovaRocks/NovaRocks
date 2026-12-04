@@ -29,10 +29,12 @@ import tarfile
 import time
 
 from . import dev_cloud as cloud
+from . import dev_image_binding as binding
+from .dev_image_binding import image_root
 from .config import validate_config
 from .dev_task import close_dev, run_dev
-from .dev_timing import Timeline
-from .dev_transport import SSHGuest, preparation_archive
+from .dev_timing import Timeline, check_identity, first_query
+from .dev_transport import SSHGuest, guest_connection, preparation_archive
 from .image import run_command, wait_stopped
 from .lifecycle import UNKNOWN, delete_exact, tag_query
 from .plan import parse_time
@@ -48,6 +50,8 @@ def add_commands(sub):
     qualify.add_argument('--image-id', required=True)
     qualify.add_argument('--source', required=True, type=Path)
     qualify.add_argument('--sha', required=True)
+    imported = commands.add_parser('register-import', help='Register an existing self-owned Canonical image import')
+    imported.add_argument('--candidate', type=Path, required=True)
     for cmd in (bake, qualify):
         cmd.add_argument('--evidence-root', type=Path)
 
@@ -55,8 +59,11 @@ def add_commands(sub):
 def execute(config, args):
     from .sdk import adapters
     services = adapters(config)
+    if args.image_action == 'register-import':
+        value = register_import(config, services['ecs'], services['oss'], json.loads(args.candidate.read_text()))
+        return value, 0
     if config['template']['mode'] != 'cold':
-        raise ValueError('image maintenance requires the fixed original cold deployment')
+        raise ValueError('image build and qualification select a fixed numeric target from a cold deployment')
     options = {'evidence_root': args.evidence_root}
     if args.image_action == 'build':
         value = build(config, services['ecs'], services['oss'], build_id=args.build_id, **options)
@@ -64,12 +71,6 @@ def execute(config, args):
         value = qualify(config, services['ecs'], services['oss'], image_id=args.image_id,
                         source=args.source, sha=args.sha, **options)
     return value, 0
-
-
-def image_root(config, image_id):
-    if not re.fullmatch(r'm-[a-zA-Z0-9-]+', image_id):
-        raise ValueError('expected an exact custom ECS image ID')
-    return f"{config['oss']['prefix']}/dev-images/{image_id}"
 
 
 def get_version(ecs, region, template, version):
@@ -115,7 +116,9 @@ chmod 0644 "$base/bake.log"
         guest._cloud(shlex.join(['bash', '-ec', prepare, 'builder', work, user, digest,
                                  opening['preparation_sha'], home]), 'builder-prepare')
     finally:
-        log = guest._run(['bash', '-ec', 'if test -r "$1"; then cat "$1"; fi', 'read-log', work + '/bake.log'])
+        path = work + '/bake.log'
+        readable = guest._run(['sh', '-c', 'if test -r "$1"; then printf yes; fi', 'read-log', path])
+        log = guest.read_file(path) if readable == b'yes' else b''
         (timeline.directory / 'bake.log').write_bytes(log)
         digest_log = hashlib.sha256(log).hexdigest()
         log_key = key + '/logs/' + digest_log + '.log'
@@ -261,8 +264,9 @@ def build(config, ecs, oss, *, build_id, evidence_root=None, now=cloud.utcnow, s
                 archive = preparation_archive(config['preparation_sha'], timeline.directory)
                 instance = cloud.allocate(config, ecs, oss, opening, timeline, now, sleep)
                 identifier = instance['InstanceId']
-                guest = SSHGuest(config, ecs, opening, instance, timeline.directory, timeline, now, sleep)
-                facts = guest_bake(guest, archive, opening, timeline, oss, key)
+                with guest_connection(SSHGuest, config, ecs, opening, instance,
+                                      timeline.directory, timeline, now, sleep) as guest:
+                    facts = guest_bake(guest, archive, opening, timeline, oss, key)
                 disks = original_disks(config, ecs, identifier)
                 prepared = cloud.elect(oss, key + '/prepared.json', {
                     'instance_id': identifier, 'facts': facts, 'disks': disks})
@@ -311,106 +315,72 @@ def build(config, ecs, oss, *, build_id, evidence_root=None, now=cloud.utcnow, s
     return cloud.elect(oss, key + '/captured.json', value)
 
 
-def warm_parameters(source, candidate):
-    """Copy the operator's instance configuration and bind the exact captured data snapshots."""
-    nested = {'DataDisks': ('DataDisk','DataDisk'), 'Tags': ('Tag','Tag'),
-              'NetworkInterfaces': ('NetworkInterface','NetworkInterface'),
-              'SecurityGroupIds': ('SecurityGroupIds','SecurityGroupId')}
-    parameters = {}
-    for key, value in source.items():
-        if value in ('', None, [], {}):
-            continue
-        if key in nested:
-            field, item = nested[key]
-            value = value.get(item, []) if isinstance(value, dict) else value
-            if value:
-                parameters[field] = [dict(v) if isinstance(v,dict) else v for v in value]
-        else:
-            parameters[key] = value
-    disks = [d for d in candidate['disks'] if d['Type'] == 'data']
-    chosen = parameters.get('DataDisk', [])
-    if len(chosen) != len(disks):
-        raise ValueError('captured data disk count differs from the original template')
-    for requested in chosen:
-        matches = [d for d in disks if (not requested.get('Device') or requested['Device'] == d['Device'])
-                   and requested['Size'] == d['Size'] and requested['Category'] == d['Category']]
-        if len(matches) != 1 or not matches[0].get('SnapshotId'):
-            raise ValueError('data snapshot could not be bound to its original template disk')
-        original = matches[0]
-        requested.update(Device=original['Device'], SnapshotId=original['SnapshotId'])
-        disks.remove(original)
-    parameters.update(ImageId=candidate['image_id'], ImageOwnerAlias='self')
-    return parameters
+def check_build_profile(candidate):
+    repo = Path(__file__).resolve().parents[3]
+    source = subprocess.check_output(['git', '-C', repo, 'show',
+                                      candidate['preparation_sha'] + ':tools/dev/profiles/aliyun-ubuntu24-amd64.json'])
+    profile = json.loads(source)
+    if type(candidate.get('cargo_build_jobs')) is not int or candidate['cargo_build_jobs'] != profile['cargo_build_jobs']:
+        raise ValueError('image build parallelism differs from the pinned preparation profile')
 
 
-def template_version_by_description(ecs, region, identifier, description):
-    version = None
-    page = 1
-    seen = 0
-    while True:
-        reply = ecs.call('DescribeLaunchTemplateVersions', RegionId=region, LaunchTemplateId=identifier,
-                         PageSize=50, PageNumber=page, DetailFlag=False)
-        rows = reply['LaunchTemplateVersionSets']['LaunchTemplateVersionSet']
-        for row in rows:
-            if row['LaunchTemplateId'] != identifier:
-                raise ValueError('version search returned a different launch template')
-            if row.get('VersionDescription') == description:
-                if version is not None:
-                    raise ValueError('multiple template versions claim this custom image capture')
-                version = row['VersionNumber']
-        seen += len(rows)
-        if seen >= int(reply['TotalCount']):
-            return version
-        if not rows:
-            raise ValueError('incomplete launch template version inventory')
-        page += 1
+def register_import(config, ecs, oss, candidate):
+    """Register existing import evidence without taking ownership of its retained source instance."""
+    root = image_root(config, candidate['image_id'])
+    if (candidate.get('schema') != 1 or candidate['region'] != config['region']
+            or candidate.get('preparation_sha') != config['preparation_sha']
+            or candidate.get('os') != 'ubuntu-24.04' or candidate.get('architecture') != 'x86_64'
+            or (candidate.get('user'), candidate.get('home')) != (config['ssh']['user'], config['ssh']['home'])
+            or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}', candidate.get('build_id', ''))
+            or any(type(candidate.get(k)) is not int or candidate[k] <= 0 for k in ('uid','gid','cargo_build_jobs'))
+            or not all(candidate.get(k) for k in ('images','worker_swap','sdk_python','source_manual'))):
+        raise ValueError('import candidate differs from the declared Ubuntu development environment')
+    check_build_profile(candidate)
+    mappings = binding.captured_image(ecs, config['region'], candidate)
+    binding.verify_import(ecs, candidate, mappings)
+    oss.put(root + '/candidate.json', cloud.encode(candidate), write_once=True)
+    receipt = {'schema': 1, 'region': config['region'], 'image_id': candidate['image_id'],
+               'candidate_sha256': binding.digest(candidate), 'import_task': candidate['source_manual']['task_id'],
+               'source_instance_id': candidate['builder_instance_id'], 'compute': 'retained'}
+    oss.put(root + '/imported.json', cloud.encode(receipt), write_once=True)
+    return receipt
 
 
-def target_version(config, ecs, oss, candidate, observer):
-    template = candidate['source_template']
-    region, identifier = config['region'], template['id']
-    key = image_root(config, candidate['image_id']) + '/template'
-    source = get_version(ecs, region, identifier, template['version'])
-    desired = warm_parameters(source, candidate)
-    marker = 'novarocks-dev-' + hashlib.sha256(cloud.encode([template, candidate['image_id']])).hexdigest()[:32]
-    recorded = cloud.optional(oss, key + '.json')
-    if recorded:
-        version = recorded['version']
-    else:
-        intent = cloud.elect(oss, key + '-intent.json', {'observer': observer, 'description': marker})
-        if intent['description'] != marker:
-            raise ValueError('warm template publication differs from its original intent')
-        version = template_version_by_description(ecs, region, identifier, marker)
-        if version is None and intent['observer'] == observer:
-            result = ecs.call('CreateLaunchTemplateVersion', RegionId=region, LaunchTemplateId=identifier,
-                              VersionDescription=marker, **desired)
-            version = result['LaunchTemplateVersionNumber']
-        elif version is None:
-            raise RuntimeError('original warm template creation is unresolved; inspect its version description')
-    if type(version) is not int or version < 1:
-        raise ValueError('cloud did not return a numeric development template version')
-    reloaded = get_version(ecs,region,identifier,version)
-    comparisons = ('ImageId','InstanceType','ZoneId','VSwitchId','SystemDisk.Size','SystemDisk.Category',
-                   'SystemDisk.PerformanceLevel','SpotStrategy','SpotDuration','InternetMaxBandwidthOut')
-    if any(reloaded.get(k) != desired.get(k) for k in comparisons):
-        raise ValueError('published template hardware, disk or image differs from the original selection')
-    actual_disks = (reloaded.get('DataDisks') or {}).get('DataDisk',[])
-    if len(actual_disks) != len(desired.get('DataDisk', [])):
-        raise ValueError('published template has an unexpected number of data disks')
-    for active, expected in zip(actual_disks, desired.get('DataDisk',[])):
-        if any(active.get(k) != v for k,v in expected.items()):
-            raise ValueError('published template would not restore the original cloud disk')
-    selected = {'id': identifier,'version': version,'image_id': candidate['image_id'],'mode':'prebaked'}
-    return cloud.elect(oss, key + '.json', selected)
+def target_version(config, ecs, oss, candidate):
+    """Keep the selected numeric hardware template and publish only the image and disk binding."""
+    target = config['template']
+    if target['mode'] != 'cold':
+        raise ValueError('choose the numeric hardware template in a cold deployment')
+    source = get_version(ecs, config['region'], target['id'], target['version'])
+    if source.get('ImageId') not in (None, '', config['base_image_id'], candidate['image_id']):
+        raise ValueError('target template has an unrelated base image')
+    check_build_profile(candidate)
+    selected = {**target, 'image_id': candidate['image_id'], 'mode': 'prebaked'}
+    binding.captured_image(ecs, config['region'], candidate)
+    value = binding.make_binding(source, candidate, selected)
+    oss.put(binding.target_root(config, selected) + '/binding.json', cloud.encode(value), write_once=True)
+    return selected, value
 
 
-def qualification_proof(archive, candidate, run):
+def qualification_proof(archive, candidate, run, target=None):
     if hashlib.sha256(archive).hexdigest() != run['evidence']['sha256']:
         raise ValueError('qualification archive no longer matches its original readback')
     with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as source:
         def obj(member):
             return json.load(source.extractfile(member))
         request, end, reuse, probe = map(obj, ('request.json','end.json','image-reuse.json','sdk-probe.json'))
+        if target is not None:
+            if request.get('image_binding_sha256') != binding.digest(target) or request.get('test') != 'oss-smoke':
+                raise ValueError('qualification archive belongs to another numeric target binding or test')
+            verified = []
+            with source.extractfile('events.jsonl') as events:
+                for line in events:
+                    event = json.loads(line)
+                    if event.get('kind') == 'verified_step':
+                        check_identity(event, request)
+                        verified.append(first_query(event))
+            if verified != [True]:
+                raise ValueError('qualification archive lacks the original verified OSS query result')
         if (request['qualify'] is not True or request['image_id'] != candidate['image_id']
                 or request['sha'] != run['sha'] or request['preparation_sha'] != candidate['preparation_sha']
                 or request['instance_id'] != run['instance_id'] or request['image_mode'] != 'prebaked'
@@ -422,6 +392,14 @@ def qualification_proof(archive, candidate, run):
         if (reuse['images'] != {name: ref['id'] for name,ref in candidate['images'].items()}
                 or any(reuse.get(k) != candidate.get(k) for k in ('sdk_python','uid','gid','home'))):
             raise ValueError('the qualification instance did not reuse the captured image inputs')
+        fixture = obj('fixture.json')
+        expected_swap = candidate['worker_swap']
+        actual_swap = fixture['worker_swap']
+        if (expected_swap['active'] is not False or expected_swap['activate_on_boot'] is not True
+                or actual_swap['active'] is not True
+                or any(actual_swap[k] != expected_swap[k] for k in ('path', 'file_bytes', 'swappiness'))
+                or fixture['cargo_build_jobs'] != str(candidate['cargo_build_jobs'])):
+            raise ValueError('active worker resources differ from the captured development profile')
         if (probe['uri'] != request['qualification_probe_uri'] or not re.fullmatch('[0-9a-f]{64}', probe['sha256'])
                 or not all(probe[k].get('ok') is True for k in ('put','get','delete','stat'))
                 or probe['stat']['status'] != 404 or probe['stat']['exists'] is not False):
@@ -429,8 +407,11 @@ def qualification_proof(archive, candidate, run):
         with source.extractfile('workload.log') as logs:
             if any(line.startswith(b'NOVA_FIXTURE_INPUT ') for line in logs):
                 raise ValueError('qualification performed input repairs on a fresh prebaked image')
-    return {'instance_id': run['instance_id'],'candidate_sha': run['sha'],'archive': run['evidence'],
-            'sql': end['sql'],'sdk_probe': end['sdk_probe'],'cleanup': end['cleanup']}
+    proof = {'instance_id': run['instance_id'],'candidate_sha': run['sha'],'archive': run['evidence'],
+             'sql': end['sql'],'sdk_probe': end['sdk_probe'],'cleanup': end['cleanup']}
+    if target is not None:
+        proof['binding_sha256'] = binding.digest(target)
+    return proof
 
 
 def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
@@ -439,30 +420,40 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
     root = image_root(config, image_id)
     candidate = cloud.optional(oss,root + '/candidate.json')
     if (not candidate or candidate.get('region') != config['region'] or candidate.get('image_id') != image_id
-            or candidate.get('base_image_id') != config['base_image_id']
-            or candidate.get('source_template') != config['template']
             or candidate.get('preparation_sha') != config['preparation_sha']):
         raise ValueError('image has no matching original capture in the trusted control bucket')
-    captured = cloud.optional(oss, f"{config['oss']['prefix']}/dev-image-builds/{config['deployment_id']}/{candidate['build_id']}/captured.json")
-    if not captured or captured['image_id'] != image_id or captured.get('compute') != 'released':
-        raise ValueError('original image builder release is unconfirmed')
+    if candidate.get('source_manual'):
+        imported = cloud.optional(oss, root + '/imported.json')
+        if (candidate.get('base_image_id') is not None or not imported or imported.get('compute') != 'retained'
+                or imported.get('source_instance_id') != candidate['builder_instance_id']
+                or imported.get('candidate_sha256') != binding.digest(candidate)):
+            raise ValueError('manual import has no matching retained source and captured evidence')
+    else:
+        captured = cloud.optional(oss, f"{config['oss']['prefix']}/dev-image-builds/{config['deployment_id']}/{candidate['build_id']}/captured.json")
+        if (not candidate.get('base_image_id') or not captured or captured.get('compute') != 'released'
+                or any(captured.get(k) != v for k, v in candidate.items())):
+            raise ValueError('original image builder release is unconfirmed')
+    selected, target = target_version(config,ecs,oss,candidate)
+    root = binding.target_root(config, selected)
     release = cloud.optional(oss,root + '/qualified.json')
     if release:
+        binding.verify_release(config, release, selected, candidate.get('base_image_id'), config['preparation_sha'], target)
         if release['qualification']['candidate_sha'] != sha:
-            raise ValueError('image already has a qualified release for a different verification commit')
+            raise ValueError('target already has a qualified release for another verification input')
         return release
-    selected = target_version(config,ecs,oss,candidate,timeline.observer)
-    warm = validate_config({**config.data,'template':selected})
-    task = 'qualify-' + image_id
+    warm = validate_config({**config.data,'base_image_id':candidate.get('base_image_id'),'template':selected})
+    task = 'qualify-' + binding.digest(target)[:40]
     previous = cloud.optional(oss,root + '/qualification-proof.json')
-    if previous and previous['candidate_sha'] != sha:
-        raise ValueError('original image qualification targets a different commit')
+    if previous and (previous['candidate_sha'] != sha or previous.get('binding_sha256') != binding.digest(target)):
+        raise ValueError('original qualification proof targets a different commit or numeric template')
     if not previous:
         try:
             run = run_dev(warm,ecs,oss,task=task,source=source,sha=sha,test='oss-smoke',
                           qualify=True,evidence_root=local)
-            proof = qualification_proof(oss.get(run['evidence']['key']),candidate,run)
+            proof = qualification_proof(oss.get(run['evidence']['key']),candidate,run,target)
             previous = cloud.elect(oss,root + '/qualification-proof.json',proof)
+            if previous != proof:
+                raise ValueError('concurrent qualification proof has different original evidence')
         finally:
             closed = close_dev(warm,ecs,oss,task=task,evidence_root=local)
     else:
@@ -470,8 +461,10 @@ def qualify(config, ecs, oss, *, image_id, source, sha, evidence_root=None):
     if (closed.get('compute') != 'released' or closed.get('instance_id') != previous['instance_id']
             or closed.get('archive') != 'verified'):
         raise ValueError('fresh qualification instance release or archived round is unconfirmed')
-    release = {'schema':1,'region':config['region'],'image_id':image_id,'base_image_id':candidate['base_image_id'],
+    release = {'schema':2,'region':config['region'],'image_id':image_id,'base_image_id':candidate.get('base_image_id'),
                'preparation_sha':candidate['preparation_sha'],'template_id':selected['id'],
-               'template_version':selected['version'],'qualification':{**previous,'compute':'released'}}
+               'template_version':selected['version'],'binding_sha256':binding.digest(target),
+               'qualification':{**previous,'compute':'released'}}
     # This is the first record accepted by normal warm dev-run.
-    return cloud.elect(oss,root + '/qualified.json',release)
+    oss.put(root + '/qualified.json', cloud.encode(release), write_once=True)
+    return release

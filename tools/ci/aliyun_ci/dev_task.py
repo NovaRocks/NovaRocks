@@ -145,6 +145,9 @@ def make_request(opening, action, identifier):
                              'bucket': opening['data']['bucket'],
                              'root_prefix': f"{opening['data']['prefix']}/{task}/{attempt}/"},
             'deadline': opening['deadline'], 'qualify': opening['qualify']}
+    if opening.get('image_binding'):
+        from .dev_image_binding import digest
+        request['image_binding_sha256'] = digest(opening['image_binding'])
     if opening['qualify']:
         store = request['object_store']
         probe = uuid.uuid5(uuid.NAMESPACE_URL, f"{identifier}/{task}/{attempt}/{number}/{action['sha']}")
