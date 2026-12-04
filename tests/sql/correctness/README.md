@@ -44,7 +44,7 @@ authoritative current list.
 |---|---|---|---|
 | `aggregate` | `aggregate` | admission | suite; undeclared |
 | `analytic` | `window` | admission | suite; undeclared |
-| `analytic-exhaustive` | `window` | full<br>cost: Two exhaustive window frame matrices; run serially on native 1FE+3BE. | suite; undeclared |
+| `analytic-exhaustive` | `window` | full<br>cost: Two exhaustive window frame matrices; run serially on 1FE+3BE. | suite; undeclared |
 | `complex-type` | `collection.array` | admission | suite; undeclared |
 | `cte` | `cte` | admission | suite; undeclared |
 | `decimal` | `decimal` | admission | suite; undeclared |
@@ -55,23 +55,23 @@ authoritative current list.
 | `iceberg-compatibility` | `iceberg.interop` | admission | suite; undeclared |
 | `iceberg-ddl` | `iceberg.ddl` | admission | suite; undeclared |
 | `iceberg-dml` | `iceberg.dml` | admission | suite; undeclared |
-| `iceberg-hms` | `iceberg.interop` | full<br>fixture: Requires docker/iceberg-hive, Spark-authored HMS inputs, native 1FE+3BE and serial execution; Spark owns writes and cleanup. | suite; undeclared |
+| `iceberg-hms` | `iceberg.interop` | full<br>fixture: Requires docker/iceberg-hive, Spark-authored HMS inputs, 1FE+3BE and serial execution; Spark owns writes and cleanup. | suite; undeclared |
 | `iceberg-ivm` | `mv.refresh` | admission | suite; undeclared |
 | `iceberg-mv-apply` | `mv.refresh` | admission | suite; isolated |
 | `iceberg-rest` | `iceberg.dml` | admission | suite; undeclared |
-| `iceberg-rest-object-store` | `object-storage` | full<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture and native 1FE+3BE execution. | suite; undeclared |
+| `iceberg-rest-object-store` | `object-storage` | full<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture and 1FE+3BE execution. | suite; undeclared |
 | `join` | `join` | admission | suite; undeclared |
-| `lake-publication` | `iceberg.publication` | full<br>fixture: Requires a controlled publication Catalog fault fixture, native 1FE+3BE and serial execution. | suite; undeclared |
+| `lake-publication` | `iceberg.publication` | full<br>fixture: Requires a controlled publication Catalog fault fixture, 1FE+3BE and serial execution. | suite; undeclared |
 | `limit` | `limit` | admission | suite; undeclared |
-| `lnp-3a-mv-rebuild` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, native 1FE+3BE and serial execution. | suite; isolated |
-| `lnp-3c-runtime-cut` | `state.lifecycle` | full<br>cost: Native 1FE+3BE acceptance of runtime-state cut across an FE restart; run serially. | suite; undeclared |
-| `lnp-3d-mv-accelerator` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, Accelerator wipe/restart/isolation, native 1FE+3BE and serial execution. | suite; isolated |
+| `lnp-3a-mv-rebuild` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, 1FE+3BE and serial execution. | suite; isolated |
+| `lnp-3c-runtime-cut` | `state.lifecycle` | full<br>cost: 1FE+3BE acceptance of runtime-state cut across an FE restart; run serially. | suite; undeclared |
+| `lnp-3d-mv-accelerator` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, Accelerator wipe/restart/isolation, 1FE+3BE and serial execution. | suite; isolated |
 | `low-cardinality` | `dictionary` | admission | suite; undeclared |
 | `materialized-view` | `mv.lifecycle` | admission | suite; isolated |
-| `mv-publication-v11` | `mv.publication` | full<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, native 1FE+3BE and serial execution. | suite; undeclared |
+| `mv-publication-v11` | `mv.publication` | full<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, 1FE+3BE and serial execution. | suite; undeclared |
 | `mv-rewrite` | `mv.rewrite` | admission | suite; isolated |
-| `mv-storage-contract` | `mv.storage` | full<br>fixture: Requires private REST Catalog and MinIO, native 1FE+3BE and serial execution; covers MV document/storage recovery and operator continuation. | suite; undeclared |
-| `mv-storage-physical-occ` | `mv.publication` | full<br>fixture: Requires private REST Catalog and MinIO with an external target writer, native 1FE+3BE and serial execution. | suite; undeclared |
+| `mv-storage-contract` | `mv.storage` | full<br>fixture: Requires private REST Catalog and MinIO, 1FE+3BE and serial execution; covers MV document/storage recovery and operator continuation. | suite; undeclared |
+| `mv-storage-physical-occ` | `mv.publication` | full<br>fixture: Requires private REST Catalog and MinIO with an external target writer, 1FE+3BE and serial execution. | suite; undeclared |
 | `optimizer` | `optimizer.plan` | admission | suite; undeclared |
 | `optimizer-dist` | `optimizer.distribution` | admission | suite; undeclared |
 | `paimon` | `paimon` | full<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 | suite; undeclared |
@@ -82,13 +82,13 @@ authoritative current list.
 | `set-op` | `set-operation` | admission | suite; undeclared |
 | `sort` | `sort` | admission | suite; undeclared |
 | `sql-reject` | `sql.syntax` | admission | suite; undeclared |
-| `ssb` | `workload-query` | full<br>dataset: Requires a READY scale 1 SSB dataset, native 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
+| `ssb` | `workload-query` | full<br>dataset: Requires a READY scale 1 SSB dataset, 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
 | `statistics` | `statistics` | admission | suite; undeclared |
 | `subquery` | `subquery` | admission | suite; undeclared |
 | `table-function` | `table-function` | admission | suite; undeclared |
-| `tpc-ds` | `workload-query` | full<br>dataset: Requires a READY scale 1GB TPC-DS dataset, native 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
-| `tpc-h` | `workload-query` | full<br>dataset: Requires a READY scale 1 TPC-H dataset, native 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
-| `trino-reference` | `statistics` | full<br>fixture: Requires the declared Trino reference image, the shared REST/MinIO fixture and native 1FE+3BE | suite; undeclared |
+| `tpc-ds` | `workload-query` | full<br>dataset: Requires a READY scale 1GB TPC-DS dataset, 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
+| `tpc-h` | `workload-query` | full<br>dataset: Requires a READY scale 1 TPC-H dataset, 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
+| `trino-reference` | `statistics` | full<br>fixture: Requires the declared Trino reference image, the shared REST/MinIO fixture and 1FE+3BE | suite; undeclared |
 <!-- sql-suite-map:end -->
 
 The table shows each suite's default primary feature. See the

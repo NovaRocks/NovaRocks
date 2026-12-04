@@ -714,7 +714,9 @@ Iceberg file, manifest, and partition elimination during scans
 
 **System primary**
 
+- `system-scenario:connector/iceberg-manifest-pruning`
 - `system-scenario:connector/predicate-page-index-pruning`
+- `system-scenario:connector/static-page-index-defaults`
 
 ### `iceberg.publication`
 
@@ -812,9 +814,9 @@ Iceberg REST catalog integration and request behavior
 **System secondary**
 
 - `system-scenario:connector/vended-credential-write-outcome`
-- `system-scenario:native-trust/vended-credential-transport-parity`
-- `system-scenario:native-trust/vended-credential-transport-parity-automatic`
-- `system-scenario:native-trust/vended-credential-transport-parity-pem`
+- `system-scenario:rpc-trust/vended-credential-transport-parity`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem`
 
 ### `iceberg.schema`
 
@@ -1248,12 +1250,12 @@ Native request bounds, admission, and concurrent control
 
 **System primary**
 
-- `system-scenario:native-ingress/async-scheduling-pressure`
-- `system-scenario:native-ingress/blocking-saturation-control`
-- `system-scenario:native-ingress/current-gate-observation`
-- `system-scenario:native-ingress/outer-preflight-rejection`
-- `system-scenario:native-ingress/partial-body-deadline`
-- `system-scenario:native-ingress/query-message-bounds`
+- `system-scenario:rpc-ingress/async-scheduling-pressure`
+- `system-scenario:rpc-ingress/blocking-saturation-control`
+- `system-scenario:rpc-ingress/current-gate-observation`
+- `system-scenario:rpc-ingress/outer-preflight-rejection`
+- `system-scenario:rpc-ingress/partial-body-deadline`
+- `system-scenario:rpc-ingress/query-message-bounds`
 
 ### `native.trust`
 
@@ -1261,20 +1263,20 @@ Role-local transport authentication and authorization
 
 **System primary**
 
-- `system-scenario:native-trust/automatic-dns`
-- `system-scenario:native-trust/automatic-encoded-ip`
-- `system-scenario:native-trust/directional-automatic-dns`
-- `system-scenario:native-trust/directional-pem-ip`
-- `system-scenario:native-trust/directional-plaintext-ip`
-- `system-scenario:native-trust/pem-encoded-ip`
-- `system-scenario:native-trust/pem-ip`
-- `system-scenario:native-trust/plaintext-ip`
-- `system-scenario:native-trust/reject-automatic-pem-mismatch`
-- `system-scenario:native-trust/reject-jwt-domain-mismatch`
-- `system-scenario:native-trust/reject-plaintext-tls-mismatch`
-- `system-scenario:native-trust/vended-credential-transport-parity`
-- `system-scenario:native-trust/vended-credential-transport-parity-automatic`
-- `system-scenario:native-trust/vended-credential-transport-parity-pem`
+- `system-scenario:rpc-trust/automatic-dns`
+- `system-scenario:rpc-trust/automatic-encoded-ip`
+- `system-scenario:rpc-trust/directional-automatic-dns`
+- `system-scenario:rpc-trust/directional-pem-ip`
+- `system-scenario:rpc-trust/directional-plaintext-ip`
+- `system-scenario:rpc-trust/pem-encoded-ip`
+- `system-scenario:rpc-trust/pem-ip`
+- `system-scenario:rpc-trust/plaintext-ip`
+- `system-scenario:rpc-trust/reject-automatic-pem-mismatch`
+- `system-scenario:rpc-trust/reject-jwt-domain-mismatch`
+- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch`
+- `system-scenario:rpc-trust/vended-credential-transport-parity`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem`
 
 ### `object-storage`
 
@@ -1457,10 +1459,10 @@ Admission limits for compiled plan packages and constant payloads
 
 **System primary**
 
-- `system-scenario:native-creation/default-optional-fold`
-- `system-scenario:native-creation/default-static-values`
-- `system-scenario:native-creation/large-static-values`
-- `system-scenario:native-creation/oversize-fragment-refusal`
+- `system-scenario:task-creation/default-optional-fold`
+- `system-scenario:task-creation/default-static-values`
+- `system-scenario:task-creation/large-static-values`
+- `system-scenario:task-creation/oversize-fragment-refusal`
 
 ### `projection`
 
@@ -1514,8 +1516,13 @@ Runtime query memory attribution and retention
 
 **System primary**
 
+- `system-scenario:execution-failure/heterogeneous-node-query-limits`
 - `system-scenario:memory-attribution/observation-families`
-- `system-scenario:native-creation/creation-payload-lifetime`
+- `system-scenario:task-creation/creation-payload-lifetime`
+- `system-scenario:task-creation/replacement-memory-60-60-released`
+- `system-scenario:task-creation/replacement-memory-60-60-retained`
+- `system-scenario:task-creation/replacement-memory-70-50-released`
+- `system-scenario:task-creation/replacement-memory-70-50-retained`
 - `system-scenario:task-execution/cte-retained-query-limit`
 
 **System secondary**
@@ -1540,8 +1547,8 @@ Query recovery or explicit failure after execution participants exit
 - `system-scenario:execution-failure/resource-recovery-policy`
 - `system-scenario:membership/pre-ready-dml-no-recovery`
 - `system-scenario:membership/pre-ready-replan`
-- `system-scenario:native-creation/fixed-plan-recovery`
 - `system-scenario:query-lifecycle/no-effect-read-after-backend-exit`
+- `system-scenario:task-creation/fixed-plan-recovery`
 
 ### `query.result`
 
@@ -1556,17 +1563,17 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:result-delivery/installed-root-replay-final-ack-interference`
 - `system-scenario:result-delivery/installed-root-zero-ack-normal-wire`
 - `system-scenario:result-delivery/interrupted-large-body-replay`
-- `system-scenario:result-delivery/large-row-cross-native-segment`
+- `system-scenario:result-delivery/large-row-cross-segment`
 - `system-scenario:result-delivery/many-small-rows-cross-segment`
 - `system-scenario:result-delivery/minimum-new-row-normal-wire`
-- `system-scenario:result-delivery/native-root-reply-kind-refusal`
-- `system-scenario:result-delivery/native-root-reply-prefix-only-refusal`
-- `system-scenario:result-delivery/native-root-reply-profile-refusal`
-- `system-scenario:result-delivery/native-root-reply-valid-row-prefix-suffix-refusal`
 - `system-scenario:result-delivery/one-byte-continuation-normal-wire`
 - `system-scenario:result-delivery/producer-exit-participation-retention`
 - `system-scenario:result-delivery/producer-wait-query-deadline-separation`
 - `system-scenario:result-delivery/root-read-profile-kind-refusal`
+- `system-scenario:result-delivery/root-reply-kind-refusal`
+- `system-scenario:result-delivery/root-reply-prefix-only-refusal`
+- `system-scenario:result-delivery/root-reply-profile-refusal`
+- `system-scenario:result-delivery/root-reply-valid-row-prefix-suffix-refusal`
 - `system-scenario:result-delivery/slow-client-progress`
 - `system-scenario:result-delivery/unread-client-progress`
 
@@ -1679,9 +1686,9 @@ Runtime filter generation, delivery, and safe application
 
 **System secondary**
 
-- `system-scenario:native-trust/directional-automatic-dns`
-- `system-scenario:native-trust/directional-pem-ip`
-- `system-scenario:native-trust/directional-plaintext-ip`
+- `system-scenario:rpc-trust/directional-automatic-dns`
+- `system-scenario:rpc-trust/directional-pem-ip`
+- `system-scenario:rpc-trust/directional-plaintext-ip`
 
 ### `scalar-function`
 
@@ -1857,6 +1864,8 @@ SQL session configuration and property semantics
 
 **System secondary**
 
+- `system-scenario:connector/static-page-index-defaults`
+- `system-scenario:execution-failure/heterogeneous-node-query-limits`
 - `system-scenario:query-output/single-statement-and-effects`
 - `system-scenario:trino-protocol/session-effects`
 - `system-scenario:trino-protocol/shared-client-session-and-control`
@@ -1914,7 +1923,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 **System primary**
 
-- `system-scenario:statistics/native-aggregate-and-collect-on-write`
+- `system-scenario:statistics/aggregate-and-collect-on-write`
 
 ### `subquery`
 
@@ -1985,17 +1994,24 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:execution-failure/participation-owner-panic-isolation`
 - `system-scenario:execution-failure/participation-owner-panic-retained-expiry`
 - `system-scenario:execution-failure/participation-owner-panic-retained-isolation`
-- `system-scenario:native-creation/accepted-preparation-control-races`
-- `system-scenario:native-creation/frozen-replay-and-membership`
-- `system-scenario:native-creation/normal-close-byte-capacity`
-- `system-scenario:native-creation/normal-close-count-capacity`
-- `system-scenario:native-ingress/registry-contention-control`
 - `system-scenario:query-concurrency/late-participation-lease-expiry`
 - `system-scenario:query-concurrency/remote-cleanup-retires`
 - `system-scenario:query-lifecycle/distributed-baseline`
 - `system-scenario:query-lifecycle/nid-2-create-receipt-foreign-task`
 - `system-scenario:query-lifecycle/nid-2-create-rejected`
 - `system-scenario:query-lifecycle/nid-2-foreign-status-process`
+- `system-scenario:rpc-ingress/registry-contention-control`
+- `system-scenario:task-creation/accepted-preparation-control-races`
+- `system-scenario:task-creation/frozen-replay-and-membership`
+- `system-scenario:task-creation/normal-close-byte-capacity`
+- `system-scenario:task-creation/normal-close-count-capacity`
+
+**System secondary**
+
+- `system-scenario:task-creation/replacement-memory-60-60-released`
+- `system-scenario:task-creation/replacement-memory-60-60-retained`
+- `system-scenario:task-creation/replacement-memory-70-50-released`
+- `system-scenario:task-creation/replacement-memory-70-50-retained`
 
 ### `task.preparation`
 
@@ -2003,10 +2019,10 @@ Task preparation admission, resource custody, and independent progress
 
 **System primary**
 
-- `system-scenario:native-creation/preparation-byte-capacity`
-- `system-scenario:native-creation/preparation-cross-backend-nonparking`
-- `system-scenario:native-creation/preparation-fifo-capacity`
-- `system-scenario:native-creation/preparation-same-batch-fast-slow`
+- `system-scenario:task-creation/preparation-byte-capacity`
+- `system-scenario:task-creation/preparation-cross-backend-nonparking`
+- `system-scenario:task-creation/preparation-fifo-capacity`
+- `system-scenario:task-creation/preparation-same-batch-fast-slow`
 
 ### `trino.client`
 
