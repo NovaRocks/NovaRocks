@@ -229,4 +229,3 @@ class WorkbenchTests(unittest.TestCase):
                     self.assertEqual((operation, file), ('upload', source.resolve()))
                     self.assertTrue(staged.startswith(target + '/.workbench-'))
                     self.assertEqual(remote.call_args.args[0][-2], staged)
-

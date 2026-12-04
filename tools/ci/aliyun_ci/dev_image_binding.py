@@ -21,6 +21,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
+# Design: ADR-0299 (docs/adr/ADR-0299-separate-development-images-from-task-work-disks.md)
 SYSTEM_TOOLS = 'system-tools'
 
 
