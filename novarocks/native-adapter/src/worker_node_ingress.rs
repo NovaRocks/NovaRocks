@@ -57,6 +57,7 @@ type Receipt = proto::TaskOperationReceipt;
 pub struct WorkerNodeTaskIngress {
     control: WorkerTaskControl,
     static_package_admission: Arc<StaticPackageAdmission>,
+    participation_host: Arc<crate::backend_task_execution::NativeParticipationHost>,
     #[cfg(novarocks_dev_controls)]
     test_controls: std::sync::OnceLock<Arc<crate::test_controls::NativeTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -68,10 +69,12 @@ impl WorkerNodeTaskIngress {
     pub fn new(
         control: WorkerTaskControl,
         static_package_admission: Arc<StaticPackageAdmission>,
+        participation_host: Arc<crate::backend_task_execution::NativeParticipationHost>,
     ) -> Arc<Self> {
         Arc::new(Self {
             control,
             static_package_admission,
+            participation_host,
             #[cfg(novarocks_dev_controls)]
             test_controls: std::sync::OnceLock::new(),
             #[cfg(novarocks_dev_controls)]
@@ -260,8 +263,8 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 };
                 let result = match request {
                     UpdateParticipation::Establish(request) => {
-                        #[cfg(novarocks_dev_controls)]
                         let participation = request.participation();
+                        let query_deadline = request.query_deadline();
                         #[cfg(novarocks_dev_controls)]
                         if let Some(controls) = self.test_controls.get() {
                             crate::task_protocol_fault::arm_restart_after_establish_participation(
@@ -271,9 +274,22 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         }
                         return match self.control.establish(request, deadline).await {
                             Ok(original) => {
+                                check_operation(identity, original.operation())?;
+                                if let (
+                                    Some(query_deadline),
+                                    WorkerControlReplyBody::Participation(ack),
+                                ) = (query_deadline, original.body())
+                                    && ack.receipt.participation() == participation
+                                    && matches!(
+                                        ack.outcome,
+                                        OperationOutcome::Accepted | OperationOutcome::Idempotent
+                                    )
+                                {
+                                    self.participation_host
+                                        .shorten_query_deadline(participation, query_deadline);
+                                }
                                 #[cfg(novarocks_dev_controls)]
                                 if let Some(controls) = self.test_controls.get() {
-                                    check_operation(identity, original.operation())?;
                                     if let WorkerControlReplyBody::Participation(ack) =
                                         original.body()
                                     {

@@ -312,6 +312,14 @@ impl ExecutionRuntime {
         Arc::clone(&self.driver_executor)
     }
 
+    /// Reconsider the parked drivers that share this exact Participation clock.
+    pub fn query_deadline_shortened(
+        &self,
+        clock: &crate::runtime::query_options::InstalledQueryDeadline,
+    ) {
+        self.driver_executor.query_deadline_shortened(clock);
+    }
+
     /// Stop accepting driver work and wait a bounded time for driver scheduling
     /// threads to join. A reaper retains join ownership after a timeout.
     /// Application shutdown invokes this before releasing the runtime owner.

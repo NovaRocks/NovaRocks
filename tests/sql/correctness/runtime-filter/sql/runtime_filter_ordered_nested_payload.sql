@@ -28,8 +28,8 @@ INSERT INTO ${case_db}.rf_ordered_nested_payload VALUES
     ROW(1, [10]), ROW(1, [20]), ROW(2, [30]), ROW(3, [40]);
 
 -- Keep the complete-group ordered-filter candidate instead of preagg pruning.
-SET SESSION disable_optimizer_rules = 'PushDownTopNToPreAgg';
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
+SET SESSION enable_dynamic_filtering = true;
 -- @explain_contains=LOCAL TOP-N (limit=2, offset=0)
 -- @explain_contains=HASH AGGREGATE (GLOBAL, group by: [k])
 -- @explain_contains=columns: k, a
@@ -38,11 +38,11 @@ SELECT k, COUNT(a) AS array_count
 FROM ${case_db}.rf_ordered_nested_payload
 GROUP BY k ORDER BY k LIMIT 2;
 
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 SELECT k, COUNT(a) AS array_count
 FROM ${case_db}.rf_ordered_nested_payload
 GROUP BY k ORDER BY k LIMIT 2;
 
-SET SESSION enable_global_runtime_filter = true;
-SET SESSION disable_optimizer_rules = '';
+SET SESSION enable_dynamic_filtering = true;
+SET SESSION novarocks_disable_optimizer_rules = '';
 DROP TABLE ${case_db}.rf_ordered_nested_payload;

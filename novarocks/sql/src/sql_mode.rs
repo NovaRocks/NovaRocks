@@ -104,7 +104,7 @@ impl SqlMode {
     }
 }
 
-pub const DEFAULT_RECURSIVE_CTE_MAX_DEPTH: i32 = 5;
+pub const DEFAULT_RECURSIVE_CTE_MAX_DEPTH: i32 = 10;
 
 /// Session expressions read the admitted caller even when resolving names
 /// against a stored view's namespace.
@@ -154,13 +154,11 @@ impl SqlSemanticSettings {
     pub fn has_default_computation_semantics(&self) -> bool {
         let Self {
             sql_mode,
-            recursive_cte_max_depth,
+            recursive_cte_max_depth: _,
             statement_time: _,
             statement_session: _,
         } = self;
         sql_mode.consumed_bits == DEFAULT_SQL_MODE_BITS
-            && recursive_cte_max_depth.unwrap_or(DEFAULT_RECURSIVE_CTE_MAX_DEPTH)
-                == DEFAULT_RECURSIVE_CTE_MAX_DEPTH
     }
 
     /// Use the computation fixed for an MV while retaining the statement's
@@ -168,11 +166,12 @@ impl SqlSemanticSettings {
     pub fn with_default_computation_semantics(self) -> Self {
         let Self {
             sql_mode: _,
-            recursive_cte_max_depth: _,
+            recursive_cte_max_depth,
             statement_time,
             statement_session,
         } = self;
         Self {
+            recursive_cte_max_depth,
             statement_time,
             statement_session,
             ..Self::default()
@@ -426,7 +425,7 @@ mod tests {
                 .has_default_computation_semantics()
         );
         assert!(
-            !defaults
+            defaults
                 .with_recursive_cte_max_depth(DEFAULT_RECURSIVE_CTE_MAX_DEPTH + 1)
                 .has_default_computation_semantics()
         );
@@ -452,7 +451,7 @@ mod tests {
             .with_default_computation_semantics();
 
         assert!(settings.has_default_computation_semantics());
-        assert_eq!(settings.recursive_cte_max_depth(), None);
+        assert_eq!(settings.recursive_cte_max_depth(), Some(2));
         assert_eq!(settings.statement_session(), Some(&session));
         assert_eq!(settings.statement_time(), Some(time));
     }

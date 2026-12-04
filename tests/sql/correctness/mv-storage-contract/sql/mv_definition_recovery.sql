@@ -12,7 +12,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE source_table (id BIGINT NOT NULL, v BIGINT) WITH (format_version = 3);
 INSERT INTO source_table VALUES (1, 10);
 CREATE MATERIALIZED VIEW target_mv AS SELECT id, v FROM source_table;

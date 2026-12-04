@@ -149,7 +149,7 @@ pub(super) fn run(
     ))?;
     // Only seeding is singleton. The original ORDER BY shape also gathers
     // the generated input, and the following observations verify the outcome.
-    control.execute("SET SESSION pipeline_dop = 1")?;
+    control.execute("SET SESSION novarocks_pipeline_dop = 1")?;
     let seed_result = control.execute(format!(
         "INSERT INTO {table} SELECT sequential_number,sequential_number \
          FROM TABLE(sequence(1,{SEED_ROWS})) ORDER BY sequential_number"
@@ -172,7 +172,7 @@ pub(super) fn run(
         "row-level source file differs from original live metadata: {before:?}"
     );
     let old_file = row_files[0].0.as_str();
-    control.execute(format!("SET SESSION pipeline_dop={dop}"))?;
+    control.execute(format!("SET SESSION novarocks_pipeline_dop={dop}"))?;
 
     let before_writers = all_write_counters(context)?;
     super::dop_observation::mutate_observed(

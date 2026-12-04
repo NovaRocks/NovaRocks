@@ -159,6 +159,14 @@ pub mod domain {
     pub const EXPRESSION: NonZeroU16 = NonZeroU16::new(26).unwrap();
 }
 
+pub mod memory_reason {
+    use super::{FailureReason, domain};
+    use std::num::NonZeroU16;
+
+    pub const NODE_QUERY_LIMIT: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(12).unwrap());
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ResourceScope {
     Request,

@@ -31,7 +31,7 @@ INSERT INTO ${case_db}.t_dnn_ar
     FROM TABLE(sequence(1, 2000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.t_dnn_al;
 ANALYZE ${case_db}.t_dnn_ar;
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.v
 FROM ${case_db}.t_dnn_al l
 WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.t_dnn_ar r WHERE l.k = r.k);

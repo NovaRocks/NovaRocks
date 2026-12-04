@@ -1092,7 +1092,11 @@ mod tests {
 
         let registry = SessionPropertyRegistry::new().unwrap();
         let mut inputs = SessionPropertyInputs::default();
-        inputs.insert(registry.prepare_system_header("pipeline_dop", "2").unwrap());
+        inputs.insert(
+            registry
+                .prepare_system_header("novarocks_pipeline_dop", "2")
+                .unwrap(),
+        );
         let context = RequestContext::admit(
             RequestAdmission::new(
                 None,
@@ -1113,7 +1117,10 @@ mod tests {
             context.session().property_inputs(),
             execution_inputs
         ));
-        assert_eq!(execution_inputs.raw_system_value("pipeline_dop"), Some("2"));
+        assert_eq!(
+            execution_inputs.raw_system_value("novarocks_pipeline_dop"),
+            Some("2")
+        );
     }
 
     #[test]

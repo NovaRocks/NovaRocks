@@ -24,10 +24,10 @@ INSERT INTO ${case_db}.temporal_build VALUES (TIMESTAMP '1969-12-31 23:59:59.999
 INSERT INTO ${case_db}.temporal_build VALUES (TIMESTAMP '2024-01-01 00:00:00.000000001 UTC', 102);
 INSERT INTO ${case_db}.temporal_build VALUES (TIMESTAMP '2024-01-01 00:00:00.000000003 UTC', 103);
 
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
-SET SESSION global_runtime_filter_build_max_size = 10737418240;
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION disable_optimizer_rules = 'FoldConstant';
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 -- @explain_contains=PARTITION: HASH_PARTITIONED

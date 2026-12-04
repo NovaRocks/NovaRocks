@@ -2293,7 +2293,7 @@ impl Scenario for DistributedWriterRowLevel {
 
         context.action("observe distributed position aggregation and the singleton materializer");
         control.execute(format!(
-            "SET SESSION pipeline_dop={}",
+            "SET SESSION novarocks_pipeline_dop={}",
             row_level_contract::INITIAL_DELETE_DOP
         ))?;
         let before = all_write_counters(context)?;

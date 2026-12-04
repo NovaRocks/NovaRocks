@@ -70,6 +70,7 @@ mod predicate_tests;
     reason = "The T4 typed-query contract flip wires this staged pre-analysis module."
 )]
 pub(crate) mod query_prepass;
+mod recursive_cte;
 mod resolve_expr;
 pub(crate) use resolve_expr::{
     unsupported_call_facts, unsupported_control_expression_reason, unsupported_predicate_reason,
@@ -153,7 +154,7 @@ pub(crate) fn simple_group_by_expressions(
 // ---------------------------------------------------------------------------
 
 /// Analyze a parsed SQL query and produce a fully resolved query IR,
-/// along with a registry of all non-recursive CTE definitions.
+/// along with the bound CTE definitions and private recursion inputs.
 #[cfg(test)]
 pub(crate) fn analyze(
     query: &ast::Query,
@@ -609,7 +610,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         query_semantics = crate::sql_mode::query_sql_semantics(sql_semantics, query)?;
         &query_semantics
     };
-    let query = query_prepass::preanalyze_with_semantics(query.clone(), sql_semantics)?;
+    let query = query_prepass::preanalyze(query.clone())?;
     let materialized_source = materialized
         .map(|source| source.loan(&query, control))
         .transpose()
@@ -775,6 +776,7 @@ impl GroupingSyntax {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum QueryAnalysisPurpose {
     Ordinary,
+    ViewDefinition,
     MaterializedViewDefinition,
     PrivateAggregateMaintenance,
 }
@@ -782,6 +784,10 @@ pub(crate) enum QueryAnalysisPurpose {
 impl QueryAnalysisPurpose {
     fn is_mv_definition(self) -> bool {
         matches!(self, Self::MaterializedViewDefinition)
+    }
+
+    fn is_view_definition(self) -> bool {
+        matches!(self, Self::ViewDefinition)
     }
 
     fn materializes_mv_sketch_accuracy(self) -> bool {
@@ -1174,6 +1180,7 @@ impl<'a> AnalyzerContext<'a> {
     fn build_with_clause_context(
         &self,
         with_clause: &ast::With,
+        owner: &ast::Query,
     ) -> Result<(AnalyzerContext<'a>, Vec<crate::analysis::cte::CteId>), AnalyzeError> {
         let mut pending_ctes = self.pending_ctes.clone();
         for cte in &with_clause.ctes {
@@ -1205,7 +1212,7 @@ impl<'a> AnalyzerContext<'a> {
         };
         let mut local_cte_ids = Vec::with_capacity(with_clause.ctes.len());
 
-        for cte in &with_clause.ctes {
+        for (index, cte) in with_clause.ctes.iter().enumerate() {
             self.check_control()?;
             let name = cte.name.value.to_lowercase();
             pending_ctes.remove(&name);
@@ -1217,7 +1224,19 @@ impl<'a> AnalyzerContext<'a> {
                     cte.span,
                 ));
             }
-            let mut resolved_cte = child_ctx.analyze_query(&cte.query)?;
+            let definition = if with_clause.recursive {
+                query_prepass::recursive_cte_definition(cte)?
+            } else {
+                None
+            };
+            let mut resolved_cte = match definition {
+                Some(definition) => child_ctx.analyze_recursive_cte(
+                    cte,
+                    definition,
+                    query_prepass::cte_is_used(&name, &with_clause.ctes[index + 1..], owner),
+                )?,
+                None => child_ctx.analyze_query(&cte.query)?,
+            };
             crate::analysis::schema::apply_column_aliases(
                 &mut resolved_cte.output_columns,
                 cte.columns.as_deref().unwrap_or(&[]),
@@ -1229,7 +1248,7 @@ impl<'a> AnalyzerContext<'a> {
                 name.clone(),
                 resolved_cte,
                 output_columns,
-            );
+            )?;
 
             child_ctx.ctes.insert(name, cte_id);
             local_cte_ids.push(cte_id);
@@ -1250,7 +1269,7 @@ impl<'a> AnalyzerContext<'a> {
     ) -> Result<ResolvedQuery, AnalyzeError> {
         let modifiers = helpers::query_modifiers(query)?;
         let (maybe_child_ctx, local_cte_ids) = if let Some(ref with_clause) = query.with {
-            let (child_ctx, local_cte_ids) = self.build_with_clause_context(with_clause)?;
+            let (child_ctx, local_cte_ids) = self.build_with_clause_context(with_clause, query)?;
             (Some(child_ctx), local_cte_ids)
         } else {
             (None, Vec::new())
@@ -1472,79 +1491,99 @@ impl<'a> AnalyzerContext<'a> {
         for (operator, distinct, right, span) in operations {
             self.check_control()?;
             let right_query = self.analyze_set_operand(right)?;
-            let left_cols = &left_query.output_columns;
-            let right_cols = &right_query.output_columns;
-            if left_cols.len() != right_cols.len() {
-                return Err(AnalyzeError::invalid_query_shape(
+            left_query =
+                self.combine_set_operands(left_query, right_query, operator, distinct, span)?;
+        }
+        Ok((left_query.body, left_query.output_columns))
+    }
+
+    fn combine_set_operands(
+        &self,
+        left_query: ResolvedQuery,
+        right_query: ResolvedQuery,
+        operator: ast::SetOperator,
+        distinct: bool,
+        span: novarocks_parser::Span,
+    ) -> Result<ResolvedQuery, AnalyzeError> {
+        let left_cols = &left_query.output_columns;
+        let right_cols = &right_query.output_columns;
+        if left_cols.len() != right_cols.len() {
+            return Err(AnalyzeError::invalid_query_shape(
+                format!(
+                    "set operation column count mismatch: left has {}, right has {}",
+                    left_cols.len(),
+                    right_cols.len()
+                ),
+                span,
+            ));
+        }
+        let mut output_cols = Vec::new();
+        output_cols.try_reserve(left_cols.len()).map_err(|_| {
+            AnalyzeError::control(novarocks_type_contract::CompileControlError::ResourceExhausted)
+        })?;
+        self.factory
+            .borrow_mut()
+            .try_reserve_columns(left_cols.len())
+            .map_err(AnalyzeError::control)?;
+        for (ordinal, (lc, rc)) in left_cols.iter().zip(right_cols).enumerate() {
+            self.check_control()?;
+            let value_type = helpers::assignment_common_value_type(
+                &lc.value_type,
+                &rc.value_type,
+                self.control,
+            )?;
+            if value_type.value_type().contains_json_leaf()
+                && (operator != ast::SetOperator::Union
+                    || distinct
+                        && value_type.logical_type()
+                            != novarocks_type_contract::ValueLogicalType::Json)
+            {
+                let operation = match operator {
+                    ast::SetOperator::Union => "UNION DISTINCT",
+                    ast::SetOperator::Intersect => "INTERSECT",
+                    ast::SetOperator::Except => "EXCEPT",
+                };
+                return Err(AnalyzeError::unsupported_query_shape(
                     format!(
-                        "set operation column count mismatch: left has {}, right has {}",
-                        left_cols.len(),
-                        right_cols.len()
+                        "{operation} output column {} has an unsupported JSON key type",
+                        ordinal + 1
                     ),
                     span,
                 ));
             }
-            let mut output_cols = Vec::with_capacity(left_cols.len());
-            for (ordinal, (lc, rc)) in left_cols.iter().zip(right_cols).enumerate() {
-                self.check_control()?;
-                let value_type = helpers::assignment_common_value_type(
-                    &lc.value_type,
-                    &rc.value_type,
-                    self.control,
-                )?;
-                if value_type.value_type().contains_json_leaf()
-                    && (operator != ast::SetOperator::Union
-                        || distinct
-                            && value_type.logical_type()
-                                != novarocks_type_contract::ValueLogicalType::Json)
-                {
-                    let operation = match operator {
-                        ast::SetOperator::Union => "UNION DISTINCT",
-                        ast::SetOperator::Intersect => "INTERSECT",
-                        ast::SetOperator::Except => "EXCEPT",
-                    };
-                    return Err(AnalyzeError::unsupported_query_shape(
-                        format!(
-                            "{operation} output column {} has an unsupported JSON key type",
-                            ordinal + 1
-                        ),
-                        span,
-                    ));
-                }
-                let column_id = self.alloc_column_id(None, lc.name.clone(), value_type.clone());
-                if let Some(description) = &mut self.factory.borrow_mut().prepared_description {
-                    description.copy_origin(lc.column_id, column_id);
-                }
-                output_cols.push(OutputColumn {
-                    aliased: lc.aliased,
-                    field_name: lc.field_name.clone(),
-                    column_id,
-                    name: lc.name.clone(),
-                    value_type,
-                    is_internal: false,
-                });
+            let column_id = self.alloc_column_id(None, lc.name.clone(), value_type.clone());
+            if let Some(description) = &mut self.factory.borrow_mut().prepared_description {
+                description.copy_origin(lc.column_id, column_id);
             }
-            let kind = match operator {
-                ast::SetOperator::Union => SetOpKind::Union,
-                ast::SetOperator::Intersect => SetOpKind::Intersect,
-                ast::SetOperator::Except => SetOpKind::Except,
-            };
-            let all = !distinct;
-            left_query = ResolvedQuery {
-                body: QueryBody::SetOperation(ResolvedSetOp {
-                    kind,
-                    all,
-                    left: novarocks_parser::ast::AstBox::new(left_query),
-                    right: novarocks_parser::ast::AstBox::new(right_query),
-                }),
-                order_by: vec![],
-                limit: None,
-                offset: None,
-                output_columns: output_cols,
-                local_cte_ids: vec![],
-            };
+            output_cols.push(OutputColumn {
+                aliased: lc.aliased,
+                field_name: lc.field_name.clone(),
+                column_id,
+                name: lc.name.clone(),
+                value_type,
+                is_internal: false,
+            });
         }
-        Ok((left_query.body, left_query.output_columns))
+        let kind = match operator {
+            ast::SetOperator::Union => SetOpKind::Union,
+            ast::SetOperator::Intersect => SetOpKind::Intersect,
+            ast::SetOperator::Except => SetOpKind::Except,
+        };
+        let all = !distinct;
+        Ok(ResolvedQuery {
+            body: QueryBody::SetOperation(ResolvedSetOp {
+                kind,
+                all,
+                right_recursion_probe_depth: None,
+                left: novarocks_parser::ast::AstBox::new(left_query),
+                right: novarocks_parser::ast::AstBox::new(right_query),
+            }),
+            order_by: vec![],
+            limit: None,
+            offset: None,
+            output_columns: output_cols,
+            local_cte_ids: vec![],
+        })
     }
 
     fn analyze_set_operand(&self, set_expr: &ast::SetExpr) -> Result<ResolvedQuery, AnalyzeError> {
@@ -6667,6 +6706,195 @@ mod tests {
             consumer_ids, producer_ids,
             "consumer aliases must use fresh ColumnIds"
         );
+    }
+
+    #[test]
+    fn recursive_cte_binds_delivered_rounds_and_an_independent_probe() {
+        let query = parse_native_query(
+            "WITH RECURSIVE t(x) AS (SELECT 1 UNION DISTINCT SELECT x FROM t) SELECT x FROM t WHERE x < 0",
+        ).unwrap();
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let semantics =
+            crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(2);
+        let (resolved, registry, _) = analyze_with_function_catalog_and_sql_semantics(
+            &query,
+            &TestCatalog,
+            "default",
+            crate::functions::builtin_sql_function_catalog(),
+            &semantics,
+            crate::constant::test_constant_policy(),
+            &control,
+        )
+        .unwrap();
+        let entry = registry.get(resolved.local_cte_ids[0]).unwrap();
+        let QueryBody::SetOperation(probe) = &entry.resolved_query.body else {
+            panic!("the convergence probe is appended to the finite recursive result");
+        };
+        assert!(
+            probe.all,
+            "a duplicate in the probe must still report failure"
+        );
+        assert_eq!(probe.right_recursion_probe_depth.unwrap().get(), 2);
+        let QueryBody::SetOperation(round_two) = &probe.left.body else {
+            panic!("the second round follows the earlier output");
+        };
+        let QueryBody::SetOperation(round_one) = &round_two.left.body else {
+            panic!("the first round follows the anchor");
+        };
+        assert!(
+            !round_one.all && !round_two.all,
+            "DISTINCT applies to the delivered rounds"
+        );
+        assert!(matches!(round_one.left.body, QueryBody::Select(_)));
+        assert_ne!(
+            round_two.right.output_columns[0].column_id,
+            probe.right.output_columns[0].column_id,
+        );
+    }
+
+    #[test]
+    fn recursive_cte_large_depth_is_lazy_for_unused_queries_and_observes_original_control() {
+        struct CancelDuringExpansion(std::sync::atomic::AtomicUsize);
+
+        impl crate::compiler::SqlCancellationObservation for CancelDuringExpansion {
+            fn is_cancelled(&self) -> bool {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1000
+            }
+        }
+
+        let semantics =
+            crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(i32::MAX);
+        let source = "WITH RECURSIVE t(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM t WHERE x < 0 UNION ALL SELECT x + 2 FROM t WHERE x < 0)";
+        let analyze = |body, control: &crate::compiler::SqlCompileControl| {
+            let query = parse_native_query(&format!("{source} {body}")).unwrap();
+            analyze_with_function_catalog_and_sql_semantics(
+                &query,
+                &TestCatalog,
+                "default",
+                crate::functions::builtin_sql_function_catalog(),
+                &semantics,
+                crate::constant::test_constant_policy(),
+                control,
+            )
+        };
+
+        let (resolved, registry, _) =
+            analyze("SELECT 7", &crate::compiler::SqlCompileControl::unbounded()).unwrap();
+        let definition = registry.get(resolved.local_cte_ids[0]).unwrap();
+        let QueryBody::SetOperation(output) = &definition.resolved_query.body else {
+            panic!("unused definitions still validate the anchor and recursive step");
+        };
+        assert!(output.right_recursion_probe_depth.is_none());
+        let control = crate::compiler::SqlCompileControl::new(
+            None,
+            std::sync::Arc::new(CancelDuringExpansion(Default::default())),
+        );
+        let error = analyze("SELECT x FROM t", &control).unwrap_err();
+        assert_eq!(
+            error.control_error(),
+            Some(novarocks_type_contract::CompileControlError::Cancelled)
+        );
+    }
+
+    #[test]
+    fn recursive_cte_empty_two_branch_step_retains_only_proved_repeatable_rounds() {
+        use crate::analysis::cte::CteDefinitionKind;
+        struct BoundedPlanning(std::sync::atomic::AtomicUsize);
+        impl crate::compiler::SqlCancellationObservation for BoundedPlanning {
+            fn is_cancelled(&self) -> bool {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 100_000
+            }
+        }
+        let max_depth = 30;
+        let semantics =
+            crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(max_depth);
+        let control = crate::compiler::SqlCompileControl::new(
+            None,
+            std::sync::Arc::new(BoundedPlanning(Default::default())),
+        );
+        let query = parse_native_query(
+            "WITH RECURSIVE t(x) AS (SELECT 1 UNION ALL SELECT x FROM t WHERE x < 1 UNION ALL SELECT x FROM t WHERE x > 1) SELECT x FROM t",
+        ).unwrap();
+        let (resolved, registry, mut factory) = analyze_with_function_catalog_and_sql_semantics(
+            &query,
+            &TestCatalog,
+            "default",
+            crate::functions::builtin_sql_function_catalog(),
+            &semantics,
+            crate::constant::test_constant_policy(),
+            &control,
+        )
+        .unwrap();
+        let definition = registry.get(resolved.local_cte_ids[0]).unwrap();
+        assert_eq!(
+            definition.resolved_query.local_cte_ids.len(),
+            max_depth as usize + 1
+        );
+        assert!(
+            registry
+                .entries
+                .iter()
+                .all(|entry| entry.kind != CteDefinitionKind::IndependentRecursiveInput)
+        );
+        let logical =
+            crate::planner::logical::build::plan_query(resolved, registry, &mut factory, &control)
+                .unwrap();
+        let mut pending = vec![&logical];
+        let mut probes = Vec::new();
+        while let Some(node) = pending.pop() {
+            if let crate::planner::logical::LogicalPlanKind::AssertOneRow(assertion) = &node.kind
+                && let Some(depth) = assertion.recursion_probe_depth
+            {
+                probes.push(depth.get());
+            }
+            pending.extend(node.children.iter());
+        }
+        assert_eq!(
+            probes,
+            [max_depth as u32],
+            "the executable probe still consumes the last round"
+        );
+    }
+
+    #[test]
+    fn recursive_cte_keeps_volatile_and_row_failure_inputs_independent() {
+        use crate::analysis::cte::CteDefinitionKind;
+        let semantics =
+            crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(2);
+        for anchor in [
+            "SELECT random()",
+            "SELECT 1 / y FROM (VALUES 0) AS source(y)",
+        ] {
+            let query = parse_native_query(&format!(
+                "WITH RECURSIVE t(x) AS ({anchor} UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t) SELECT x FROM t"
+            )).unwrap();
+            let (_, registry, _) = analyze_with_function_catalog_and_sql_semantics(
+                &query,
+                &TestCatalog,
+                "default",
+                crate::functions::builtin_sql_function_catalog(),
+                &semantics,
+                crate::constant::test_constant_policy(),
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .unwrap();
+            assert!(
+                registry
+                    .entries
+                    .iter()
+                    .all(|entry| entry.kind != CteDefinitionKind::RepeatableRecursiveInput)
+            );
+            let independent = registry
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == CteDefinitionKind::IndependentRecursiveInput)
+                .map(|entry| entry.output_columns[0].column_id)
+                .collect::<std::collections::HashSet<_>>();
+            assert!(
+                independent.len() > 1,
+                "each emitted input keeps its own output identity"
+            );
+        }
     }
 
     #[test]

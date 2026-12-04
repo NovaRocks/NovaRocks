@@ -155,7 +155,7 @@ impl Scenario for IcebergDeleteWarmConcurrent {
         let mut control =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         control
-            .execute("SET SESSION enable_scan_datacache = true")
+            .execute("SET SESSION novarocks_enable_scan_datacache = true")
             .map(|_| ())?;
         require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
         let mut observations = Vec::new();
@@ -313,7 +313,10 @@ fn concurrent_row_bags(
         .map(|(sql, expected)| {
             Box::new(
                 move |connection: &mut SqlSession, statements: &ActorStatements| -> Result<()> {
-                    statements.run(connection, "SET SESSION enable_scan_datacache = true")??;
+                    statements.run(
+                        connection,
+                        "SET SESSION novarocks_enable_scan_datacache = true",
+                    )??;
                     verify_row_bag_result(statements.run(connection, &sql)??, &expected)
                 },
             ) as ProviderCheck

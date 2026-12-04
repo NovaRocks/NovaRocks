@@ -33,10 +33,10 @@ ANALYZE ${case_db}.customer_demographics;
 ANALYZE ${case_db}.rf_x_probe;
 ANALYZE ${case_db}.rf_x_build;
 
-SET SESSION global_runtime_filter_build_max_size = 10737418240;
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM (
     SELECT a.v AS av
@@ -50,7 +50,7 @@ JOIN (
 ) t2
 ON t1.av = t2.cv;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM ${case_db}.rf_x_probe p
 JOIN ${case_db}.rf_x_build b ON p.k = b.k;

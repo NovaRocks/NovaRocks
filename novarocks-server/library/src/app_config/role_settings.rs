@@ -607,6 +607,9 @@ fn project_memory(
             redacted: private,
         });
     }
+    if input.role() == ClusterRole::Be {
+        project_node_query_memory(input, runtime, authority.capacity_bytes, private)?;
+    }
     for (key, protection_key, trino_default) in [
         (
             "query.max-memory-per-node",
@@ -620,6 +623,9 @@ fn project_memory(
             "Twice query.max-memory",
         ),
     ] {
+        if protection_key == ProtectionKey::NodeQueryMemory && input.role() == ClusterRole::Be {
+            continue;
+        }
         if let Some(source) = input.public_source(key) {
             return Err(input
                 .error(
@@ -665,10 +671,88 @@ fn project_memory(
     Ok(())
 }
 
+fn project_node_query_memory(
+    input: &mut RoleDirectory,
+    runtime: &mut super::RuntimeConfig,
+    governed_capacity: u64,
+    private_capacity: bool,
+) -> Result<()> {
+    let key = "query.max-memory-per-node";
+    let protection_key = ProtectionKey::NodeQueryMemory;
+    let raw = input.take_public(key)?;
+    let mut percentage = None;
+    let bytes = if let Some(value) = &raw {
+        let reason = "Expected a positive data size or percentage within BE governed capacity";
+        let configured =
+            parse_heap_size(value.as_str()).map_err(|_| invalid(input, value, reason))?;
+        let bytes = match configured {
+            HeapSize::Absolute(bytes) => bytes,
+            HeapSize::Percent(percent) => {
+                percentage = Some(percent.to_string());
+                percent.bytes_floor(governed_capacity)
+            }
+        };
+        std::num::NonZeroU64::new(bytes)
+            .filter(|bytes| bytes.get() <= governed_capacity)
+            .ok_or_else(|| invalid(input, value, reason))?
+    } else {
+        super::RuntimeMemoryConfig::derive_query_work_limit(
+            governed_capacity,
+            std::num::NonZeroU32::new(250_000).unwrap(),
+        )?
+    };
+    runtime.memory.prepared_node_query_limit = Some(bytes);
+    let redacted = raw.as_ref().is_some_and(RoleValue::is_sensitive)
+        || (private_capacity && (raw.is_none() || percentage.is_some()));
+    let effective = if redacted {
+        RuntimeState::Redacted
+    } else {
+        RuntimeState::Effective(bytes.to_string())
+    };
+    let description = "Memory limit shared by the same logical query on this BE";
+    if let Some(value) = &raw {
+        input.record_value(key, value, effective, description);
+    } else {
+        input.record_default(
+            FilePurpose::Server,
+            key,
+            effective,
+            DefaultSource::DerivedByOwner,
+            description,
+        );
+    }
+    let constraint = ProtectionConstraint {
+        scope: protection_key.scope(),
+        metric: protection_key.metric(),
+        mode: protection_key.mode(),
+        kind: protection_key.kind(),
+        bytes: bytes.get(),
+    };
+    if let Some(row) = input.report_mut().properties.last_mut() {
+        row.protection = Some(ProtectionReport {
+            key: protection_key,
+            status: ProtectionStatus::Satisfied,
+            trino_default: "30% of Trino JVM max heap",
+            owner: "MEM-1",
+            basis: "Configured BE governed capacity",
+            recovery: protection_key.recovery(),
+            requested: (!redacted && raw.is_some()).then_some(constraint),
+            actual: (!redacted).then_some(constraint),
+            percentage_basis: (!redacted && percentage.is_some()).then_some(CapacityBasis {
+                bytes: governed_capacity,
+                source: "Configured BE governed capacity",
+            }),
+            percentage: if redacted { None } else { percentage },
+            redacted,
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_query_settings(
     input: &mut RoleDirectory,
     local: &mut StandaloneServerConfig,
-) -> Result<()> {
+) -> Result<novarocks_query_application::sql::session::registry::SessionPropertyBaseline> {
     for key in ["query.client.timeout", "query.max-length"] {
         if input.role() != ClusterRole::Fe {
             continue;
@@ -703,5 +787,80 @@ pub(crate) fn apply_query_settings(
             None => public_default(input, key, effective, description),
         }
     }
-    Ok(())
+    use novarocks_query_application::sql::session::registry::{
+        SessionPropertyBaseline, SessionPropertyDefaultVisibility as Visibility,
+    };
+    let take_visibility = |raw: Option<&RoleValue>| {
+        if raw.is_some_and(RoleValue::is_sensitive) {
+            Visibility::Private
+        } else {
+            Visibility::Public
+        }
+    };
+    let timeout_key = "query.max-run-time";
+    let timeout = input.take_public(timeout_key)?;
+    let timeout_description = "Query run time from completed session preparation";
+    let max_run_time = if let Some(value) = &timeout {
+        let invalid_timeout = || {
+            invalid(
+                input,
+                value,
+                "Expected a nonnegative query duration representable in milliseconds",
+            )
+        };
+        let duration = parse_duration(value.as_str()).map_err(|_| invalid_timeout())?;
+        let millis = duration.round_millis().map_err(|_| invalid_timeout())?;
+        std::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(millis))
+            .ok_or_else(invalid_timeout)?;
+        public_record(
+            input,
+            timeout_key,
+            value,
+            duration.canonical_text(),
+            timeout_description,
+        );
+        duration
+    } else {
+        public_default(input, timeout_key, "100d", timeout_description);
+        parse_duration("100d").expect("Trino run time default")
+    };
+
+    let depth_key = "max-recursion-depth";
+    let recursion = input.take_public(depth_key)?;
+    let depth_description = "Maximum permitted recursive query depth";
+    let max_depth = if let Some(value) = &recursion {
+        let reason = "Expected a positive SQL INTEGER recursion depth";
+        let depth: i32 = scalar(input, value, reason)?;
+        if depth <= 0 {
+            return Err(invalid(input, value, reason).into());
+        }
+        public_record(input, depth_key, value, depth, depth_description);
+        depth
+    } else {
+        public_default(input, depth_key, 10, depth_description);
+        10
+    };
+
+    let filter_key = "enable-dynamic-filtering";
+    let dynamic_filtering = input.take_public(filter_key)?;
+    let filter_description = "Allow placement of dynamic filters in eligible queries";
+    let enable_dynamic_filtering = if let Some(value) = &dynamic_filtering {
+        let enabled = parse_boolean(value.as_str())
+            .map_err(|_| invalid(input, value, "Expected true or false"))?;
+        public_record(input, filter_key, value, enabled, filter_description);
+        enabled
+    } else {
+        public_default(input, filter_key, true, filter_description);
+        true
+    };
+
+    Ok(
+        SessionPropertyBaseline::new(max_run_time, max_depth, enable_dynamic_filtering)?
+            .with_default_visibility(
+                take_visibility(timeout.as_ref()),
+                take_visibility(recursion.as_ref()),
+                take_visibility(dynamic_filtering.as_ref()),
+            ),
+    )
 }

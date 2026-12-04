@@ -27,13 +27,13 @@ INSERT INTO ${case_db}.oq8_reuse_r VALUES ROW(1, 100), ROW(2, 200), ROW(3, 300);
 ANALYZE ${case_db}.oq8_reuse_l;
 ANALYZE ${case_db}.oq8_reuse_r;
 
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.k, SUM(r.v) AS total_v
 FROM ${case_db}.oq8_reuse_l l
 INNER JOIN ${case_db}.oq8_reuse_r r ON l.k = r.k
 GROUP BY l.k
 ORDER BY l.k;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

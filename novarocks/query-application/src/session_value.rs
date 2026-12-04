@@ -395,8 +395,8 @@ mod tests {
             Some("`Unknown_Lake`"),
             Some(" Deleted_Schema "),
             vec![
-                ("query_timeout".into(), "41".into()),
-                ("sql_mode".into(), "GROUP_CONCAT_LEGACY,32".into()),
+                ("query_max_run_time".into(), "41s".into()),
+                ("novarocks_sql_mode".into(), "GROUP_CONCAT_LEGACY,32".into()),
             ],
             Some("Europe/Warsaw"),
             family,
@@ -415,7 +415,10 @@ mod tests {
             state.time_zone(),
             SessionTimeZone::parse("Europe/Warsaw").as_ref()
         );
-        assert_eq!(state.execution_settings().query_timeout_secs(), Some(41));
+        assert_eq!(
+            state.execution_settings().query_max_run_time(),
+            Some(std::time::Duration::from_secs(41))
+        );
         assert_eq!(
             state.sql_semantics().sql_mode().assignment(),
             "GROUP_CONCAT_LEGACY,32"

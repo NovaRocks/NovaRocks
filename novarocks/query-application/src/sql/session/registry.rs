@@ -23,16 +23,20 @@
 
 use super::{SessionSettingError, SessionSqlState};
 use crate::session_error::QueryServiceError;
+use novarocks_config_value::{DurationValue, parse_data_size, parse_duration};
 use novarocks_spi::connector::ConnectorProviderId;
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 mod catalog;
 const TIME_ZONE_ID: &str = "time_zone_id";
 
+mod baseline;
 mod constant;
 mod declarations;
 mod inputs;
 mod sql_entry;
+mod trino_484;
+pub use baseline::SessionPropertyBaseline;
 pub use catalog::{
     CatalogPropertyDeclarationFactory, CatalogPropertyIdentity, CatalogPropertyMetadata,
     EmptyCatalogPropertyDeclarationFactory, SessionCatalogPropertyAdmission,
@@ -49,6 +53,7 @@ pub enum SessionPropertyType {
     Bigint,
     Double,
     Varchar,
+    ArrayVarchar,
 }
 impl SessionPropertyType {
     pub const fn sql_name(self) -> &'static str {
@@ -58,6 +63,7 @@ impl SessionPropertyType {
             Self::Bigint => "bigint",
             Self::Double => "double",
             Self::Varchar => "varchar",
+            Self::ArrayVarchar => "array(varchar)",
         }
     }
     pub fn data_type(self) -> arrow::datatypes::DataType {
@@ -68,6 +74,9 @@ impl SessionPropertyType {
             Self::Bigint => DataType::Int64,
             Self::Double => DataType::Float64,
             Self::Varchar => DataType::Utf8,
+            Self::ArrayVarchar => DataType::List(Arc::new(
+                arrow::datatypes::Field::new_list_field(DataType::Utf8, true),
+            )),
         }
     }
 }
@@ -78,6 +87,7 @@ pub enum SessionPropertyValue {
     Bigint(i64),
     Double(f64),
     Varchar(String),
+    ArrayVarchar(Vec<Option<String>>),
 }
 impl SessionPropertyValue {
     pub const fn value_type(&self) -> SessionPropertyType {
@@ -87,6 +97,7 @@ impl SessionPropertyValue {
             Self::Bigint(_) => SessionPropertyType::Bigint,
             Self::Double(_) => SessionPropertyType::Double,
             Self::Varchar(_) => SessionPropertyType::Varchar,
+            Self::ArrayVarchar(_) => SessionPropertyType::ArrayVarchar,
         }
     }
     pub fn render(&self) -> Result<String, SessionPropertyError> {
@@ -97,6 +108,9 @@ impl SessionPropertyValue {
             Self::Double(v) => novarocks_result_render::render_session_double(*v)
                 .map_err(SessionPropertyError::Render)?,
             Self::Varchar(v) => v.clone(),
+            Self::ArrayVarchar(v) => {
+                serde_json::to_string(v).map_err(|_| SessionPropertyError::ProjectionInvariant)?
+            }
         })
     }
 }
@@ -107,6 +121,7 @@ pub enum SessionPropertyError {
     UnknownProperty { name: String },
     InvalidValue { name: String, detail: String },
     NullValue { name: String },
+    UnsupportedValue { name: String, detail: String },
     CatalogNotFound { catalog: String },
     DuplicateProperty { name: String },
     DuplicateProvider { provider: String },
@@ -127,6 +142,9 @@ impl fmt::Display for SessionPropertyError {
             }
             Self::NullValue { name } => {
                 write!(f, "Session property '{name}' value must not be null")
+            }
+            Self::UnsupportedValue { name, detail } => {
+                write!(f, "Session property '{name}' is unsupported: {detail}")
             }
             Self::CatalogNotFound { catalog } => write!(f, "Catalog '{catalog}' not found"),
             Self::DuplicateProperty { name } => write!(f, "Duplicate session property '{name}'"),
@@ -159,9 +177,99 @@ impl std::error::Error for SessionPropertyError {
     }
 }
 
-type Validator = dyn Fn(&SessionPropertyValue) -> Result<(), String> + Send + Sync;
-type Projector =
-    fn(&mut SessionSqlState, &SessionPropertyValue) -> Result<(), SessionPropertyError>;
+type Validator =
+    dyn Fn(&SessionPropertyValue, PropertyDomainValue) -> Result<(), String> + Send + Sync;
+type SupportCheck = dyn Fn(&SessionPropertyValue) -> Result<(), &'static str> + Send + Sync;
+type Projector = fn(
+    &mut SessionSqlState,
+    &SessionPropertyValue,
+    PropertyDomainValue,
+) -> Result<(), SessionPropertyError>;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SessionPropertyDefaultVisibility {
+    #[default]
+    Public,
+    Private,
+    ExecutionNode,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SessionPropertyDefaultSource {
+    #[default]
+    Product,
+    Deployment(&'static str),
+    ExecutionNode(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionPropertySupport {
+    Applied,
+    AcceptedWithoutExecutionEffect,
+    Restricted,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Default)]
+enum PropertyDecoder {
+    #[default]
+    Sql,
+    Duration,
+    DurationText,
+    DataSize,
+    SchemaNames,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PropertyDomainValue {
+    Sql,
+    Duration(Duration),
+    DataSize(i64),
+}
+
+impl PropertyDecoder {
+    fn decode(self, value: &SessionPropertyValue) -> Result<PropertyDomainValue, &'static str> {
+        match (self, value) {
+            (Self::Sql, _) => Ok(PropertyDomainValue::Sql),
+            (Self::Duration, SessionPropertyValue::Varchar(text)) => {
+                let millis = parse_duration(text)
+                    .and_then(DurationValue::round_millis)
+                    .map_err(|_| "Expected an Airlift duration representable in milliseconds")?;
+                Ok(PropertyDomainValue::Duration(Duration::from_millis(millis)))
+            }
+            (Self::DurationText, SessionPropertyValue::Varchar(text)) => {
+                parse_duration(text).map_err(|_| "Expected an Airlift duration")?;
+                Ok(PropertyDomainValue::Sql)
+            }
+            (Self::DataSize, SessionPropertyValue::Varchar(text)) => {
+                let bytes =
+                    parse_data_size(text).map_err(|_| "Expected an absolute Airlift data size")?;
+                Ok(PropertyDomainValue::DataSize(bytes as i64))
+            }
+            (Self::SchemaNames, SessionPropertyValue::ArrayVarchar(values)) => {
+                if values
+                    .iter()
+                    .any(|value| value.as_ref().is_none_or(String::is_empty))
+                {
+                    return Err("Schema names must be non-null and non-empty");
+                }
+                Ok(PropertyDomainValue::Sql)
+            }
+            _ => Err("Property decoder disagrees with its SQL declaration"),
+        }
+    }
+
+    fn normalize(self, value: &mut SessionPropertyValue) {
+        if let (Self::SchemaNames, SessionPropertyValue::ArrayVarchar(names)) = (self, value) {
+            let mut seen = std::collections::BTreeSet::new();
+            names.retain_mut(|name| {
+                let Some(name) = name else { return false };
+                *name = name.to_lowercase();
+                seen.insert(name.clone())
+            });
+        }
+    }
+}
 
 /// Metadata is immutable after composition. Catalog factories may capture the
 /// original instance configuration in the validator, but acquire no I/O right.
@@ -173,6 +281,11 @@ pub struct PropertyDeclaration {
     hidden: bool,
     validate: Arc<Validator>,
     project: Option<Projector>,
+    decoder: PropertyDecoder,
+    support: SessionPropertySupport,
+    check_support: Option<Arc<SupportCheck>>,
+    default_visibility: SessionPropertyDefaultVisibility,
+    default_source: SessionPropertyDefaultSource,
 }
 impl fmt::Debug for PropertyDeclaration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -198,8 +311,13 @@ impl PropertyDeclaration {
             default,
             description: description.into(),
             hidden,
-            validate: Arc::new(validate),
+            validate: Arc::new(move |value, _| validate(value)),
             project: None,
+            decoder: PropertyDecoder::Sql,
+            support: SessionPropertySupport::Applied,
+            check_support: None,
+            default_visibility: SessionPropertyDefaultVisibility::Public,
+            default_source: SessionPropertyDefaultSource::Product,
         };
         declaration.check_declaration()?;
         Ok(declaration)
@@ -214,7 +332,7 @@ impl PropertyDeclaration {
             });
         }
         if let Some(value) = &self.default {
-            self.validate_value(value)?;
+            self.check_value(value)?;
         }
         Ok(())
     }
@@ -225,7 +343,29 @@ impl PropertyDeclaration {
         self.value_type
     }
     pub fn default_value(&self) -> Option<&SessionPropertyValue> {
-        self.default.as_ref()
+        if self.default_visibility == SessionPropertyDefaultVisibility::Public {
+            self.default.as_ref()
+        } else {
+            None
+        }
+    }
+    pub fn with_default_visibility(mut self, visibility: SessionPropertyDefaultVisibility) -> Self {
+        self.default_visibility = visibility;
+        if visibility == SessionPropertyDefaultVisibility::ExecutionNode {
+            self.description
+                .push_str("; default determined by the execution node");
+        }
+        self
+    }
+    pub fn with_default_source(mut self, source: SessionPropertyDefaultSource) -> Self {
+        self.default_source = source;
+        self
+    }
+    pub const fn default_source(&self) -> SessionPropertyDefaultSource {
+        self.default_source
+    }
+    pub const fn support(&self) -> SessionPropertySupport {
+        self.support
     }
     pub fn description(&self) -> &str {
         &self.description
@@ -233,17 +373,39 @@ impl PropertyDeclaration {
     pub const fn hidden(&self) -> bool {
         self.hidden
     }
-    fn validate_value(&self, value: &SessionPropertyValue) -> Result<(), SessionPropertyError> {
+    fn check_value(
+        &self,
+        value: &SessionPropertyValue,
+    ) -> Result<PropertyDomainValue, SessionPropertyError> {
         if value.value_type() != self.value_type {
             return Err(SessionPropertyError::InvalidValue {
                 name: self.name.clone(),
                 detail: format!("Expected {}", self.value_type.sql_name()),
             });
         }
-        (self.validate)(value).map_err(|detail| SessionPropertyError::InvalidValue {
+        let invalid = |detail: String| SessionPropertyError::InvalidValue {
             name: self.name.clone(),
             detail,
-        })
+        };
+        let decoded = self
+            .decoder
+            .decode(value)
+            .map_err(|detail| invalid(detail.into()))?;
+        (self.validate)(value, decoded).map_err(invalid)?;
+        Ok(decoded)
+    }
+    fn validate_value(
+        &self,
+        value: &SessionPropertyValue,
+    ) -> Result<PropertyDomainValue, SessionPropertyError> {
+        let decoded = self.check_value(value)?;
+        if let Some(check_support) = &self.check_support {
+            check_support(value).map_err(|detail| SessionPropertyError::UnsupportedValue {
+                name: self.name.clone(),
+                detail: detail.into(),
+            })?;
+        }
+        Ok(decoded)
     }
 }
 
@@ -275,6 +437,7 @@ pub struct ValidatedSessionProperty {
     raw: String,
     scope: SessionPropertyScope,
     constant_source: Option<novarocks_constant_contract::ConstantValue>,
+    decoded: PropertyDomainValue,
 }
 impl ValidatedSessionProperty {
     pub fn name(&self) -> &str {
@@ -305,12 +468,10 @@ impl ValidatedSessionProperty {
     /// retains the original input; settings cannot reconstruct that input.
     pub fn project_into(&self, state: &mut SessionSqlState) -> Result<(), SessionPropertyError> {
         match &self.scope {
-            SessionPropertyScope::System => self
-                .declaration
-                .project
-                .ok_or(SessionPropertyError::ProjectionInvariant)?(
-                state, &self.value
-            ),
+            SessionPropertyScope::System => match self.declaration.project {
+                Some(project) => project(state, &self.value, self.decoded),
+                None => Ok(()),
+            },
             SessionPropertyScope::Catalog { .. } => Ok(()),
         }
     }
@@ -320,6 +481,7 @@ impl ValidatedSessionProperty {
 pub struct SessionPropertyRegistry {
     system: BTreeMap<String, Arc<PropertyDeclaration>>,
     catalog_sources: BTreeMap<String, CatalogPropertySources>,
+    baseline: Option<Arc<SessionPropertyBaseline>>,
 }
 
 struct CatalogPropertySources {
@@ -333,7 +495,18 @@ impl SessionPropertyRegistry {
     pub fn with_catalog_factories(
         factories: Vec<Arc<dyn CatalogPropertyDeclarationFactory>>,
     ) -> Result<Self, SessionPropertyError> {
-        Self::compose(declarations::system_declarations()?, factories)
+        Self::with_configured_baseline(factories, SessionPropertyBaseline::trino_defaults()?)
+    }
+    pub fn with_configured_baseline(
+        factories: Vec<Arc<dyn CatalogPropertyDeclarationFactory>>,
+        baseline: SessionPropertyBaseline,
+    ) -> Result<Self, SessionPropertyError> {
+        let mut registry = Self::compose(declarations::system_declarations(&baseline)?, factories)?;
+        registry.baseline = Some(Arc::new(baseline));
+        Ok(registry)
+    }
+    pub fn new_session_sql_state(&self) -> SessionSqlState {
+        SessionSqlState::with_property_baseline(self.baseline.clone())
     }
     fn compose(
         system: Vec<PropertyDeclaration>,
@@ -354,6 +527,7 @@ impl SessionPropertyRegistry {
         Ok(Self {
             system,
             catalog_sources,
+            baseline: None,
         })
     }
 
@@ -398,17 +572,19 @@ impl SessionPropertyRegistry {
     pub fn prepare_sql(
         &self,
         name: &str,
-        value: SessionPropertyValue,
+        mut value: SessionPropertyValue,
     ) -> Result<ValidatedSessionProperty, SessionPropertyError> {
         let declaration = self.lookup_system(name, SessionPropertyOrigin::Sql)?;
-        declaration.validate_value(&value)?;
+        let decoded = declaration.validate_value(&value)?;
         let raw = value.render()?;
+        declaration.decoder.normalize(&mut value);
         Ok(ValidatedSessionProperty {
             declaration,
             value,
             raw,
             scope: SessionPropertyScope::System,
             constant_source: None,
+            decoded,
         })
     }
     pub fn prepare_system_header(
@@ -417,13 +593,14 @@ impl SessionPropertyRegistry {
         raw: &str,
     ) -> Result<ValidatedSessionProperty, SessionPropertyError> {
         let declaration = self.lookup_system(name, SessionPropertyOrigin::Header)?;
-        let value = decode_header(&declaration, raw)?;
+        let (value, decoded) = decode_header(&declaration, raw)?;
         Ok(ValidatedSessionProperty {
             declaration,
             value,
             raw: raw.to_owned(),
             scope: SessionPropertyScope::System,
             constant_source: None,
+            decoded,
         })
     }
     /// Header framing and last-wins were already applied by the protocol owner.
@@ -478,13 +655,13 @@ fn insert_declaration(
 fn decode_header(
     declaration: &PropertyDeclaration,
     raw: &str,
-) -> Result<SessionPropertyValue, SessionPropertyError> {
+) -> Result<(SessionPropertyValue, PropertyDomainValue), SessionPropertyError> {
     use SessionPropertyValue as V;
     let invalid = || SessionPropertyError::InvalidValue {
         name: declaration.name.clone(),
         detail: format!("Expected {}", declaration.value_type.sql_name()),
     };
-    let value = match declaration.value_type {
+    let mut value = match declaration.value_type {
         SessionPropertyType::Boolean if raw.eq_ignore_ascii_case("true") => V::Boolean(true),
         SessionPropertyType::Boolean if raw.eq_ignore_ascii_case("false") => V::Boolean(false),
         SessionPropertyType::Boolean => return Err(invalid()),
@@ -506,9 +683,13 @@ fn decode_header(
             V::Double(number)
         }
         SessionPropertyType::Varchar => V::Varchar(raw.to_owned()),
+        SessionPropertyType::ArrayVarchar => {
+            V::ArrayVarchar(serde_json::from_str(raw).map_err(|_| invalid())?)
+        }
     };
-    declaration.validate_value(&value)?;
-    Ok(value)
+    let decoded = declaration.validate_value(&value)?;
+    declaration.decoder.normalize(&mut value);
+    Ok((value, decoded))
 }
 
 #[cfg(test)]

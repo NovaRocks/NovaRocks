@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE row_delete_base (id BIGINT NOT NULL, customer VARCHAR, amount BIGINT)
 WITH (format_version = 3);
 CREATE TABLE truncate_base (id BIGINT NOT NULL, customer VARCHAR, amount BIGINT)

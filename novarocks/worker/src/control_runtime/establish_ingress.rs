@@ -69,6 +69,7 @@ struct Sources {
     ticket: AdmissionTicketId,
     payload: PayloadId,
     lease: LeaseValidFor,
+    query_deadline: Option<std::time::Instant>,
     requires_task_catalogs: bool,
     // A panic in any one destructor must not unwind through the other three.
     catalog: ManuallyDrop<Arc<dyn CodecOwnedContent>>,
@@ -88,6 +89,7 @@ impl Sources {
             query_options,
             initial_credential,
             initial_lease_valid_for,
+            query_deadline,
         } = request.into_owned_parts();
         Self {
             operation: envelope.operation_id(),
@@ -95,6 +97,7 @@ impl Sources {
             ticket: admission_ticket_id,
             payload,
             lease: initial_lease_valid_for,
+            query_deadline,
             requires_task_catalogs,
             catalog: ManuallyDrop::new(catalog_binding),
             filter: ManuallyDrop::new(initial_runtime_filter),
@@ -127,6 +130,7 @@ impl Sources {
             &self.options,
             &self.credential,
         )
+        .with_query_deadline(self.query_deadline)
     }
     fn dispose(self) -> [Option<PanicPayload>; 4] {
         // Extract all fields before entering any destructor. Each remaining

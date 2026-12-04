@@ -27,6 +27,11 @@ pub fn session_property_error(error: SessionPropertyError) -> QueryServiceError 
         | SessionPropertyError::NullValue { .. }) => QueryServiceError::from_user_error(
             SessionAdmitError::InvalidSessionProperty.without_location(error.to_string()),
         ),
+        error @ SessionPropertyError::UnsupportedValue { .. } => {
+            QueryServiceError::from_user_error(
+                SessionAdmitError::UnsupportedSessionProperty.without_location(error.to_string()),
+            )
+        }
         error @ SessionPropertyError::CatalogNotFound { .. } => QueryServiceError::from_user_error(
             SessionAdmitError::CatalogNotFound.without_location(error.to_string()),
         ),

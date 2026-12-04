@@ -362,14 +362,52 @@ fn void_of_a_nested_source_does_not_add_a_partition_distinction() {
     ]));
     let views =
         RecordBatch::try_new(view_schema, vec![batch.column(0).clone(), Arc::new(values)]).unwrap();
-    let split = PartitionRows::new(schema, spec)
-        .unwrap()
-        .split(&views)
-        .unwrap();
+    let mut splitter = PartitionRows::new(schema, spec).unwrap();
+    let split = splitter.split(&views).unwrap();
     assert_eq!(split.len(), 2);
     assert!(split.iter().all(|(key, batch)| {
         key.data().is_null_at_index(1) && batch.schema() == views.schema()
     }));
+
+    use novarocks_spi::connector::{
+        ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint,
+        ConnectorResourceClass, ConnectorResourceLedger,
+    };
+    struct RefuseCoordinates;
+    impl ConnectorResourceLedger for RefuseCoordinates {
+        fn checkpoint(&self) -> Result<ConnectorResourceCheckpoint, ConnectorError> {
+            unreachable!("partition row coordinates use direct allocation admission")
+        }
+        fn try_reserve(
+            &self,
+            _: ConnectorResourceClass,
+            _: u64,
+        ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError> {
+            unreachable!("partition row coordinates do not open a numerical lease")
+        }
+        fn allocate_layout(
+            &self,
+            layout: std::alloc::Layout,
+            _: &mut dyn FnMut() -> bool,
+        ) -> Result<(), ConnectorError> {
+            assert_eq!(layout, std::alloc::Layout::array::<u64>(3).unwrap());
+            Err(ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                "test rejected the partition row coordinates",
+            ))
+        }
+    }
+    splitter.install_resources(ConnectorExecutionResources::from_admitted_ledger(Arc::new(
+        RefuseCoordinates,
+    )));
+    let Err(refusal) = splitter.split(&views) else {
+        panic!("a writer must not produce partition batches after allocation refusal");
+    };
+    assert_eq!(refusal.kind(), ConnectorErrorKind::ResourceExhausted);
+    assert_eq!(
+        refusal.message(),
+        "test rejected the partition row coordinates"
+    );
 }
 
 #[test]

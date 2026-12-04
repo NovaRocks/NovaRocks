@@ -163,10 +163,10 @@ fn topology() -> novarocks::TaskExchangeTopology {
 
 fn query_options() -> novarocks::QueryOptions {
     novarocks::QueryOptions {
-        query_timeout: 300,
+        query_max_run_time_ms: Some(300_000),
         enable_profile: true,
         pipeline_dop: 8,
-        query_mem_limit: 512 << 20,
+        node_query_memory_limit_bytes: Some(512 << 20),
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
 
@@ -186,19 +186,19 @@ fn query_options() -> novarocks::QueryOptions {
         orc_use_column_names: true,
         enable_file_metacache: true,
         enable_file_pagecache: true,
-        enable_parquet_reader_page_index: true,
+        work_memory_limit_bytes: Some(64 << 20),
     }
 }
 
 #[test]
-fn query_options_use_pre_release_reset_tags() {
+fn query_memory_request_preserves_presence_on_its_native_tag() {
     let query_mem_limit_only = novarocks::QueryOptions {
-        query_mem_limit: 512 << 20,
+        node_query_memory_limit_bytes: Some(0),
         ..Default::default()
     };
     let fields = encoded_field_numbers(&query_mem_limit_only);
 
-    assert_eq!(fields, vec![5], "query_mem_limit must use reset tag 5");
+    assert_eq!(fields, vec![31]);
 }
 
 #[test]
@@ -208,10 +208,10 @@ fn query_options_runtime_consumed_fields_use_native_tags() {
 
     assert_eq!(
         fields,
-        (1..=29)
-            .filter(|tag| ![1, 6, 9, 10, 11, 12].contains(tag))
+        (1..=32)
+            .filter(|tag| ![1, 2, 5, 6, 9, 10, 11, 12, 29].contains(tag))
             .collect::<Vec<_>>(),
-        "QueryOptions must keep native runtime consumed fields on tags 1..=29 except reserved 1, 6, 9, 10, 11, 12"
+        "QueryOptions must preserve the native tags and skip retired fields"
     );
     let pool =
         prost_reflect::DescriptorPool::decode(novarocks_proto_models::FILE_DESCRIPTOR_SET).unwrap();

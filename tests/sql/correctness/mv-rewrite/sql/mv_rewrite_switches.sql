@@ -70,7 +70,7 @@ REFRESH MATERIALIZED VIEW agg_mv;
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 
 -- query 10
 -- switch off -> no rewrite
@@ -80,7 +80,7 @@ SELECT region, SUM(amount) FROM orders GROUP BY region;
 
 -- query 11
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 12
 -- switch on -> hit
@@ -90,7 +90,7 @@ SELECT region, SUM(amount) FROM orders GROUP BY region;
 
 -- query 13
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = 'MvRewrite';
+SET SESSION novarocks_disable_optimizer_rules = 'MvRewrite';
 
 -- query 14
 -- rule disabled -> no rewrite
@@ -100,7 +100,7 @@ SELECT region, SUM(amount) FROM orders GROUP BY region;
 
 -- query 15
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 16
 -- rule re-enabled -> hit

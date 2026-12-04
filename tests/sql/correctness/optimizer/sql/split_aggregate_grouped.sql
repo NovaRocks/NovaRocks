@@ -25,7 +25,7 @@ INSERT INTO ${case_db}.t_split_agg_grouped VALUES
     ROW(3, 7),  ROW(3, 11), ROW(3, 13),
     ROW(4, 1),  ROW(4, 2),  ROW(4, 3);
 ANALYZE ${case_db}.t_split_agg_grouped;
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT k, SUM(v) AS s
 FROM ${case_db}.t_split_agg_grouped
 GROUP BY k

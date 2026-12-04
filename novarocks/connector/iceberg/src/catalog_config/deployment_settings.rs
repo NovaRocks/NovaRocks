@@ -21,8 +21,9 @@ use crate::catalog::publication::{EVIDENCE_TIMEOUT, parse_publication_budget};
 
 use super::{
     ADD_FILES_ENABLED, ConnectorMaintenanceDuration, EXPIRE_SNAPSHOTS_MIN_RETENTION,
-    IcebergCatalogConfiguration, IcebergCatalogMaintenanceConfig, IcebergCatalogReadConfig,
-    IcebergCatalogWriteConfig, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
+    INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
+    IcebergCatalogMaintenanceConfig, IcebergCatalogReadConfig, IcebergCatalogWriteConfig,
+    IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
     PARQUET_MAX_READ_BLOCK_SIZE, REMOVE_ORPHAN_FILES_MIN_RETENTION,
     REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
     TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
@@ -39,6 +40,8 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub remove_orphan_files_min_retention: Option<&'a str>,
     pub parquet_max_read_block_row_count: Option<&'a str>,
     pub parquet_max_read_block_size: Option<&'a str>,
+    pub incremental_refresh_enabled: Option<IcebergDeploymentText<'a>>,
+    pub private_session_defaults: &'a [(&'static str, &'static str)],
     pub publication_evidence_timeout: Option<&'a str>,
     pub rest_view_endpoints_enabled: Option<&'a str>,
     pub rest_view_storage_table_enabled: Option<&'a str>,
@@ -126,6 +129,31 @@ impl IcebergCatalogConfiguration {
             self.add_files_enabled,
             |value| value.parse::<bool>().ok(),
         )?;
+        let mut session = self.session.clone();
+        session.incremental_refresh_enabled = apply(
+            INCREMENTAL_REFRESH_ENABLED,
+            settings
+                .incremental_refresh_enabled
+                .as_ref()
+                .map(|text| text.value),
+            session.incremental_refresh_enabled,
+            |value| novarocks_config_value::parse_boolean(value).ok(),
+        )?;
+        session.private_defaults.extend(
+            settings
+                .private_session_defaults
+                .iter()
+                .map(|(_, name)| *name),
+        );
+        if settings
+            .incremental_refresh_enabled
+            .as_ref()
+            .is_some_and(|text| text.sensitive)
+        {
+            session
+                .private_defaults
+                .insert(INCREMENTAL_REFRESH_SESSION_PROPERTY);
+        }
         if let Some(value) = settings.publication_evidence_timeout {
             parse_publication_budget(EVIDENCE_TIMEOUT, value).map_err(|_| {
                 IcebergCatalogDeploymentSettingsError {
@@ -183,7 +211,13 @@ impl IcebergCatalogConfiguration {
         ] {
             if let Some(value) = value {
                 self.properties.retain(|(existing, _)| existing != key);
-                self.properties.push((key.to_owned(), value.to_owned()));
+                if !settings
+                    .private_session_defaults
+                    .iter()
+                    .any(|(private_key, _)| *private_key == key)
+                {
+                    self.properties.push((key.to_owned(), value.to_owned()));
+                }
             }
         }
         self.properties
@@ -192,6 +226,7 @@ impl IcebergCatalogConfiguration {
         self.read = read;
         self.maintenance = maintenance;
         self.add_files_enabled = add_files_enabled;
+        self.session = session;
         Ok(())
     }
 }

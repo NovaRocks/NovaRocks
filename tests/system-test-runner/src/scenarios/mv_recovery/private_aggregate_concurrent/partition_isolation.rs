@@ -53,7 +53,7 @@ pub(super) fn verify(
     let crossing = qualified(CROSSING);
     let cold_total = (1..=COLD_ROWS).map(|id| id % 8191).sum::<i64>();
     for sql in [
-        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
             "CREATE TABLE {source} (region VARCHAR, store VARCHAR, amount BIGINT) WITH (format_version=3, partitioning=ARRAY['region'])"
         ),
@@ -77,7 +77,7 @@ pub(super) fn verify(
             &sql,
         )?;
     }
-    peer.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    peer.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let storage = current_mv_storage_name(context, rest, "ns", ISOLATED)?;
     let crossing_storage = current_mv_storage_name(context, rest, "ns", CROSSING)?;
     let s8 = load_metadata(context, rest, "ns", &storage)?;

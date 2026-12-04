@@ -309,8 +309,113 @@ SELECT v, caller_user = CURRENT_USER AS same_user,
 FROM ice_rest.saved_${uuid0}.caller_context_view;
 
 -- query 86
+CREATE VIEW ice_rest.views_${uuid0}.recursive_numbers AS
+WITH RECURSIVE numbers(n) AS (
+    SELECT v - 10 FROM ice_rest.saved_${uuid0}.context_source
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 4
+)
+SELECT n FROM numbers;
+
+-- query 87
+CREATE VIEW ice_rest.views_${uuid0}.nested_recursive_numbers AS
+SELECT n FROM ice_rest.views_${uuid0}.recursive_numbers;
+
+-- query 88
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH SESSION max_recursion_depth = 2
+SELECT n FROM ice_rest.views_${uuid0}.recursive_numbers;
+
+-- query 89
+WITH SESSION max_recursion_depth = 3
+SELECT n FROM ice_rest.views_${uuid0}.recursive_numbers ORDER BY n;
+
+-- query 90
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH SESSION max_recursion_depth = 2
+SELECT n FROM ice_rest.views_${uuid0}.nested_recursive_numbers;
+
+-- query 91
+WITH SESSION max_recursion_depth = 3
+SELECT n FROM ice_rest.views_${uuid0}.nested_recursive_numbers ORDER BY n;
+
+-- query 92
+CREATE VIEW default_catalog.default.trc_local_recursive_${uuid0} AS
+WITH RECURSIVE numbers(n) AS (
+    SELECT v - 10 FROM ice_rest.saved_${uuid0}.context_source
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 4
+)
+SELECT n FROM numbers;
+
+-- query 93
+CREATE VIEW default_catalog.default.trc_local_nested_recursive_${uuid0} AS
+SELECT n FROM default_catalog.default.trc_local_recursive_${uuid0};
+
+-- query 94
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH SESSION max_recursion_depth = 2
+SELECT n FROM default_catalog.default.trc_local_recursive_${uuid0};
+
+-- query 95
+WITH SESSION max_recursion_depth = 3
+SELECT n FROM default_catalog.default.trc_local_recursive_${uuid0} ORDER BY n;
+
+-- query 96
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH SESSION max_recursion_depth = 2
+SELECT n FROM default_catalog.default.trc_local_nested_recursive_${uuid0};
+
+-- query 97
+WITH SESSION max_recursion_depth = 3
+SELECT n FROM default_catalog.default.trc_local_nested_recursive_${uuid0} ORDER BY n;
+
+-- query 98
+-- @skip_result_check=true
+CREATE SCHEMA ice_rest_mv.views_${uuid0};
+USE ice_rest_mv.views_${uuid0};
+
+-- query 99
+-- @expect_error=materialized view SELECT does not support WITH
+CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte AS
+WITH RECURSIVE numbers(n) AS (
+    SELECT v - 10 FROM ice_rest.saved_${uuid0}.context_source
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 4
+)
+SELECT n FROM numbers;
+
+-- query 100
+-- @expect_sql_code=sql.analyze.unsupported_query_shape
+-- @expect_error=WITH RECURSIVE is not supported in a materialized view definition
+CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_view AS
+SELECT n FROM default_catalog.default.trc_local_nested_recursive_${uuid0};
+
+-- query 101
+-- @skip_result_check=true
+shell: set -eu
+python3 - '${iceberg_rest_mv_uri}' 'views_${uuid0}' <<'PY'
+import json
+import sys
+from urllib.request import urlopen
+
+rest, namespace = sys.argv[1:]
+for kind in ("views", "tables"):
+    with urlopen(f"{rest}/v1/namespaces/{namespace}/{kind}", timeout=20) as response:
+        identifiers = json.load(response)["identifiers"]
+    if identifiers:
+        raise SystemExit(f"Rejected recursive materialized views published {kind}: {identifiers}")
+PY
+
+-- query 102
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.views_${uuid0}.mv_with_recursive_view;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
+DROP VIEW IF EXISTS default_catalog.default.trc_local_nested_recursive_${uuid0};
+DROP VIEW IF EXISTS default_catalog.default.trc_local_recursive_${uuid0};
+DROP VIEW IF EXISTS ice_rest.views_${uuid0}.nested_recursive_numbers;
+DROP VIEW IF EXISTS ice_rest.views_${uuid0}.recursive_numbers;
 DROP VIEW IF EXISTS ice_rest.views_${uuid0}.bounded_characters;
 DROP VIEW IF EXISTS ice_rest.views_${uuid0}.header_view;
 DROP VIEW IF EXISTS ice_rest.views_${uuid0}.type_bigint;
@@ -342,9 +447,10 @@ DROP TABLE IF EXISTS ice_rest.caller_${uuid0}.context_source;
 DROP SCHEMA IF EXISTS ice_rest.saved_${uuid0};
 DROP SCHEMA IF EXISTS ice_rest.caller_${uuid0};
 
--- query 87
+-- query 103
 -- @cleanup=true
 -- @skip_result_check=true
 
 USE ice_hadoop.${case_db};
 DROP SCHEMA IF EXISTS ice_rest.views_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest_mv.views_${uuid0};

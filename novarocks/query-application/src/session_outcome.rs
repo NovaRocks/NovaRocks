@@ -34,19 +34,25 @@ use novarocks_workload_control::CancellationReason as WorkCancellationReason;
 pub fn governed_query_deadline(
     state: &SessionSqlState,
 ) -> Result<(Option<Instant>, Option<u64>), QueryServiceError> {
-    let timeout_secs = state.execution_settings().query_timeout_secs();
-    let deadline = match timeout_secs {
-        Some(seconds) => Some(
-            Instant::now()
-                .checked_add(Duration::from_secs(seconds))
-                .ok_or_else(|| internal_error("query deadline exceeds monotonic clock range"))?,
-        ),
-        None => None,
+    query_deadline_at(
+        tokio::time::Instant::now().into_std(),
+        state.execution_settings().query_max_run_time(),
+    )
+}
+
+fn query_deadline_at(
+    now: Instant,
+    timeout: Option<Duration>,
+) -> Result<(Option<Instant>, Option<u64>), QueryServiceError> {
+    let Some(timeout) = timeout else {
+        return Ok((None, None));
     };
-    Ok((
-        deadline,
-        timeout_secs.map(|seconds| seconds.saturating_mul(1_000)),
-    ))
+    let deadline = now
+        .checked_add(timeout)
+        .ok_or_else(|| internal_error("query deadline exceeds monotonic clock range"))?;
+    let timeout_ms = u64::try_from(timeout.as_millis())
+        .map_err(|_| internal_error("query timeout exceeds millisecond range"))?;
+    Ok((Some(deadline), Some(timeout_ms)))
 }
 
 pub fn cancellation_error(reason: QueryCancellationReason) -> QueryServiceError {
@@ -233,7 +239,7 @@ mod tests {
 
         let registry = crate::sql::session::registry::SessionPropertyRegistry::new().unwrap();
         state
-            .apply_session_property_text(&registry, "query_timeout", "3600")
+            .apply_session_property_text(&registry, "query_max_run_time", "3600s")
             .unwrap();
         let start = Instant::now();
         let (deadline, timeout) = governed_query_deadline(&state).unwrap();
@@ -242,6 +248,19 @@ mod tests {
         let deadline = deadline.unwrap();
         assert!(deadline >= start + limit);
         assert!(deadline <= Instant::now() + limit);
+    }
+
+    #[test]
+    fn effective_query_timeout_keeps_zero_and_subsecond_precision() {
+        let eligible = Instant::now();
+        for millis in [0, 500, 1500] {
+            let timeout = Duration::from_millis(millis);
+            assert_eq!(
+                query_deadline_at(eligible, Some(timeout)).unwrap(),
+                (Some(eligible + timeout), Some(millis))
+            );
+        }
+        assert!(query_deadline_at(eligible, Some(Duration::MAX)).is_err());
     }
 
     #[test]

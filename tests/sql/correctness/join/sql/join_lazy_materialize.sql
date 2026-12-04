@@ -30,7 +30,7 @@
 
 -- query 1
 -- @skip_result_check=true
-SET SESSION pipeline_dop = 1;
+SET SESSION novarocks_pipeline_dop = 1;
 
 -- query 2
 -- @skip_result_check=true
@@ -221,7 +221,7 @@ SELECT t1_c3, t1_c4, t2_c3, t2_c4 FROM ${case_db}.lm_nullable_t1 LEFT OUTER JOIN
 
 -- query 31
 -- @skip_result_check=true
-SET SESSION pipeline_dop = 0;
+SET SESSION novarocks_pipeline_dop = 0;
 
 -- query 32
 -- @skip_result_check=true

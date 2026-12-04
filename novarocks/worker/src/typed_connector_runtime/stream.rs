@@ -204,6 +204,13 @@ struct TypedConnectorScanStream {
     ended: bool,
 }
 
+#[cfg_attr(
+    novarocks_dev_controls,
+    allow(
+        clippy::large_enum_variant,
+        reason = "The scan stream's admitted layout includes the inline close state. Boxing it would add an unadmitted allocation at split close."
+    )
+)]
 enum SplitStep {
     /// Between two splits.
     Idle,
@@ -232,9 +239,7 @@ struct ClosingSplit {
     #[cfg(novarocks_dev_controls)]
     reader_marker: Option<TypedConnectorReaderMarker>,
     #[cfg(novarocks_dev_controls)]
-    reader_rows_decoded: u64,
-    #[cfg(novarocks_dev_controls)]
-    reader_batches_delivered: u64,
+    reader_file_metrics: PageSourceFileMetrics,
 }
 
 impl ClosingSplit {
@@ -249,9 +254,7 @@ impl ClosingSplit {
             #[cfg(novarocks_dev_controls)]
             reader_marker: split.reader_marker,
             #[cfg(novarocks_dev_controls)]
-            reader_rows_decoded: split.file_metrics.rows_decoded,
-            #[cfg(novarocks_dev_controls)]
-            reader_batches_delivered: split.file_metrics.batches_delivered,
+            reader_file_metrics: split.file_metrics,
         }
     }
 }
@@ -514,8 +517,7 @@ impl Stream for TypedConnectorScanStream {
                         #[cfg(novarocks_dev_controls)]
                         emit_split_close_markers(
                             closing.reader_marker.as_ref(),
-                            closing.reader_rows_decoded,
-                            closing.reader_batches_delivered,
+                            closing.reader_file_metrics,
                             this.shared.test_observation.as_deref(),
                             this.shared.plan_node_id,
                         );
@@ -771,8 +773,7 @@ impl ScanChunkStream for TypedConnectorScanStream {
                         #[cfg(novarocks_dev_controls)]
                         emit_split_close_markers(
                             split.reader_marker.as_ref(),
-                            split.reader_rows_decoded,
-                            split.reader_batches_delivered,
+                            split.reader_file_metrics,
                             markers.0.as_deref(),
                             markers.1,
                         );
@@ -794,13 +795,12 @@ impl ScanChunkStream for TypedConnectorScanStream {
 #[cfg(novarocks_dev_controls)]
 fn emit_split_close_markers(
     reader_marker: Option<&TypedConnectorReaderMarker>,
-    reader_rows_decoded: u64,
-    reader_batches_delivered: u64,
+    reader_file_metrics: PageSourceFileMetrics,
     observation: Option<&dyn novarocks_execution::runtime::exchange::TestEventObserver>,
     plan_node_id: i32,
 ) {
     if let Some(marker) = reader_marker {
-        marker.emit_close(reader_rows_decoded, reader_batches_delivered);
+        marker.emit_close(reader_file_metrics);
     }
     #[cfg(novarocks_dev_controls)]
     emit_page_source_marker(

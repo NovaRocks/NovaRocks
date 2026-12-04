@@ -63,6 +63,7 @@ pub(crate) fn plan_query(
     result
 }
 
+#[recursive::recursive]
 pub(super) fn plan_scoped_query(
     resolved: ResolvedQuery,
     cte_registry: &CTERegistry,

@@ -61,7 +61,7 @@ ORDER BY l.k;
 
 -- @skip_result_check=true
 -- @result_contains=CTE
-EXPLAIN WITH SESSION explain_detail = 'LOGICAL'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'LOGICAL'
 WITH c AS (
     SELECT k, v, payload FROM ${case_db}.oq1c_cte_src
 )
@@ -82,7 +82,7 @@ JOIN c r ON l.k = r.k
 WHERE l.v >= 20
 ORDER BY l.k;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH c AS (
     SELECT k, v, payload FROM ${case_db}.oq1c_cte_src
 )

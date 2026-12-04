@@ -25,9 +25,9 @@
 -- both hash exchanges remain the broadcast risk assertions.
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
-SET SESSION cbo_broadcast_backend_count = 3;
-SET SESSION disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH big_probe AS (
     SELECT generate_series AS k
     FROM TABLE(sequence(1, 1000000)) AS generate_series(generate_series)

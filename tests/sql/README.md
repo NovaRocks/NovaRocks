@@ -78,7 +78,7 @@ LNP-3A/LNP-3D 与 `mv-storage-contract` 保留原 SQL、`.result` 和独立文�
 
 字符串用单引号，界定标识符用双引号。关系有别名时，用该别名限定列。
 `WITH SESSION` 作用于整条根查询，也适用于被 `EXPLAIN ANALYZE` 解释的查询。例如
-`WITH SESSION pipeline_dop = 1 SELECT CAST(1 AS integer) AS "value";`。
+`WITH SESSION novarocks_pipeline_dop = 1 SELECT CAST(1 AS integer) AS "value";`。
 
 ## Trino 错误断言
 

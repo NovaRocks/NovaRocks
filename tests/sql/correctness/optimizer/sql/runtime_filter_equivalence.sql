@@ -33,7 +33,7 @@ FROM ${case_db}.eq_p p JOIN ${case_db}.eq_b b ON p.k = b.k
 GROUP BY b.k ORDER BY b.k;
 
 -- RF disabled: same result.
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT b.k, count(*) AS c
 FROM ${case_db}.eq_p p JOIN ${case_db}.eq_b b ON p.k = b.k
 GROUP BY b.k ORDER BY b.k;

@@ -989,11 +989,9 @@ mod tests {
                 position: spi::ConnectorColumnPosition::Default,
             }],
         };
-        let context = crate::connector::connector_request_context(
-            None,
-            spi::ConnectorStopOwner::new().view(),
-        )
-        .unwrap();
+        let context =
+            crate::connector::connector_request_context(spi::ConnectorStopOwner::new().view())
+                .unwrap();
         (
             SwitchingSchemaAlterResolver {
                 bindings,

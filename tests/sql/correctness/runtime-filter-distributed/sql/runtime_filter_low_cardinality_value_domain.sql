@@ -47,17 +47,17 @@ INSERT INTO ${case_db}.rf_dist_lc_build VALUES
   ROW('NEW', 'N'),
   ROW(NULL, 'Y');
 
-SET SESSION global_runtime_filter_build_max_size = 10737418240;
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'rf_off' AS mode, COUNT(*) AS row_count, COALESCE(SUM(p.payload), 0) AS payload_sum
 FROM ${case_db}.rf_dist_lc_probe p
 JOIN ${case_db}.rf_dist_lc_build b ON p.status = b.status
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding

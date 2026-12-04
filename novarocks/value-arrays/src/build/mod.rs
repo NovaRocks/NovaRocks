@@ -18,7 +18,7 @@
 //! Frozen-layout byte construction. A row is published only by commit; every
 //! refused operation rolls back that entire row. Scheduling belongs to callers.
 use crate::arrow_raw::{self, ByteSpan};
-use crate::control::{Growth, Work};
+use crate::control::{Allocation, Growth, Work, allocate_direct, allocate_observed};
 use crate::error::field_representation;
 use crate::{ByteLayout, ValueError, ValueFailure, ValueViolation};
 use allocator_api2::alloc::{Allocator, Global};
@@ -259,6 +259,25 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
     ) -> Result<(), ValueFailure<E>> {
+        self.reserve_planned_with_allocation(
+            rows,
+            payload_bytes,
+            adopted_region_bound,
+            growth,
+            &mut allocate_direct,
+            work,
+        )
+    }
+
+    pub(crate) fn reserve_planned_with_allocation<E>(
+        &mut self,
+        rows: usize,
+        payload_bytes: usize,
+        adopted_region_bound: usize,
+        growth: &mut Growth<'_, E>,
+        allocation: &mut Allocation<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<(), ValueFailure<E>> {
         work(0).map_err(ValueFailure::Caller)?;
         if self.rows != 0
             || self.payload.capacity() != 0
@@ -278,17 +297,41 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         Self::planned_layouts(self.layout, rows, payload_bytes, adopted_region_bound)?;
         let mut prepared = Self::new_in(self.layout, self.allocator.clone());
         if self.layout.is_view() {
-            reserve_initial(&mut prepared.views, rows, growth, work)?;
+            reserve_initial(&mut prepared.views, rows, growth, allocation, work)?;
         } else if matches!(self.layout, ByteLayout::Utf8 | ByteLayout::Binary) {
-            reserve_initial(&mut prepared.offsets32, counts.offsets, growth, work)?;
+            reserve_initial(
+                &mut prepared.offsets32,
+                counts.offsets,
+                growth,
+                allocation,
+                work,
+            )?;
         } else {
-            reserve_initial(&mut prepared.offsets64, counts.offsets, growth, work)?;
+            reserve_initial(
+                &mut prepared.offsets64,
+                counts.offsets,
+                growth,
+                allocation,
+                work,
+            )?;
         }
-        reserve_initial(&mut prepared.validity, counts.validity, growth, work)?;
+        reserve_initial(
+            &mut prepared.validity,
+            counts.validity,
+            growth,
+            allocation,
+            work,
+        )?;
         if self.layout.is_view() && rows != 0 {
             let mut inline = AllocVec::new_in(self.allocator.clone());
-            reserve_initial(&mut inline, payload_bytes, growth, work)?;
-            reserve_initial(&mut prepared.regions, counts.regions, growth, work)?;
+            reserve_initial(&mut inline, payload_bytes, growth, allocation, work)?;
+            reserve_initial(
+                &mut prepared.regions,
+                counts.regions,
+                growth,
+                allocation,
+                work,
+            )?;
             prepared.regions.push(Region::Owned(inline));
             prepared.current = Some(0);
             prepared.planned_payload_region = Some(0);
@@ -296,15 +339,23 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
             work(1).map_err(ValueFailure::Caller)?;
             growth(table_layout).map_err(ValueFailure::Caller)?;
             let mut publication = Vec::new();
-            publication
-                .try_reserve_exact(counts.regions)
-                .map_err(|source| ValueError::Allocation {
-                    requested: table_layout.size(),
-                    source,
-                })?;
+            allocate_observed(table_layout, allocation, || {
+                publication
+                    .try_reserve_exact(counts.regions)
+                    .map_err(|source| ValueError::Allocation {
+                        requested: table_layout.size(),
+                        source,
+                    })
+            })?;
             prepared.publication_regions = Some(publication);
         } else {
-            reserve_initial(&mut prepared.payload, payload_bytes, growth, work)?;
+            reserve_initial(
+                &mut prepared.payload,
+                payload_bytes,
+                growth,
+                allocation,
+                work,
+            )?;
         }
         *self = prepared;
         Ok(())
@@ -448,7 +499,13 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
                 // internal empty-offset allocation, reusing an existing plan.
                 let offsets = if matches!(self.layout, ByteLayout::Utf8 | ByteLayout::Binary) {
                     if self.offsets32.capacity() == 0 {
-                        reserve_initial(&mut self.offsets32, 1, growth, work)?;
+                        reserve_initial(
+                            &mut self.offsets32,
+                            1,
+                            growth,
+                            &mut allocate_direct,
+                            work,
+                        )?;
                     }
                     self.offsets32.push(0);
                     publish_buffer(
@@ -459,7 +516,13 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
                     )?
                 } else {
                     if self.offsets64.capacity() == 0 {
-                        reserve_initial(&mut self.offsets64, 1, growth, work)?;
+                        reserve_initial(
+                            &mut self.offsets64,
+                            1,
+                            growth,
+                            &mut allocate_direct,
+                            work,
+                        )?;
                     }
                     self.offsets64.push(0);
                     publish_buffer(
@@ -1171,6 +1234,7 @@ fn reserve_initial<T, A: Allocator, E>(
     values: &mut AllocVec<T, A>,
     count: usize,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
     work: &mut Work<'_, E>,
 ) -> Result<(), ValueFailure<E>> {
     if count == 0 {
@@ -1180,13 +1244,14 @@ fn reserve_initial<T, A: Allocator, E>(
     let layout = planned_layout::<T>(count)?;
     work(1).map_err(ValueFailure::Caller)?;
     growth(layout).map_err(ValueFailure::Caller)?;
-    values
-        .try_reserve_exact(count)
-        .map_err(|source| ValueError::Allocator {
-            requested: layout.size(),
-            source,
-        })?;
-    Ok(())
+    allocate_observed(layout, allocation, || {
+        values
+            .try_reserve_exact(count)
+            .map_err(|source| ValueError::Allocator {
+                requested: layout.size(),
+                source,
+            })
+    })
 }
 
 /// Pure arithmetic, also used by planners to test real limits without allocating

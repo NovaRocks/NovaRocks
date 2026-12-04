@@ -136,6 +136,9 @@ impl Scenario for TrinoProtocol {
             Case::Abandon => Some(format!(
                 "[standalone_server]\ntrino_client_timeout_ms = {ABANDON_MS}\n"
             )),
+            Case::Session => Some(
+                "[standalone_server]\ntrino_query_max_run_time_ms = 45000\ntrino_max_recursion_depth = 3\ntrino_enable_dynamic_filtering = false\n".to_owned(),
+            ),
             Case::QueryObservation => Some(query_observation::frontend_overlay()),
             _ => None,
         };
@@ -549,8 +552,8 @@ fn replay_next(actor: &TrinoClient, uri: &str) -> Result<Option<String>> {
 }
 fn single_statement_admission(actor: &TrinoClient) -> Result<()> {
     for sql in [
-        "SET SESSION pipeline_dop = 3; SELECT 1",
-        "SET SESSION pipeline_dop = 3; SELECT 'unterminated",
+        "SET SESSION novarocks_pipeline_dop = 3; SELECT 1",
+        "SET SESSION novarocks_pipeline_dop = 3; SELECT 'unterminated",
     ] {
         // The raw Trino actor sends the complete text in one POST.
         let pages = actor.execute(sql)?;
@@ -652,6 +655,8 @@ fn prepared_session_effects(actor: &TrinoClient) -> Result<()> {
 }
 
 fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+    configured_session_defaults(actor)?;
+    context.action("checked the FE deployment defaults, independent connection, resets and immediate query expiry");
     single_statement_admission(actor)?;
     prepared_session_effects(actor)?;
     context.action("verified one POST cannot apply the first SET or CREATE in a rejected batch");
@@ -707,10 +712,13 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
         "USE failed to replace dropped current schema"
     );
     for (sql, expected_effect) in [
-        ("SET SESSION pipeline_dop = 1 + 2", "pipeline_dop=3"),
         (
-            "SET SESSION global_runtime_filter_probe_min_selectivity = 1",
-            "global_runtime_filter_probe_min_selectivity=1.0",
+            "SET SESSION novarocks_pipeline_dop = 1 + 2",
+            "novarocks_pipeline_dop=3",
+        ),
+        (
+            "SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 1",
+            "novarocks_global_runtime_filter_probe_min_selectivity=1.0",
         ),
     ] {
         let pages = success(actor, sql)?;
@@ -738,13 +746,13 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
     }
     session_time_zone_effects(actor)?;
     context.action("verified typed time zone assignment and LOCAL reset across client requests");
-    let pages = success(actor, "SET SESSION query_timeout = 1")?;
+    let pages = success(actor, "SET SESSION query_max_run_time = '1s'")?;
     let end = terminal(&pages)?;
     ensure!(
         end.headers
             .get_all("x-trino-set-session")
             .iter()
-            .any(|value| value == "query_timeout=1"),
+            .any(|value| value == "query_max_run_time=1s"),
         "SET omitted typed Set-Session effect"
     );
     let mut timed = actor.clone();
@@ -754,6 +762,17 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
         "SELECT sleep(3)",
         (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES"),
     )?;
+    let extended = success(
+        &timed,
+        "WITH SESSION query_max_run_time = '20s' SELECT sleep(3)",
+    )?;
+    let end = terminal(&extended)?;
+    ensure!(
+        !end.headers.contains_key("x-trino-set-session")
+            && !end.headers.contains_key("x-trino-clear-session"),
+        "WITH SESSION emitted a persistent timeout effect"
+    );
+    require_session_property(&timed, "query_max_run_time", "1s", "45000.00ms")?;
     failed_query(
         &actor.with_session(&[("x-trino-session", "trc_unknown_property=1")]),
         "SELECT 1",
@@ -766,7 +785,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
-            "PIPELINE_DOP=1",
+            "NOVAROCKS_PIPELINE_DOP=1",
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
@@ -774,11 +793,11 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
-            "enable_global_runtime_filter=yes",
+            "enable_dynamic_filtering=yes",
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
-            "pipeline_dop=abc",
+            "novarocks_pipeline_dop=abc",
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
@@ -909,6 +928,63 @@ fn session_time_zone_effects(actor: &TrinoClient) -> Result<()> {
     ensure!(!end.headers.contains_key("x-trino-set-session"));
     client.apply_effects(end)?;
     verify_zone(&client, "UTC")?;
+    Ok(())
+}
+
+fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
+    let mut configured = actor.clone();
+    for (name, default, changed, sql_value) in [
+        ("query_max_run_time", "45000.00ms", "2s", "'2s'"),
+        ("max_recursion_depth", "3", "2", "2"),
+        ("enable_dynamic_filtering", "false", "true", "true"),
+    ] {
+        require_session_property(&configured, name, default, default)?;
+        let set = success(&configured, &format!("SET SESSION {name} = {sql_value}"))?;
+        configured.apply_effects(terminal(&set)?)?;
+        require_session_property(&configured, name, changed, default)?;
+        require_session_property(actor, name, default, default)?;
+
+        let reset = success(&configured, &format!("RESET SESSION {name}"))?;
+        configured.apply_effects(terminal(&reset)?)?;
+        require_session_property(&configured, name, default, default)?;
+    }
+    let timeout = (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES");
+    failed_query(
+        &actor.with_session(&[("x-trino-session", "query_max_run_time=0s")]),
+        "SELECT sleep(3)",
+        timeout,
+    )?;
+    failed_query(
+        actor,
+        "WITH SESSION query_max_run_time = '0s' SELECT sleep(3)",
+        timeout,
+    )?;
+    require_session_property(actor, "query_max_run_time", "45000.00ms", "45000.00ms")
+}
+
+fn require_session_property(
+    actor: &TrinoClient,
+    name: &str,
+    expected_value: &str,
+    expected_default: &str,
+) -> Result<()> {
+    let pages = success(actor, &format!("SHOW SESSION LIKE '{name}'"))?;
+    let rows: Vec<Value> = pages
+        .iter()
+        .map(RawResponse::assert_success)
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|page| page["data"].as_array().cloned())
+        .flatten()
+        .collect();
+    ensure!(
+        rows.len() == 1
+            && rows[0].as_array().is_some_and(|row| row.len() == 5)
+            && rows[0][0] == name
+            && rows[0][1] == expected_value
+            && rows[0][2] == expected_default,
+        "expected session property {name} value {expected_value}, default {expected_default}: {rows:?}"
+    );
     Ok(())
 }
 
@@ -1296,7 +1372,7 @@ fn update_types(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()
             "CREATE TABLE",
         ),
         ("DROP TABLE trc1_catalog.first.update_type", "DROP TABLE"),
-        ("SET SESSION query_timeout = 60", "SET SESSION"),
+        ("SET SESSION query_max_run_time = '60s'", "SET SESSION"),
     ] {
         assert_raw_completion(actor, sql, expected, RawCompletionExpectation::Empty)?;
     }

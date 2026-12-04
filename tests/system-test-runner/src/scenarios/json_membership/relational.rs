@@ -119,7 +119,7 @@ impl Phase {
 
     fn settings(self) -> Vec<String> {
         let mut settings = exchange_flow::settings(matches!(self, Self::PartitionedJoin), 120);
-        settings.push("SET SESSION pipeline_dop = 3".to_owned());
+        settings.push("SET SESSION novarocks_pipeline_dop = 3".to_owned());
         settings
     }
 }

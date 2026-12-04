@@ -603,7 +603,10 @@ where
                 sequence_id: scheduled_split_sequence_id,
                 access_binding: binding,
                 context: self.context.clone(),
-                options: self.options.clone(),
+                options: IcebergPageSourceProviderOptions {
+                    reader_options: settings.reader_options,
+                    ..self.options.clone()
+                },
                 parquet_policy: settings.parquet_policy,
                 sizing: settings.sizing,
                 footers,
@@ -691,6 +694,7 @@ fn reader_sizing(execution: &IcebergReadExecution) -> Result<ReaderSizing, Conne
 struct ReaderSettings {
     sizing: ReaderSizing,
     parquet_policy: ParquetInterpretationPolicy,
+    reader_options: FileReaderOptions,
 }
 
 impl IcebergPageSourceProvider {
@@ -699,8 +703,13 @@ impl IcebergPageSourceProvider {
         execution: &IcebergReadExecution,
     ) -> Result<ReaderSettings, ConnectorError> {
         let sizing = reader_sizing(execution)?;
+        let mut reader_options = self.options.reader_options;
+        if let Some(enabled) = execution.parquet_use_column_index {
+            reader_options.enable_parquet_reader_page_index = enabled;
+        }
         Ok(ReaderSettings {
             sizing,
+            reader_options,
             parquet_policy: ParquetInterpretationPolicy::DerivedByteRepresentation {
                 preserve_top_level_dictionary: execution.preserve_top_level_dictionary,
             },
@@ -728,7 +737,7 @@ impl IcebergPageSourceProvider {
                 self.options.cache_options.clone(),
             )),
             budget: settings.sizing,
-            reader_options: self.options.reader_options,
+            reader_options: settings.reader_options,
             parquet_policy: settings.parquet_policy,
             scheduled_split_sequence_id,
             dynamic_filter: Arc::clone(dynamic_filter),
@@ -757,7 +766,7 @@ impl IcebergPageSourceProvider {
                 self.options.cache_options.clone(),
             )),
             budget: settings.sizing,
-            reader_options: self.options.reader_options,
+            reader_options: settings.reader_options,
             parquet_policy: settings.parquet_policy,
             scheduled_split_sequence_id,
             dynamic_filter: Arc::clone(dynamic_filter),

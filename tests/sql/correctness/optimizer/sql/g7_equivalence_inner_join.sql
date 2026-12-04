@@ -27,7 +27,7 @@ CREATE TABLE ${case_db}.g7_r (rk BIGINT, payload BIGINT);
 -- @result_contains=INNER, eq: [l.lk = r.rk]
 -- @result_contains=predicates: l.lk = 10
 -- @result_contains=predicates: r.rk = 10
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.lk, r.rk
 FROM ${case_db}.g7_l l
 JOIN ${case_db}.g7_r r ON l.lk = r.rk AND l.lk = 10;
@@ -35,7 +35,7 @@ JOIN ${case_db}.g7_r r ON l.lk = r.rk AND l.lk = 10;
 -- @result_contains=INNER, eq: [l.lk = r.rk]
 -- @result_contains=predicates: l.lk = 20
 -- @result_contains=predicates: r.rk = 20
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.lk, r.rk
 FROM ${case_db}.g7_l l
 JOIN ${case_db}.g7_r r ON l.lk = r.rk AND r.rk = 20;

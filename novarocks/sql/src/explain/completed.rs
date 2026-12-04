@@ -2542,6 +2542,9 @@ impl fmt::Display for RowCountAssertionDisplay<'_> {
                 quote_text(subject),
                 row_count_comparison(*comparison)
             ),
+            novarocks_physical_plan::RowCountAssertionSpec::RecursionProbe { max_depth } => {
+                write!(formatter, "recursion-probe(max-depth={max_depth})")
+            }
             novarocks_physical_plan::RowCountAssertionSpec::PerKeyAtMostOne {
                 keys,
                 labels,
@@ -3852,6 +3855,9 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
                 "TABLE FUNCTION {}",
                 function_display_name(&function.function_id)
             )?,
+            NodeKind::AssertOneRow(
+                novarocks_physical_plan::RowCountAssertionSpec::RecursionProbe { max_depth },
+            ) => write!(formatter, "RECURSION PROBE (MAX DEPTH {max_depth})")?,
             NodeKind::AssertOneRow(_) => formatter.write_str("ASSERT ONE ROW")?,
             NodeKind::ChangeEventExpand { .. } => formatter.write_str("CHANGE EVENT EXPAND")?,
             NodeKind::WriteLayoutKey { .. } => formatter.write_str("WRITE LAYOUT KEY")?,

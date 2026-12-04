@@ -22,7 +22,7 @@
 -- query 1
 -- @skip_result_check=true
 CREATE VIEW default_catalog.${case_db}.v_persisted_mode AS SELECT 7 AS value;
-SET SESSION sql_mode = 'ERROR_IF_OVERFLOW';
+SET SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW';
 
 -- query 2
 -- @expect_sql_code=sql.admit.persisted_definition_semantics_unsupported
@@ -35,7 +35,7 @@ CREATE VIEW default_catalog.${case_db}.v_forbidden_mode AS SELECT 1;
 SELECT * FROM default_catalog.${case_db}.v_persisted_mode;
 
 -- query 4
-WITH SESSION sql_mode = '32' SELECT /*+ SET_VAR(sql_mode='32') */ value FROM default_catalog.${case_db}.v_persisted_mode;
+WITH SESSION novarocks_sql_mode = '32' SELECT /*+ SET_VAR(sql_mode='32') */ value FROM default_catalog.${case_db}.v_persisted_mode;
 
 -- query 5
 -- @expect_error=ERROR_IF_OVERFLOW is not captured
@@ -58,7 +58,7 @@ SELECT LISTAGG('ab', ',') WITHIN GROUP (ORDER BY 1) AS value;
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION sql_mode = '32';
+SET SESSION novarocks_sql_mode = '32';
 
 -- query 10
 SELECT value FROM default_catalog.${case_db}.v_persisted_mode;
@@ -66,17 +66,17 @@ SELECT value FROM default_catalog.${case_db}.v_persisted_mode;
 -- query 11
 -- @expect_error=ERROR_IF_OVERFLOW is not captured
 -- The root policy reaches VIEW replay; SELECT-local overrides are retired.
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ * FROM (SELECT * FROM default_catalog.${case_db}.v_persisted_mode) d;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ * FROM (SELECT * FROM default_catalog.${case_db}.v_persisted_mode) d;
 
 -- query 12
 -- @expect_sql_code=sql.admit.persisted_definition_semantics_unsupported
 -- @expect_sql_phase=Admit
 -- @expect_error=sql.admit.persisted_definition_semantics_unsupported
-SET SESSION sql_mode = 'ERROR_IF_OVERFLOW';
+SET SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW';
 CREATE OR REPLACE VIEW default_catalog.${case_db}.v_persisted_mode AS SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ 9 AS value;
 
 -- query 13
-SET SESSION sql_mode = '32';
+SET SESSION novarocks_sql_mode = '32';
 SELECT value FROM default_catalog.${case_db}.v_persisted_mode;
 
 -- query 14

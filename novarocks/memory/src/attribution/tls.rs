@@ -20,8 +20,8 @@ use crate::lane::{
     RecordRef, SlotCore, global_store,
     work::{WorkCommitment, WorkStock},
 };
-use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{alloc::Layout, cell::Cell};
 static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
 const UNASSIGNED_SHARD: u8 = u8::MAX;
 #[derive(Clone, Copy)]
@@ -50,6 +50,95 @@ impl ThreadState {
 }
 const _: () = assert!(!std::mem::needs_drop::<ThreadState>());
 thread_local! { static STATE: Cell<ThreadState> = const { Cell::new(ThreadState::new()) }; }
+thread_local! {
+    static RESIZE_SMALL_DELTA: Cell<(RecordRef, i64)> = const { Cell::new((RecordRef::NONE, 0)) };
+    static PREPAID_ALLOCATION: Cell<Option<PrepaidAllocation>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+struct PrepaidAllocation {
+    source: RecordRef,
+    layout: Layout,
+    redeemed: bool,
+}
+
+struct ReturnUnusedPrepayment<'a> {
+    work: &'a WorkCommitment,
+    bytes: u64,
+}
+
+impl Drop for ReturnUnusedPrepayment<'_> {
+    fn drop(&mut self) {
+        let prepaid = PREPAID_ALLOCATION.with(|slot| slot.take());
+        if !prepaid.is_some_and(|allocation| allocation.redeemed) {
+            self.work.refund(self.bytes);
+        }
+    }
+}
+
+/// Pays a single exact tagged allocation under the original ordinary source.
+/// The hook redeems only a successful allocation of that layout and source.
+pub(crate) fn run_prepaid_allocation(
+    source: RecordRef,
+    work: &WorkCommitment,
+    layout: Layout,
+    bytes: u64,
+    charge: impl FnOnce() -> Result<(), crate::CapacityError>,
+    allocate: impl FnOnce() -> bool,
+) -> Result<(), crate::WorkPublicationError> {
+    let matching = STATE
+        .try_with(|cell| {
+            let state = cell.get();
+            state.work.source == source && !state.work.cleanup && state.explicit.is_none()
+        })
+        .map_err(|_| crate::WorkPublicationError::BindingUnavailable)?;
+    if !matching || PREPAID_ALLOCATION.with(|slot| slot.get().is_some()) {
+        return Err(crate::CapacityError::Invalid {
+            detail: "exact allocation requires its active ordinary Work binding",
+        }
+        .into());
+    }
+    return_work_idle(source);
+    charge()?;
+    PREPAID_ALLOCATION.with(|slot| {
+        slot.set(Some(PrepaidAllocation {
+            source,
+            layout,
+            redeemed: false,
+        }));
+    });
+    let _refund = ReturnUnusedPrepayment { work, bytes };
+    if allocate()
+        && !PREPAID_ALLOCATION.with(|slot| slot.get().is_some_and(|payment| payment.redeemed))
+    {
+        return Err(crate::CapacityError::Invalid {
+            detail: "successful allocation did not redeem its exact Work backing",
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// A later free uses the original ordinary source carried in the footer.
+pub(crate) fn redeem_prepaid_allocation(footer: RecordRef, layout: Layout) -> bool {
+    let (source, ordinary) = footer.split_footer();
+    ordinary
+        && PREPAID_ALLOCATION
+            .try_with(|slot| {
+                if let Some(mut prepaid) = slot.get()
+                    && prepaid.source == source
+                    && prepaid.layout == layout
+                    && !prepaid.redeemed
+                {
+                    prepaid.redeemed = true;
+                    slot.set(Some(prepaid));
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false)
+}
 #[cfg(test)]
 thread_local! { static ACCESSES: Cell<u64> = const { Cell::new(0) }; }
 #[inline]
@@ -208,7 +297,49 @@ pub(crate) unsafe fn add_tagged(footer: RecordRef, bytes: i64, count: i64) {
             unsafe { record.adjust_ordinary_direct(bytes, count) };
         }
     } else {
+        if !ordinary
+            && bytes != 0
+            && let Some(record) = global_store().resolve_hook(source)
+            && let Some(funding) = unsafe { record.funded_origin() }
+        {
+            let small_delta = RESIZE_SMALL_DELTA
+                .try_with(|cell| {
+                    let (origin, small_delta) = cell.get();
+                    if source == origin { small_delta } else { 0 }
+                })
+                .unwrap_or(0);
+            funding.change_live(bytes + small_delta);
+        }
         unsafe { add(source, bytes, 0, count) };
+    }
+}
+
+/// Apply the small side of an explicit resize together with its sole tagged
+/// allocation or release. Neither the borrowing thread nor the observation
+/// slot owns a second debit.
+pub(crate) fn with_resize_small_delta<T>(
+    origin: RecordRef,
+    delta: i64,
+    resize: impl FnOnce() -> T,
+) -> T {
+    struct Restore((RecordRef, i64));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = RESIZE_SMALL_DELTA.try_with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = RESIZE_SMALL_DELTA
+        .try_with(|cell| Restore(cell.replace((origin, delta))))
+        .ok();
+    resize()
+}
+
+/// The caller holds the original record through publication of this event.
+pub(crate) unsafe fn adjust_funded_bytes(source: RecordRef, change: i64) {
+    if let Some(record) = global_store().resolve_hook(source)
+        && let Some(funding) = unsafe { record.funded_origin() }
+    {
+        funding.change_live(change);
     }
 }
 

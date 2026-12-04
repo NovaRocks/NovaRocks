@@ -417,10 +417,10 @@ impl QueryJob {
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
                 }
-                (Outcome::WorkLimit(..), Err(failure)) => {
+                (Outcome::NodeQueryLimit(..), Err(failure)) => {
                     let error = expected_failure(failure, expected)?;
                     Ok(
-                        json!({"outcome":"query_work_limit","client_query_id":self.client_query_id,
+                        json!({"outcome":"node_query_limit","client_query_id":self.client_query_id,
                         "trino_error_code":error.error_code,"trino_error_name":error.error_name,
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
@@ -454,28 +454,25 @@ impl QueryJob {
                 self.deadline,
             );
         cleanup = combine(cleanup, terminal.and_then(|terminal| {
-            if let Outcome::WorkLimit(limit, expected_backend) = expected {
+            if let Outcome::NodeQueryLimit(limit, expected_backend) = expected {
                 let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                     identity,
                     phase: novarocks_execution_contract::TaskFailurePhase::Execution,
                 }) = terminal.failure_site.as_ref() else {
-                    bail!("the original Work limit did not originate during Task execution: {terminal:?}");
+                    bail!("the node query limit did not originate during Task execution: {terminal:?}");
                 };
                 ensure!(
                     identity.backend_process_id() == expected_backend,
-                    "the original Work limit did not originate on the held probe sender's BE: {terminal:?}"
+                    "the node query limit did not originate on the held probe sender's BE: {terminal:?}"
                 );
-                let fact = terminal.failure_fact.context("original Work limit fact is absent")?;
-                super::execution_failure::assert_query_work_limit_fact(fact, limit)?;
-                let resource = fact.resource().expect("checked Work limit resources");
+                let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
+                super::execution_failure::assert_node_query_memory_fact(fact, limit)?;
+                let resource = fact.resource().expect("checked node query limit resources");
                 ensure!(
-                    resource.requested.is_none()
-                        && resource.required_growth.is_none()
-                        && resource.live.is_none()
-                        && terminal.worker_participations_converged,
-                    "the retained query did not report an ordinary post-production refusal: {terminal:?}"
+                    terminal.worker_participations_converged,
+                    "the refused query did not converge its original Worker owners: {terminal:?}"
                 );
-                let work_limit = json!({
+                let node_query_limit = json!({
                     "failure_site": format!("{:?}", terminal.failure_site),
                     "stage": identity.stage_id().get(),
                     "task": identity.task_id().get(),
@@ -486,9 +483,9 @@ impl QueryJob {
                     "live": resource.live,
                     "worker_participations_converged": terminal.worker_participations_converged,
                 });
-                retain(context, "cte-retained-original-work-limit.json", &work_limit)?;
+                retain(context, "cte-retained-original-node-query-limit.json", &node_query_limit)?;
                 if let Ok(primary) = &mut primary {
-                    primary["work_limit"] = work_limit;
+                    primary["node_query_limit"] = node_query_limit;
                 }
             }
             Ok(())
@@ -582,13 +579,8 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
                         && error.error_name == "USER_CANCELED"
                         && error.error_type == "USER_ERROR"
                 }
-                Outcome::WorkLimit(..) => {
-                    error.error_code == 131072
-                        && error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
-                        && error.error_type == "INSUFFICIENT_RESOURCES"
-                        && error
-                            .message
-                            .starts_with("[query.execution.resource_exhausted] ")
+                Outcome::NodeQueryLimit(..) => {
+                    super::execution_failure::assert_node_query_memory_error(&error).is_ok()
                 }
                 Outcome::Rows => false,
             } =>
@@ -603,7 +595,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
-    WorkLimit(u64, novarocks_types::BackendProcessId),
+    NodeQueryLimit(u64, novarocks_types::BackendProcessId),
     Deadline,
     Cancelled,
 }
@@ -753,14 +745,14 @@ fn broadcast_join_sql() -> String {
 
 pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
     vec![
-        format!("SET SESSION query_timeout = {seconds}"),
+        format!("SET SESSION query_max_run_time = '{seconds}s'"),
         format!(
-            "SET SESSION cbo_broadcast_node_mem_budget_bytes = {}",
+            "SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = {}",
             if partitioned { 0 } else { 10_737_418_240_u64 }
         ),
         // Exercise actual ordered join inputs, independently of optional RF
         // admission. The affected V3 RF suites cover that separate contract.
-        "SET SESSION enable_global_runtime_filter = false".into(),
+        "SET SESSION enable_dynamic_filtering = false".into(),
     ]
 }
 
@@ -1340,10 +1332,10 @@ pub(super) fn explain_with_settings(
         control.execute(setting)?;
     }
     let physical_tree = plan_text(&control.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'VERBOSE' {sql}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' {sql}"
     ))?)?;
     let contract = plan_text(&control.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT' {sql}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {sql}"
     ))?)?;
     // Retain both original replies even if the subsequent format/identity
     // checks reject the fixture. No display ordinal is used as a wire ID.

@@ -359,9 +359,11 @@ impl ObservedQuery {
             move |session| {
                 session.execute(format!("USE {catalog}.{namespace}"))?;
                 if selective_projection {
+                    session.execute(
+                        "SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan'",
+                    )?;
                     session
-                        .execute("SET SESSION disable_optimizer_rules = 'PushDownPredicateScan'")?;
-                    session.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+                        .execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
                 }
                 Ok(())
             },

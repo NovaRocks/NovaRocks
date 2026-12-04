@@ -12,7 +12,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE original (id BIGINT NOT NULL) WITH (format_version = 3);
 CREATE TABLE replacement (id BIGINT NOT NULL) WITH (format_version = 3);
 INSERT INTO original VALUES (1), (1);

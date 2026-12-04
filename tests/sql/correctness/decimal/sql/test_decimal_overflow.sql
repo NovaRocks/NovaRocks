@@ -45,7 +45,7 @@ select 274.97790000000000000000 * (round(1103.00000000000000000000 * 1.0000,16) 
 
 -- query 3
 -- The representable product also succeeds with strict CAST overflow enabled.
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ 274.97790000000000000000 * (round(1103.00000000000000000000 * 1.0000,16) /round(1103.00000000000000000000,16));
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ 274.97790000000000000000 * (round(1103.00000000000000000000 * 1.0000,16) /round(1103.00000000000000000000,16));
 
 -- query 4
 -- TRY_CAST handles the narrowing failure after the valid product.
@@ -94,7 +94,7 @@ select cast(c_d128 * 1.000000000 AS DECIMAL(38,0)) from ${case_db}.t_decimal_ove
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * c_d32 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * c_d32 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
 
 -- query 17
 -- @skip_result_check=true
@@ -102,7 +102,7 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * c_d32 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * c_d32 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
 
 -- query 18
 -- @skip_result_check=true
@@ -110,7 +110,7 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * c_d64 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * c_d64 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
 
 -- query 19
 -- @skip_result_check=true
@@ -118,7 +118,7 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * c_d64 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * c_d64 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
 
 -- query 20
 -- @skip_result_check=true
@@ -126,7 +126,7 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * c_d128 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * c_d128 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
 
 -- query 21
 -- @skip_result_check=true
@@ -134,19 +134,19 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * c_d128 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * c_d128 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
 
 -- query 22
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * 1.000 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * 1.000 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
 
 -- query 23
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * 1.000 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d32 * 1.000 AS DECIMAL(9,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
 
 -- query 24
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * 1.000000 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * 1.000000 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
 
 -- query 25
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * 1.000000 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d64 * 1.000000 AS DECIMAL(18,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
 
 -- query 26
 -- @skip_result_check=true
@@ -154,7 +154,7 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * 1.000000000 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * 1.000000000 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 1;
 
 -- query 27
 -- @skip_result_check=true
@@ -162,7 +162,7 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * 1.000000000 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ cast(c_d128 * 1.000000000 AS DECIMAL(38,0)) from ${case_db}.t_decimal_overflow where c_id = 2;
 
 -- query 28
 select c_id - 1.12345678901234567890 from ${case_db}.t_decimal_overflow where c_id = 1;
@@ -179,7 +179,7 @@ select avg(c0- 2.8665963056616452*(lt - 3.062472673706541)) as adjust_lt from (s
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ max(lt- 2.8665963056616452*(c2 - 3.062472673706541)) as adjust_lt from (select c0, c2, c3, sum(n) lt from ${case_db}.avg_test CROSS JOIN UNNEST(c1) AS item(n) GROUP BY c0,c2,c3,c1) t group by c0;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ max(lt- 2.8665963056616452*(c2 - 3.062472673706541)) as adjust_lt from (select c0, c2, c3, sum(n) lt from ${case_db}.avg_test CROSS JOIN UNNEST(c1) AS item(n) GROUP BY c0,c2,c3,c1) t group by c0;
 
 -- query 32
 -- @skip_result_check=true
@@ -187,4 +187,4 @@ WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_I
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ avg(lt- 2.8665963056616452*(c2 - 3.062472673706541)) as adjust_lt from (select c0, c2, c3, sum(n) lt from ${case_db}.avg_test CROSS JOIN UNNEST(c1) AS item(n) GROUP BY c0,c2,c3,c1) t group by c0;
+WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' select /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW')*/ avg(lt- 2.8665963056616452*(c2 - 3.062472673706541)) as adjust_lt from (select c0, c2, c3, sum(n) lt from ${case_db}.avg_test CROSS JOIN UNNEST(c1) AS item(n) GROUP BY c0,c2,c3,c1) t group by c0;

@@ -130,6 +130,9 @@ impl SessionPropertyCpuInput {
                 let validated = property
                     .validate_sql_value(&evaluated, &self.control)
                     .map_err(|error| sql_session_property_error_at(error, &self.source, span))?;
+                property
+                    .require_connection_replay()
+                    .map_err(|error| sql_session_property_error_at(error, &self.source, span))?;
                 Ok(SessionEffects::property(validated))
             }
             ScopedSessionMutation::SetTimeZone(node) => {
@@ -151,6 +154,9 @@ impl SessionPropertyCpuInput {
                 let property = self
                     .registry
                     .resolve_sql_property(name, catalogs)
+                    .map_err(|error| sql_session_property_error_at(error, &self.source, *span))?;
+                property
+                    .require_connection_replay()
                     .map_err(|error| sql_session_property_error_at(error, &self.source, *span))?;
                 self.control
                     .checkpoint(CompilePhase::Validate, 0)
@@ -437,32 +443,8 @@ impl QuerySessionPreparation {
             drop(self.computation.take());
             self.effective = Some(effective?);
         }
-        if self.admission.is_none() {
-            let execution = self
-                .effective
-                .as_ref()
-                .expect("received the original session CPU")
-                .state
-                .execution_settings();
-            let timeout = execution
-                .query_timeout_secs()
-                .map(std::time::Duration::from_secs);
-            use novarocks_query_application::session_control::SessionQueryAdmissionError;
-            self.admission = Some(owner.queue_after_session_preparation(timeout).map_err(
-                |error| match error {
-                    SessionQueryAdmissionError::BindDeadline(
-                        novarocks_workload_control::WorkError::ArithmeticOverflow,
-                    ) => super::internal_error("query deadline exceeds monotonic clock range"),
-                    SessionQueryAdmissionError::BindDeadline(error)
-                    | SessionQueryAdmissionError::Queue(error) => {
-                        session_query_work_error(owner, error)
-                    }
-                },
-            )?);
-        }
         if let Some(environment) = self.contexts.take() {
-            // queue_after_session_preparation has frozen the actual timeout.
-            // The original preparation retention is live until the grant is accepted.
+            // Context parameters still belong to the original preparation.
             let prepared = self
                 .effective
                 .take()
@@ -510,6 +492,27 @@ impl QuerySessionPreparation {
                     self.effective = Some(result?);
                 }
             }
+        }
+        if self.admission.is_none() {
+            let execution = self
+                .effective
+                .as_ref()
+                .expect("received the original session CPU")
+                .state
+                .execution_settings();
+            let timeout = execution.query_max_run_time();
+            use novarocks_query_application::session_control::SessionQueryAdmissionError;
+            self.admission = Some(owner.queue_after_session_preparation(timeout).map_err(
+                |error| match error {
+                    SessionQueryAdmissionError::BindDeadline(
+                        novarocks_workload_control::WorkError::ArithmeticOverflow,
+                    ) => super::internal_error("query deadline exceeds monotonic clock range"),
+                    SessionQueryAdmissionError::BindDeadline(error)
+                    | SessionQueryAdmissionError::Queue(error) => {
+                        session_query_work_error(owner, error)
+                    }
+                },
+            )?);
         }
         let grant = match self.admission.as_mut().unwrap().as_mut().poll(cx) {
             Poll::Pending => return Poll::Pending,
@@ -571,6 +574,7 @@ impl SessionPropertyEvaluation<'_> {
             SessionPropertyType::Bigint => RequiredConstantTarget::Bigint,
             SessionPropertyType::Double => RequiredConstantTarget::Double,
             SessionPropertyType::Varchar => RequiredConstantTarget::Varchar,
+            SessionPropertyType::ArrayVarchar => RequiredConstantTarget::ArrayVarchar,
         };
         self.evaluate_target(original, expression, target, name, None)
     }
@@ -867,7 +871,7 @@ mod tests {
         let window = ResultWindowAlias::from_root_owner(&root.owner).unwrap();
         let registry = Arc::new(SessionPropertyRegistry::new().unwrap());
         let live = SessionSqlState::default();
-        let source = "WITH SESSION query_timeout = 1 + 2, enable_scan_datacache = true AND true, explain_detail = 'LOGICAL_COSTS' SELECT 1 AS answer";
+        let source = "WITH SESSION query_max_run_time = concat(CAST(1 + 2 AS VARCHAR), 's'), novarocks_enable_scan_datacache = true AND true, novarocks_explain_detail = 'LOGICAL_COSTS' SELECT 1 AS answer";
         let parsed = novarocks_parser::parser::parse_query(source).unwrap();
         let catalogs = Arc::new(
             crate::query_execution::kernels::SessionCatalogResolver::new(
@@ -902,15 +906,15 @@ mod tests {
         }.run().unwrap();
         assert_eq!(prepared.statement.query(), &parsed);
         assert_eq!(
-            prepared.state.execution_settings().query_timeout_secs(),
-            Some(3)
+            prepared.state.execution_settings().query_max_run_time(),
+            Some(std::time::Duration::from_secs(3))
         );
         assert!(prepared.state.execution_settings().enable_scan_datacache());
         assert_eq!(
             prepared.state.execution_settings().explain_detail(),
             novarocks_query_application::sql::session::ExplainDetail::LogicalCosts
         );
-        assert_eq!(live.execution_settings().query_timeout_secs(), None);
+        assert_eq!(live.execution_settings().query_max_run_time(), None);
         assert!(!live.execution_settings().enable_scan_datacache());
         assert_eq!(window.retained_payload_bytes(), 0);
         drop(window);
@@ -924,13 +928,13 @@ mod tests {
         state
             .apply_session_property_text(
                 &SessionPropertyRegistry::new().unwrap(),
-                "disable_optimizer_rules",
+                "novarocks_disable_optimizer_rules",
                 "FoldConstant",
             )
             .unwrap();
         let prepared = fixture
             .input(
-                "SET SESSION pipeline_dop = 1 + CASE WHEN false AND (1 / 0 = 1) THEN 0 ELSE 2 END",
+                "SET SESSION novarocks_pipeline_dop = 1 + CASE WHEN false AND (1 / 0 = 1) THEN 0 ELSE 2 END",
                 state,
             )
             .run()
@@ -938,7 +942,7 @@ mod tests {
         assert_eq!(prepared.staged.execution_settings().pipeline_dop(), Some(3));
         assert_eq!(
             prepared.effects.set_properties().collect::<Vec<_>>(),
-            vec![("pipeline_dop".into(), "3".into())]
+            vec![("novarocks_pipeline_dop".into(), "3".into())]
         );
         assert!(fixture.window.retained_payload_bytes() > 0);
         drop(prepared);
@@ -958,7 +962,11 @@ mod tests {
             "sql.admit.invalid_session_property"
         );
         assert_eq!(state.execution_settings().pipeline_dop(), None);
-        assert!(state.render_session_property("pipeline_dop").is_none());
+        assert!(
+            state
+                .render_session_property("novarocks_pipeline_dop")
+                .is_none()
+        );
         assert!(error.user_error().unwrap().location().is_some());
         drop(error);
         fixture.close();
@@ -969,12 +977,12 @@ mod tests {
         for (sql, location) in [
             ("SET SESSION trc_unknown = 1", true),
             ("SET SESSION decimal_overflow_to_double = 1 / 0", true),
-            ("SET SESSION query_timeout = -1", true),
-            ("SET SESSION pipeline_dop = 1.5", false),
-            ("SET SESSION pipeline_dop = NULL", true),
-            ("SET SESSION pipeline_dop = missing_column", false),
-            ("SET SESSION pipeline_dop = (SELECT 1)", false),
-            ("SET SESSION pipeline_dop = 1 / 0", false),
+            ("SET SESSION query_max_run_time = '-1s'", true),
+            ("SET SESSION novarocks_pipeline_dop = 1.5", false),
+            ("SET SESSION novarocks_pipeline_dop = NULL", true),
+            ("SET SESSION novarocks_pipeline_dop = missing_column", false),
+            ("SET SESSION novarocks_pipeline_dop = (SELECT 1)", false),
+            ("SET SESSION novarocks_pipeline_dop = 1 / 0", false),
         ] {
             let error = fixture
                 .input(sql, SessionSqlState::default())
@@ -1001,7 +1009,7 @@ mod tests {
         );
         let error = evaluation_error(
             SqlConstantEvaluationError::Source(original.clone()),
-            "pipeline_dop",
+            "novarocks_pipeline_dop",
         );
         assert_eq!(error.failure_cause(), Some(&original));
         assert!(
@@ -1015,7 +1023,7 @@ mod tests {
         );
         let error = evaluation_error(
             SqlConstantEvaluationError::Source(eligibility.clone()),
-            "pipeline_dop",
+            "novarocks_pipeline_dop",
         );
         assert_eq!(
             error.user_error().unwrap().code().as_str(),
@@ -1042,7 +1050,7 @@ mod tests {
         let source = SharedFailureCause::new(OriginalData);
         let source_error = evaluation_error(
             SqlConstantEvaluationError::Source(source.clone()),
-            "pipeline_dop",
+            "novarocks_pipeline_dop",
         );
         assert_eq!(source_error.failure_cause(), Some(&source));
         assert!(
@@ -1060,7 +1068,7 @@ mod tests {
         );
         let outer = evaluation_error(
             SqlConstantEvaluationError::Outer(source.clone()),
-            "pipeline_dop",
+            "novarocks_pipeline_dop",
         );
         assert_eq!(outer.failure_cause(), Some(&source));
         assert!(
@@ -1072,7 +1080,7 @@ mod tests {
             SqlConstantEvaluationError::Control(
                 novarocks_type_contract::CompileControlError::Source(source.clone()),
             ),
-            "pipeline_dop",
+            "novarocks_pipeline_dop",
         );
         assert!(
             control

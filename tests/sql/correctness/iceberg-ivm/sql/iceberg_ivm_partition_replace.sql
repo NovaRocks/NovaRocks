@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE partitioned_source (p INT, id BIGINT, payload VARCHAR)
 WITH (format_version = 3, partitioning = ARRAY['p']);
 INSERT INTO partitioned_source SELECT 2, id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))

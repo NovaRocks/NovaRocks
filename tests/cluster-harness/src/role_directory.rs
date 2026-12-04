@@ -167,6 +167,9 @@ pub(crate) fn write_role_directory(
         for (name, key) in [
             ("trino_client_timeout_ms", "query.client.timeout"),
             ("trino_query_max_length", "query.max-length"),
+            ("trino_query_max_run_time_ms", "query.max-run-time"),
+            ("trino_max_recursion_depth", "max-recursion-depth"),
+            ("trino_enable_dynamic_filtering", "enable-dynamic-filtering"),
         ] {
             if let Some(value) = client.get(name) {
                 let spelling = scalar_value(value)?;
@@ -196,13 +199,19 @@ pub(crate) fn write_role_directory(
             .as_table()
             .context("expected runtime table")?
             .clone();
-        if let Some(memory) = runtime.get_mut("memory").and_then(Value::as_table_mut)
-            && let Some(headroom) = memory.remove("headroom_bytes")
-        {
-            config.insert(
-                "memory.heap-headroom-per-node".to_owned(),
-                format!("{}B", scalar_value(&headroom)?),
-            );
+        if let Some(memory) = runtime.get_mut("memory").and_then(Value::as_table_mut) {
+            if let Some(headroom) = memory.remove("headroom_bytes") {
+                config.insert(
+                    "memory.heap-headroom-per-node".to_owned(),
+                    format!("{}B", scalar_value(&headroom)?),
+                );
+            }
+            if let Some(node_limit) = memory.remove("trino_query_max_memory_per_node") {
+                config.insert(
+                    "query.max-memory-per-node".to_owned(),
+                    scalar_value(&node_limit)?,
+                );
+            }
         }
         insert_properties(&mut sidecar, "novarocks.runtime", &runtime)?;
     }

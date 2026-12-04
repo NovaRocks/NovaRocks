@@ -30,14 +30,14 @@ INSERT INTO build_500k_int
     SELECT generate_series FROM TABLE(sequence(1, 500000)) AS generate_series(generate_series);
 ANALYZE probe_5m;
 ANALYZE build_500k_int;
-SET SESSION cbo_broadcast_backend_count = 3;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 268435456;
+SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
 -- @explain_contains=HASH JOIN (BROADCAST
 -- @explain_contains=bcast_verdict=feasible
 -- @explain_not_contains=PARTITIONED, INNER
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_5m p JOIN build_500k_int b ON p.k = b.k;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_5m p JOIN build_500k_int b ON p.k = b.k;

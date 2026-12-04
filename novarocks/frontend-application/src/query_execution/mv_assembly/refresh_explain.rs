@@ -121,16 +121,8 @@ async fn explain_original_inner(
         incarnation: binding.planning_pin().binding().incarnation(),
     };
     let unattributed_full = current.requires_unattributed_full_refresh();
-    let full = match &input.session_properties {
-        Some(properties) => novarocks_mv_application::session_properties::manual_refresh_is_full(
-            properties,
-            &provider,
-            input.statement.is_full(),
-        )?,
-        None => input.statement.is_full(),
-    } || unattributed_full;
     let eligibility = current.eligibility();
-    if eligibility.explicit_rebuild_required || (full && eligibility.strict_recovery_required) {
+    if eligibility.explicit_rebuild_required {
         return Ok(vec!["MV refresh: ExplicitRebuildRequired".into()]);
     }
     if eligibility.strict_recovery_required {
@@ -155,6 +147,11 @@ async fn explain_original_inner(
         };
         return Ok(lines);
     }
+    let full = novarocks_mv_application::session_properties::new_refresh_prefers_full(
+        input.session_properties.as_deref(),
+        binding.planning_pin().binding(),
+        input.statement.is_full(),
+    )? || unattributed_full;
     // The local index may be empty or stale after a restart. Rebuild the
     // Accelerator from the exact Current without opening a mutation.
     let projection = io

@@ -29,7 +29,7 @@ use crate::common::{
 };
 use crate::optimizer::scalar::{ColumnDisplay, ScalarId, SortKey};
 use crate::optimizer::stats_input::StatsRef;
-use crate::planner::payload::MvRewriteSelection;
+use crate::planner::payload::{MvRewriteSelection, PlanAssertOneRowNode};
 use crate::planner::table::{BranchScope, TableDef};
 
 // ---------------------------------------------------------------------------
@@ -576,10 +576,7 @@ impl CTEConsumeOp {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct AssertOneRowOp {
-    /// Original subquery text used in the runtime error message.
-    pub subquery_text: String,
-}
+pub(crate) struct AssertOneRowOp(pub PlanAssertOneRowNode);
 
 /// Apply (correlated subquery) operator. Eliminated by the SubqueryRewrite
 /// stage before memo conversion; must not reach derive/cost/codegen.

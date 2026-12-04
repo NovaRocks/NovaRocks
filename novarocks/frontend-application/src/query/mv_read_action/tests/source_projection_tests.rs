@@ -625,7 +625,11 @@ impl SourceFixture {
         ))
         .unwrap()
         .try_with_view_metadata(Some(self.clone()))
-        .unwrap();
+        .unwrap()
+        .with_session_defaults(BTreeMap::from([(
+            novarocks_mv_application::session_properties::INCREMENTAL_REFRESH_ENABLED,
+            ConnectorSessionDefault::Public(ConnectorSessionDefaultValue::Boolean(true)),
+        )]));
         let adapter = Arc::new(ReadRuntimeAdapter::new(self.clone()));
         let host = Arc::new(novarocks_catalog_application::ConnectorControlHost::new());
         host.register_role_binding(

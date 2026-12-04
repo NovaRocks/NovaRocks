@@ -69,6 +69,7 @@ pub(crate) const ADMISSION_TICKET_VALID_FOR: Duration = Duration::from_secs(10);
 /// printable form at all.
 #[derive(Clone)]
 pub struct ParticipationEstablishFacts {
+    pub query_deadline: Option<std::time::Instant>,
     pub requires_task_catalogs: bool,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
@@ -205,6 +206,7 @@ pub struct AttemptEstablishFacts {
     catalogs: CatalogEstablishFacts,
     filters: BTreeMap<BackendProcessId, Arc<dyn CodecOwnedContent>>,
     query_options: Arc<dyn CodecOwnedContent>,
+    query_deadline: Option<std::time::Instant>,
 }
 
 struct CatalogEstablishBinding {
@@ -359,7 +361,13 @@ impl AttemptEstablishFacts {
                 ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
                 query_options,
             )),
+            query_deadline: None,
         }
+    }
+
+    pub(crate) fn with_query_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
+        self.query_deadline = deadline;
+        self
     }
 }
 
@@ -408,6 +416,7 @@ impl ParticipationEstablishSource for AttemptEstablishFacts {
             }
         };
         Ok(ParticipationEstablishFacts {
+            query_deadline: self.query_deadline,
             requires_task_catalogs: matches!(&self.catalogs, CatalogEstablishFacts::Managed(_)),
             catalog_binding: Arc::clone(&binding.catalog),
             initial_runtime_filter,
@@ -622,7 +631,7 @@ mod tests {
         let first = BackendProcessId::new_v7();
         let second = BackendProcessId::new_v7();
         let query_options = QueryOptions {
-            query_mem_limit: 4096,
+            node_query_memory_limit_bytes: Some(4096),
             pipeline_dop: 3,
             ..QueryOptions::default()
         };

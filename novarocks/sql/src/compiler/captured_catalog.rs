@@ -67,7 +67,6 @@ impl SqlCapturedCatalogPreparation {
             None,
             control,
             qualifications,
-            &crate::sql_mode::SqlSemanticSettings::default(),
         )
     }
 
@@ -94,7 +93,6 @@ impl SqlCapturedCatalogPreparation {
             None,
             control,
             qualifications,
-            &session.sql_semantics,
         )?;
         preparation.description = Some(Box::new(DescriptionCapture {
             session: session.clone(),
@@ -135,7 +133,6 @@ impl SqlCapturedCatalogPreparation {
             Some(target),
             control,
             qualifications,
-            &crate::sql_mode::SqlSemanticSettings::default(),
         )
     }
 
@@ -146,7 +143,6 @@ impl SqlCapturedCatalogPreparation {
         definition: Option<Option<novarocks_types::naming::TableIdentity>>,
         control: SqlCompileControl,
         qualifications: super::CatalogQualifications,
-        sql_semantics: &crate::sql_mode::SqlSemanticSettings,
     ) -> Result<Self, SqlCompileError> {
         control.check()?;
         let catalog = CatalogCompletionState::try_new_with_qualifications(
@@ -157,7 +153,6 @@ impl SqlCapturedCatalogPreparation {
             current_database,
             crate::catalog::TableLookupMode::SchemaOnly,
             0,
-            sql_semantics,
             qualifications,
         )?;
         let catalog = if let Some(target) = definition {
@@ -298,7 +293,7 @@ impl SqlCapturedCatalogPreparation {
                 None,
                 None,
                 Some(&table_sequence),
-                crate::analyzer::QueryAnalysisPurpose::Ordinary,
+                crate::analyzer::QueryAnalysisPurpose::ViewDefinition,
             )
             .map_err(SqlCompileError::from)?;
         let names = crate::analysis::schema::validate_definition_column_names(

@@ -16,7 +16,10 @@
 // under the License.
 
 //! Work-owned comparison amount. Backing refund retains only these facts.
-use crate::sync::{Arc, AtomicU64, Ordering};
+use crate::error::{CapacityError, NodeQueryRefusal};
+use crate::ids::AccountId;
+use crate::node_query::{NodeQueryMemoryLimit, NodeQueryQuota};
+use crate::sync::{Arc, AtomicU64, Mutex, Ordering};
 
 const CLOSED: u64 = 1 << 63;
 const CLEANUP_SEALED: u64 = 1 << 62;
@@ -31,8 +34,60 @@ const MIN_BATCH: u64 = 4 * 1024;
 const RESERVE_DIVISOR: u128 = 16;
 const RETURN_MULTIPLIER: u64 = 2;
 
+#[derive(Debug)]
+pub(crate) enum RecordAccounting {
+    Work(WorkCommitmentRef),
+    Funding(FundingOrigin),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct WorkCommitmentRef(Arc<WorkCommitment>);
+
+#[derive(Debug)]
+pub(crate) struct FundingOrigin {
+    work: WorkCommitmentRef,
+    live: Mutex<FundingLive>,
+}
+
+#[derive(Debug, Default)]
+struct FundingLive {
+    bytes: u64,
+    residual: bool,
+}
+
+impl FundingOrigin {
+    pub(crate) fn new(work: WorkCommitmentRef) -> Self {
+        Self {
+            work,
+            live: Mutex::new(FundingLive::default()),
+        }
+    }
+
+    pub(crate) fn change_live(&self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(bytes) = live.bytes.checked_add_signed(delta) else {
+            self.work.get().flag_coverage();
+            return;
+        };
+        if live.residual {
+            self.work.get().change_funded_residual(delta);
+        }
+        live.bytes = bytes;
+    }
+
+    /// The original funding ledger loses the whole domain. The node retains
+    /// the actual payload, independently of buffered observations and idle.
+    pub(crate) fn transfer(&self, obligation: u64) {
+        let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
+        self.work
+            .get()
+            .transfer_funded_residual(obligation, live.bytes);
+        live.residual = true;
+    }
+}
 
 /// Shared identity only. Surviving backing cannot retain the authority,
 /// membership graph, or query execution state.
@@ -66,6 +121,35 @@ pub(crate) struct WorkCommitment {
     scopes: AtomicU64,
     direct_events: AtomicU64,
     reservation: Reservation,
+    query: Option<QueryWork>,
+    pub(crate) decision: Mutex<WorkDecision>,
+}
+
+#[derive(Debug)]
+struct QueryWork {
+    quota: Arc<NodeQueryQuota>,
+    account: AccountId,
+    private_limit: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WorkDecision {
+    pub(crate) revision: u64,
+    pub(crate) stopped: Option<CapacityError>,
+    pub(crate) observed_private_limit: Option<ObservedWorkLimit>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ObservedWorkLimit {
+    pub(crate) request: AccountId,
+    pub(crate) checked: u64,
+    pub(crate) growth: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum WorkChargeRefusal {
+    PrivateLimit(u64),
+    NodeQuery(NodeQueryRefusal),
 }
 
 #[derive(Debug, Default)]
@@ -97,10 +181,19 @@ impl WorkCommitmentRef {
         authority: &WorkAuthority,
         limit: u64,
         slots: usize,
+        query: Option<(AccountId, Arc<NodeQueryQuota>)>,
     ) -> Self {
+        let reservation_limit = query.as_ref().map_or(limit, |(_, quota)| {
+            limit.min(quota.limit().effective_bytes())
+        });
         Self(Arc::new(WorkCommitment {
             authority: Some(authority.clone()),
-            reservation: Reservation::new(limit, slots),
+            reservation: Reservation::new(reservation_limit, slots),
+            query: query.map(|(account, quota)| QueryWork {
+                quota,
+                account,
+                private_limit: limit,
+            }),
             ..WorkCommitment::default()
         }))
     }
@@ -114,11 +207,15 @@ impl WorkCommitmentRef {
     }
 
     pub(crate) fn committed_bytes(&self) -> u64 {
-        self.0.committed_bytes()
+        self.get().committed_bytes()
     }
 }
 
 impl WorkCommitment {
+    pub(crate) fn node_query_limit(&self) -> Option<NodeQueryMemoryLimit> {
+        self.query.as_ref().map(|query| query.quota.limit())
+    }
+
     pub(crate) fn committed_bytes(&self) -> u64 {
         let state = self.bytes.load(Ordering::Acquire);
         let base = state & COMPACT_BYTES;
@@ -166,8 +263,55 @@ impl WorkCommitment {
         self.direct_events.fetch_sub(1, Ordering::Release);
     }
 
-    pub(crate) fn charge(&self, bytes: u64, limit: u64) -> Result<u64, u64> {
-        self.charge_inner(bytes, limit, false)
+    pub(crate) fn charge(
+        &self,
+        bytes: u64,
+        limit: u64,
+        request_account: AccountId,
+        requested: u64,
+    ) -> Result<u64, WorkChargeRefusal> {
+        self.charge_checked(bytes, limit, false, request_account, requested)
+    }
+
+    fn charge_checked(
+        &self,
+        bytes: u64,
+        limit: u64,
+        refill: bool,
+        request_account: AccountId,
+        requested: u64,
+    ) -> Result<u64, WorkChargeRefusal> {
+        let Some(query) = &self.query else {
+            return self
+                .charge_inner(bytes, limit, refill)
+                .map_err(WorkChargeRefusal::PrivateLimit);
+        };
+        let mut ledger = query
+            .quota
+            .ledger
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let query_room = query
+            .quota
+            .limit()
+            .effective_bytes()
+            .saturating_sub(ledger.committed);
+        let work_room = limit.saturating_sub(self.committed_bytes());
+        if bytes > query_room && query_room <= work_room {
+            return Err(WorkChargeRefusal::NodeQuery(query.quota.refusal(
+                request_account,
+                requested,
+                bytes,
+                ledger.committed,
+            )));
+        }
+        let amount = self
+            .charge_inner(bytes, limit, refill)
+            .map_err(WorkChargeRefusal::PrivateLimit)?;
+        // Every change to this Work's amount uses the shared leaf, so the
+        // successful private charge cannot exceed the query room above.
+        ledger.committed += bytes;
+        Ok(amount)
     }
 
     fn charge_inner(&self, bytes: u64, limit: u64, refill: bool) -> Result<u64, u64> {
@@ -244,6 +388,51 @@ impl WorkCommitment {
         if bytes == 0 {
             return;
         }
+        if let Some(query) = &self.query {
+            let mut ledger = query
+                .quota
+                .ledger
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.refund_inner(bytes);
+            ledger.committed -= bytes;
+        } else {
+            self.refund_inner(bytes);
+        }
+    }
+
+    fn transfer_funded_residual(&self, obligation: u64, live: u64) {
+        let query = self
+            .query
+            .as_ref()
+            .expect("funded node residual has an original query");
+        let mut ledger = query
+            .quota
+            .ledger
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.refund_inner(obligation);
+        ledger.committed = ledger.committed - obligation + live;
+    }
+
+    fn change_funded_residual(&self, delta: i64) {
+        let query = self
+            .query
+            .as_ref()
+            .expect("funded node residual has an original query");
+        let mut ledger = query
+            .quota
+            .ledger
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(committed) = ledger.committed.checked_add_signed(delta) {
+            ledger.committed = committed;
+        } else {
+            self.flag_coverage();
+        }
+    }
+
+    fn refund_inner(&self, bytes: u64) {
         let mut state = self.bytes.load(Ordering::Acquire);
         loop {
             if state & WIDE != 0 {
@@ -282,7 +471,7 @@ impl WorkCommitment {
         self.scopes.fetch_or(CLOSED, Ordering::AcqRel);
     }
 
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.bytes.load(Ordering::Acquire) & CLOSED != 0
     }
 
@@ -330,18 +519,96 @@ impl WorkCommitment {
             self.scopes.fetch_sub(SLOT, Ordering::Release);
             return false;
         }
+        if claimed
+            && let Some(query) = &self.query
+            && !query.quota.take_reservation_slot()
+        {
+            self.scopes.fetch_sub(SLOT, Ordering::Release);
+            return false;
+        }
         claimed
     }
 
     fn try_refill(&self, bytes: u64) -> bool {
-        self.charge_inner(bytes, self.reservation.limit, true)
-            .is_ok()
+        self.charge_checked(
+            bytes,
+            self.reservation.limit,
+            true,
+            AccountId::new(0),
+            bytes,
+        )
+        .is_ok()
     }
 
     pub(crate) fn record_growth(&self, bytes: u64) {
-        if self.charge(bytes, u64::MAX).is_err() {
-            self.flag_coverage();
+        let Some(query) = &self.query else {
+            if self.charge_inner(bytes, u64::MAX, false).is_err() {
+                self.flag_coverage();
+            }
+            return;
+        };
+        let mut decision = self
+            .decision
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.record_growth_in_turn(bytes, query.account, &mut decision);
+    }
+
+    /// An actual allocation still belongs to its original Work even when it
+    /// has exceeded a prospective limit. A later refund cannot erase refusal.
+    pub(crate) fn record_growth_in_turn(
+        &self,
+        bytes: u64,
+        request: AccountId,
+        decision: &mut WorkDecision,
+    ) -> u64 {
+        if bytes == 0 {
+            return self.committed_bytes();
         }
+        let Some(query) = &self.query else {
+            return self
+                .charge_inner(bytes, u64::MAX, false)
+                .expect("real Work bytes fit the process");
+        };
+        let mut ledger = query
+            .quota
+            .ledger
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(next) = ledger.committed.checked_add(bytes) else {
+            self.flag_coverage();
+            return self.committed_bytes();
+        };
+        let before = self.committed_bytes();
+        let Ok(amount) = self.charge_inner(bytes, u64::MAX, false) else {
+            self.flag_coverage();
+            return before;
+        };
+        let query_room = query
+            .quota
+            .limit()
+            .effective_bytes()
+            .saturating_sub(ledger.committed);
+        let work_room = query.private_limit.saturating_sub(before);
+        if bytes > query_room.min(work_room)
+            && decision.stopped.is_none()
+            && decision.observed_private_limit.is_none()
+            && self.coverage_faults() == 0
+        {
+            self.close_scopes();
+            if query_room <= work_room {
+                let failure = query.quota.refusal(request, bytes, bytes, ledger.committed);
+                decision.stopped = Some(CapacityError::NodeQueryLimit(failure));
+            } else {
+                decision.observed_private_limit = Some(ObservedWorkLimit {
+                    request,
+                    checked: amount,
+                    growth: bytes,
+                });
+            }
+        }
+        ledger.committed = next;
+        amount
     }
 }
 
@@ -423,6 +690,9 @@ impl WorkStock {
     pub(crate) fn finish(&mut self, work: &WorkCommitment) {
         self.return_idle(work);
         if matches!(self.slot, StockSlot::Held) {
+            if let Some(query) = &work.query {
+                query.quota.release_reservation_slot();
+            }
             work.scopes.fetch_sub(SLOT, Ordering::Release);
         }
         *self = Self::new();
@@ -452,8 +722,12 @@ mod tests {
         const LIMIT: u64 = 1024 * 1024;
         const BATCH: u64 = LIMIT / (16 * 2);
         const ALLOCATION: u64 = 4096;
-        let owner =
-            WorkCommitmentRef::governed_with_reservations(&WorkAuthority::default(), LIMIT, 1);
+        let owner = WorkCommitmentRef::governed_with_reservations(
+            &WorkAuthority::default(),
+            LIMIT,
+            1,
+            None,
+        );
         let work = owner.get();
         let mut first = WorkStock::new();
         let mut second = WorkStock::new();
@@ -472,16 +746,23 @@ mod tests {
 
     #[test]
     fn wide_amount_keeps_the_full_original_funding_width() {
-        let owner =
-            WorkCommitmentRef::governed_with_reservations(&WorkAuthority::default(), u64::MAX, 16);
+        let owner = WorkCommitmentRef::governed_with_reservations(
+            &WorkAuthority::default(),
+            u64::MAX,
+            16,
+            None,
+        );
         let work = owner.get();
-        assert_eq!(work.charge(COMPACT_BYTES, u64::MAX), Ok(COMPACT_BYTES));
+        assert_eq!(
+            work.charge_inner(COMPACT_BYTES, u64::MAX, false),
+            Ok(COMPACT_BYTES)
+        );
         assert!(!work.try_refill(MIN_BATCH));
         assert_eq!(
-            work.charge(u64::MAX - COMPACT_BYTES, u64::MAX),
+            work.charge_inner(u64::MAX - COMPACT_BYTES, u64::MAX, false),
             Ok(u64::MAX)
         );
-        assert_eq!(work.charge(1, u64::MAX), Err(u64::MAX));
+        assert_eq!(work.charge_inner(1, u64::MAX, false), Err(u64::MAX));
         work.close_scopes();
         work.refund(u64::MAX - MIN_BATCH);
         assert_eq!(work.committed_bytes(), MIN_BATCH);

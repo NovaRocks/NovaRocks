@@ -232,7 +232,6 @@ impl SqlFinalPlanCompileRequest {
                 &common.session.current_database,
                 TableLookupMode::SchemaOnly,
                 if mv_enabled { 1 } else { 0 },
-                &common.session.sql_semantics,
                 common.catalog_qualifications.clone(),
                 common.statement_relation.is_some(),
             )?;
@@ -508,7 +507,6 @@ pub(super) fn resume_materialized_view(
         &state.common.session.current_database,
         TableLookupMode::SchemaOnly,
         1,
-        &state.common.session.sql_semantics,
         state.common.catalog_qualifications.clone(),
         state.common.statement_relation.is_some(),
     )?;
@@ -2260,6 +2258,81 @@ mod tests {
             &SqlCompileControl::unbounded(),
         )
         .expect("provider round")
+    }
+
+    #[test]
+    fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual() {
+        use novarocks_spi::connector::read_stack::{Bound, ConnectorValue};
+
+        let control = SqlCompileControl::unbounded();
+        let mut request = request(
+            "SELECT count(*), sum(order_key) FROM orders WHERE order_key >= 199000",
+            SqlCompileIntent::Query,
+        );
+        // The shared fixture disables FoldConstant. Exercise the ordinary
+        // folded BIGINT bound here, including the original residual.
+        request
+            .session
+            .optimizer_settings
+            .disabled_rules
+            .retain(|rule| rule != "FoldConstant");
+        let seed = request.try_into_completion().unwrap();
+        let catalog = incomplete(SqlCompiler::start(seed, &control).unwrap());
+        let statistics = incomplete(answer_catalog(catalog));
+        let provider = incomplete(answer_statistics(statistics));
+        let SqlNeedBatch::ProviderReads(needs) = provider.needs() else {
+            panic!("expected the ordinary table read");
+        };
+        let [read] = needs.as_ref() else {
+            panic!("expected one provider read");
+        };
+        let [predicate] = read.predicates() else {
+            panic!("BIGINT comparison lost its folded bound before provider negotiation");
+        };
+        assert!(predicate.exact_eligible());
+        assert_eq!(predicate.occurrence().get(), 0);
+        let domain = read.filter().summary().domain_for(&0).unwrap();
+        assert!(!domain.null_allowed());
+        let [range] = domain.values().ranges() else {
+            panic!("expected one lower-bounded BIGINT range");
+        };
+        assert_eq!(
+            range.low(),
+            &Bound::Inclusive(ConnectorValue::BigInt(199_000))
+        );
+        assert_eq!(range.high(), &Bound::Unbounded);
+
+        let mut offer = provider_contract(read);
+        offer.predicates = Box::from([ProviderReadPredicateFact::new(
+            predicate.occurrence(),
+            PredicateGuaranteeKind::PruningOnly,
+        )]);
+        let fact = ProviderReadFact::negotiated(read, offer).unwrap();
+        let completed = SqlCompiler::finish(
+            provider,
+            SqlFactBatch::ProviderReads(Box::from([fact])),
+            &control,
+        )
+        .unwrap()
+        .into_complete()
+        .unwrap();
+        assert!(completed.plan().fragments().values().any(|fragment| {
+            fragment.nodes().values().any(|node| {
+                let NodeKind::Scan {
+                    relation,
+                    residuals,
+                    ..
+                } = &node.kind
+                else {
+                    return false;
+                };
+                matches!(
+                    relation.predicate_guarantees(),
+                    [guarantee] if guarantee.kind == PredicateGuaranteeKind::PruningOnly
+                        && residuals.as_ref() == [guarantee.predicate]
+                )
+            })
+        }));
     }
 
     #[test]

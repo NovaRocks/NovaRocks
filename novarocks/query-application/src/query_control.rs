@@ -3221,8 +3221,17 @@ mod tests {
         WorkloadControl,
         novarocks_workload_control::ResultCapacityHandle,
     ) {
+        local_workload_with_config(WorkloadConfig::default())
+    }
+
+    fn local_workload_with_config(
+        config: WorkloadConfig,
+    ) -> (
+        WorkloadControl,
+        novarocks_workload_control::ResultCapacityHandle,
+    ) {
         let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
+            config,
             ResourceConfig {
                 total_bytes: 1024 * 1024,
                 control_bytes: 1024,
@@ -3236,20 +3245,46 @@ mod tests {
         workload.mark_ready().unwrap();
         (workload, capacity)
     }
+
     #[tokio::test(start_paused = true)]
-    async fn original_statement_action_binds_one_timeout_visible_to_early_observers() {
+    async fn prepared_statement_finishes_after_work_under_the_effective_clock() {
+        verify_original_statement_clock(OriginalSessionClockCase::Success).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prepared_statement_expires_while_waiting_for_the_original_permit() {
+        verify_original_statement_clock(OriginalSessionClockCase::QueuedExpiry).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn original_statement_cancels_during_effective_session_preparation() {
+        verify_original_statement_clock(OriginalSessionClockCase::CancelPreparation).await;
+    }
+
+    enum OriginalSessionClockCase {
+        Success,
+        QueuedExpiry,
+        CancelPreparation,
+    }
+
+    async fn verify_original_statement_clock(case: OriginalSessionClockCase) {
         use crate::cancellation::{QueryCancellationReason, QueryCancellationView};
         use crate::session_control::{
-            GovernedActionContext, GovernedStatementAction, QuerySessionDeadline,
-            SessionQueryAdmission, StatementActionValue, StatementCommandCompletion,
+            GovernedActionContext, GovernedStatementAction, SessionQueryAdmission,
+            SessionQueryAdmissionError, StatementActionValue, StatementCommandCompletion,
             StatementCompletionProjection,
         };
+        use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+        use futures::FutureExt;
         use novarocks_workload_control::ResultWindowClass;
         use std::{
             future::Future,
+            sync::atomic::{AtomicBool, AtomicUsize, Ordering},
             task::{Context, Poll},
             time::Duration,
         };
+
+        const TIMEOUT_MS: u64 = 500;
 
         struct OriginalPreparation {
             release: Option<futures::channel::oneshot::Receiver<()>>,
@@ -3257,33 +3292,62 @@ mod tests {
             scope: novarocks_workload_control::WorkScope,
             queue: Option<SessionQueryAdmission>,
             received: bool,
+            preparation_pending: Arc<AtomicBool>,
+            drops: Arc<AtomicUsize>,
+        }
+        impl OriginalPreparation {
+            fn cancelled(owner: &GovernedActionContext<'_>, error: WorkError) -> QueryServiceError {
+                assert!(matches!(error, WorkError::Cancelled(_)), "{error:?}");
+                let view = QueryCancellationView::governed(
+                    owner.cancellation().clone(),
+                    owner.timeout_ms(),
+                );
+                crate::session_outcome::cancellation_error(
+                    view.reason().expect("original Action cancellation"),
+                )
+            }
+        }
+        impl Drop for OriginalPreparation {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::SeqCst);
+            }
         }
         impl GovernedStatementAction for OriginalPreparation {
             fn poll_action(
                 &mut self,
                 owner: &mut GovernedActionContext<'_>,
                 cx: &mut Context<'_>,
-            ) -> Poll<Result<StatementActionValue, crate::session_error::QueryServiceError>>
-            {
+            ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
                 assert_eq!(owner.scope().id(), self.scope.id());
                 assert!(owner.cancellation().is_for_scope(&self.scope));
                 if let Some(gate) = &mut self.release {
                     let alias = owner.result_window_alias().unwrap();
                     assert!(alias.is_root_backed_internal() && alias.is_for_scope(&self.scope));
                     if std::pin::Pin::new(gate).poll(cx).is_pending() {
+                        self.preparation_pending.store(true, Ordering::SeqCst);
                         return Poll::Pending;
                     }
                     self.release.take();
-                    self.queue = Some(
-                        owner
-                            .queue_after_session_preparation(Some(Duration::from_millis(1000)))
-                            .unwrap(),
-                    );
+                    match owner
+                        .queue_after_session_preparation(Some(Duration::from_millis(TIMEOUT_MS)))
+                    {
+                        Ok(queue) => self.queue = Some(queue),
+                        Err(SessionQueryAdmissionError::BindDeadline(error)) => {
+                            assert!(owner.cancellation().deadline().is_none());
+                            return Poll::Ready(Err(Self::cancelled(owner, error)));
+                        }
+                        Err(error) => {
+                            panic!("could not queue original prepared statement: {error:?}")
+                        }
+                    }
                 }
                 if let Some(queue) = &mut self.queue {
                     let mut grant = match queue.as_mut().poll(cx) {
                         Poll::Pending => return Poll::Pending,
-                        Poll::Ready(grant) => Some(grant.unwrap()),
+                        Poll::Ready(Ok(grant)) => Some(grant),
+                        Poll::Ready(Err(error)) => {
+                            return Poll::Ready(Err(Self::cancelled(owner, error)));
+                        }
                     };
                     owner.accept_session_query_grant_in(&mut grant).unwrap();
                     assert!(grant.is_none());
@@ -3294,7 +3358,7 @@ mod tests {
                 let alias = owner.result_window_alias().unwrap();
                 assert_eq!(alias.class(), ResultWindowClass::Client);
                 assert!(alias.is_for_scope(&self.scope));
-                assert_eq!(owner.timeout_ms(), Some(1000));
+                assert_eq!(owner.timeout_ms(), Some(TIMEOUT_MS));
                 if std::pin::Pin::new(&mut self.complete).poll(cx).is_pending() {
                     return Poll::Pending;
                 }
@@ -3306,30 +3370,55 @@ mod tests {
 
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
-        let (workload, capacity) = local_workload();
+        let config = WorkloadConfig {
+            query_concurrency_limit: 1,
+            ..WorkloadConfig::default()
+        };
+        let (workload, capacity) = local_workload_with_config(config);
+        let hold_permit = matches!(case, OriginalSessionClockCase::QueuedExpiry);
+        let held = if hold_permit {
+            Some(
+                service
+                    .begin_queued_governed_query_statement(
+                        register(&control, "root"),
+                        &workload.root_admission(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await
+                    .expect("existing query holds the only permit"),
+            )
+        } else {
+            None
+        };
+        let previously_admitted = usize::from(hold_permit);
         let slot = crate::session_control::StatementProgressSlot::empty();
         slot.install(
             service.clone(),
             std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
         )
         .unwrap();
+        let session = register(&control, "root");
         let mut owner = Some(
             service
                 .begin_governed_query_session_preparation(
-                    register(&control, "root"),
+                    session,
                     &workload.root_admission(),
-                    QuerySessionDeadline::ResolveFromProperties,
-                    Arc::<str>::from("WITH SESSION query_timeout = 1 SELECT 1"),
+                    Arc::<str>::from("WITH SESSION query_max_run_time = '500ms' SELECT 1"),
                     ResultWindowClass::Client,
                 )
                 .unwrap(),
         );
         let original = owner.as_ref().unwrap();
+        let original_token = original.token();
         let scope = original.scope().clone();
         let early =
             QueryCancellationView::governed(original.cancellation().clone(), original.timeout_ms());
         let (release, wait_for_preparation) = futures::channel::oneshot::channel();
         let (complete, finish_action) = futures::channel::oneshot::channel();
+        let preparation_pending = Arc::new(AtomicBool::new(false));
+        let drops = Arc::new(AtomicUsize::new(0));
         let mut action: Option<Box<dyn GovernedStatementAction>> =
             Some(Box::new(OriginalPreparation {
                 release: Some(wait_for_preparation),
@@ -3337,6 +3426,8 @@ mod tests {
                 scope: scope.clone(),
                 queue: None,
                 received: false,
+                preparation_pending: Arc::clone(&preparation_pending),
+                drops: Arc::clone(&drops),
             }));
         let mut wait = None;
         service
@@ -3360,41 +3451,140 @@ mod tests {
             .unwrap()
             .finish()
             .unwrap();
+        let mut wait = Box::pin(wait.take().unwrap());
         drive_original_statement_actions(&slot);
+        assert!(preparation_pending.load(Ordering::SeqCst));
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
-        assert_eq!(workload.snapshot().admitted_queries, 0);
+        assert_eq!(
+            workload.snapshot().root_responsibilities,
+            previously_admitted + 1
+        );
+        assert_eq!(workload.snapshot().admitted_queries, previously_admitted);
         assert_eq!(workload.next_deadline(), None);
         assert_eq!(early.governed_timeout_for_scope(&scope).unwrap(), None);
 
-        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::advance(Duration::from_millis(800)).await;
         assert!(early.reason().is_none());
+        if matches!(case, OriginalSessionClockCase::CancelPreparation) {
+            assert_eq!(
+                control.cancel_session_statement(
+                    session,
+                    QueryCancellationReason::ClientCancelRequested
+                ),
+                QueryCancelOutcome::Requested
+            );
+            drive_original_statement_actions(&slot);
+            assert_eq!(
+                early.reason(),
+                Some(QueryCancellationReason::ClientCancelRequested)
+            );
+            assert!(wait.as_mut().now_or_never().is_none());
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            assert_eq!(workload.snapshot().root_responsibilities, 1);
+            assert_eq!(workload.snapshot().admitted_queries, 0);
+            assert_eq!(workload.snapshot().admission_records, 0);
+            assert_eq!(early.governed_timeout_for_scope(&scope).unwrap(), None);
+        }
         let cut = tokio::time::Instant::now();
         release.send(()).unwrap();
         drive_original_statement_actions(&slot);
-        assert_eq!(
-            workload.next_deadline(),
-            Some(cut + Duration::from_millis(1000))
-        );
-        assert_eq!(
-            early.governed_timeout_for_scope(&scope).unwrap(),
-            Some(1000)
-        );
-        assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
-        assert_eq!(workload.snapshot().admitted_queries, 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
 
-        tokio::time::advance(Duration::from_millis(1000)).await;
-        workload.expire_deadlines();
-        assert_eq!(
-            early.cancelled().await,
-            QueryCancellationReason::DeadlineExceeded { timeout_ms: 1000 }
-        );
-        drop(wait.take());
-        complete.send(()).unwrap();
+        if !matches!(case, OriginalSessionClockCase::CancelPreparation) {
+            assert_eq!(
+                workload.next_deadline(),
+                Some(cut + Duration::from_millis(TIMEOUT_MS))
+            );
+            assert_eq!(
+                early.governed_timeout_for_scope(&scope).unwrap(),
+                Some(TIMEOUT_MS)
+            );
+            assert_eq!(workload.snapshot().admitted_queries, 1);
+            assert_eq!(
+                workload.snapshot().root_responsibilities,
+                previously_admitted + 1
+            );
+        }
+
+        if hold_permit {
+            assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+            assert_eq!(workload.snapshot().admission_records, 1);
+            tokio::time::advance(Duration::from_millis(TIMEOUT_MS - 1)).await;
+            workload.expire_deadlines();
+            assert!(early.reason().is_none());
+            assert_eq!(workload.snapshot().admission_records, 1);
+            tokio::time::advance(Duration::from_millis(2)).await;
+            workload.expire_deadlines();
+            assert_eq!(
+                early.reason(),
+                Some(QueryCancellationReason::DeadlineExceeded {
+                    timeout_ms: TIMEOUT_MS
+                })
+            );
+        } else if matches!(case, OriginalSessionClockCase::Success) {
+            assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
+            assert_eq!(workload.snapshot().admission_records, 0);
+            tokio::time::advance(Duration::from_millis(40)).await;
+            assert_eq!(tokio::time::Instant::now(), cut + Duration::from_millis(40));
+            assert!(early.reason().is_none());
+            complete.send(()).unwrap();
+        }
         drive_original_statement_actions(&slot);
+
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let receipt = wait
+            .as_mut()
+            .now_or_never()
+            .expect("original terminal is ready")
+            .unwrap();
+        let mut ready = None;
+        receipt
+            .take_ready_in(&mut ready)
+            .unwrap_or_else(|_| panic!("original ready transfer"))
+            .finish()
+            .unwrap();
+        let ready = ready.unwrap();
+        assert_eq!(ready.owner.token(), original_token);
+        if let Some(held) = held {
+            let error = ready.result.err().expect("queued statement times out");
+            assert_eq!(error.kind(), QueryServiceErrorKind::Timeout);
+            assert_eq!(
+                error.user_error().unwrap().code().as_str(),
+                "query.execution.deadline_exceeded"
+            );
+            assert_eq!(
+                ready.owner.finish(),
+                GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
+            );
+            assert_eq!(workload.snapshot().admitted_queries, 1);
+            assert_eq!(held.finish(), GovernedStatementFinishOutcome::Completed);
+        } else if matches!(case, OriginalSessionClockCase::CancelPreparation) {
+            let error = ready
+                .result
+                .err()
+                .expect("preparation ends by original cancellation");
+            assert_eq!(error.kind(), QueryServiceErrorKind::Interrupted);
+            assert_eq!(
+                error.user_error().unwrap().code().as_str(),
+                "query.execution.cancelled"
+            );
+            assert_eq!(ready.owner.timeout_ms(), None);
+            assert!(ready.owner.cancellation().deadline().is_none());
+            assert_eq!(
+                ready.owner.finish(),
+                GovernedStatementFinishOutcome::Cancelled(
+                    CancellationReason::ClientCancelRequested
+                )
+            );
+        } else {
+            assert!(matches!(ready.result, Ok(StatementActionValue::Ok(_))));
+            assert_eq!(
+                ready.owner.finish(),
+                GovernedStatementFinishOutcome::Completed
+            );
+        }
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         assert_eq!(workload.snapshot().admitted_queries, 0);
+        assert_eq!(workload.snapshot().admission_records, 0);
         assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
 

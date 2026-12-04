@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE orders (id BIGINT NOT NULL, p INTEGER, customer VARCHAR, amount BIGINT)
 WITH (partitioning = ARRAY['p'], format_version = 3);
 INSERT INTO orders VALUES ROW(1, 10, 'A', 10), ROW(2, 10, 'A', 20),
@@ -55,7 +55,7 @@ WHERE r.name = 'main';
 
 -- query 6
 -- @skip_result_check=true
-SET SESSION explain_detail = 'VERBOSE';
+SET SESSION novarocks_explain_detail = 'VERBOSE';
 
 -- query 7
 -- @skip_result_check=true

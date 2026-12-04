@@ -756,8 +756,7 @@ mod original_request_tests {
         let bindings =
             crate::catalog_application::query_bindings::QueryTableBindingStore::try_new().unwrap();
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
-        let connector_request =
-            crate::connector::connector_request_context(None, stop.view()).unwrap();
+        let connector_request = crate::connector::connector_request_context(stop.view()).unwrap();
         let fact = crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async(
             &need,
             &original,

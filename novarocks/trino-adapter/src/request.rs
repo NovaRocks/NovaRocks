@@ -969,14 +969,14 @@ mod tests {
         let mut effects = SessionEffects::property(
             registry
                 .prepare_sql(
-                    "sql_mode",
+                    "novarocks_sql_mode",
                     SessionPropertyValue::Varchar("A,B=C +中".into()),
                 )
                 .unwrap(),
         );
         effects.append(SessionEffects::property(
             registry
-                .prepare_sql("pipeline_dop", SessionPropertyValue::Integer(2))
+                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(2))
                 .unwrap(),
         ));
         let headers = session_effect_headers(&effects).unwrap();
@@ -986,7 +986,10 @@ mod tests {
                 .iter()
                 .map(|value| value.to_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["sql_mode=A%2CB%3DC+%2B%E4%B8%AD", "pipeline_dop=2"]
+            [
+                "novarocks_sql_mode=A%2CB%3DC+%2B%E4%B8%AD",
+                "novarocks_pipeline_dop=2"
+            ]
         );
         assert!(!headers.contains_key("x-trino-set-catalog"));
         for value in ["A,B=C +中", "a*b._-", "a/b", ""] {
@@ -1008,7 +1011,7 @@ mod tests {
         let effects = SessionEffects::property(
             registry
                 .prepare_sql(
-                    "DISABLE_OPTIMIZER_RULES",
+                    "NOVAROCKS_DISABLE_OPTIMIZER_RULES",
                     SessionPropertyValue::Varchar("new_rule".into()),
                 )
                 .unwrap(),
@@ -1016,7 +1019,7 @@ mod tests {
         let headers = session_effect_headers(&effects).unwrap();
         assert_eq!(
             headers["x-trino-set-session"],
-            "disable_optimizer_rules=new_rule"
+            "novarocks_disable_optimizer_rules=new_rule"
         );
         assert!(!headers.contains_key("x-trino-clear-session"));
     }

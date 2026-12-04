@@ -20,6 +20,7 @@
 
 // Design: ADR-0158 (docs/adr/ADR-0158-bounded-parquet-range-preparation.md)
 
+use std::alloc::Layout;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -533,6 +534,7 @@ fn prepare_segments(
     offset: u64,
     length: usize,
     present: Option<&PreparedFileInput>,
+    delivery: &ConnectorWorkDelivery,
 ) -> FileResult<(VecDeque<Segment>, Vec<Option<BytesMut>>, usize)> {
     let end = offset + length as u64;
     let overlap = present.and_then(|input| {
@@ -541,13 +543,34 @@ fn prepare_segments(
         let stop = end.min(range.end);
         (start < stop).then_some(start..stop)
     });
-    let mut backing = BytesMut::zeroed(length);
-    if backing.capacity() != length {
+    let layout = Layout::array::<u8>(length).map_err(|_| {
+        FileError::new(
+            FileErrorKind::ResourceExhausted,
+            "range target layout exceeds address space",
+        )
+    })?;
+    let mut target = Vec::new();
+    delivery.allocate_exact(layout, || {
+        target.try_reserve_exact(length).map_err(|_| {
+            FileError::new(
+                FileErrorKind::ResourceExhausted,
+                "could not allocate the admitted range target",
+            )
+        })
+    })?;
+    if target.capacity() != length {
         return Err(FileError::new(
             FileErrorKind::ResourceExhausted,
             "range target capacity exceeds its reserved length",
         ));
     }
+    target.resize(length, 0);
+    let mut backing = Bytes::from(target).try_into_mut().map_err(|_| {
+        FileError::new(
+            FileErrorKind::Internal,
+            "the original range target was not uniquely owned",
+        )
+    })?;
     let mut copy_bytes = 0;
     if let (Some(input), Some(overlap)) = (present, overlap.as_ref()) {
         let target_start = (overlap.start - offset) as usize;
@@ -1067,7 +1090,7 @@ impl FileRangeService {
             (exit_sender, exit),
         ) = admission.prepare(|| {
             Ok((
-                prepare_segments(offset, length, present)?,
+                prepare_segments(offset, length, present, &admission.ticket.work_delivery())?,
                 oneshot::channel(),
                 oneshot::channel(),
             ))
@@ -2404,6 +2427,40 @@ mod tests {
         queued.drained().await.expect("queued exit");
         assert_eq!(spawner.started(), 2, "the refused request never ran");
         service.drain().await.expect("service drain");
+    }
+
+    #[tokio::test]
+    async fn range_target_refusal_precedes_segment_dispatch() {
+        let (_dir, file) = fixture();
+        let spawner = GateSpawner::new();
+        let service = FileRangeService::new(
+            NonZeroUsize::new(2).unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(4).unwrap(),
+            spawner.clone(),
+            Handle::current(),
+        );
+        let operations = ConnectorSourceOperations::for_test().with_work_allocation(|layout, _| {
+            assert_eq!(layout, Layout::array::<u8>(8).unwrap());
+            Err(ConnectorError::new(
+                novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                "original source refused the range backing",
+            ))
+        });
+        let range_source = service.bind(scope(1, 1), operations.clone());
+        let error = range_source
+            .start(
+                FileRangeClass::Demand,
+                file,
+                range(0, 8),
+                FileCancellation::new(),
+            )
+            .err()
+            .expect("the backing refusal must prevent range dispatch");
+        assert_eq!(error.kind(), FileErrorKind::ResourceExhausted);
+        assert!(error.delivery_cause().is_some());
+        assert_eq!(spawner.started(), 0);
+        assert_eq!(operations.live_operations(), 0);
     }
 
     #[tokio::test]

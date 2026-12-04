@@ -310,7 +310,8 @@ impl AttemptEstablishMaterial {
                         row.facts.initial_credential.clone(),
                         *initial_lease_valid_for,
                     )
-                    .with_required_task_catalogs(row.facts.requires_task_catalogs),
+                    .with_required_task_catalogs(row.facts.requires_task_catalogs)
+                    .with_query_deadline(row.facts.query_deadline),
                 )
             });
         }

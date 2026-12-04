@@ -650,10 +650,88 @@ def reader_oracles(image, evidence):
         raise ValueError(f"Reader behavior differs from fixed expectations, see {evidence / 'readers.json'}")
 
 
+def capture_sessions(image, evidence, output):
+    configuration = {
+        "catalog.management": "static",
+        "catalog.config-dir": "/inventory-input/catalog",
+        "coordinator": "true",
+        "discovery.uri": "http://127.0.0.1:8080",
+        "http-server.http.port": "8080",
+        "http-server.authentication.type": "INSECURE",
+        "internal-communication.shared-secret": "cfgprobe",
+    }
+    profiles = {
+        "system": {},
+        "system_with_spooling": {
+            "protocol.spooling.enabled": "true",
+            # This key is synthetic test input.
+            "protocol.spooling.shared-secret-key": base64.b64encode(bytes(32)).decode("ascii"),
+        },
+        "iceberg": {},
+    }
+    captures = {}
+    for profile, overrides in profiles.items():
+        fixture = evidence / profile
+        (fixture / "catalog").mkdir(parents=True)
+        properties(fixture / "config.properties", configuration | overrides)
+        catalog = profile == "iceberg"
+        if catalog:
+            properties(fixture / "catalog/cfgprobe.properties", {
+                "connector.name": "iceberg",
+                "iceberg.catalog.type": "rest",
+                "iceberg.rest-catalog.uri": "http://127.0.0.1:1",
+            })
+        result = container(image, evidence, profile, f"""
+            {JAVA} -Dconfig=/inventory-input/config.properties -Dnode.environment=cfgprobe \
+                -Dnode.data-dir=/tmp/cfgprobe -Dinventory.catalog={str(catalog).lower()} \
+                -cp '{JAVA_CP}' /inventory-java/ObserveSessions.java
+        """, fixture)
+        if result.returncode != 0 or "SESSION_DONE" not in result.stdout.splitlines():
+            raise ValueError(f"Incomplete session property capture; inspect {evidence / f'{profile}.log'}")
+        entries = {}
+        for line in result.stdout.splitlines():
+            if line.startswith("SESSION_PROPERTY\t"):
+                _, scope, name, sql_type, java_type, hidden, members, description = line.split("\t")
+                if name in entries or scope != ("iceberg" if catalog else "system"):
+                    raise ValueError(f"Unexpected session property in {profile}: {scope}.{name}")
+                entries[name] = {
+                    "name": name, "sql_type": sql_type, "java_type": java_type,
+                    "hidden": hidden == "true",
+                    "enum_values": base64.b64decode(members).decode().split(",") if members else [],
+                    "description": base64.b64decode(description).decode(),
+                    "samples": {},
+                }
+            elif line.startswith("SESSION_VALUE\t"):
+                _, _, name, sample, accepted = line.split("\t")
+                entries[name]["samples"][base64.b64decode(sample).decode()] = accepted == "true"
+        if not entries or not all(entry["samples"] for entry in entries.values()):
+            raise ValueError(f"Missing session metadata or validation samples in {profile}")
+        captures[profile] = entries
+    system = captures["system"]
+    with_spooling = captures["system_with_spooling"]
+    def metadata(row):
+        return {key: value for key, value in row.items() if key != "samples"}
+
+    if not (system.keys() < with_spooling.keys() and all(metadata(with_spooling[name]) == metadata(row) for name, row in system.items())):
+        raise ValueError("Spooling observation must preserve all baseline session properties and add its own")
+    write_json(output, {
+        **VERSIONS,
+        "profiles": {
+            "system": list(system.values()),
+            "spooling": [row for name, row in with_spooling.items() if name not in system],
+            "iceberg": list(captures["iceberg"].values()),
+        },
+        "spooling_sample_changes": {
+            name: row["samples"] for name, row in with_spooling.items()
+            if name in system and row["samples"] != system[name]["samples"]
+        },
+    })
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("generate", "capture-profiles", "verify-coverage", "verify-bindings", "verify-readers"):
+    for name in ("generate", "capture-profiles", "capture-sessions", "verify-coverage", "verify-bindings", "verify-readers"):
         command = commands.add_parser(name)
         command.add_argument("--output", type=Path, required=True)
         if name != "verify-readers":
@@ -668,6 +746,8 @@ def main():
         if name == "generate":
             command.add_argument("--evidence", type=Path)
             command.add_argument("--observed", type=Path, help="Reuse an independent capture for a controlled manifest comparison")
+        if name == "capture-sessions":
+            command.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     if args.command != "verify-readers":
         source_version(args.source)
@@ -676,11 +756,13 @@ def main():
         verify_coverage(args.source, manifest, args.observed, args.output, args.verify_missing_group)
         return
     evidence = args.output
-    if args.command == "generate":
+    if args.command in ("generate", "capture-sessions"):
         evidence = args.evidence or args.output.with_name(args.output.name + ".evidence")
     image = image_version(args.image, evidence)
     if args.command == "capture-profiles":
         capture_profiles(image, evidence)
+    elif args.command == "capture-sessions":
+        capture_sessions(image, evidence, args.output)
     elif args.command == "generate":
         generation(args.source, image, manifest, args.output, evidence, args.observed)
     elif args.command == "verify-bindings":

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! AssertOneRow — runtime guard that its input yields at most one row.
+//! Global guards for scalar subquery cardinality and recursive convergence.
 //!
 //! The row count must be observed globally, so the child is required to be
 //! gathered to a single instance before the assert fires (same correctness

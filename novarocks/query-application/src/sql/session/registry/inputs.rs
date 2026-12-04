@@ -100,7 +100,7 @@ impl SessionPropertyInputs {
     /// the statement, including commands that do not consume QueryOptions.
     pub fn explain_detail(&self) -> Result<super::super::ExplainDetail, SessionPropertyError> {
         use super::super::ExplainDetail;
-        match self.read_override("explain_detail") {
+        match self.read_override("novarocks_explain_detail") {
             None => Ok(ExplainDetail::default()),
             Some(SessionPropertyValue::Varchar(value)) => ExplainDetail::from_sql_value(value)
                 .ok_or(SessionPropertyError::ProjectionInvariant),
@@ -183,6 +183,9 @@ impl SessionPropertyInputs {
                 if !matches(identity) {
                     return None;
                 }
+                if property.declaration().support() != SessionPropertySupport::Applied {
+                    return None;
+                }
                 let value = match property.value() {
                     SessionPropertyValue::Boolean(value) => ConnectorValue::Boolean(*value),
                     SessionPropertyValue::Integer(value) => ConnectorValue::Integer(*value),
@@ -191,6 +194,7 @@ impl SessionPropertyInputs {
                     SessionPropertyValue::Varchar(value) => {
                         ConnectorValue::Varchar(Arc::from(value.as_str()))
                     }
+                    SessionPropertyValue::ArrayVarchar(_) => return None,
                 };
                 Some((Arc::from(property.name()), value))
             })

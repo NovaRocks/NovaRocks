@@ -25,7 +25,7 @@ INSERT INTO probe_1m_exact
 INSERT INTO build_wide_unanalyzed
     SELECT generate_series, rpad('', 500, 'z') FROM TABLE(sequence(1, 200000)) AS generate_series(generate_series);
 ANALYZE probe_1m_exact;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 268435456;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_not_contains=BROADCAST, INNER
 -- @explain_not_contains=memory=inf
@@ -44,7 +44,7 @@ SELECT COUNT() AS cnt FROM probe_1m_exact p JOIN build_wide_unanalyzed b ON p.k 
 -- @result_contains=RUNTIME FILTER GRAPH
 -- @result_contains=activation = BlockingSnapshot
 -- @result_contains=columns: k
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT() AS cnt FROM probe_1m_exact p JOIN build_wide_unanalyzed b ON p.k = b.k;
 
 -- The build has ten i64 keys: 80 payload bytes; every backend receives it.
@@ -57,7 +57,7 @@ SELECT COUNT() AS cnt FROM probe_1m_exact p JOIN build_wide_unanalyzed b ON p.k 
 -- @result_contains=activation = BlockingSnapshot
 -- @result_not_contains=HASH JOIN (PARTITIONED
 -- @query_stats_contract={"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}
-EXPLAIN WITH SESSION explain_detail = 'COSTS'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
 WITH p AS (
     SELECT generate_series AS k
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series)

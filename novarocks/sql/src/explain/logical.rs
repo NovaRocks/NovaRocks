@@ -409,6 +409,9 @@ fn assertion(
     node: &PlanAssertOneRowNode,
     stage: PlanNodeExplainStage,
 ) -> fmt::Result {
+    if let Some(depth) = node.recursion_probe_depth {
+        return write!(out, "RECURSION PROBE (MAX DEPTH {depth})");
+    }
     if stage == PlanNodeExplainStage::Logical {
         return out.write_str("ASSERT ONE ROW");
     }

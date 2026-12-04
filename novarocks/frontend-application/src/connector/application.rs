@@ -69,25 +69,16 @@ pub(crate) fn query_connector_request_context_on_runtime(
     .map_err(|error| error.to_string())
 }
 
-fn build_connector_request_context(
-    query_options: Option<&QueryOptions>,
+pub fn connector_request_context(
     stop: novarocks_spi::connector::ConnectorStopView,
 ) -> Result<ConnectorRequestContext, String> {
-    let query_expire = query_expire_duration(query_options);
     ConnectorRequestContext::try_new(
-        Instant::now() + query_expire,
+        ungoverned_connector_deadline(),
         stop,
         novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .map_err(|error| error.to_string())
-}
-
-pub fn connector_request_context(
-    query_options: Option<&QueryOptions>,
-    stop: novarocks_spi::connector::ConnectorStopView,
-) -> Result<ConnectorRequestContext, String> {
-    build_connector_request_context(query_options, stop)
 }
 
 /// Freeze connector request facts from the admitted frontend statement.
@@ -96,22 +87,22 @@ pub fn connector_request_context(
 /// provider requests share the statement cancellation identity and options.
 #[cfg(test)]
 pub fn connector_request_context_for_query(
-    query_options: Option<&QueryOptions>,
     cancellation: novarocks_query_application::cancellation::QueryCancellationView,
 ) -> Result<ConnectorRequestContext, String> {
     let runtime = tokio::runtime::Handle::try_current()
         .map_err(|_| "connector query cancellation requires the FE runtime".to_string())?;
-    connector_request_context_for_query_on_runtime(&runtime, query_options, cancellation)
+    connector_request_context_for_query_on_runtime(&runtime, cancellation)
 }
 
 pub(crate) fn connector_request_context_for_query_on_runtime(
     runtime: &tokio::runtime::Handle,
-    query_options: Option<&QueryOptions>,
     cancellation: novarocks_query_application::cancellation::QueryCancellationView,
 ) -> Result<ConnectorRequestContext, String> {
     query_connector_request_context_on_runtime(
         runtime,
-        Instant::now() + query_expire_duration(query_options),
+        cancellation
+            .deadline()
+            .unwrap_or_else(ungoverned_connector_deadline),
         cancellation,
     )
 }
@@ -133,18 +124,23 @@ pub(crate) fn connector_request_context_for_execution_on_runtime(
     execution: &novarocks_query_application::admitted_query_context::QueryExecutionContext,
     runtime: &tokio::runtime::Handle,
 ) -> Result<ConnectorRequestContext, String> {
-    let context = match execution.deadline() {
-        Some(deadline) => query_connector_request_context_on_runtime(
-            runtime,
-            deadline,
-            execution.cancellation().clone(),
-        ),
-        None => query_connector_request_context_on_runtime(
-            runtime,
-            Instant::now() + query_expire_duration(query_options),
-            execution.cancellation().clone(),
-        ),
-    }?;
+    let deadline = match execution
+        .deadline()
+        .or_else(|| execution.cancellation().deadline())
+    {
+        Some(deadline) => deadline,
+        None if query_options
+            .is_some_and(|options| options.as_proto().query_max_run_time_ms.is_some()) =>
+        {
+            return Err("configured query run time has no admitted deadline".into());
+        }
+        None => ungoverned_connector_deadline(),
+    };
+    let context = query_connector_request_context_on_runtime(
+        runtime,
+        deadline,
+        execution.cancellation().clone(),
+    )?;
     #[cfg(novarocks_dev_controls)]
     if let Some(nomination) = execution.test_statement_nomination() {
         let actual = context.request_scope_extension_or_insert_with(|| nomination.as_ref().clone());
@@ -155,15 +151,8 @@ pub(crate) fn connector_request_context_for_execution_on_runtime(
     Ok(context)
 }
 
-fn query_expire_duration(query_options: Option<&QueryOptions>) -> Duration {
-    let default_timeout = 300i32;
-    let query_timeout = query_options
-        .and_then(|options| {
-            (options.as_proto().query_timeout > 0).then_some(options.as_proto().query_timeout)
-        })
-        .unwrap_or(default_timeout)
-        .max(1);
-    Duration::from_secs(query_timeout as u64)
+fn ungoverned_connector_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(300)
 }
 
 pub fn validate_request_context(context: &ConnectorRequestContext) -> Result<(), String> {
@@ -178,7 +167,7 @@ pub fn validate_request_context(context: &ConnectorRequestContext) -> Result<(),
 
 #[cfg(test)]
 pub fn test_request_context() -> ConnectorRequestContext {
-    connector_request_context(None, ConnectorStopOwner::new().view())
+    connector_request_context(ConnectorStopOwner::new().view())
         .expect("test connector request context")
 }
 
@@ -186,7 +175,7 @@ pub fn test_request_context() -> ConnectorRequestContext {
 mod request_context_tests {
     use std::time::{Duration, Instant};
 
-    use super::{connector_request_context_for_execution, query_expire_duration};
+    use super::connector_request_context_for_execution;
     use novarocks_query_application::admitted_query_context::{RequestAdmission, RequestContext};
     use novarocks_query_application::api::BackendTopologySnapshot;
     use novarocks_query_application::cancellation::{
@@ -221,7 +210,14 @@ mod request_context_tests {
             ),
         ));
 
-        let connector = connector_request_context_for_execution(None, request.execution()).unwrap();
+        let configured =
+            super::QueryOptions::from_proto(novarocks_proto_models::novarocks::QueryOptions {
+                query_max_run_time_ms: Some(50),
+                ..Default::default()
+            });
+        let connector =
+            connector_request_context_for_execution(Some(&configured), request.execution())
+                .unwrap();
         assert_eq!(connector.deadline(), deadline);
         assert!(!connector.is_cancelled());
         let stop = connector.stop().clone();
@@ -262,12 +258,26 @@ mod request_context_tests {
         let connector = connector_request_context_for_execution(None, request.execution()).unwrap();
         assert!(connector.deadline() > before);
         assert!(!connector.stop().is_stopped());
+
+        let configured =
+            super::QueryOptions::from_proto(novarocks_proto_models::novarocks::QueryOptions {
+                query_max_run_time_ms: Some(50),
+                ..Default::default()
+            });
+        let missing =
+            connector_request_context_for_execution(Some(&configured), request.execution())
+                .err()
+                .expect("an explicit query run time needs the admitted deadline");
+        assert_eq!(
+            missing,
+            "configured query run time has no admitted deadline"
+        );
     }
 
     #[tokio::test]
     async fn post_effect_context_keeps_query_stop_relay_alive() {
         let cancellation = QueryCancellationSource::new();
-        let request = super::connector_request_context_for_query(None, cancellation.view())
+        let request = super::connector_request_context_for_query(cancellation.view())
             .expect("query connector context");
         let post_effect = request.after_external_effect();
         let stop = post_effect.stop().clone();
@@ -282,7 +292,7 @@ mod request_context_tests {
     #[tokio::test]
     async fn cloned_context_keeps_query_stop_relay_alive() {
         let cancellation = QueryCancellationSource::new();
-        let request = super::connector_request_context_for_query(None, cancellation.view())
+        let request = super::connector_request_context_for_query(cancellation.view())
             .expect("query connector context");
         let retained = request.clone();
         drop(request);
@@ -299,7 +309,7 @@ mod request_context_tests {
         let cancellation = QueryCancellationSource::new();
         cancellation.request(QueryCancellationReason::ClientDisconnected);
 
-        let request = super::connector_request_context_for_query(None, cancellation.view())
+        let request = super::connector_request_context_for_query(cancellation.view())
             .expect("query connector context");
         assert!(request.is_cancelled());
         tokio::time::timeout(Duration::from_secs(1), request.stop().stopped())
@@ -310,33 +320,10 @@ mod request_context_tests {
     #[test]
     fn query_context_without_runtime_fails_explicitly() {
         let cancellation = QueryCancellationSource::new();
-        let error = super::connector_request_context_for_query(None, cancellation.view())
+        let error = super::connector_request_context_for_query(cancellation.view())
             .err()
             .expect("query context must reject absent runtime");
         assert!(error.contains("requires the FE runtime"));
-    }
-
-    #[test]
-    fn protocol_query_timeout_preserves_connector_deadline_defaults() {
-        let unset = novarocks_proto_codec::lifecycle::QueryOptions::from_proto(
-            novarocks_proto_models::novarocks::QueryOptions::default(),
-        );
-        let configured = novarocks_proto_codec::lifecycle::QueryOptions::from_proto(
-            novarocks_proto_models::novarocks::QueryOptions {
-                query_timeout: 17,
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(query_expire_duration(None), Duration::from_secs(300));
-        assert_eq!(
-            query_expire_duration(Some(&unset)),
-            Duration::from_secs(300)
-        );
-        assert_eq!(
-            query_expire_duration(Some(&configured)),
-            Duration::from_secs(17)
-        );
     }
 }
 

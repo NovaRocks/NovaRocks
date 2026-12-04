@@ -16,13 +16,13 @@
 // under the License.
 
 use super::{
-    OutputPrefix, OutputRows, allocate, arithmetic,
+    OutputPrefix, OutputRows, allocate_with, arithmetic,
     column::{ByteInput, Column, Shape},
 };
 use crate::{
     ByteLayout, ValueError, ValueFailure, ValueViolation, arrow_raw,
     build::{ValueBuilder, WriteFailure},
-    control::{Growth, Work},
+    control::{Allocation, Growth, Work, allocate_observed},
     hydrate::child_rows,
 };
 use arrow_array::{
@@ -67,9 +67,10 @@ impl Rows<'_> {
 pub(super) fn build_prefix<E>(
     prefix: &OutputPrefix<'_>,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
     work: &mut Work<'_, E>,
 ) -> Result<Vec<ArrayRef>, ValueFailure<E>> {
-    let mut output = allocate(prefix.columns.len(), growth)?;
+    let mut output = allocate_with(prefix.columns.len(), growth, allocation)?;
     for column in prefix.columns {
         work(1).map_err(ValueFailure::Caller)?;
         let array = if column.borrow {
@@ -87,7 +88,7 @@ pub(super) fn build_prefix<E>(
                     len: prefix.len,
                 }
             };
-            build_column(column, rows, growth, work)?
+            build_column(column, rows, growth, allocation, work)?
         };
         output.push(array);
     }
@@ -99,6 +100,7 @@ fn build_column<E>(
     column: &Column,
     rows: Rows<'_>,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
     work: &mut Work<'_, E>,
 ) -> Result<ArrayRef, ValueFailure<E>> {
     if rows.len() != column.committed.rows {
@@ -108,7 +110,9 @@ fn build_column<E>(
         return Ok(new_empty_array(&column.target));
     }
     match column.shape {
-        Shape::Bytes { source, target } => build_bytes(column, rows, source, target, growth, work),
+        Shape::Bytes { source, target } => {
+            build_bytes(column, rows, source, target, growth, allocation, work)
+        }
         Shape::Dictionary(_) => {
             let (keys, values) = arrow_raw::source_dictionary(&column.source)?;
             let keys = build_fixed(
@@ -117,6 +121,7 @@ fn build_column<E>(
                 Shape::Fixed(4),
                 column.committed.nulls,
                 growth,
+                allocation,
                 work,
             )?;
             let keys = keys
@@ -134,10 +139,11 @@ fn build_column<E>(
             column.shape,
             column.committed.nulls,
             growth,
+            allocation,
             work,
         ),
         Shape::Struct | Shape::List(_) | Shape::FixedList(_) | Shape::Map => {
-            build_container(column, rows, growth, work)
+            build_container(column, rows, growth, allocation, work)
         }
     }
 }
@@ -148,6 +154,7 @@ fn build_bytes<E>(
     source: ByteInput,
     target: ByteLayout,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
     work: &mut Work<'_, E>,
 ) -> Result<ArrayRef, ValueFailure<E>> {
     let variable = match source {
@@ -161,7 +168,14 @@ fn build_bytes<E>(
         usize::try_from(facts.logical_bytes).map_err(|_| arithmetic())?
     };
     let mut builder = ValueBuilder::new(target);
-    builder.reserve_planned_observed(rows.len(), payload, facts.adopted, growth, work)?;
+    builder.reserve_planned_with_allocation(
+        rows.len(),
+        payload,
+        facts.adopted,
+        growth,
+        allocation,
+        work,
+    )?;
     for ordinal in 0..rows.len() {
         work(1).map_err(ValueFailure::Caller)?;
         let row = rows.at(ordinal)?;
@@ -203,19 +217,20 @@ fn build_fixed<E>(
     shape: Shape,
     nulls: usize,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
     work: &mut Work<'_, E>,
 ) -> Result<ArrayRef, ValueFailure<E>> {
     let len = rows.len();
     if matches!(shape, Shape::Null) {
         return Ok(Arc::new(arrow_array::NullArray::new(len)));
     }
-    let mut validity = validity_buffer(len, nulls, growth)?;
+    let mut validity = validity_buffer(len, nulls, growth, allocation)?;
     if matches!(shape, Shape::Boolean) {
         let source = source
             .as_any()
             .downcast_ref::<BooleanArray>()
             .ok_or_else(transaction)?;
-        let mut values = zeroed_arrow_buffer(len.div_ceil(8), growth)?;
+        let mut values = zeroed_arrow_buffer(len.div_ceil(8), growth, allocation)?;
         for ordinal in 0..len {
             work(1).map_err(ValueFailure::Caller)?;
             if let Some(row) = rows.at(ordinal)?.filter(|&row| source.is_valid(row)) {
@@ -236,7 +251,7 @@ fn build_fixed<E>(
     };
     let source_values = arrow_raw::borrowed_buffer(source, 0)?;
     let bytes = len.checked_mul(width).ok_or_else(arithmetic)?;
-    let mut values = zeroed_arrow_buffer(bytes, growth)?;
+    let mut values = zeroed_arrow_buffer(bytes, growth, allocation)?;
     for ordinal in 0..len {
         work(1).map_err(ValueFailure::Caller)?;
         if let Some(row) = rows.at(ordinal)?.filter(|&row| source.is_valid(row)) {
@@ -271,20 +286,25 @@ fn build_container<E>(
     column: &Column,
     rows: Rows<'_>,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
     work: &mut Work<'_, E>,
 ) -> Result<ArrayRef, ValueFailure<E>> {
     let len = rows.len();
     let has_offsets = matches!(column.shape, Shape::List(_) | Shape::Map);
-    let mut selections = allocate(column.children.len(), growth)?;
+    let mut selections = allocate_with(column.children.len(), growth, allocation)?;
     for child in &column.children {
-        selections.push(allocate::<Option<usize>, E>(child.committed.rows, growth)?);
+        selections.push(allocate_with::<Option<usize>, E>(
+            child.committed.rows,
+            growth,
+            allocation,
+        )?);
     }
     let mut offsets = if has_offsets {
-        Offsets::new(column.shape, len, growth)?
+        Offsets::new(column.shape, len, growth, allocation)?
     } else {
         Offsets::None
     };
-    let mut validity = validity_buffer(len, column.committed.nulls, growth)?;
+    let mut validity = validity_buffer(len, column.committed.nulls, growth, allocation)?;
     for ordinal in 0..len {
         work(1).map_err(ValueFailure::Caller)?;
         let row = rows.at(ordinal)?.filter(|&row| !column.source.is_null(row));
@@ -318,9 +338,15 @@ fn build_container<E>(
         }
     }
     let nulls = finish_validity(validity, len);
-    let mut output = allocate(column.children.len(), growth)?;
+    let mut output = allocate_with(column.children.len(), growth, allocation)?;
     for (child, selection) in column.children.iter().zip(selections.iter()) {
-        output.push(build_column(child, Rows::Child(selection), growth, work)?);
+        output.push(build_column(
+            child,
+            Rows::Child(selection),
+            growth,
+            allocation,
+            work,
+        )?);
     }
     let array: ArrayRef = match (&column.target, offsets) {
         (DataType::Struct(fields), Offsets::None) => Arc::new(
@@ -388,11 +414,12 @@ impl Offsets {
         shape: Shape,
         len: usize,
         growth: &mut Growth<'_, E>,
+        allocation: &mut Allocation<'_, E>,
     ) -> Result<Self, ValueFailure<E>> {
         let count = len.checked_add(1).ok_or_else(arithmetic)?;
         let mut offsets = match shape {
-            Shape::List(4) | Shape::Map => Self::I32(allocate(count, growth)?),
-            Shape::List(8) => Self::I64(allocate(count, growth)?),
+            Shape::List(4) | Shape::Map => Self::I32(allocate_with(count, growth, allocation)?),
+            Shape::List(8) => Self::I64(allocate_with(count, growth, allocation)?),
             _ => return Err(transaction().into()),
         };
         offsets.push(0)?;
@@ -412,24 +439,34 @@ impl Offsets {
 fn zeroed_arrow_buffer<E>(
     bytes: usize,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
 ) -> Result<MutableBuffer, ValueFailure<E>> {
-    if bytes != 0 {
-        let layout = Layout::from_size_align(bytes, ALIGNMENT).map_err(|_| arithmetic())?;
-        growth(layout).map_err(ValueFailure::Caller)?;
+    let make = || {
+        MutableBuffer::try_from_len_zeroed(bytes)
+            .map_err(|error| ValueError::from(ArrowError::MemoryError(error.to_string())))
+    };
+    if bytes == 0 {
+        return Ok(make()?);
     }
-    MutableBuffer::try_from_len_zeroed(bytes)
-        .map_err(|error| ValueError::from(ArrowError::MemoryError(error.to_string())).into())
+    let layout = Layout::from_size_align(bytes, ALIGNMENT).map_err(|_| arithmetic())?;
+    growth(layout).map_err(ValueFailure::Caller)?;
+    allocate_observed(layout, allocation, make)
 }
 
 fn validity_buffer<E>(
     rows: usize,
     nulls: usize,
     growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
 ) -> Result<Option<MutableBuffer>, ValueFailure<E>> {
     if nulls == 0 {
         return Ok(None);
     }
-    Ok(Some(zeroed_arrow_buffer(rows.div_ceil(8), growth)?))
+    Ok(Some(zeroed_arrow_buffer(
+        rows.div_ceil(8),
+        growth,
+        allocation,
+    )?))
 }
 
 fn mark_valid(validity: &mut Option<MutableBuffer>, index: usize) {

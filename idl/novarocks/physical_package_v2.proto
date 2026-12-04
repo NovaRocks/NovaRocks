@@ -952,7 +952,11 @@ message RowCountAssertionNode {
   oneof kind {
     GlobalRowCountAssertion global = 1;
     PerKeyRowCountAssertion per_key_at_most_one = 2;
+    RecursionProbeAssertion recursion_probe = 3;
   }
+}
+message RecursionProbeAssertion {
+  uint32 max_depth = 1;
 }
 message GlobalRowCountAssertion {
   string subject = 1;

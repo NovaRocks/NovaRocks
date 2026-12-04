@@ -1577,7 +1577,7 @@ mod provider_admission_before_shaping_tests {
             .unwrap(),
         };
         let stop = novarocks_spi::connector::ConnectorStopOwner::default();
-        let context = crate::connector::connector_request_context(None, stop.view()).unwrap();
+        let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let request = novarocks_spi::connector::ConnectorTableRequest {
             table: novarocks_spi::connector::ConnectorTableIdentity {
                 instance_id: provider.owner.clone(),

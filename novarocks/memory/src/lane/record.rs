@@ -17,10 +17,10 @@
 
 //! Fixed records and the atomic lifetime word shared by hooks and reclamation.
 // Design: ADR-0167 (docs/adr/ADR-0167-size-banded-allocation-attribution.md)
-use crate::sync::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::cell::UnsafeCell;
 
-use super::work::{WorkCommitment, WorkCommitmentRef};
+use super::work::{FundingOrigin, RecordAccounting, WorkCommitment, WorkCommitmentRef};
 
 pub(crate) const COUNT_BITS: u32 = 40;
 pub(crate) const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
@@ -33,7 +33,7 @@ pub(crate) const CLASS_SHIFT: u32 = 2;
 pub(crate) const CLASS_MASK: u32 = 3 << CLASS_SHIFT;
 pub(crate) const DRAINING: u32 = 1 << 4;
 pub(crate) const IMMORTAL: u32 = 1 << 5;
-pub(crate) const WORK_ORIGIN: u32 = 1 << 6;
+const ACCOUNTING_ORIGIN: u32 = 1 << 6;
 pub(crate) const ACTIVE_SCOPE: u32 = 1 << 7;
 const ACTIVE_SCOPE_MASK: u32 = !(ACTIVE_SCOPE - 1);
 
@@ -84,7 +84,7 @@ pub struct LaneRecord {
     pub(crate) generation: AtomicU32,
     pub(crate) flags: AtomicU32,
     pub(crate) next: AtomicU32,
-    work: UnsafeCell<Option<WorkCommitmentRef>>,
+    accounting: UnsafeCell<Option<Arc<RecordAccounting>>>,
 }
 
 // SAFETY: the Work reference is installed before the owner exposes the
@@ -118,29 +118,53 @@ macro_rules! record_initializer {
             generation: AtomicU32::new($generation),
             flags: AtomicU32::new($flags),
             next: AtomicU32::new(u32::MAX),
-            work: UnsafeCell::new(None),
+            accounting: UnsafeCell::new(None),
         }
     };
 }
 impl LaneRecord {
     /// The caller exclusively owns this generation and has not exposed it.
     pub(crate) unsafe fn install_work(&self, work: WorkCommitmentRef) {
-        unsafe { self.work.get().write(Some(work)) };
-        self.flags.fetch_or(WORK_ORIGIN, Ordering::Release);
+        unsafe { self.install_accounting(RecordAccounting::Work(work)) };
+    }
+
+    /// The caller exclusively owns this generation and has not exposed it.
+    pub(crate) unsafe fn install_funding(&self, work: WorkCommitmentRef) {
+        unsafe { self.install_accounting(RecordAccounting::Funding(FundingOrigin::new(work))) };
+    }
+
+    unsafe fn install_accounting(&self, accounting: RecordAccounting) {
+        unsafe { self.accounting.get().write(Some(Arc::new(accounting))) };
+        self.flags.fetch_or(ACCOUNTING_ORIGIN, Ordering::Release);
     }
 
     /// The caller protects this exact generation with its owner or backing.
     /// A store observation may also read it while excluding reclamation.
     pub(crate) unsafe fn work_commitment(&self) -> Option<&WorkCommitment> {
-        if self.flags.load(Ordering::Acquire) & WORK_ORIGIN == 0 {
+        match unsafe { self.accounting() }? {
+            RecordAccounting::Work(work) => Some(work.get()),
+            RecordAccounting::Funding(_) => None,
+        }
+    }
+
+    /// Same exact generation and lifetime requirement as `work_commitment`.
+    pub(crate) unsafe fn funded_origin(&self) -> Option<&FundingOrigin> {
+        match unsafe { self.accounting() }? {
+            RecordAccounting::Work(_) => None,
+            RecordAccounting::Funding(funding) => Some(funding),
+        }
+    }
+
+    unsafe fn accounting(&self) -> Option<&RecordAccounting> {
+        if self.flags.load(Ordering::Acquire) & ACCOUNTING_ORIGIN == 0 {
             return None;
         }
-        unsafe { (&*self.work.get()).as_ref().map(WorkCommitmentRef::get) }
+        unsafe { (&*self.accounting.get()).as_deref() }
     }
 
     /// Reclamation has claimed this generation and excluded all hook readers.
-    pub(crate) unsafe fn clear_work(&self) {
-        drop(unsafe { (*self.work.get()).take() });
+    pub(crate) unsafe fn clear_accounting(&self) {
+        drop(unsafe { (*self.accounting.get()).take() });
     }
 
     /// Caller holds the original known record generation through its final

@@ -56,7 +56,7 @@ ROW(1, 11, 111, '1111'), ROW(2, 22, 222, '2222'), ROW(3, 33, 333, '3333'), ROW(4
 
 -- query 5
 -- @skip_result_check=true
-SET SESSION pipeline_dop = 1;
+SET SESSION novarocks_pipeline_dop = 1;
 
 -- inner join [shuffle] with <=> on varchar
 -- query 6

@@ -1978,7 +1978,7 @@ mod lifecycle_tests {
                         "--cluster-mode",
                         "all-in-one",
                         "--target-session-sql",
-                        "SET SESSION pipeline_dop = 2",
+                        "SET SESSION novarocks_pipeline_dop = 2",
                         "--float-epsilon",
                         epsilon,
                         "--failure-artifact-dir",
@@ -2048,7 +2048,7 @@ mod lifecycle_tests {
                     assert!(
                         queries
                             .iter()
-                            .any(|query| query == "SET SESSION pipeline_dop = 2")
+                            .any(|query| query == "SET SESSION novarocks_pipeline_dop = 2")
                     );
                     let records = fs::read_to_string(path)
                         .unwrap()

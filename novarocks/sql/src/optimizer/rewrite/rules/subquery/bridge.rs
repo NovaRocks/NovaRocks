@@ -35,9 +35,9 @@ use crate::planner::optimizer_bridge::scalar::{
     materialize_sort_keys, materialize_window_exprs,
 };
 use crate::planner::payload::{
-    PlanAssertOneRowNode, PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode,
-    PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode,
-    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
+    PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode, PlanFilterNode,
+    PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode, PlanScanNode,
+    PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
 };
 
 /// Materialise an `OptExpr` subtree into a `LogicalPlanNode`, converting all
@@ -136,9 +136,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             })
         }
 
-        Operator::LogicalAssertOneRow(op) => LogicalPlanKind::AssertOneRow(
-            PlanAssertOneRowNode::global_at_most_one(op.subquery_text.clone()),
-        ),
+        Operator::LogicalAssertOneRow(op) => LogicalPlanKind::AssertOneRow(op.0.clone()),
 
         Operator::LogicalApply(op) => LogicalPlanKind::apply(LogicalApplyNode {
             kind: op.kind,

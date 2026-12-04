@@ -58,7 +58,6 @@ struct CommandContextInput {
     explain_family: Option<novarocks_result_contract::ClientPresentationFamily>,
     cancellation: QueryCancellationView,
     deadline: Option<Instant>,
-    timeout_duration: Option<Duration>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
@@ -201,14 +200,8 @@ impl FrontendQuerySession {
     ) -> Result<CommandStart, QueryServiceError> {
         self.admission.publish(plan.admission);
         *self.output_shape.lock().map_err(poisoned_state)? = Some(plan.admission.shape);
-        let (state, deadline) = {
-            let state = self.state.lock().map_err(poisoned_state)?;
-            let (session_deadline, _) = governed_query_deadline(&state)?;
-            (state.clone(), session_deadline)
-        };
-        let timeout_duration =
-            deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        let timeout_ms = timeout_duration.map(timeout_message_millis);
+        let state = self.state.lock().map_err(poisoned_state)?.clone();
+        let (deadline, timeout_ms) = governed_query_deadline(&state)?;
         let token = self.token()?;
         let statement = if plan.work_class == WorkClass::Query {
             self.service
@@ -351,7 +344,6 @@ impl FrontendQuerySession {
                 explain_family: presentation,
                 cancellation,
                 deadline,
-                timeout_duration,
                 #[cfg(novarocks_dev_controls)]
                 observation,
             })
@@ -613,13 +605,8 @@ impl FrontendQuerySession {
             execution_owner,
             statement.take_control_timing(),
         )) as TypedCommandWorker;
-        self.finish_command_worker(
-            statement,
-            input.cancellation,
-            input.timeout_duration,
-            &mut worker,
-        )
-        .await
+        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+            .await
     }
 
     async fn run_trino_action(
@@ -685,7 +672,7 @@ impl FrontendQuerySession {
         self.finish_command_worker_with_unknown_count(
             statement,
             input.cancellation,
-            input.timeout_duration,
+            input.deadline,
             &mut worker,
             count_projection,
         )
@@ -1315,13 +1302,8 @@ impl FrontendQuerySession {
                     .map_err(RoutedExecutionError::Application);
             Ok((result, execution_owner))
         }) as TypedCommandWorker;
-        self.finish_command_worker(
-            statement,
-            input.cancellation,
-            input.timeout_duration,
-            &mut worker,
-        )
-        .await
+        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+            .await
     }
 
     async fn execute_trino_view(
@@ -1373,13 +1355,8 @@ impl FrontendQuerySession {
                 .map_err(product_command_error);
             Ok((result, execution_owner))
         }) as TypedCommandWorker;
-        self.finish_command_worker(
-            statement,
-            input.cancellation,
-            input.timeout_duration,
-            &mut worker,
-        )
-        .await
+        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+            .await
     }
 
     async fn execute_trino_call(
@@ -1430,13 +1407,8 @@ impl FrontendQuerySession {
                 });
             Ok((result, execution_owner))
         }) as TypedCommandWorker;
-        self.finish_command_worker(
-            statement,
-            input.cancellation,
-            input.timeout_duration,
-            &mut worker,
-        )
-        .await
+        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+            .await
     }
 }
 
@@ -1543,13 +1515,8 @@ impl FrontendQuerySession {
             },
             move |prepared| prepared.execute(&connector).map_err(product_command_error),
         )) as TypedCommandWorker;
-        self.finish_command_worker(
-            statement,
-            input.cancellation,
-            input.timeout_duration,
-            &mut worker,
-        )
-        .await
+        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+            .await
     }
 }
 
@@ -1651,7 +1618,7 @@ impl FrontendQuerySession {
                     .finish_command_worker(
                         statement,
                         input.cancellation,
-                        input.timeout_duration,
+                        input.deadline,
                         &mut worker,
                     )
                     .await;
@@ -1724,13 +1691,8 @@ impl FrontendQuerySession {
                     .map_err(RoutedExecutionError::Engine)
             },
         )) as TypedCommandWorker;
-        self.finish_command_worker(
-            statement,
-            input.cancellation,
-            input.timeout_duration,
-            &mut worker,
-        )
-        .await
+        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+            .await
     }
 }
 

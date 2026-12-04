@@ -17,7 +17,7 @@
 
 //! R1 attribution helpers retain access responsibility without funding authority.
 // Design: ADR-0167 (docs/adr/ADR-0167-size-banded-allocation-attribution.md)
-use super::{band::is_tagged, binding};
+use super::{band::is_tagged, binding, tls};
 use crate::lane::{Lane, RecordRef};
 use std::{alloc::Layout, marker::PhantomData, rc::Rc};
 
@@ -60,17 +60,11 @@ impl ExplicitOwner {
     fn binding(&self) -> RecordRef {
         self.reference().unwrap_or(RecordRef::SHADOW)
     }
-    unsafe fn publish_small(&self, bytes: i64, count: i64, transfer: bool) {
+    unsafe fn publish_small(&self, bytes: i64, count: i64) {
         if let Some(reference) = self.reference() {
             // SAFETY: caller supplies one real allocation transition and this
             // owner retains the record for the complete publication.
-            unsafe {
-                if transfer {
-                    binding::publish_small_transfer(reference, bytes, count);
-                } else {
-                    binding::publish_small(reference, bytes, count);
-                }
-            }
+            unsafe { binding::publish_small(reference, bytes, count) };
         }
     }
     fn bind(&self) -> ExplicitStep {
@@ -111,7 +105,7 @@ impl ExplicitOwner {
         let result = underlying();
         if result.is_ok() && layout.size() != 0 && !is_tagged(layout.size()) {
             // SAFETY: successful distinct allocation, owner held to publication.
-            unsafe { self.publish_small(layout.size() as i64, 1, false) };
+            unsafe { self.publish_small(layout.size() as i64, 1) };
         }
         result
     }
@@ -125,7 +119,7 @@ impl ExplicitOwner {
         underlying();
         if layout.size() != 0 && !is_tagged(layout.size()) {
             // SAFETY: caller guarantees the one outstanding allocation's free.
-            unsafe { self.publish_small(-(layout.size() as i64), -1, false) };
+            unsafe { self.publish_small(-(layout.size() as i64), -1) };
         }
     }
     /// Wraps grow, grow_zeroed or shrink through the wrapped allocator.
@@ -142,23 +136,26 @@ impl ExplicitOwner {
         underlying: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
         let _guard = self.bind();
-        let result = underlying();
+        let old_small = !is_tagged(old.size());
+        let new_small = !is_tagged(new.size());
+        let bytes = (if new_small { new.size() as i64 } else { 0 })
+            - (if old_small { old.size() as i64 } else { 0 });
+        let crossing = self.reference().filter(|_| old_small != new_small);
+        let result = if let Some(origin) = crossing {
+            tls::with_resize_small_delta(origin, bytes, underlying)
+        } else {
+            underlying()
+        };
         if result.is_ok() {
-            let old_small = !is_tagged(old.size());
-            let new_small = !is_tagged(new.size());
-            let bytes = (if new_small { new.size() as i64 } else { 0 })
-                - (if old_small { old.size() as i64 } else { 0 });
             let count =
                 i64::from(new_small && new.size() != 0) - i64::from(old_small && old.size() != 0);
             if bytes != 0 || count != 0 {
-                // A tagged→small shrink changes representation, not physical
-                // growth. Suppress only that positive transfer's growth fault.
                 // SAFETY: successful transition and held owner protect both sides.
                 unsafe {
-                    if !old_small && new_small {
-                        self.publish_small(bytes, count, true);
+                    if let Some(origin) = crossing {
+                        binding::publish_small_after_tagged_resize(origin, bytes, count);
                     } else {
-                        self.publish_small(bytes, count, false);
+                        self.publish_small(bytes, count);
                     }
                 }
             }

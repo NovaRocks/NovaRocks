@@ -491,7 +491,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         &candidate.versions.binding_document,
         first_view_publication,
     );
-    input.force_full |= replace_state_layout
+    let requires_view_replacement = replace_state_layout
         || (!first_view_publication
             && !super::refresh_row_visibility_proven(&input.observed_current, &candidate.observed));
     let binding = &candidate.observed.document;
@@ -557,13 +557,17 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut incremental_source_bytes = None;
     let mut write = if input.explicit_rebuild {
         AggregateStateWrite::ExplicitRebuild
-    } else if input.force_full
+    } else if requires_view_replacement
         || baseline.from.is_none()
         || (first_view_publication && !same_source_endpoints)
     {
         AggregateStateWrite::Complete
     } else if same_source_endpoints && input.ordinary_refresh {
+        // A proved state already covers these endpoints. The original
+        // publication effect decides between replay and NoChange.
         AggregateStateWrite::None
+    } else if input.force_full {
+        AggregateStateWrite::Complete
     } else {
         match prepare_source_window(io, source, binding, &source_baseline, context).await? {
             SourceWindow::Unchanged => AggregateStateWrite::None,

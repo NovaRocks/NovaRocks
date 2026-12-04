@@ -259,10 +259,20 @@ fn reservation_refill_and_close_share_the_original_order() {
         const LIMIT: u64 = 1024 * 1024;
         const BATCH: u64 = LIMIT / (16 * 2);
         const ALLOCATION: u64 = 4096;
-        let owner =
-            WorkCommitmentRef::governed_with_reservations(&WorkAuthority::default(), LIMIT, 1);
+        let owner = WorkCommitmentRef::governed_with_reservations(
+            &WorkAuthority::default(),
+            LIMIT,
+            1,
+            None,
+        );
         let work = owner.get();
-        work.charge(LIMIT - BATCH, LIMIT).unwrap();
+        work.charge(
+            LIMIT - BATCH,
+            LIMIT,
+            crate::AccountId::new(1),
+            LIMIT - BATCH,
+        )
+        .unwrap();
         let producer = owner.clone();
         let allocating = thread::spawn(move || {
             let work = producer.get();
@@ -282,5 +292,72 @@ fn reservation_refill_and_close_share_the_original_order() {
         after_close.finish(work);
         work.refund(2 * ALLOCATION);
         assert_eq!(work.committed_bytes(), LIMIT - BATCH);
+    });
+}
+
+#[test]
+fn original_works_contend_for_one_node_query_commitment() {
+    model(|| {
+        use crate::{CapacityError, NodeQueryMemoryLimit};
+        use std::num::NonZeroU64;
+
+        let authority = authority(1);
+        let query = ExternalRef::from_u128(1);
+        let private = NonZeroU64::new(200).unwrap();
+        let limit = NodeQueryMemoryLimit::new(100, None);
+        let first = authority
+            .create_node_query_work(query, private, limit)
+            .unwrap();
+        let second = authority
+            .create_node_query_work(query, private, limit)
+            .unwrap();
+        let other = second.clone();
+        let concurrently = thread::spawn(move || other.reserve_already_funded(60));
+        let left = first.reserve_already_funded(60);
+        let right = concurrently.join().unwrap();
+        assert_ne!(left.is_ok(), right.is_ok());
+        let winner = if let Ok(winner) = left {
+            assert!(matches!(right, Err(CapacityError::NodeQueryLimit(facts))
+                if facts.committed == 60 && facts.required_growth == 60 && facts.limit == 100));
+            assert_eq!(second.work_committed_bytes(), Some(0));
+            winner
+        } else {
+            assert!(matches!(left, Err(CapacityError::NodeQueryLimit(facts))
+                if facts.committed == 60 && facts.required_growth == 60 && facts.limit == 100));
+            assert_eq!(first.work_committed_bytes(), Some(0));
+            right.unwrap()
+        };
+        drop(winner);
+        assert_eq!(first.reserve_already_funded(100).unwrap().bytes(), 100);
+    });
+}
+
+#[test]
+fn concurrent_original_attachments_publish_one_query_quota() {
+    model(|| {
+        use crate::NodeQueryMemoryLimit;
+        use crate::node_query::NodeQueryRegistry;
+        use crate::sync::Arc;
+
+        let index = Arc::new(NodeQueryRegistry::default());
+        let other_index = index.clone();
+        let query = ExternalRef::from_u128(11);
+        let limit = NodeQueryMemoryLimit::new(100, Some(0));
+        let other =
+            thread::spawn(move || NodeQueryRegistry::bind(&other_index, query, limit, 1, || Ok(2)));
+        let first = NodeQueryRegistry::bind(&index, query, limit, 1, || Ok(1)).unwrap();
+        let second = other.join().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.limit().effective_bytes(), 0);
+        assert!(matches!(
+            NodeQueryRegistry::bind(
+                &index,
+                query,
+                NodeQueryMemoryLimit::new(100, None),
+                1,
+                || Ok(3),
+            ),
+            Err(crate::CapacityError::Invalid { .. })
+        ));
     });
 }

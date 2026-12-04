@@ -62,7 +62,7 @@ REFRESH MATERIALIZED VIEW test_mv1;
 -- query 3
 -- @skip_result_check=true
 USE ice_rest.mv_ice_db_${uuid0};
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 EXPLAIN SELECT dt, sum(col_int) FROM mv_ice_tbl_${uuid0} WHERE dt= DATE '2023-12-01' GROUP BY dt;
 
 -- query 4

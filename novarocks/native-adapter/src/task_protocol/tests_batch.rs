@@ -412,6 +412,7 @@ fn establish(
                             valid_for_millis: 30_000,
                         }),
                         query_options: Some(query_options()),
+                        query_deadline_remaining_ms: None,
                         admission_ticket_id: Some(proto::AdmissionTicketId {
                             value: admission_ticket_id.to_bytes().to_vec(),
                         }),

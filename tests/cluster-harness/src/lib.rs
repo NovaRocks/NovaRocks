@@ -10129,8 +10129,8 @@ access_key_secret = "admin123"
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: vec![
-                "[runtime]\noperator_buffer_chunks = 11\n",
-                "[runtime]\noperator_buffer_chunks = 29\n",
+                "[runtime]\noperator_buffer_chunks = 11\n[runtime.memory]\ntrino_query_max_memory_per_node = '128MB'\n",
+                "[runtime]\noperator_buffer_chunks = 29\n[runtime.memory]\ntrino_query_max_memory_per_node = '64MB'\n",
             ],
             native_trust_fixture: &fixture,
         })
@@ -10151,6 +10151,14 @@ access_key_secret = "admin123"
                 .any(|line| line == "novarocks.runtime.operator-buffer-chunks=29")
         );
         assert!(!properties.contains("operator-buffer-chunks=11"));
+        assert!(!properties.contains("trino-query-max-memory-per-node"));
+        let config = fs::read_to_string(directory.join("config.properties")).unwrap();
+        assert!(
+            config
+                .lines()
+                .any(|line| line == "query.max-memory-per-node=64MB")
+        );
+        assert!(!config.contains("query.max-memory-per-node=128MB"));
     }
 
     #[test]

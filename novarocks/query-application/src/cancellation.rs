@@ -134,6 +134,16 @@ impl QueryCancellationView {
         }
     }
 
+    /// The already-armed Root deadline, when the request belongs to a governed statement.
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        match &self.inner {
+            QueryCancellationViewInner::Legacy(_) => None,
+            QueryCancellationViewInner::Governed { view, .. } => {
+                view.deadline().map(tokio::time::Instant::into_std)
+            }
+        }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.reason().is_some()
     }

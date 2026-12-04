@@ -21,6 +21,7 @@ use crate::{
     account::{Account, AccountState, TopUpPolicy},
     error::{CapacityError, ConfigError, MetadataRegistryLabel},
     ids::{AccountKind, ConfigVersion, ExternalRef},
+    node_query::{NodeQueryMemoryLimit, NodeQueryRegistry},
     policy::LimitDimension,
     snapshot::AuthoritySnapshot,
 };
@@ -99,6 +100,7 @@ impl AuthorityConfig {
 pub(crate) struct Shared {
     pub record_store: crate::lane::RecordStorePin,
     pub work_authority: crate::lane::work::WorkAuthority,
+    pub node_queries: Arc<NodeQueryRegistry>,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
     pub top_up: TopUpPolicy,
@@ -149,6 +151,7 @@ impl MemoryAuthority {
         let shared = Arc::new(Shared {
             record_store,
             work_authority: crate::lane::work::WorkAuthority::default(),
+            node_queries: Arc::new(NodeQueryRegistry::default()),
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
             )),
@@ -303,6 +306,30 @@ impl MemoryAuthority {
         )
     }
 
+    /// Binds an original Work to this process's constraint for a logical query.
+    pub fn create_node_query_work(
+        &self,
+        query: ExternalRef,
+        work_limit: std::num::NonZeroU64,
+        limit: NodeQueryMemoryLimit,
+    ) -> Result<Account, CapacityError> {
+        if query == ExternalRef::NONE
+            || work_limit.get() > self.config.capacity_bytes
+            || limit.administrator_bytes() > self.config.capacity_bytes
+        {
+            return Err(CapacityError::Invalid {
+                detail: "invalid query identity or Work or node query memory limit",
+            });
+        }
+        let slots = self.config.work_reservation_slots.get();
+        let quota =
+            NodeQueryRegistry::bind(&self.shared.node_queries, query, limit, slots, || {
+                self.shared.next_identity()
+            })?;
+        self.root
+            .create_governed_work(query, work_limit, slots, Some(quota))
+    }
+
     /// Opens one Work using the BE's effective number of executor threads
     /// as its reservation-slot budget across all execution pools.
     pub fn create_governed_work_with_slots(
@@ -317,7 +344,7 @@ impl MemoryAuthority {
             });
         }
         self.root
-            .create_governed_work(external, limit, ordinary_slots)
+            .create_governed_work(external, limit, ordinary_slots, None)
     }
 
     /// Precommit the floor before admitting work. Duplicate or late assembly

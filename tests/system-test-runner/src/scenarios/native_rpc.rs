@@ -97,6 +97,7 @@ pub(super) fn raw_establish(
                             valid_for_millis: 30_000,
                         }),
                         query_options: Some(raw_query_options()),
+                        query_deadline_remaining_ms: None,
                         admission_ticket_id: Some(admission_ticket_id),
                     },
                 )),

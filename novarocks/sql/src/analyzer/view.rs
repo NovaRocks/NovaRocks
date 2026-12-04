@@ -925,6 +925,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nested_stored_recursive_view_uses_the_callers_effective_depth() {
+        let recursive = declaration(
+            "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < 4) SELECT x FROM seq",
+            "x",
+            FunctionValueType::new(D::Int32, false),
+        );
+        let mut outer = declaration(
+            "SELECT x FROM v",
+            "x",
+            FunctionValueType::new(D::Int32, false),
+        );
+        outer.identity.table = "nested".into();
+        let mut catalog = catalog(recursive);
+        catalog.views.insert(outer.identity.fqn(), outer);
+        let query = novarocks_parser::parser::parse_query("SELECT x FROM nested").unwrap();
+        for depth in [2, 3] {
+            let settings =
+                crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(depth);
+            let (resolved, registry, _) =
+                crate::analyzer::analyze_with_function_catalog_and_sql_semantics(
+                    &query,
+                    &catalog,
+                    "db",
+                    crate::functions::builtin_sql_function_catalog(),
+                    &settings,
+                    crate::constant::test_constant_policy(),
+                    &crate::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap();
+            assert_eq!(resolved.output_columns[0].value_type.data_type(), &D::Int32);
+            let recursive = registry
+                .entries
+                .iter()
+                .find(|entry| entry.name == "seq")
+                .unwrap();
+            let QueryBody::SetOperation(probe) = &recursive.resolved_query.body else {
+                panic!("stored recursion must retain its convergence check");
+            };
+            assert_eq!(
+                probe.right_recursion_probe_depth.unwrap().get(),
+                depth as u32
+            );
+        }
+        assert!(
+            catalog.table_lookups.borrow().is_empty(),
+            "self-reference never resolves in the catalog"
+        );
+    }
+
     fn visible_mv_view_dependencies(
         catalog: &Catalog,
     ) -> Result<Vec<SqlMvViewDependency>, AnalyzeError> {

@@ -29,7 +29,7 @@ pub(super) fn verify(
     proxy: &FixtureControl,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    sql.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    sql.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let mut proof = Vec::new();
     for (name, removed, keep_both, expected_bits) in [
         ("remove_negative_zero", 1, true, POSITIVE_ZERO),

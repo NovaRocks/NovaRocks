@@ -20,6 +20,12 @@ employee_id	name	title	level	path
 17	Quinn	Research Scientist	5	Alicia -> Bob -> Eve -> Ivan -> Quinn
 18	Rachel	Data Scientist	5	Alicia -> Bob -> Eve -> Ivan -> Rachel
 19	Steve	Financial Analyst	5	Alicia -> Carol -> Frank -> Kevin -> Steve
+20	Tina	Engineer	6	Alicia -> Bob -> David -> Heidi -> Mike -> Tina
+21	Uma	Junior Engineer	6	Alicia -> Bob -> David -> Heidi -> Mike -> Uma
+22	Victor	Junior Developer	6	Alicia -> Bob -> David -> Grace -> Oscar -> Victor
+23	Wendy	Research Associate	6	Alicia -> Bob -> Eve -> Ivan -> Quinn -> Wendy
+24	Xavier	ML Engineer	6	Alicia -> Bob -> Eve -> Ivan -> Rachel -> Xavier
+25	Yolanda	Junior Engineer	6	Alicia -> Bob -> David -> Heidi -> Nancy -> Yolanda
 
 -- query 3
 -- types	integer	varchar	varchar	bigint	varchar
@@ -43,6 +49,12 @@ emp_id	emp_name	emp_title	emp_level	emp_path
 17	Quinn	Research Scientist	5	Alicia -> Bob -> Eve -> Ivan -> Quinn
 18	Rachel	Data Scientist	5	Alicia -> Bob -> Eve -> Ivan -> Rachel
 19	Steve	Financial Analyst	5	Alicia -> Carol -> Frank -> Kevin -> Steve
+20	Tina	Engineer	6	Alicia -> Bob -> David -> Heidi -> Mike -> Tina
+21	Uma	Junior Engineer	6	Alicia -> Bob -> David -> Heidi -> Mike -> Uma
+22	Victor	Junior Developer	6	Alicia -> Bob -> David -> Grace -> Oscar -> Victor
+23	Wendy	Research Associate	6	Alicia -> Bob -> Eve -> Ivan -> Quinn -> Wendy
+24	Xavier	ML Engineer	6	Alicia -> Bob -> Eve -> Ivan -> Rachel -> Xavier
+25	Yolanda	Junior Engineer	6	Alicia -> Bob -> David -> Heidi -> Nancy -> Yolanda
 
 -- query 4
 -- types	bigint	bigint	bigint
@@ -52,6 +64,11 @@ n	square	cc
 3	9	27
 4	16	64
 5	25	125
+6	36	216
+7	49	343
+8	64	512
+9	81	729
+10	100	1000
 
 -- query 5
 -- types	varchar(4)	bigint
@@ -66,6 +83,7 @@ cte2	11
 cte2	12
 cte2	13
 cte2	14
+cte2	15
 
 -- query 6
 -- types	integer	varchar	varchar	varchar
@@ -98,6 +116,7 @@ level	employee_count
 3	3
 4	5
 5	8
+6	6
 
 -- query 8
 -- types	integer	varchar	bigint
@@ -117,6 +136,11 @@ n	fibonacci_number
 3	1
 4	2
 5	3
+6	5
+7	8
+8	13
+9	21
+10	34
 
 -- query 12
 -- types	bigint	bigint
@@ -154,3 +178,11 @@ employee_id	name	title	steps	id
 4	David	VP of Engineering	2	10
 2	Bob	CTO	3	10
 1	Alicia	CEO	4	10
+
+-- query 17
+-- types	integer
+n
+
+-- query 19
+-- types	integer
+n

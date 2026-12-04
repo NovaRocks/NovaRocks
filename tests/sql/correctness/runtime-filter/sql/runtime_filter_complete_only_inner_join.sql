@@ -46,7 +46,7 @@ INSERT INTO ${case_db}.rf_co_orders VALUES
     ROW(4, 5),
     ROW(5, 4);
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding
@@ -55,10 +55,10 @@ FROM ${case_db}.rf_co_orders o
 JOIN ${case_db}.rf_co_customers c ON o.customer_id = c.id
 ORDER BY o.oid;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT o.oid, o.customer_id
 FROM ${case_db}.rf_co_orders o
 JOIN ${case_db}.rf_co_customers c ON o.customer_id = c.id
 ORDER BY o.oid;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

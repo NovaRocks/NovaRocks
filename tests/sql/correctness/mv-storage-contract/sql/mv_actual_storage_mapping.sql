@@ -12,7 +12,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE source_table (id BIGINT NOT NULL, price DECIMAL(12, 2)) WITH (format_version = 3);
 INSERT INTO source_table VALUES (1, DECIMAL '1234567890.01'), (2, DECIMAL '-0.17'), (3, NULL);
 

@@ -9474,7 +9474,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             self.lower_node(&plan.children[0])?
         };
         require_single_copy_input("AssertOneRow", &child.properties)?;
-        let spec = if assertion.group_key_column_ids.is_empty() {
+        let spec = if let Some(max_depth) = assertion.recursion_probe_depth {
+            require_singleton_input("RecursionProbe", &child.properties)?;
+            RowCountAssertionSpec::RecursionProbe { max_depth }
+        } else if assertion.group_key_column_ids.is_empty() {
             require_singleton_input("AssertOneRow", &child.properties)?;
             if !assertion.group_key_labels.is_empty()
                 || assertion.keyed_message_prefix.is_some()
@@ -20722,6 +20725,7 @@ mod tests {
         let input = column(1, "account_id", DataType::Int64, false);
         let global = PhysicalPlanNode {
             kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode {
+                recursion_probe_depth: None,
                 declared_violation: None,
                 subquery_text: "select account_id from accounts".to_string(),
                 desired_num_rows: Some(1),
@@ -20770,6 +20774,33 @@ mod tests {
                 ..
             }) if labels[0].as_ref() == "account_id" && message.as_ref() == "duplicate mutation match"
         ));
+    }
+
+    #[test]
+    fn recursion_probe_lowers_as_an_independent_singleton_assertion() {
+        let column = column(1, "n", DataType::Int64, false);
+        let depth = std::num::NonZeroU32::new(2).unwrap();
+        let probe = PhysicalPlanNode {
+            kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode::recursion_probe(depth)),
+            children: vec![values(vec![column.clone()], vec![vec![literal_int(7)]])],
+            output_columns: vec![column],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        };
+        let plan = finish_for_test(&probe).unwrap();
+        let root = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
+        let node = root.nodes().get(&root.root()).unwrap();
+        assert!(matches!(node.kind, NodeKind::AssertOneRow(
+            RowCountAssertionSpec::RecursionProbe { max_depth }
+        ) if max_depth == depth));
+        assert_eq!(
+            node.required_inputs[0].distribution,
+            Distribution::Singleton
+        );
+        assert_eq!(
+            node.output.columns,
+            root.nodes().get(&node.inputs[0]).unwrap().output.columns
+        );
     }
 
     #[test]

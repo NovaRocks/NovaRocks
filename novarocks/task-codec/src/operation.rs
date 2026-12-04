@@ -207,6 +207,7 @@ pub struct DecodedEstablishParticipation {
     query_options: Arc<WireContent<novarocks::QueryOptions>>,
     initial_credential: DecodedParticipationDomain,
     initial_lease_valid_for: LeaseValidFor,
+    query_deadline: Option<std::time::Instant>,
 }
 
 impl DecodedEstablishParticipation {
@@ -295,7 +296,8 @@ impl DecodedUpdateParticipation {
                         update.clone(),
                         request.initial_lease_valid_for(),
                     )
-                    .with_required_task_catalogs(true),
+                    .with_required_task_catalogs(true)
+                    .with_query_deadline(request.query_deadline),
                 ))
             }
             Self::AdvanceDomain {
@@ -761,6 +763,30 @@ fn decode_update_participation(
                     "establish requires query options",
                 )
             })?;
+            let query_deadline = match (
+                query_options.query_max_run_time_ms,
+                establish.query_deadline_remaining_ms,
+            ) {
+                (None, None) => None,
+                // An Internal computation can inherit its Root deadline while
+                // its synthetic execution options omit session run time.
+                (limit, Some(remaining)) if limit.is_none_or(|limit| remaining <= limit) => Some(
+                    std::time::Instant::now()
+                        .checked_add(std::time::Duration::from_millis(remaining))
+                        .ok_or_else(|| {
+                            invalid(
+                                establish_path.clone().field("query_deadline_remaining_ms"),
+                                "query deadline exceeds the local monotonic clock range",
+                            )
+                        })?,
+                ),
+                _ => {
+                    return Err(invalid(
+                        establish_path.clone().field("query_deadline_remaining_ms"),
+                        "a frozen query run time requires a deadline budget within its limit",
+                    ));
+                }
+            };
             let query_options = Arc::new(WireContent::new(
                 ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
                 query_options,
@@ -819,6 +845,7 @@ fn decode_update_participation(
                     query_options,
                     initial_credential,
                     initial_lease_valid_for,
+                    query_deadline,
                 },
             ))
         }
@@ -1969,6 +1996,13 @@ pub fn encode_establish_participation(
                         admission_ticket_id: Some(encode_admission_ticket_id(
                             request.admission_ticket_id(),
                         )),
+                        query_deadline_remaining_ms: request.query_deadline().map(|deadline| {
+                            deadline
+                                .saturating_duration_since(std::time::Instant::now())
+                                .as_millis()
+                                .try_into()
+                                .expect("remaining duration fits the original query run time")
+                        }),
                     },
                 )),
             },

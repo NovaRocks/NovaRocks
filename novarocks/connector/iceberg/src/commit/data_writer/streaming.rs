@@ -174,11 +174,15 @@ impl StreamingStagedDataFileWriter {
         })
     }
 
-    pub(crate) fn with_aggregate_state_sort(
+    pub(crate) fn with_execution_resources(
         mut self,
         field_ids: &[i32],
         resources: ConnectorExecutionResources,
     ) -> Result<Self, ConnectorError> {
+        self.context.resources = Some(resources.clone());
+        if let Some(splitter) = &mut self.splitter {
+            splitter.install_resources(resources.clone());
+        }
         if !field_ids.is_empty() {
             self.aggregate_sort = Some(AggregateStateFileSort::try_new(
                 self.context.schema(),
@@ -597,7 +601,7 @@ mod tests {
         let io = context.file_io().clone();
         let mut writer = StreamingStagedDataFileWriter::new(context, &journal)
             .unwrap()
-            .with_aggregate_state_sort(
+            .with_execution_resources(
                 &[1],
                 crate::commit::write_stack::test_support::writer_resources(),
             )

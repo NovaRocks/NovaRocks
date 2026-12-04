@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn a_provider_refusal_keeps_its_original_classification_when_stop_arrives_at_return() {
         let stop = ConnectorStopOwner::new();
-        let context = crate::connector::connector_request_context(None, stop.view()).unwrap();
+        let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let failure = with_schema_creation::<()>(&context, |_| {
             stop.request_stop();
             Err(PureProviderCompileError::Provider(ConnectorError::new(
@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn successful_preparation_observes_the_original_stop_before_returning() {
         let stop = ConnectorStopOwner::new();
-        let context = crate::connector::connector_request_context(None, stop.view()).unwrap();
+        let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let failure = with_schema_creation(&context, |_| {
             stop.request_stop();
             Ok(())
@@ -361,11 +361,8 @@ mod tests {
         let request = ConnectorTableRequest {
             table: identity.clone(),
             resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
-            context: crate::connector::connector_request_context(
-                None,
-                ConnectorStopOwner::new().view(),
-            )
-            .unwrap(),
+            context: crate::connector::connector_request_context(ConnectorStopOwner::new().view())
+                .unwrap(),
         };
         let mut load = Box::pin(load_frontend_table_async(&provider, request));
         fn assert_send<T: Send>(_: &T) {}

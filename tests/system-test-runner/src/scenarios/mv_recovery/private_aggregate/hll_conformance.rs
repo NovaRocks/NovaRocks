@@ -110,7 +110,7 @@ pub(super) fn verify(
     overload: Overload,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    sql.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    sql.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     execute(
         context,
         &mut sql,
@@ -296,6 +296,7 @@ pub(super) fn verify(
         fixture,
         "hll-delete",
         true,
+        None,
         |context, peer, sql, proxy, objects| {
             ensure!(peer.be_count() == 3);
             let before = peer.fe_server_info_log()?;
@@ -345,7 +346,7 @@ pub(super) fn verify(
                 (Some(append_to), fixed_to),
                 Some(&append),
             )?;
-            sql.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            sql.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let repaired = compare_to(context, sql, overload, fixed_to)?;
             ensure!(repaired == [1, 1, 0]);
             Ok((fixed, repaired, plan, (*resolution).to_owned(), reads))

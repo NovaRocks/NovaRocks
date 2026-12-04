@@ -627,7 +627,7 @@ impl Scenario for CatalogPlanningNoFeQuota {
         let paimon_table = fixtures.paimon.table_name(false);
         let budget_error = connection
             .execute(format!(
-                "WITH SESSION query_mem_limit = 1 SELECT * FROM {paimon_table}"
+                "WITH SESSION query_max_memory_per_node = '1B' SELECT * FROM {paimon_table}"
             ))
             .expect_err("one-byte query memory budget must reject the admitted Paimon read");
         if !(matches!(&budget_error, StatementFailure::Trino(_))
@@ -858,7 +858,7 @@ fn run_iceberg_held_deadline(
         "iceberg-deadline-q1",
         move |connection, statements| {
             statements
-                .run(connection, "SET SESSION query_timeout = 1")?
+                .run(connection, "SET SESSION query_max_run_time = '1s'")?
                 .context("set one-second statement deadline")?;
             Ok(statements.run(connection, query)?.and_then(unsigned_rows))
         },

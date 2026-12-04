@@ -251,7 +251,7 @@ pub(super) fn apply_endpoints(
                 "SQL time zone",
             );
         }
-        apply_query_settings(input, &mut local)?;
+        config.prepared_session_defaults = Some(apply_query_settings(input, &mut local)?);
         config.standalone_server = Some(local);
     }
 

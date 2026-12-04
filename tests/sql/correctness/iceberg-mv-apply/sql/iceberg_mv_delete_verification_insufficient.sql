@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE source_rows (
   rid BIGINT NOT NULL, k BIGINT, include_row BOOLEAN, payload VARCHAR
 ) WITH (format_version = 3);
@@ -101,7 +101,7 @@ REFRESH MATERIALIZED VIEW retired_mv;
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = true;
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 10
 -- @skip_result_check=true
@@ -111,7 +111,7 @@ EXPLAIN SELECT k FROM source_rows WHERE include_row;
 
 -- query 11
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 SET SESSION ice_rest.incremental_refresh_enabled = false;
 
 -- query 12

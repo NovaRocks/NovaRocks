@@ -77,27 +77,6 @@ impl CatalogCompletionState {
     }
 
     #[cfg(test)]
-    pub(super) fn try_new_with_semantics(
-        query: ast::Query,
-        current_catalog: Option<&str>,
-        current_database: &str,
-        lookup_mode: TableLookupMode,
-        first_need_ordinal: u32,
-        semantics: &crate::sql_mode::SqlSemanticSettings,
-    ) -> Result<Self, SqlCompileError> {
-        Self::try_new_with_additional_queries_and_semantics(
-            query,
-            &[],
-            &[],
-            current_catalog,
-            current_database,
-            lookup_mode,
-            first_need_ordinal,
-            semantics,
-        )
-    }
-
-    #[cfg(test)]
     pub(super) fn try_new_with_additional_queries(
         query: ast::Query,
         additional_queries: &[ast::Query],
@@ -107,29 +86,6 @@ impl CatalogCompletionState {
         lookup_mode: TableLookupMode,
         first_need_ordinal: u32,
     ) -> Result<Self, SqlCompileError> {
-        Self::try_new_with_additional_queries_and_semantics(
-            query,
-            additional_queries,
-            additional_relations,
-            current_catalog,
-            current_database,
-            lookup_mode,
-            first_need_ordinal,
-            &crate::sql_mode::SqlSemanticSettings::default(),
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn try_new_with_additional_queries_and_semantics(
-        query: ast::Query,
-        additional_queries: &[ast::Query],
-        additional_relations: &[TableIdentity],
-        current_catalog: Option<&str>,
-        current_database: &str,
-        lookup_mode: TableLookupMode,
-        first_need_ordinal: u32,
-        semantics: &crate::sql_mode::SqlSemanticSettings,
-    ) -> Result<Self, SqlCompileError> {
         Self::try_new_with_qualifications(
             query,
             additional_queries,
@@ -138,7 +94,6 @@ impl CatalogCompletionState {
             current_database,
             lookup_mode,
             first_need_ordinal,
-            semantics,
             CatalogQualifications::default(),
         )
     }
@@ -151,7 +106,6 @@ impl CatalogCompletionState {
         current_database: &str,
         lookup_mode: TableLookupMode,
         first_need_ordinal: u32,
-        semantics: &crate::sql_mode::SqlSemanticSettings,
         qualifications: CatalogQualifications,
     ) -> Result<Self, SqlCompileError> {
         Self::try_new_with_qualifications_and_statement_relation(
@@ -162,7 +116,6 @@ impl CatalogCompletionState {
             current_database,
             lookup_mode,
             first_need_ordinal,
-            semantics,
             qualifications,
             false,
         )
@@ -176,12 +129,11 @@ impl CatalogCompletionState {
         current_database: &str,
         lookup_mode: TableLookupMode,
         first_need_ordinal: u32,
-        semantics: &crate::sql_mode::SqlSemanticSettings,
         qualifications: CatalogQualifications,
         statement_relation: bool,
     ) -> Result<Self, SqlCompileError> {
-        let query = crate::analyzer::query_prepass::preanalyze_with_semantics(query, semantics)
-            .map_err(SqlCompileError::Analyze)?;
+        let query =
+            crate::analyzer::query_prepass::preanalyze(query).map_err(SqlCompileError::Analyze)?;
         let current_catalog = current_catalog
             .map(normalize_identifier)
             .transpose()
@@ -202,7 +154,6 @@ impl CatalogCompletionState {
         }
         collector.collect_query(&query, &CteScope::default())?;
         for additional in additional_queries {
-            // Optional definitions do not acquire the root query's session depth.
             let additional = crate::analyzer::query_prepass::preanalyze(additional.clone())
                 .map_err(SqlCompileError::Analyze)?;
             collector.collect_query(&additional, &CteScope::default())?;
@@ -613,6 +564,11 @@ impl<'a> CatalogNeedCollector<'a> {
             for cte in &with.ctes {
                 let name = cte.name.value.to_ascii_lowercase();
                 body_scope.pending.remove(&name);
+                if with.recursive && crate::analyzer::query_prepass::is_recursive_cte(cte)? {
+                    // Shape admission already rejected a self-reference in the
+                    // anchor. An unqualified reference in a step is local.
+                    body_scope.visible.insert(name.clone());
+                }
                 self.collect_query(&cte.query, &body_scope)?;
                 body_scope.visible.insert(name);
             }
@@ -1883,7 +1839,6 @@ mod tests {
             "session_db",
             TableLookupMode::SchemaOnly,
             10,
-            &crate::sql_mode::SqlSemanticSettings::default(),
             qualifications,
         )
         .expect("catalog needs must collect with the admitted Iceberg qualification")
@@ -1925,33 +1880,24 @@ mod tests {
     }
 
     #[test]
-    fn catalog_prepass_keeps_the_session_depth_before_analysis() {
-        fn branch_count(body: &ast::SetExpr) -> usize {
-            match body {
-                ast::SetExpr::SetOperation(operation) => {
-                    operation.inputs.iter().map(branch_count).sum()
-                }
-                _ => 1,
-            }
-        }
-        let sql = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
-        let hinted = "WITH SESSION recursive_cte_max_depth = 4 WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
-        let semantics =
-            crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(2);
-        for (source, expected) in [(sql, 2), (hinted, 4)] {
-            let state = CatalogCompletionState::try_new_with_semantics(
-                parse_query(source),
-                Some("session_catalog"),
-                "session_db",
-                TableLookupMode::SchemaOnly,
-                0,
-                &semantics,
-            )
-            .expect("session-aware catalog prepass");
-            assert!(state.needs().is_empty(), "recursive names remain local");
-            let with = state.query().with.as_ref().expect("WITH must remain");
-            assert_eq!(branch_count(&with.ctes[0].query.body), expected);
-        }
+    fn catalog_prepass_discovers_the_original_recursive_definition() {
+        let sql = "WITH RECURSIVE n(x) AS (SELECT 1 FROM anchor UNION ALL SELECT n.x + 1 FROM n CROSS JOIN step) SELECT x FROM n";
+        let query = parse_query(sql);
+        let state = CatalogCompletionState::try_new(
+            query.clone(),
+            Some("session_catalog"),
+            "session_db",
+            TableLookupMode::SchemaOnly,
+            0,
+        )
+        .expect("catalog prepass keeps recursive syntax");
+        assert_eq!(state.query(), &query);
+        let names = state
+            .needs()
+            .iter()
+            .map(|need| need.relation().table.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["anchor", "step"]);
     }
 
     fn keys(state: &CatalogCompletionState) -> HashSet<CatalogFactKey> {

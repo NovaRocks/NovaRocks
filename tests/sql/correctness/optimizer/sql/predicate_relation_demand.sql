@@ -57,7 +57,7 @@ WHERE enabled AND dt = 10 AND 12 / d > 3 AND sleep(delay) ORDER BY id;
 -- The original wait must not run for FALSE or NULL rows. Passing the Scan
 -- through the engine still succeeds when the connector offer is disabled.
 -- @skip_result_check=true
-SET SESSION enable_connector_static_predicate_pushdown = false;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
 
 -- query 7
 SELECT id FROM ${case_db}.predicate_demand_rows
@@ -65,7 +65,7 @@ WHERE enabled AND dt = 10 AND 12 / d > 3 AND sleep(delay) ORDER BY id;
 
 -- query 8
 -- @skip_result_check=true
-SET SESSION enable_connector_static_predicate_pushdown = true;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 
 -- query 9
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
@@ -74,7 +74,7 @@ WHERE enabled AND dt = 20 AND 12 / d > 3 AND sleep(delay);
 
 -- query 10
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = 'PushDownPredicateScan';
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan';
 
 -- query 11
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
@@ -83,13 +83,13 @@ WHERE id = 1 AND 12 / d > 3 AND enabled;
 
 -- query 12
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 13
 -- @skip_result_check=true
 -- @result_contains=provider-guarantee root=
 -- @result_contains=builtin.scalar/rand/v1
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT id FROM ${case_db}.predicate_demand_rows WHERE dt = 10 AND rand() < 0.1;
 
 -- query 14
@@ -116,7 +116,7 @@ SELECT id, n FROM (
 
 -- query 19
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = 'PushDownPredicateProject';
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateProject';
 
 -- query 20
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
@@ -126,7 +126,7 @@ SELECT id, n FROM (
 
 -- query 21
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 22
 SELECT k, SUM(v) AS total FROM ${case_db}.predicate_demand_groups GROUP BY k HAVING k = 1;
@@ -160,7 +160,7 @@ WHERE id = 2 AND 12 / d > 3 AND enabled;
 
 -- query 29
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = 'PushDownPredicateScan';
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan';
 
 -- query 30
 SELECT id FROM ${case_db}.predicate_demand_rows
@@ -173,13 +173,13 @@ WHERE id = 2 AND 12 / d > 3 AND enabled;
 
 -- query 32
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 33
 -- @skip_result_check=true
 -- @result_not_contains=provider-guarantee root=
 -- @result_contains=builtin.scalar/rand/v1
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT id FROM ${case_db}.predicate_demand_rows WHERE rand() < 0.1 AND dt = 10;
 
 -- query 34

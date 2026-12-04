@@ -12,7 +12,9 @@ same-signature value mismatch. Numeric JSON tokens retain their lexical form.
 import argparse
 import base64
 import binascii
+import csv
 from datetime import date
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import http.client
 import json
@@ -24,6 +26,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from threading import Event
 import time
 import urllib.parse
 from uuid import UUID
@@ -62,6 +65,27 @@ class ProbeBlocked(Exception):
 
 class ProbeFailure(Exception):
     pass
+
+
+def cli_session_observations(stdout):
+    rows = list(csv.reader(stdout.decode("utf-8").splitlines()))
+    property_rows = [row for row in rows if row and row[0] == "max_recursion_depth"]
+    if any(len(row) != 5 or row[3] != "integer" for row in property_rows):
+        raise ProbeFailure("official CLI did not return five SHOW SESSION fields for recursive depth")
+    depth_values = [row[1:3] for row in property_rows]
+    if depth_values != [["3", "3"], ["2", "3"], ["3", "3"]]:
+        raise ProbeFailure(f"official CLI did not replay SET and RESET: observed {depth_values!r}")
+    use_rows = [row[1:] for row in rows if row and row[0] == "use_schema"]
+    if use_rows != [["0"]]:
+        raise ProbeFailure(f"official CLI did not use the fixture schema: observed {use_rows!r}")
+    recursion_rows = [row[1:] for row in rows if row and row[0] == "depth_rows"]
+    if recursion_rows != [["1"], ["2"], ["3"], ["4"]]:
+        raise ProbeFailure(f"official CLI recursion did not converge at depth three: observed {recursion_rows!r}")
+    return {
+        "depth_value_and_default": depth_values,
+        "recursive_rows_after_reset": [int(row[0]) for row in recursion_rows],
+        "first_id_from_used_schema": int(use_rows[0][0]),
+    }
 
 
 class JsonNumber(Decimal):
@@ -453,7 +477,7 @@ class Probe:
                 break
             time.sleep(min(0.5, self.timeout()))
 
-    def request(self, endpoint, method, uri, headers, body=None):
+    def request(self, endpoint, method, uri, headers, body=None, *, limit=35, cleanup=False):
         if endpoint == "trino":
             argv = [sys.executable, Path(__file__).with_name("trino_run.py"), "protocol", "--env-file", self.env_file,
                     "--container", self.oracle, "--", "--request", method]
@@ -468,7 +492,9 @@ class Probe:
         parsed = urllib.parse.urlsplit(uri)
         if isinstance(body, str):
             body = body.encode("utf-8")
-        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=min(35, self.timeout()))
+        connection = http.client.HTTPConnection(
+            parsed.hostname, parsed.port, timeout=min(limit, self.timeout(cleanup))
+        )
         try:
             connection.request(method, urllib.parse.urlunsplit(("", "", parsed.path, parsed.query, "")), body=body, headers=headers)
             response = connection.getresponse()
@@ -816,24 +842,47 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         result = self.invoke_cli(["--catalog", catalog, "--schema", self.namespace, "--output-format", "CSV", "--execute", sql], "cli-multipage")
         if len(result.stdout) <= 1024 * 1024 or result.stdout.count(b"\n") != 96:
             raise ProbeFailure("official CLI did not print the complete multipage fixture")
-        # sql_mode is observable through the existing MySQL dialect's || semantics.
-        session_sql = f"USE {catalog}.{self.namespace};\nSET sql_mode='PIPES_AS_CONCAT';\nSELECT 'a' || 'b';\nSELECT id FROM cli_pages ORDER BY id LIMIT 1;\n"
+        session_sql = f"""USE {catalog}.{self.namespace};
+SHOW SESSION LIKE 'max_recursion_depth';
+SET SESSION max_recursion_depth = 2;
+SHOW SESSION LIKE 'max_recursion_depth';
+RESET SESSION max_recursion_depth;
+SHOW SESSION LIKE 'max_recursion_depth';
+WITH RECURSIVE numbers(n) AS (
+    SELECT 1
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 4
+)
+SELECT 'depth_rows', n FROM numbers ORDER BY n;
+SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
+"""
         path = self.root / "cli-session.sql"
         runtime.atomic_bytes(path, session_sql.encode())
         result = self.invoke_cli(["--catalog", catalog, "--schema", "default", "--output-format", "CSV", "--file", "/probe/session.sql"],
                                  "cli-session", mount=path)
-        if b'"ab"' not in result.stdout or b'"0"' not in result.stdout:
-            raise ProbeFailure("official CLI failed to replay USE/Set-Session effects into its next statement")
+        session_observations = cli_session_observations(result.stdout)
         ddl = self.invoke_cli(["--catalog", catalog, "--schema", self.namespace, "--execute",
             "CREATE TABLE cli_ddl (id INT)"], "cli-ddl")
         if b"CREATE TABLE" not in ddl.stdout + ddl.stderr:
             raise ProbeFailure("official CLI did not print DDL updateType")
-        for name, sql in (("largeint", "SELECT CAST(1 AS LARGEINT)"), ("wide-decimal", "SELECT CAST(1 AS DECIMAL256(50,0))")):
-            result = self.invoke_cli(["--execute", sql], "cli-d13-" + name, check=False)
-            if result.returncode == 0 or b"sql.admit.client_type_unsupported" not in result.stdout + result.stderr:
-                raise ProbeFailure("official CLI did not expose the stable D13 unsupported-type diagnostic")
+        for label, declaration, type_name in (
+            ("largeint", "LARGEINT", b"largeint"),
+            ("wide-decimal", "DECIMAL256(50,0)", b"decimal256"),
+        ):
+            result = self.invoke_cli(["--execute", f"SELECT CAST(1 AS {declaration})"], "cli-d13-" + label, check=False)
+            diagnostic = (
+                rb"Query \S+ failed: \[sql\.analyze\.type_mismatch\] Unknown type: "
+                + type_name + rb" at line 1 column 18"
+            )
+            if result.returncode <= 0 or not any(re.fullmatch(diagnostic, line) for line in result.stderr.splitlines()):
+                raise ProbeFailure(f"official CLI did not report the D13 type mismatch for {declaration}")
         self.interrupt_cli()
-        write_json(self.root / "official-cli.json", {"status": "PASS", "cases": ["multipage-catalog-schema", "use-and-session-replay", "ddl-updateType", "d13-errors", "sigint-cancellation"]})
+        write_json(self.root / "official-cli.json", {
+            "status": "PASS",
+            "cases": ["multipage-catalog-schema", "use-and-session-replay",
+                      "ddl-updateType", "d13-errors", "sigint-cancellation"],
+            "session": session_observations,
+        })
 
     def invoke_cli(self, arguments, label, check=True, mount=None):
         argv = [sys.executable, Path(__file__).with_name("trino_run.py"), "cli", "--env-file", self.env_file,
@@ -853,6 +902,94 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         if result.returncode == 0 or not any(word in (result.stdout + result.stderr).lower() for word in (b"cancel", b"interrupt", b"abort")):
             raise ProbeFailure("official CLI did not report interruption/cancellation")
 
+    def invoke_jdbc(self, arguments, label):
+        source = self.repository / "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
+        return self.command([sys.executable, Path(__file__).with_name("trino_run.py"), "jdbc",
+            "--env-file", self.env_file, "--image", self.image,
+            "--evidence-dir", self.root / (label + "-container"),
+            "--source", source, "--jdbc-jar", self.args.trino_jdbc_jar,
+            "--", self.args.nova, self.args.user, *arguments], label)
+
+    def wait_jdbc_workload(self, expected, *, stop=None):
+        endpoint = urllib.parse.urljoin(self.args.metrics, "/v1/frontend/state")
+        while stop is None or not stop.is_set():
+            self.budget.check(work=True)
+            status, _, body = self.request("nova", "GET", endpoint,
+                                            {"X-Trino-User": "novarocks-test"}, limit=2)
+            if status != 200:
+                raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
+            state = json.loads(body)
+            workload = state["workload"]
+            governance = workload["governance"]
+            observed = (workload["active"]["statement"], governance["admitted_queries"],
+                        governance["waiting_records"])
+            if observed == expected and (stop is None or not stop.is_set()):
+                return state
+            if stop is None:
+                time.sleep(0.025)
+            else:
+                stop.wait(0.025)
+        raise ProbeFailure("JDBC command exited without an observed FE admission waiter")
+
+    def record_jdbc_waiter(self, path, stop):
+        state = self.wait_jdbc_workload((2, 1, 1), stop=stop)
+        write_json(path, state)
+
+    def jdbc_queued_timeouts(self):
+        root = self.root / "jdbc-queue"
+        headers = {"X-Trino-User": self.args.user, "X-Trino-Session": "query_max_run_time=120s"}
+        write_json(root / "idle.json", self.wait_jdbc_workload((0, 0, 0)))
+        endpoint = self.args.nova + "/v1/statement"
+        status, _, body = self.request("nova", "POST", endpoint, headers,
+                                       "SELECT SLEEP(120) AS cfg3e_admission_holder")
+        runtime.atomic_bytes(root / "holder-post.json", body)
+        holder = json.loads(body)
+        holder_id = holder.get("id")
+        live = holder.get("nextUri")
+
+        def continuation(uri):
+            return (isinstance(uri, str)
+                    and re.fullmatch(r"[a-z0-9_]{27}", holder_id or "") is not None
+                    and uri.startswith(endpoint + f"/executing/{holder_id}/"))
+
+        if status != 200 or not continuation(live):
+            raise ProbeFailure(f"JDBC admission holder did not return its original continuation: {holder}")
+        try:
+            status, _, body = self.request("nova", "GET", live, headers)
+            runtime.atomic_bytes(root / "holder-first-get.json", body)
+            page = json.loads(body)
+            if status != 200 or page.get("id") != holder_id or not continuation(page.get("nextUri")):
+                raise ProbeFailure(f"JDBC admission holder did not start: {page}")
+            live = page["nextUri"]
+            receipts = []
+            for mode in ("true", "false"):
+                write_json(root / f"before-{mode}.json", self.wait_jdbc_workload((1, 1, 0)))
+                stop = Event()
+                with ThreadPoolExecutor(max_workers=1) as observer:
+                    waiting = observer.submit(self.record_jdbc_waiter, root / f"waiting-{mode}.json", stop)
+                    try:
+                        result = self.invoke_jdbc(["--queued-timeout", mode], f"jdbc-queued-{mode}")
+                    finally:
+                        stop.set()
+                    waiting.result()
+                marker = re.compile(
+                    rb"JDBC_QUEUED_TIMEOUT_OK explicitPrepare=" + mode.encode()
+                    + rb" query_id=([a-z0-9_]{27}) error_code=131075"
+                )
+                observed = [marker.fullmatch(line) for line in result.stdout.splitlines()]
+                ids = [match[1].decode() for match in observed if match]
+                if len(ids) != 1 or ids[0] == holder_id or any(r["query_id"] == ids[0] for r in receipts):
+                    raise ProbeFailure(f"JDBC did not prove its original EXCEEDED_TIME_LIMIT terminal for mode {mode}")
+                write_json(root / f"after-{mode}.json", self.wait_jdbc_workload((1, 1, 0)))
+                receipts.append({"explicit_prepare": mode == "true", "query_id": ids[0],
+                                 "error_name": "EXCEEDED_TIME_LIMIT", "error_code": 131075})
+            return {"holder_query_id": holder_id, "terminals": receipts}
+        finally:
+            status, _, _ = self.request("nova", "DELETE", live, headers, limit=5, cleanup=True)
+            write_json(root / "holder-delete.json", {"query_id": holder_id, "http_status": status})
+            if status != 204:
+                raise ProbeFailure(f"JDBC admission holder cancellation returned HTTP {status}")
+
     def jdbc(self):
         if not self.args.trino_jdbc_jar:
             raise ProbeFailure("JDBC requires --trino-jdbc-jar from the run entry's declared reference inputs")
@@ -865,10 +1002,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
                    f"CREATE TABLE {table} (id BIGINT) USING iceberg LOCATION '{scope}/jdbc_prepared';\n",
                    "prepare-jdbc-table")
         nova_table = f"{self.nova_catalog}.{self.namespace}.jdbc_prepared"
-        source = self.repository / "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
-        result = self.command([sys.executable, Path(__file__).with_name("trino_run.py"), "jdbc", "--env-file", self.env_file,
-            "--image", self.image, "--evidence-dir", self.root / "jdbc-container", "--source", source, "--jdbc-jar", self.args.trino_jdbc_jar,
-            "--", self.args.nova, self.args.user, nova_table], "jdbc-probe")
+        result = self.invoke_jdbc([nova_table], "jdbc")
         if not re.search(rb"^JDBC_PROBE_OK validated=true server_version=\S[^\r\n]*$", result.stdout, re.MULTILINE):
             raise ProbeFailure("JDBC probe did not confirm validated HEAD /v1/statement and /v1/info version")
         if b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true" not in result.stdout.splitlines():
@@ -881,8 +1015,15 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         for mode in (b"true", b"false"):
             if b"JDBC_PREPARED_OK explicitPrepare=" + mode not in result.stdout:
                 raise ProbeFailure("JDBC prepared mode did not finish: " + mode.decode())
+            timeout_evidence = (b"JDBC_SESSION_TIMEOUT_OK explicitPrepare=" + mode
+                                + b" configured=2s override=1s reset=2s fresh=2s prepared=true")
+            if timeout_evidence not in result.stdout.splitlines():
+                raise ProbeFailure("JDBC session and statement timeouts were not proven: " + mode.decode())
+        queue = self.jdbc_queued_timeouts()
         write_json(self.root / "jdbc-probe.json", {"status": "PASS", "jar": str(self.args.trino_jdbc_jar),
                                                   "prepared_modes": ["explicit", "immediate"], "table": nova_table,
+                                                  "session_timeout": {"configured": "2s", "override": "1s", "reset": "2s", "fresh": "2s"},
+                                                  "queue": queue,
                                                   "json": ["direct", "nested", "sql_null", "json_null"],
                                                   "variant": ["object", "embedded_null", "sql_null"],
                                                   "show": show})

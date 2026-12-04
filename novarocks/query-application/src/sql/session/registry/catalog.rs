@@ -17,7 +17,9 @@
 
 //! Catalog declarations describe the original admitted instance, not a provider-wide default.
 use super::*;
-use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_spi::connector::{
+    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorSessionDefaults,
+};
 use uuid::Uuid;
 
 /// A neutral projection of CatalogConfigurationObservation. This is metadata, not a
@@ -53,6 +55,19 @@ impl CatalogPropertyDeclarationFactory for EmptyCatalogPropertyDeclarationFactor
     ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
         Ok(Vec::new())
     }
+
+    fn declarations_from_defaults(
+        &self,
+        _identity: &CatalogPropertyIdentity,
+        defaults: &ConnectorSessionDefaults,
+    ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
+        if !defaults.is_empty() {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Provider returned session defaults without declarations",
+            });
+        }
+        Ok(Vec::new())
+    }
 }
 
 pub trait CatalogPropertyDeclarationFactory: Send + Sync {
@@ -61,9 +76,24 @@ pub trait CatalogPropertyDeclarationFactory: Send + Sync {
     /// The factory is pure and may capture that configuration in declarations.
     fn declarations(
         &self,
-        identity: &CatalogPropertyIdentity,
-        configuration: &[(String, String)],
-    ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError>;
+        _identity: &CatalogPropertyIdentity,
+        _configuration: &[(String, String)],
+    ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
+        Err(SessionPropertyError::InvalidDeclaration {
+            detail: "Provider requires the typed session default binding",
+        })
+    }
+
+    /// Use only values already admitted by the exact Provider generation.
+    fn declarations_from_defaults(
+        &self,
+        _identity: &CatalogPropertyIdentity,
+        _defaults: &ConnectorSessionDefaults,
+    ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
+        Err(SessionPropertyError::InvalidDeclaration {
+            detail: "Provider did not install the typed session default binding",
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,9 +137,15 @@ impl CatalogPropertyMetadata {
             return Err(SessionPropertyError::CatalogIdentityMismatch);
         }
         let declaration = self.lookup(name)?;
-        let value = decode_header(&declaration, raw).map_err(|error| match error {
+        let (value, decoded) = decode_header(&declaration, raw).map_err(|error| match error {
             SessionPropertyError::InvalidValue { detail, .. } => {
                 SessionPropertyError::InvalidValue {
+                    name: format!("{catalog}.{name}"),
+                    detail,
+                }
+            }
+            SessionPropertyError::UnsupportedValue { detail, .. } => {
+                SessionPropertyError::UnsupportedValue {
                     name: format!("{catalog}.{name}"),
                     detail,
                 }
@@ -125,6 +161,7 @@ impl CatalogPropertyMetadata {
                 identity: self.identity.clone(),
             },
             constant_source: None,
+            decoded,
         })
     }
 }
@@ -137,6 +174,31 @@ impl SessionPropertyRegistry {
         identity: CatalogPropertyIdentity,
         configuration: &[(String, String)],
     ) -> Result<CatalogPropertyMetadata, SessionPropertyError> {
+        self.bind_catalog_properties(catalog, identity, |factory, identity| {
+            factory.declarations(identity, configuration)
+        })
+    }
+
+    pub fn bind_catalog_with_defaults(
+        &self,
+        catalog: &str,
+        identity: CatalogPropertyIdentity,
+        defaults: &ConnectorSessionDefaults,
+    ) -> Result<CatalogPropertyMetadata, SessionPropertyError> {
+        self.bind_catalog_properties(catalog, identity, |factory, identity| {
+            factory.declarations_from_defaults(identity, defaults)
+        })
+    }
+
+    fn bind_catalog_properties(
+        &self,
+        catalog: &str,
+        identity: CatalogPropertyIdentity,
+        declare: impl FnOnce(
+            &dyn CatalogPropertyDeclarationFactory,
+            &CatalogPropertyIdentity,
+        ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError>,
+    ) -> Result<CatalogPropertyMetadata, SessionPropertyError> {
         if identity.instance_id.as_str() != catalog
             || identity.binding_key.instance_id != identity.instance_id
         {
@@ -148,13 +210,20 @@ impl SessionPropertyRegistry {
             .ok_or(SessionPropertyError::InvalidDeclaration {
                 detail: "Catalog provider has no session property declaration factory",
             })?;
-        let values = sources.provider.declarations(&identity, configuration)?;
-        if values.iter().any(|value| value.project.is_some()) {
+        let values = declare(sources.provider.as_ref(), &identity)?;
+        if values.iter().any(|value| {
+            value.project.is_some()
+                || (value.support() == SessionPropertySupport::Applied
+                    && value.value_type() == SessionPropertyType::ArrayVarchar)
+        }) {
             return Err(SessionPropertyError::ProjectionInvariant);
         }
         let mut declarations = compose_declarations(values)?;
         for declaration in sources.application.values() {
             insert_declaration(&mut declarations, Arc::clone(declaration))?;
+        }
+        if self.baseline.is_some() && identity.provider_id.as_str() == "iceberg" {
+            super::trino_484::append_iceberg_properties(&mut declarations)?;
         }
         Ok(CatalogPropertyMetadata {
             catalog: catalog.to_owned(),

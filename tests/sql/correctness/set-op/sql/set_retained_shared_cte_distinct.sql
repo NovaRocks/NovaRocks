@@ -38,13 +38,13 @@ CROSS JOIN (VALUES
     (CAST(NULL AS BIGINT), false)
 ) AS seed(x, in_subset);
 
-SET SESSION pipeline_dop = 4;
+SET SESSION novarocks_pipeline_dop = 4;
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast
 -- @result_contains=kind=cte-multicast delivery=retained
 -- @result_contains=kind=cte-multicast delivery=coupled
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared AS (
     SELECT x, in_subset FROM ${case_db}.retained_set_source
 )
@@ -72,7 +72,7 @@ ORDER BY result.x NULLS LAST;
 -- @result_contains=SINK multicast
 -- @result_contains=kind=cte-multicast delivery=retained
 -- @result_contains=kind=cte-multicast delivery=coupled
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared AS (
     SELECT x, in_subset FROM ${case_db}.retained_set_source
 )

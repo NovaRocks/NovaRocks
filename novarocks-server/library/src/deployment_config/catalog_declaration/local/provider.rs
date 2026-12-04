@@ -34,6 +34,11 @@ use super::{
 const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
 
 impl IcebergRoleInputs {
+    pub fn parquet_use_column_index(&self) -> Result<bool> {
+        self.optional_boolean(novarocks_connector_iceberg::catalog_config::PARQUET_USE_COLUMN_INDEX)
+            .map(|enabled| enabled.unwrap_or(true))
+    }
+
     pub fn prepare_rest(&self) -> Result<Option<PreparedIcebergRestDeployment>> {
         if self.kind != IcebergCatalogKind::Rest {
             return Ok(None);
@@ -89,6 +94,31 @@ impl IcebergRoleInputs {
     }
 
     fn apply_settings(&self, configuration: &mut IcebergCatalogConfiguration) -> Result<()> {
+        let private_session_defaults: Vec<_> = [
+            (
+                "iceberg.max-partitions-per-writer",
+                "max_partitions_per_writer",
+            ),
+            (
+                "iceberg.expire-snapshots.min-retention",
+                "expire_snapshots_min_retention",
+            ),
+            (
+                "iceberg.remove-orphan-files.min-retention",
+                "remove_orphan_files_min_retention",
+            ),
+            (
+                "parquet.max-read-block-row-count",
+                "parquet_max_read_block_row_count",
+            ),
+            ("parquet.max-read-block-size", "parquet_max_read_block_size"),
+        ]
+        .into_iter()
+        .filter(|(config_key, _)| {
+            self.for_provider(config_key)
+                .is_some_and(|text| text.sensitive)
+        })
+        .collect();
         configuration
             .apply_deployment_settings(IcebergCatalogDeploymentSettings {
                 max_partitions_per_writer: self.value("iceberg.max-partitions-per-writer"),
@@ -100,6 +130,9 @@ impl IcebergRoleInputs {
                     .value("iceberg.remove-orphan-files.min-retention"),
                 parquet_max_read_block_row_count: self.value("parquet.max-read-block-row-count"),
                 parquet_max_read_block_size: self.value("parquet.max-read-block-size"),
+                incremental_refresh_enabled: self
+                    .for_provider("iceberg.incremental-refresh-enabled"),
+                private_session_defaults: &private_session_defaults,
                 publication_evidence_timeout: self.value(PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY),
                 rest_view_endpoints_enabled: self
                     .value(super::REST_VIEW_ENDPOINTS_ENABLED_PROPERTY),

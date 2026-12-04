@@ -1911,6 +1911,9 @@ fn assertion_mode(mode: &AssertRowsMode) -> AssertNumRowsMode {
             },
             subquery_string: subquery_string.as_ref().map(ToString::to_string),
         },
+        AssertRowsMode::RecursionProbe { max_depth } => AssertNumRowsMode::RecursionProbe {
+            max_depth: *max_depth,
+        },
         AssertRowsMode::PerKeyAtMostOne {
             key_slots,
             key_labels,

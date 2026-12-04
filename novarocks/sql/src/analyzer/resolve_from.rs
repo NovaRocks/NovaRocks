@@ -550,76 +550,12 @@ impl<'a> super::AnalyzerContext<'a> {
                         version.span,
                     ));
                 }
-                let (producer_columns, entry_id) = {
-                    let registry = self.cte_registry.borrow();
-                    let entry = registry.get(cte_id).ok_or_else(|| {
-                        AnalyzeError::internal(format!("unknown CTE id: {cte_id}"))
-                    })?;
-                    (entry.output_columns.clone(), entry.id)
-                };
-                let alias_name = alias
-                    .as_ref()
-                    .map(|a| a.name.value.clone())
-                    .unwrap_or_else(|| tbl.clone());
-                // Each CTE consume must mint fresh ColumnIds. The
-                // producer's ColumnIds are owned by the body of the
-                // WITH definition; if multiple consumes shared them,
-                // downstream operators could not tell aliases apart
-                // (e.g. `cte a, cte b WHERE a.x=1 AND b.x=2`).
-                let producer_column_ids: Vec<ColumnId> = producer_columns
-                    .iter()
-                    .map(|col| {
-                        self.check_control()?;
-                        Ok(col.column_id)
-                    })
-                    .collect::<Result<Vec<_>, AnalyzeError>>()?;
-                let mut output_columns: Vec<OutputColumn> = producer_columns
-                    .into_iter()
-                    .map(|col| {
-                        self.check_control()?;
-                        let new_id = self.alloc_column_id(
-                            Some(alias_name.clone()),
-                            col.name.clone(),
-                            col.value_type.clone(),
-                        );
-                        // A consume changes only the symbol identity. Carry
-                        // the producer's complete same-value source facts.
-                        self.factory
-                            .borrow_mut()
-                            .transfer_value_provenance(col.column_id, new_id)
-                            .map_err(AnalyzeError::internal)?;
-                        Ok(OutputColumn {
-                            field_name: col.field_name.clone(),
-                            aliased: col.aliased,
-                            column_id: new_id,
-                            name: col.name,
-                            value_type: col.value_type.clone(),
-
-                            is_internal: false,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, AnalyzeError>>()?;
-                if let Some(alias) = alias {
-                    crate::analysis::schema::apply_column_aliases(
-                        &mut output_columns,
-                        alias.columns,
-                        alias.span,
-                    )?;
-                }
-                let mut scope = self.new_scope();
-                for col in &output_columns {
-                    self.check_control()?;
-                    scope.add_field(Some(&alias_name), col);
-                }
-                return Ok((
-                    Relation::CTEConsume {
-                        cte_id: entry_id,
-                        alias: alias_name,
-                        output_columns,
-                        producer_column_ids,
-                    },
-                    scope,
-                ));
+                let cte_id = self
+                    .cte_registry
+                    .borrow()
+                    .reference_producer(cte_id, node)?;
+                let alias_name = alias.as_ref().map(|a| a.name.value.clone()).unwrap_or(tbl);
+                return self.bind_cte_reference(cte_id, alias_name, alias);
             }
         }
 
@@ -834,6 +770,84 @@ impl<'a> super::AnalyzerContext<'a> {
             column_ids,
         });
         Ok((relation, scope))
+    }
+
+    pub(super) fn bind_cte_reference(
+        &self,
+        cte_id: crate::analysis::cte::CteId,
+        alias_name: String,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        let (producer_columns, entry_id) = {
+            let registry = self.cte_registry.borrow();
+            let entry = registry
+                .get(cte_id)
+                .ok_or_else(|| AnalyzeError::internal(format!("unknown CTE id: {cte_id}")))?;
+            (entry.output_columns.clone(), entry.id)
+        };
+        self.factory
+            .borrow_mut()
+            .try_reserve_columns(producer_columns.len())
+            .map_err(AnalyzeError::control)?;
+        // Each CTE consume must mint fresh ColumnIds. The
+        // producer's ColumnIds are owned by the body of the
+        // WITH definition; if multiple consumes shared them,
+        // downstream operators could not tell aliases apart
+        // (e.g. `cte a, cte b WHERE a.x=1 AND b.x=2`).
+        let producer_column_ids: Vec<ColumnId> = producer_columns
+            .iter()
+            .map(|col| {
+                self.check_control()?;
+                Ok(col.column_id)
+            })
+            .collect::<Result<Vec<_>, AnalyzeError>>()?;
+        let mut output_columns: Vec<OutputColumn> = producer_columns
+            .into_iter()
+            .map(|col| {
+                self.check_control()?;
+                let new_id = self.alloc_column_id(
+                    Some(alias_name.clone()),
+                    col.name.clone(),
+                    col.value_type.clone(),
+                );
+                // A consume changes only the symbol identity. Carry
+                // the producer's complete same-value source facts.
+                self.factory
+                    .borrow_mut()
+                    .transfer_value_provenance(col.column_id, new_id)
+                    .map_err(AnalyzeError::internal)?;
+                Ok(OutputColumn {
+                    field_name: col.field_name.clone(),
+                    aliased: col.aliased,
+                    column_id: new_id,
+                    name: col.name,
+                    value_type: col.value_type.clone(),
+
+                    is_internal: false,
+                })
+            })
+            .collect::<Result<Vec<_>, AnalyzeError>>()?;
+        if let Some(alias) = alias {
+            crate::analysis::schema::apply_column_aliases(
+                &mut output_columns,
+                alias.columns,
+                alias.span,
+            )?;
+        }
+        let mut scope = self.new_scope();
+        for col in &output_columns {
+            self.check_control()?;
+            scope.add_field(Some(&alias_name), col);
+        }
+        Ok((
+            Relation::CTEConsume {
+                cte_id: entry_id,
+                alias: alias_name,
+                output_columns,
+                producer_column_ids,
+            },
+            scope,
+        ))
     }
 
     fn analyze_system_table(

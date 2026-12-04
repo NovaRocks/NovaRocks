@@ -1080,9 +1080,7 @@ impl Rule for AssertOneRowToPhysical {
             return Ok(vec![]);
         };
         Ok(vec![NewExpr {
-            op: Operator::PhysicalAssertOneRow(AssertOneRowOp {
-                subquery_text: op.subquery_text.clone(),
-            }),
+            op: Operator::PhysicalAssertOneRow(op.clone()),
             children: expr.children.clone(),
         }])
     }

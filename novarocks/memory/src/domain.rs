@@ -146,6 +146,12 @@ impl Account {
                 drain_requested: false,
             }),
         });
+        if let Some((_, _, work)) = Path::new(self).work()
+            && let Some(origin) = work.node_query_origin()
+        {
+            // SAFETY: this funding domain has not exposed its record.
+            unsafe { record.lane.record().install_funding(origin) };
+        }
         let member = crate::membership::MemberNode::lane(&record.lane.0, Some(&record));
         let path = Path::new(self);
         let _gates = path.shared_gates();

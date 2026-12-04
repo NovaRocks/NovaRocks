@@ -1257,7 +1257,7 @@ fn explain_contains_target_body(sql: &str) -> String {
         // A query-local detail wins over the temporary request header.
         // Retain all other local overrides and their exact source spans.
         for property in query.session_properties.iter().rev() {
-            if matches!(property.name.parts.as_slice(), [name] if name.value.eq_ignore_ascii_case("explain_detail"))
+            if matches!(property.name.parts.as_slice(), [name] if name.value.eq_ignore_ascii_case("novarocks_explain_detail"))
             {
                 let value = property.value.span();
                 body.replace_range(
@@ -10807,9 +10807,9 @@ config_dir = "catalog"
         assert_eq!(crate::explain_contains_target_body("SELECT 1"), "SELECT 1");
         assert_eq!(
             crate::explain_contains_target_body(
-                "EXPLAIN WITH SESSION explain_detail='COSTS' SELECT 1"
+                "EXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1"
             ),
-            "WITH SESSION explain_detail='VERBOSE' SELECT 1"
+            "WITH SESSION novarocks_explain_detail='VERBOSE' SELECT 1"
         );
         assert_eq!(
             crate::explain_contains_target_body("explain analyze select 2"),

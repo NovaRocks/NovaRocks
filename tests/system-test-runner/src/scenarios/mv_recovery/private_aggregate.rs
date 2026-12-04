@@ -65,6 +65,7 @@ fn with_successor<T>(
     fixture: &ManagedMvRestFixture,
     token: &str,
     erase_store: bool,
+    incremental_default: Option<bool>,
     run: impl FnOnce(
         &mut ScenarioContext,
         &novarocks_cluster_harness::CrossProcessCluster,
@@ -85,11 +86,20 @@ fn with_successor<T>(
         S3WriteFault::start(fixture.object_store_endpoint(), Duration::from_secs(30))?;
     let outcome = (|| -> Result<T> {
         let proxy = catalog.entry.control()?;
-        let mut launch = fixture.static_launch_with_s3(
+        let mut launch = fixture.static_launch_with_properties(
             &context.scenario_root().join(format!("{peer_name}-catalog")),
             MvExternallyTriggeredRefresh::CATALOG,
             catalog.entry.uri(),
             objects.endpoint(),
+            incremental_default
+                .map(|enabled| {
+                    (
+                        "iceberg.incremental-refresh-enabled".into(),
+                        enabled.to_string(),
+                    )
+                })
+                .into_iter()
+                .collect(),
         )?;
         disable_aggregate_observation_caches(&mut launch);
         launch.native_trust_fixture = launch
@@ -233,6 +243,7 @@ fn verify_cold_store(
     erase_store: bool,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
+    require_incremental_default(&mut conn, true)?;
     let (source_storage, historical_files) =
         seed_source(context, &mut conn, rest, objects, "west")?;
     let (state, uuid) = create_result(context, &mut conn, rest)?;
@@ -316,6 +327,7 @@ fn verify_cold_store(
             fixture,
             phase,
             erase_store,
+            add.then_some(false),
             |context, peer, conn, proxy, successor_objects| {
                 let t_before = proxy.mutation_counts("ns", &state);
                 let s_before = proxy.mutation_counts("ns", &storage);
@@ -326,6 +338,7 @@ fn verify_cold_store(
                     "resume T as the first business statement",
                 )?;
                 let selected_strategy = require_strategy(peer, "StateContinuation")?;
+                require_incremental_default(conn, !add)?;
                 let requests = proxy.request_observations()?;
                 let successor = successor_objects.events();
                 ensure!(data_requests(&successor, &source_table, S3Operation::Get)?.is_empty());
@@ -365,7 +378,7 @@ fn verify_cold_store(
                     "SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region",
                     "verify the complete visible bag",
                 )?;
-                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
                 let oracle = query(
                     context,
                     conn,
@@ -421,8 +434,13 @@ fn verify_cold_store(
                         "historical_source_files": historical_files, "expected_delta_files": selected_delta,
                         "original_source_read_files": original_read_files,
                         "selected_strategy": selected_strategy, "no_change_strategy": no_change_strategy,
+                        "original_incremental_default": true,
+                        "successor_incremental_default": !add,
                     }))?,
                 )?;
+                if add && !erase_store {
+                    verify_fresh_full_refresh(context, peer, conn, rest, proxy, &state)?;
+                }
                 Ok(())
             },
         )?;
@@ -434,6 +452,93 @@ fn verify_cold_store(
     let conn = verify_maintenance(context, conn, fixture, objects, erase_store)?;
     let conn = verify_new_window(context, conn, fixture, objects, erase_store)?;
     verify_compacted_progress(context, conn, fixture, objects, erase_store)
+}
+
+fn require_incremental_default(conn: &mut SqlSession, enabled: bool) -> Result<()> {
+    let name = "system_mv_external.incremental_refresh_enabled";
+    let result = conn.execute(format!("SHOW SESSION LIKE '{name}'"))?;
+    let expected = TrinoValue::Text(enabled.to_string());
+    ensure!(
+        result.rows.len() == 1
+            && result.rows[0].len() == 5
+            && result.rows[0][0] == TrinoValue::Text(name.to_owned())
+            && result.rows[0][1] == expected
+            && result.rows[0][2] == expected,
+        "expected deployment default and effective {name} to be {enabled}: {:?}",
+        result.rows
+    );
+    Ok(())
+}
+
+fn verify_fresh_full_refresh(
+    context: &mut ScenarioContext,
+    peer: &novarocks_cluster_harness::CrossProcessCluster,
+    conn: &mut SqlSession,
+    rest: &str,
+    proxy: &FixtureControl,
+    state: &str,
+) -> Result<()> {
+    execute(
+        context,
+        conn,
+        "advance the source after the successor consumed the original Pending",
+        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 40)",
+    )?;
+    let source = window_snapshot(&load_metadata(context, rest, "ns", "aggregate_orders")?)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+    let t_before = proxy.mutation_counts("ns", state);
+    let s_before = proxy.mutation_counts("ns", &storage);
+    let explain = mv_text_lines(&query(
+        context,
+        conn,
+        "EXPLAIN REFRESH MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv",
+        "choose a refresh using the successor deployment default",
+    )?)?;
+    ensure!(
+        explain
+            .iter()
+            .any(|(line,)| line == "MV refresh: FullReplace"),
+        "fresh refresh ignored the successor default: {explain:?}"
+    );
+    ensure!(
+        t_before == proxy.mutation_counts("ns", state)
+            && s_before == proxy.mutation_counts("ns", &storage)
+            && storage == current_mv_storage_name(context, rest, "ns", RESULT)?
+    );
+    query(
+        context,
+        conn,
+        REFRESH,
+        "run a fresh complete refresh on the successor",
+    )?;
+    let strategy = require_strategy(peer, "FullReplace")?;
+    let t = load_metadata(context, rest, "ns", state)?;
+    let t_snapshot = window_snapshot(&t)?;
+    let s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
+    let s_snapshot = window_snapshot(&s)?;
+    ensure!(
+        state_update(&t, t_snapshot)? == [2]
+            && publication_points(summary(&s, s_snapshot)?)? == (t_snapshot, source),
+        "fresh complete refresh did not publish the state and exact source snapshot"
+    );
+    let east = conn.execute(
+        "SELECT orders, total FROM system_mv_external.ns.aggregate_orders_mv WHERE region = 'east'",
+    )?;
+    ensure!(
+        east.rows == [vec![TrinoValue::Integer(4), TrinoValue::Integer(100)]],
+        "fresh complete refresh returned the wrong visible row: {:?}",
+        east.rows
+    );
+    fs::write(
+        context
+            .scenario_root()
+            .join("private-aggregate-successor-full.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "source_snapshot": source, "state_snapshot": t_snapshot, "result_snapshot": s_snapshot,
+            "explain": explain, "strategy": strategy, "east": [4, 100],
+        }))?,
+    )?;
+    Ok(())
 }
 
 fn seed_source(
@@ -605,6 +710,7 @@ fn verify_maintenance(
             fixture,
             &token,
             erase_store,
+            None,
             |context, peer, conn, proxy, objects| {
                 let t_writes = proxy.mutation_counts("ns", &state);
                 let s_writes = proxy.mutation_counts("ns", &storage);
@@ -645,7 +751,7 @@ fn verify_maintenance(
                     publication_points(summary(&new_s, window_snapshot(&new_s)?)?)?
                         == (new_state_head, source_head)
                 );
-                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
                 ensure!(conn.execute("SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region")?.rows == conn.execute(format!(
             "SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders FOR VERSION AS OF {source_head} GROUP BY region ORDER BY region"))?.rows);
                 fs::write(
@@ -744,6 +850,7 @@ fn verify_pre_state_and_confirmed_result(
             fixture,
             token,
             erase_store,
+            None,
             |context, peer, conn, proxy, objects| {
                 let s_count = proxy.mutation_counts("ns", &storage);
                 let t_count = proxy.mutation_counts("ns", state);
@@ -808,7 +915,7 @@ fn verify_pre_state_and_confirmed_result(
                     publication_points(summary(&s, window_snapshot(&s)?)?)?
                         == (window_snapshot(&t)?, exact_source)
                 );
-                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
                 let visible = query(
                     context,
                     conn,
@@ -896,6 +1003,7 @@ fn verify_new_window(
             fixture,
             &format!("seed-{token}"),
             false,
+            None,
             |context, _peer, conn, _proxy, objects| {
                 execute(
                     context,
@@ -917,6 +1025,7 @@ fn verify_new_window(
             fixture,
             &token,
             erase_store,
+            None,
             |context, peer, conn, proxy, objects| {
                 let s_count = proxy.mutation_counts("ns", &storage);
                 let t_count = proxy.mutation_counts("ns", &state);
@@ -987,7 +1096,7 @@ fn verify_new_window(
                         "the published predecessor unexpectedly required prefix reconciliation"
                     );
                 }
-                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
                 let visible = conn.execute("SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region")?;
                 let oracle = conn.execute(format!("SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders FOR VERSION AS OF {endpoint} GROUP BY region ORDER BY region"))?;
                 let expected_east = vec![
@@ -1117,6 +1226,7 @@ fn prove_compacted_successor(
         fixture,
         &format!("seed-{token}"),
         false,
+        None,
         |context, _peer, conn, _proxy, objects| {
             execute(
                 context,
@@ -1137,6 +1247,7 @@ fn prove_compacted_successor(
         fixture,
         token,
         erase_store,
+        None,
         |context, peer, conn, proxy, objects| {
             let t_count = proxy.mutation_counts("ns", state);
             let s_count = proxy.mutation_counts("ns", &storage);

@@ -108,7 +108,7 @@ const REST_AUTH_TYPE_PROPERTY: &str = "rest.auth.type";
 const REST_AUTHENTICATION_SOURCE: &str = "REST catalog authentication is only possible through \
 the catalog's CatalogControl or DataCredentialVending credential binding";
 
-pub(crate) const MAX_PARTITIONS_PER_WRITER: &str = "iceberg.max-partitions-per-writer";
+pub const MAX_PARTITIONS_PER_WRITER: &str = "iceberg.max-partitions-per-writer";
 pub const MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY: &str = "max_partitions_per_writer";
 const TARGET_MAX_FILE_SIZE: &str = "iceberg.target-max-file-size";
 const ADD_FILES_ENABLED: &str = "iceberg.add-files-procedure.enabled";
@@ -117,8 +117,12 @@ pub(crate) const DEFAULT_TARGET_FILE_SIZE_BYTES: u64 = 1 << 30;
 
 pub const PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY: &str = "parquet_max_read_block_row_count";
 pub const PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY: &str = "parquet_max_read_block_size";
-const PARQUET_MAX_READ_BLOCK_ROW_COUNT: &str = "parquet.max-read-block-row-count";
-const PARQUET_MAX_READ_BLOCK_SIZE: &str = "parquet.max-read-block-size";
+pub const PARQUET_MAX_READ_BLOCK_ROW_COUNT: &str = "parquet.max-read-block-row-count";
+pub const PARQUET_MAX_READ_BLOCK_SIZE: &str = "parquet.max-read-block-size";
+pub const PARQUET_USE_COLUMN_INDEX: &str = "parquet.use-column-index";
+pub const PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY: &str = "parquet_use_column_index";
+pub const INCREMENTAL_REFRESH_ENABLED: &str = "iceberg.incremental-refresh-enabled";
+pub const INCREMENTAL_REFRESH_SESSION_PROPERTY: &str = "incremental_refresh_enabled";
 const DEFAULT_PARQUET_MAX_READ_ROWS: i32 = 8192;
 const DEFAULT_PARQUET_MAX_READ_SIZE: &str = "16MB";
 const DEFAULT_PARQUET_MAX_READ_BYTES: i64 = 16 << 20;
@@ -365,10 +369,88 @@ pub struct IcebergCatalogConfiguration {
     pub read: IcebergCatalogReadConfig,
     pub add_files_enabled: bool,
     pub maintenance: IcebergCatalogMaintenanceConfig,
+    pub session: IcebergCatalogSessionConfig,
     pub(crate) deployment_sensitivity: DeploymentSensitivity,
 }
 
+#[derive(Clone)]
+pub struct IcebergCatalogSessionConfig {
+    pub incremental_refresh_enabled: bool,
+    private_defaults: std::collections::BTreeSet<&'static str>,
+}
+
+impl Default for IcebergCatalogSessionConfig {
+    fn default() -> Self {
+        Self {
+            incremental_refresh_enabled: true,
+            private_defaults: Default::default(),
+        }
+    }
+}
+
+impl IcebergCatalogSessionConfig {
+    fn parse(properties: &HashMap<String, String>) -> Result<Self, String> {
+        let flag = |key| {
+            properties.get(key).map_or(Ok(true), |text| {
+                novarocks_config_value::parse_boolean(text)
+                    .map_err(|_| format!("{key} requires true or false"))
+            })
+        };
+        Ok(Self {
+            incremental_refresh_enabled: flag(INCREMENTAL_REFRESH_ENABLED)?,
+            private_defaults: Default::default(),
+        })
+    }
+
+    pub fn is_private(&self, property: &'static str) -> bool {
+        self.private_defaults.contains(property)
+    }
+}
+
 impl IcebergCatalogConfiguration {
+    pub fn session_defaults(&self) -> novarocks_spi::connector::ConnectorSessionDefaults {
+        use novarocks_spi::connector::{
+            ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
+        };
+        let project = |name, value| {
+            let default = if self.session.is_private(name) {
+                D::Private(value)
+            } else {
+                D::Public(value)
+            };
+            (name, default)
+        };
+        [
+            project(
+                MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
+                V::Integer(self.write.max_partitions_per_writer as i32),
+            ),
+            project(
+                PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
+                V::Integer(self.read.max_read_rows as i32),
+            ),
+            project(
+                PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY,
+                V::DataSize(self.read.max_read_bytes as u64),
+            ),
+            project(
+                EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+                V::Duration(self.maintenance.expire_snapshots_min_retention),
+            ),
+            project(
+                REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
+                V::Duration(self.maintenance.remove_orphan_files_min_retention),
+            ),
+            project(
+                INCREMENTAL_REFRESH_SESSION_PROPERTY,
+                V::Boolean(self.session.incremental_refresh_enabled),
+            ),
+            (PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY, D::ExecutionNode),
+        ]
+        .into_iter()
+        .collect()
+    }
+
     /// Discard the short-lived parser bridge used only to validate legacy
     /// property syntax. Production catalog generations retain no object-store
     /// secret material; their bound access capability stays role-local.
@@ -917,6 +999,7 @@ fn parse_hadoop_configuration(
         write,
         add_files_enabled,
         maintenance,
+        session: IcebergCatalogSessionConfig::parse(&properties)?,
         kind: IcebergCatalogKind::Hadoop,
         warehouse_uri,
         rest_uri: None,
@@ -1013,6 +1096,7 @@ fn normalize_rest_configuration(
         write,
         add_files_enabled,
         maintenance,
+        session: IcebergCatalogSessionConfig::parse(&properties)?,
         kind: IcebergCatalogKind::Rest,
         warehouse_uri,
         rest_uri: uri,
@@ -1088,6 +1172,7 @@ fn parse_hive_configuration(
         write,
         add_files_enabled,
         maintenance,
+        session: IcebergCatalogSessionConfig::parse(&properties)?,
         kind: IcebergCatalogKind::Hive,
         warehouse_uri,
         rest_uri: None,

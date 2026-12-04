@@ -220,7 +220,7 @@ pub(super) fn install_in(
             incarnation: adapter.key.incarnation,
             table_name: &table_name,
             retention: input.retention,
-            configuration: adapter.runtime.control_state().configuration().maintenance,
+            configuration: adapter.runtime.control_state().configuration(),
             deletions: &scan_deletions,
         }
         .execute(&physical.table, &input.expected_object, input.older_than_ms)

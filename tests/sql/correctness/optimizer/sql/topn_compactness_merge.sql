@@ -20,12 +20,12 @@
 -- Lock in compact consecutive TopN planning and the rule-disable escape hatch.
 
 -- query 1
-SET SESSION disable_optimizer_rules = 'SplitTopN';
+SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
 
 -- query 2
 -- @explain_contains=TOP-N
 -- @explain_contains=stats={rows=
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT *
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT *
 FROM (
     SELECT id, score
     FROM (
@@ -41,11 +41,11 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 3
-SET SESSION disable_optimizer_rules = 'SplitTopN,PushTopNThroughProject,MergeConsecutiveTopN';
+SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN,PushTopNThroughProject,MergeConsecutiveTopN';
 
 -- query 4
 -- @explain_contains=TOP-N
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT *
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT *
 FROM (
     SELECT id, score
     FROM (
@@ -61,4 +61,4 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 5
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

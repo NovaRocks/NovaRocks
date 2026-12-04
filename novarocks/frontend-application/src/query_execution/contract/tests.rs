@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{completed_plan_dop_domain, reconstruct_runtime_query_options};
+use super::{ResolvedQueryOptions, completed_plan_dop_domain, reconstruct_runtime_query_options};
 use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_proto_models::novarocks;
 
@@ -156,14 +156,29 @@ fn completed_plan_dop_domain_uses_resolved_driver_width_not_backend_count() {
 }
 
 #[test]
+fn runtime_filter_lifecycle_caps_delivery_at_the_original_remaining_time() {
+    let options = ResolvedQueryOptions::from_upstream(Some(QueryOptions::from_proto(
+        novarocks::QueryOptions {
+            query_max_run_time_ms: Some(60_000),
+            query_delivery_timeout: 30,
+            ..Default::default()
+        },
+    )));
+    let remaining = std::time::Duration::from_millis(40);
+    let lifecycle = options.runtime_filter_lifecycle(remaining);
+    assert_eq!(lifecycle.query_expire(), remaining);
+    assert_eq!(lifecycle.delivery_expire(), remaining);
+}
+
+#[test]
 fn reconstructed_runtime_options_preserve_protocol_scalars() {
     let protocol = QueryOptions::from_proto(novarocks::QueryOptions {
-        query_timeout: 60,
+        query_max_run_time_ms: Some(60_000),
         query_delivery_timeout: 30,
         enable_profile: true,
         runtime_profile_report_interval: 7,
         pipeline_dop: 8,
-        query_mem_limit: 1 << 20,
+        node_query_memory_limit_bytes: Some(1 << 20),
         runtime_filter_scan_wait_time_ms: Some(250),
         runtime_filter_wait_timeout_ms: Some(5000),
 
@@ -172,7 +187,7 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
         orc_use_column_names: true,
         enable_file_metacache: true,
         enable_file_pagecache: true,
-        enable_parquet_reader_page_index: true,
+        work_memory_limit_bytes: Some(4096),
         enable_scan_datacache: true,
         enable_populate_datacache: true,
         enable_datacache_async_populate_mode: true,
@@ -186,12 +201,13 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
 
     let runtime = reconstruct_runtime_query_options(&protocol);
 
-    assert_eq!(runtime.query_timeout, Some(60));
+    assert_eq!(runtime.query_max_run_time_ms, Some(60_000));
     assert_eq!(runtime.query_delivery_timeout, Some(30));
     assert!(runtime.enable_profile);
     assert_eq!(runtime.runtime_profile_report_interval, Some(7));
     assert_eq!(runtime.pipeline_dop, Some(8));
-    assert_eq!(runtime.exec_mem_limit, Some(1 << 20));
+    assert_eq!(runtime.exec_mem_limit, Some(4096));
+    assert_eq!(runtime.node_query_memory_limit_bytes, Some(1 << 20));
     assert_eq!(runtime.runtime_filter_scan_wait_time_ms, Some(250));
     assert_eq!(runtime.runtime_filter_wait_timeout_ms, Some(5000));
 
@@ -200,7 +216,6 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
     assert!(runtime.orc_use_column_names);
     assert!(runtime.enable_file_metacache);
     assert!(runtime.enable_file_pagecache);
-    assert!(runtime.enable_parquet_reader_page_index);
     assert_eq!(runtime.cache.datacache_evict_probability, Some(75));
     assert_eq!(runtime.cache.datacache_priority, Some(2));
     assert_eq!(runtime.cache.datacache_ttl_seconds, Some(3600));

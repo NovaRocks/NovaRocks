@@ -109,16 +109,17 @@ pub use codec::{
     MAX_CONNECTOR_CODEC_FIELD_NAME_BYTES, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
 };
 pub use context::{
-    ConnectorAttemptContext, ConnectorOperationControl, ConnectorOperationControlView,
-    ConnectorPlanningContext, ConnectorRangeScope, ConnectorRequestContext,
-    ConnectorRequestInitiation, ConnectorRequestScope, ConnectorStorageResolver,
-    ResolvedVendedS3Access, StorageAccessRequest, VendedS3SeedMaterial,
+    ConnectorAttemptContext, ConnectorDeadline, ConnectorOperationControl,
+    ConnectorOperationControlView, ConnectorPlanningContext, ConnectorRangeScope,
+    ConnectorRequestContext, ConnectorRequestInitiation, ConnectorRequestScope,
+    ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest, VendedS3SeedMaterial,
 };
 pub use control::{
     ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,
     ConnectorControlFactoryRequest, ConnectorControlFactoryResolver, ConnectorControlPlanningPin,
     ConnectorControlRegistry, ConnectorControlResolver, ConnectorExecutionDistribution,
-    ConnectorScanPlanning,
+    ConnectorScanPlanning, ConnectorSessionDefault, ConnectorSessionDefaultValue,
+    ConnectorSessionDefaults,
 };
 pub use credential::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,

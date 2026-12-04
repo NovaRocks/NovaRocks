@@ -17,7 +17,11 @@
 
 //! Resume the original participant and Task candidate scan after QA settles.
 
-use crate::{effect::OperationIntent, execution::ReleaseCheck};
+use crate::{
+    effect::OperationIntent,
+    execution::ReleaseCheck,
+    input::{ExecutorFact, SendGeneration},
+};
 use novarocks_execution_contract::{ParticipationRef, TaskIdentity, TaskOperationId};
 use novarocks_types::TaskId;
 
@@ -42,6 +46,12 @@ pub(super) enum TaskCandidate {
     Update,
 }
 
+#[derive(Debug)]
+pub(super) enum AdmissionPause {
+    Awaiting(TaskOperationId, SendGeneration),
+    Ready,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Candidates {
     pub(super) enabled: bool,
@@ -58,9 +68,42 @@ pub(super) struct Candidates {
     pub(super) creates: bool,
     pub(super) task_candidate: TaskCandidate,
     pub(super) authorization: Option<Authorization>,
+    pub(super) admission_pause: Option<AdmissionPause>,
 }
 
 impl Candidates {
+    pub(super) fn begin_participants(&mut self) {
+        self.participant_after = None;
+        self.maintaining = None;
+        self.creates = false;
+    }
+
+    pub(super) fn observe_admission(&mut self, fact: &ExecutorFact) {
+        let Some(AdmissionPause::Awaiting(expected_operation, expected_generation)) =
+            self.admission_pause
+        else {
+            return;
+        };
+        let (operation, generation) = match fact {
+            ExecutorFact::QueuedInputGranted {
+                operation, grant, ..
+            } => (*operation, grant.generation()),
+            ExecutorFact::QueuedInputFailed {
+                operation,
+                generation,
+                ..
+            }
+            | ExecutorFact::QueuedInputWithdrawn {
+                operation,
+                generation,
+            } => (*operation, *generation),
+            _ => return,
+        };
+        if (operation, generation) == (expected_operation, expected_generation) {
+            self.admission_pause = Some(AdmissionPause::Ready);
+        }
+    }
+
     pub(super) fn begin_round(&mut self) {
         self.wake = false;
         self.split_after = None;
@@ -69,10 +112,8 @@ impl Candidates {
         self.edges_done = false;
         self.stage_cancel_after = None;
         self.stage_cancels_done = false;
-        self.participant_after = None;
-        self.maintaining = None;
+        self.begin_participants();
         self.task_after = None;
-        self.creates = false;
         self.task_candidate = TaskCandidate::Cancel;
     }
 }

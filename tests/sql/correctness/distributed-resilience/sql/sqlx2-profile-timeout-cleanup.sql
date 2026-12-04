@@ -46,7 +46,7 @@ INSERT INTO ${case_db}.sqlx2_profile_timeout_cleanup VALUES ROW(3, 3);
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.deadline_exceeded]
 -- @be_log_be_count_at_least=NOVAROCKS_PARTICIPATION_ABORT_APPLIED,3
-SET SESSION query_timeout = 1;
+SET SESSION query_max_run_time = '1s';
 EXPLAIN ANALYZE
 SELECT COUNT(*)
 FROM ${case_db}.sqlx2_profile_timeout_cleanup
@@ -54,7 +54,7 @@ WHERE sleep(delay_s);
 
 -- query 4
 -- @skip_result_check=true
-SET SESSION query_timeout = 0;
+RESET SESSION query_max_run_time;
 
 -- query 5
 -- @skip_result_check=true

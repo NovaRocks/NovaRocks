@@ -37,9 +37,9 @@ use crate::planner::optimizer_bridge::scalar::{
     materialize_project_items, materialize_sort_keys, materialize_window_exprs,
 };
 use crate::planner::payload::{
-    PlanAssertOneRowNode, PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode,
-    PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode,
-    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
+    PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode, PlanFilterNode,
+    PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode, PlanScanNode,
+    PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
 };
 
 /// Bridge 1: convert a `LogicalPlanNode` tree into an `OptExpr` tree, interning
@@ -440,9 +440,7 @@ fn to_optimizer_expr_unchecked(
 
         LogicalPlanKind::AssertOneRow(node) => {
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
-            let op = Operator::LogicalAssertOneRow(AssertOneRowOp {
-                subquery_text: node.subquery_text.clone(),
-            });
+            let op = Operator::LogicalAssertOneRow(AssertOneRowOp(node.clone()));
             OptExpr::new(op, vec![child])
         }
 
@@ -688,9 +686,7 @@ pub(crate) fn to_logical_plan(expr: OptExpr, arena: &ScalarArena) -> LogicalPlan
         Operator::LogicalImvVersion(op) => LogicalPlanKind::ImvVersion(LogicalImvVersionNode {
             version_ref: op.version_ref,
         }),
-        Operator::LogicalAssertOneRow(op) => LogicalPlanKind::AssertOneRow(
-            PlanAssertOneRowNode::global_at_most_one(op.subquery_text),
-        ),
+        Operator::LogicalAssertOneRow(op) => LogicalPlanKind::AssertOneRow(op.0),
         Operator::LogicalIntersect(op) => LogicalPlanKind::Intersect(LogicalIntersectNode {
             output_columns: op.output_columns,
         }),

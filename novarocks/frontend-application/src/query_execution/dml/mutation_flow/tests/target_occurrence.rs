@@ -29,7 +29,7 @@ fn row_mutation_target_offers_folded_bigint_predicate() {
 }
 
 #[test]
-fn ordinary_read_offer_leaves_folded_bigint_predicate_with_engine() {
+fn ordinary_read_offers_folded_bigint_predicate() {
     check_mutation_provider_reads(true, false);
 }
 
@@ -309,10 +309,7 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
             id,
             "{label} must freeze the original target"
         );
-        if folded_delete && !row_mutation_match {
-            assert!(needs[0].predicates().is_empty());
-        }
-        if folded_delete && row_mutation_match {
+        if folded_delete {
             use novarocks_spi::connector::read_stack::{ConnectorValue, Domain};
 
             let need = &needs[0];

@@ -36,6 +36,7 @@ pub mod error;
 pub mod ids;
 pub mod lane;
 mod membership;
+mod node_query;
 pub mod observe;
 pub mod policy;
 pub mod snapshot;
@@ -47,9 +48,12 @@ pub use account::{
 pub use account::{WorkCleanupBinding, WorkPublicationError};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
-pub use error::{CapacityError, ConfigError, ConstraintKind, MetadataRegistryLabel, Refusal};
+pub use error::{
+    CapacityError, ConfigError, ConstraintKind, MetadataRegistryLabel, NodeQueryRefusal, Refusal,
+};
 pub use ids::{AccountId, AccountKind, ConfigVersion, ExternalRef, PolicyVersion};
 pub use lane::{CoverageGap, FactToken, Lane, LaneShards, ShardSnapshot, ShardsSnapshot};
+pub use node_query::NodeQueryMemoryLimit;
 pub use observe::{AllocatorSnapshot, CountingAllocator, CoverageDescriptor};
 pub use policy::{LimitDimension, LimitUnit, PolicyInstallOutcome, PolicyLimit};
 pub use snapshot::{AccountSnapshot, AuthoritySnapshot};

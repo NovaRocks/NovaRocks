@@ -42,7 +42,7 @@ VALUES
 -- query 4
 -- @skip_result_check=true
 -- Force this case through SplitDistinctAgg's distributed multi-phase path.
-SET SESSION disable_optimizer_rules = 'AggToHashAgg';
+SET SESSION novarocks_disable_optimizer_rules = 'AggToHashAgg';
 
 -- query 5
 -- @explain_contains=HASH AGGREGATE (LOCAL,
@@ -56,7 +56,7 @@ ORDER BY g;
 
 -- query 6
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 7
 -- @explain_contains=HASH AGGREGATE (SINGLE,

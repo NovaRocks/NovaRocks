@@ -57,10 +57,10 @@ INSERT INTO ${case_db}.t1 SELECT idx, idx, idx FROM ${case_db}.row_util WHERE id
 -- @skip_result_check=true
 ANALYZE ${case_db}.t1;
 
-SET SESSION pipeline_dop = 8;
-SET SESSION global_runtime_filter_wait_timeout = 10000;
-SET SESSION runtime_filter_scan_wait_time = 10000;
-SET SESSION global_runtime_filter_build_max_size = 3201;
+SET SESSION novarocks_pipeline_dop = 8;
+SET SESSION novarocks_global_runtime_filter_wait_timeout = 10000;
+SET SESSION novarocks_runtime_filter_scan_wait_time = 10000;
+SET SESSION novarocks_global_runtime_filter_build_max_size = 3201;
 
 -- query 2
 select count(1) from ${case_db}.t1

@@ -25,7 +25,7 @@ WITH (format_version = 2, partitioning = ARRAY['event']);
 INSERT INTO ${case_db}.trc6c_epoch VALUES ROW(1, TIMESTAMP '1969-12-31 23:59:59.999999');
 INSERT INTO ${case_db}.trc6c_epoch VALUES ROW(2, TIMESTAMP '1970-01-01 00:00:00.000000');
 INSERT INTO ${case_db}.trc6c_epoch VALUES ROW(3, TIMESTAMP '1970-01-01 00:00:00.000001');
-SET SESSION enable_connector_static_predicate_pushdown = true;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 
 -- query 2
 SELECT id FROM ${case_db}.trc6c_epoch
@@ -42,7 +42,7 @@ SELECT id FROM ${case_db}.trc6c_epoch
 WHERE event < TIMESTAMP '1969-12-31 23:59:59.9999989' ORDER BY id;
 
 -- query 5
-SET SESSION enable_connector_static_predicate_pushdown = false;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
 
 -- query 6
 SELECT id FROM ${case_db}.trc6c_epoch
@@ -60,5 +60,5 @@ WHERE event < TIMESTAMP '1969-12-31 23:59:59.9999989' ORDER BY id;
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION enable_connector_static_predicate_pushdown = true;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 DROP TABLE ${case_db}.trc6c_epoch;

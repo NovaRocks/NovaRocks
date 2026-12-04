@@ -110,7 +110,7 @@ impl Scenario for SharedSqlClient {
                 "CREATE CATALOG has no count or columns"
             );
             client.execute("CREATE SCHEMA trc3_client.ns")?;
-            client.execute("SET SESSION query_timeout = 30")?;
+            client.execute("SET SESSION query_max_run_time = '30s'")?;
             client.execute("USE trc3_client.ns")?;
             ensure!(
                 client.session().catalog.as_deref() == Some("trc3_client")
@@ -118,9 +118,9 @@ impl Scenario for SharedSqlClient {
                     && client
                         .session()
                         .properties
-                        .get("query_timeout")
+                        .get("query_max_run_time")
                         .map(String::as_str)
-                        == Some("30"),
+                        == Some("30s"),
                 "successful session effects were not applied: {:?}",
                 client.session()
             );

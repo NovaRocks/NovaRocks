@@ -26,7 +26,7 @@ USE ${case_db};
 -- query 2
 -- @skip_result_check=true
 USE ${case_db};
-SET SESSION pipeline_dop = 1;
+SET SESSION novarocks_pipeline_dop = 1;
 
 -- query 3
 -- @skip_result_check=true

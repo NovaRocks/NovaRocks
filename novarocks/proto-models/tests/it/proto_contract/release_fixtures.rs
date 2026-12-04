@@ -64,10 +64,10 @@ fn id(hi: i64, lo: i64) -> common::UniqueId {
 
 fn release_query_options() -> novarocks::QueryOptions {
     novarocks::QueryOptions {
-        query_timeout: 300,
+        query_max_run_time_ms: Some(300_000),
         enable_profile: true,
         pipeline_dop: 8,
-        query_mem_limit: 512 << 20,
+        node_query_memory_limit_bytes: Some(512 << 20),
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
 
@@ -87,7 +87,7 @@ fn release_query_options() -> novarocks::QueryOptions {
         orc_use_column_names: false,
         enable_file_metacache: false,
         enable_file_pagecache: false,
-        enable_parquet_reader_page_index: false,
+        work_memory_limit_bytes: Some(64 << 20),
     }
 }
 

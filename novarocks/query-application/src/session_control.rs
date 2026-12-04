@@ -798,7 +798,6 @@ impl QueryControlService {
         &self,
         session: SessionToken,
         admission: &RootAdmissionHandle,
-        clock: QuerySessionDeadline,
         statement_text: Arc<str>,
         class: ResultWindowClass,
     ) -> Result<GovernedQueryStatementOwner, GovernedQueryStatementBeginError> {
@@ -807,22 +806,11 @@ impl QueryControlService {
                 WorkError::Conflict,
             ));
         }
-        let (root, timeout_ms) = match clock {
-            QuerySessionDeadline::Inherit {
-                deadline,
-                timeout_ms,
-            } => {
-                let mut request = WorkRequest::new(WorkClass::Query);
-                request.deadline = deadline;
-                (admission.begin_query_root(request), timeout_ms)
-            }
-            QuerySessionDeadline::ResolveFromProperties => {
-                (admission.begin_query_root_with_deferred_deadline(), None)
-            }
-        };
-        let root = root.map_err(GovernedQueryStatementBeginError::Admission)?;
+        let root = admission
+            .begin_query_root_with_deferred_deadline()
+            .map_err(GovernedQueryStatementBeginError::Admission)?;
         let (root, registration) = self.register_query_root(root, session, Some(statement_text))?;
-        let mut owner = self.own_registered_query(root, registration, timeout_ms);
+        let mut owner = self.own_registered_query(root, registration, None);
         let retention = match ResultWindowAlias::from_root_owner(
             owner
                 .execution_owner
@@ -835,7 +823,6 @@ impl QueryControlService {
         owner.result_window = Some(StatementResultCapacity::RootRetention(retention));
         owner.session_query_admission = Some(SessionQueryAdmissionSlots {
             class,
-            bind_timeout: matches!(clock, QuerySessionDeadline::ResolveFromProperties),
             queue_started: false,
         });
         Ok(owner)
@@ -1186,17 +1173,6 @@ impl StatementVisibilityLoan<'_> {
     }
 }
 
-/// The clock selected by the original statement route. A plain EXPLAIN
-/// keeps its outer admitted deadline while using the scoped plan settings.
-#[derive(Clone, Copy)]
-pub enum QuerySessionDeadline {
-    Inherit {
-        deadline: Option<Instant>,
-        timeout_ms: Option<u64>,
-    },
-    ResolveFromProperties,
-}
-
 #[derive(Debug)]
 pub enum SessionQueryAdmissionError {
     BindDeadline(WorkError),
@@ -1241,7 +1217,6 @@ fn queue_original_query(
 
 struct SessionQueryAdmissionSlots {
     class: ResultWindowClass,
-    bind_timeout: bool,
     queue_started: bool,
 }
 
@@ -1335,17 +1310,15 @@ impl<'a> GovernedActionContext<'a> {
         if slots.queue_started {
             return Err(SessionQueryAdmissionError::Queue(WorkError::Conflict));
         }
-        if slots.bind_timeout {
-            let owner =
-                self.execution_owner
-                    .as_ref()
-                    .ok_or(SessionQueryAdmissionError::BindDeadline(
-                        WorkError::Released,
-                    ))?;
-            owner
-                .bind_deferred_root_timeout(Instant::now(), timeout)
-                .map_err(SessionQueryAdmissionError::BindDeadline)?;
-        }
+        let owner =
+            self.execution_owner
+                .as_ref()
+                .ok_or(SessionQueryAdmissionError::BindDeadline(
+                    WorkError::Released,
+                ))?;
+        owner
+            .bind_deferred_root_timeout(Instant::now(), timeout)
+            .map_err(SessionQueryAdmissionError::BindDeadline)?;
         slots.queue_started = true;
         queue_original_query(self.scope, Some(slots.class))
             .map_err(SessionQueryAdmissionError::Queue)

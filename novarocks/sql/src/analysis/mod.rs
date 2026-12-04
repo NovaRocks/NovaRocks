@@ -323,6 +323,8 @@ pub(crate) struct JoinRelation {
 pub(crate) struct ResolvedSetOp {
     pub kind: SetOpKind,
     pub all: bool,
+    /// The right side checks the first round beyond the allowed output.
+    pub right_recursion_probe_depth: Option<std::num::NonZeroU32>,
     pub left: AstBox<ResolvedQuery>,
     pub right: AstBox<ResolvedQuery>,
 }

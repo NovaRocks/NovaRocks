@@ -490,11 +490,19 @@ fn lower_row_mutation_literal(
     let ExprKind::Constant(value) = &expression.kind else {
         return lower_literal(expression, expected);
     };
+    lower_signed_constant(value, &expression.value_type, expected)
+}
+
+fn lower_signed_constant(
+    value: &novarocks_functions::ConstantValue,
+    declared: &novarocks_type_contract::FunctionValueType,
+    expected: ConnectorValueType,
+) -> Option<ConnectorValue> {
     // Folded values carry their original exact SQL declaration. Read only the
     // selected physical signed value, preserving NULL and carrier checks.
-    if expression.value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
-        || value.value_type() != &expression.value_type
-        || exact_predicate_value_type(expression.value_type.data_type())? != expected
+    if declared.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+        || value.value_type() != declared
+        || exact_predicate_value_type(declared.data_type())? != expected
     {
         return None;
     }
@@ -569,11 +577,16 @@ pub(super) fn lower_literal(
         }
         return signed_integer_value(*value, expected);
     }
-    if let ExprKind::Constant(constant) = &source.kind
-        && expected == ConnectorValueType::Varchar
-        && constant.value_type() == &source.value_type
-        && source.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
-    {
+    if let ExprKind::Constant(constant) = &source.kind {
+        if expected != ConnectorValueType::Varchar {
+            return lower_signed_constant(constant, &source.value_type, expected);
+        }
+        if constant.value_type() != &source.value_type
+            || source.value_type.logical_type()
+                != novarocks_type_contract::ValueLogicalType::Physical
+        {
+            return None;
+        }
         let text = constant.try_utf8().ok().flatten()?;
         return (text.len() <= MAX_CONNECTOR_VALUE_BYTES)
             .then(|| ConnectorValue::Varchar(Arc::from(text)));
@@ -893,6 +906,11 @@ mod tests {
                     kind,
                     value_type: value_type.clone(),
                 };
+                if matches!(literal.kind, ExprKind::Constant(_)) {
+                    assert!(
+                        lower_row_mutation_literal(&literal, ConnectorValueType::Varchar).is_none()
+                    );
+                }
                 scan.predicates = vec![comparison(BinOp::Eq, column.clone(), literal)];
                 let needs = offered(&scan, &columns);
                 let [need] = needs.as_ref() else {

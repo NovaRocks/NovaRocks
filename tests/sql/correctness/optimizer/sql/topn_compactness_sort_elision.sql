@@ -21,7 +21,7 @@
 
 -- query 1
 -- @explain_contains=TOP-N
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT id, score
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
 FROM (
     SELECT id, score
     FROM (
@@ -35,11 +35,11 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 2
-SET SESSION disable_optimizer_rules = 'RemoveRedundantSortUnderTopN';
+SET SESSION novarocks_disable_optimizer_rules = 'RemoveRedundantSortUnderTopN';
 
 -- query 3
 -- @explain_contains=SORT
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT id, score
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
 FROM (
     SELECT id, score
     FROM (
@@ -53,4 +53,4 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 4
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

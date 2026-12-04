@@ -31,6 +31,30 @@ fn duration_preserves_original_unit_and_float_bits() {
 }
 
 #[test]
+fn airlift_duration_rounds_to_milliseconds_and_rejects_overflow() {
+    for (text, millis) in [
+        ("0s", 0),
+        ("499us", 0),
+        ("500us", 1),
+        ("1499us", 1),
+        ("1500us", 2),
+        ("1500ms", 1500),
+        ("0x1.8p-1h", 2_700_000),
+        ("9223372036854775808ms", i64::MAX as u64),
+    ] {
+        assert_eq!(parse_duration(text).unwrap().round_millis(), Ok(millis));
+    }
+    assert_eq!(
+        parse_duration("9223372036854777856ms")
+            .unwrap()
+            .round_millis(),
+        Err(ValueParseFailure::Duration)
+    );
+    assert_eq!(parse_duration("100d").unwrap().canonical_text(), "100.00d");
+    assert_eq!(parse_duration("0.125s").unwrap().canonical_text(), "0.13s");
+}
+
+#[test]
 fn airlift_boolean_and_enum_conversions_use_declared_spellings() {
     assert_eq!(parse_boolean("TrUE"), Ok(true));
     assert_eq!(parse_boolean("FALSE"), Ok(false));

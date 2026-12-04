@@ -161,7 +161,12 @@ impl Lane {
     pub(crate) fn publish_fact(&self, bytes: u64) -> FactToken {
         let (tagged, small) = fact_bytes(bytes);
         // SAFETY: this strong lane handle retains RecordOwner through publication.
-        unsafe { SlotCore::direct(self.store(), self.reference(), tagged, small, 1) };
+        unsafe {
+            if let Some(funding) = self.record().funded_origin() {
+                funding.change_live(tagged + small);
+            }
+            SlotCore::direct(self.store(), self.reference(), tagged, small, 1);
+        }
         FactToken {
             reference: self.reference(),
             #[cfg(loom)]
@@ -217,7 +222,14 @@ impl FactToken {
         let (tagged, small) = fact_bytes(bytes);
         // SAFETY: the genuine allocation protects its final publication; direct
         // performs no record access after the final count decrement.
-        unsafe { SlotCore::direct(self.store(), self.reference, -tagged, -small, -1) };
+        unsafe {
+            if let Some(record) = self.store().resolve_hook(self.reference)
+                && let Some(funding) = record.funded_origin()
+            {
+                funding.change_live(-tagged - small);
+            }
+            SlotCore::direct(self.store(), self.reference, -tagged, -small, -1);
+        }
     }
     /// # Safety
     /// The allocation described by this token must still be outstanding.

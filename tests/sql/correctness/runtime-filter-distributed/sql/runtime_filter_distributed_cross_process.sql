@@ -57,13 +57,13 @@ INSERT INTO ${case_db}.rf_dist_build VALUES
 ANALYZE ${case_db}.rf_dist_probe;
 ANALYZE ${case_db}.rf_dist_build;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'inner_int' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_probe p
 JOIN ${case_db}.rf_dist_build b ON p.k = b.k
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding
@@ -72,23 +72,23 @@ FROM ${case_db}.rf_dist_probe p
 JOIN ${case_db}.rf_dist_build b ON p.k = b.k
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'left_semi_string' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_probe p
 WHERE EXISTS (SELECT 1 FROM ${case_db}.rf_dist_build b WHERE p.s = b.s AND b.flag = 'Y');
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 SELECT 'left_semi_string' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_probe p
 WHERE EXISTS (SELECT 1 FROM ${case_db}.rf_dist_build b WHERE p.s = b.s AND b.flag = 'Y');
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'multi_column' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_probe p
 JOIN ${case_db}.rf_dist_build b ON p.k = b.k AND p.s = b.s
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding
@@ -97,13 +97,13 @@ FROM ${case_db}.rf_dist_probe p
 JOIN ${case_db}.rf_dist_build b ON p.k = b.k AND p.s = b.s
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'decimal_key' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_probe p
 JOIN ${case_db}.rf_dist_build b ON p.d = b.d
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding
@@ -112,13 +112,13 @@ FROM ${case_db}.rf_dist_probe p
 JOIN ${case_db}.rf_dist_build b ON p.d = b.d
 WHERE b.flag = 'Y';
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'empty_build' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_probe p
 JOIN ${case_db}.rf_dist_build b ON p.k = b.k
 WHERE b.flag = 'NOPE';
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding

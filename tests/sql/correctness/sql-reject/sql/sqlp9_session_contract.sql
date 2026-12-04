@@ -35,7 +35,7 @@ USE db extra;
 
 -- query 5
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET GLOBAL query_timeout = 1;
+SET GLOBAL query_max_run_time = '1s';
 
 -- query 6
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
@@ -60,7 +60,7 @@ SAVEPOINT before_publish;
 -- query 11
 -- The retired comma assignment is rejected before any statement change.
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET query_timeout = 1, autocommit = OFF;
+SET query_max_run_time = '1s', autocommit = OFF;
 
 -- query 12
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
@@ -112,11 +112,11 @@ WITH SESSION no_such_property = 1 SELECT CAST(1 AS integer);
 
 -- query 24
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET LOCAL pipeline_dop = 1;
+SET LOCAL novarocks_pipeline_dop = 1;
 
 -- query 25
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET pipeline_dop = 1;
+SET novarocks_pipeline_dop = 1;
 
 -- query 26
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

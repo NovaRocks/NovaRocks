@@ -45,7 +45,7 @@ FROM ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0};
 -- @result_contains="given": List(Utf8
 -- @result_contains="prefix": List(Utf8
 -- @result_contains="suffix": List(Utf8
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT filter(name, x -> x."user" = 'official')[1].family AS family_name
 FROM ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0};
 DROP TABLE ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0} ;

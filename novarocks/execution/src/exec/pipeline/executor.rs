@@ -203,7 +203,6 @@ impl PreparedPipelineExecution {
         RunningPipelineExecution {
             completion,
             task_ctx,
-            runtime_state,
             submitted_driver_count,
         }
     }
@@ -213,7 +212,6 @@ impl PreparedPipelineExecution {
 pub(crate) struct RunningPipelineExecution {
     completion: Arc<DriverGroupCompletion>,
     task_ctx: Arc<TaskContext>,
-    runtime_state: Arc<RuntimeState>,
     submitted_driver_count: usize,
 }
 
@@ -248,37 +246,7 @@ impl RunningPipelineExecution {
 
     /// Drain submitted drivers and return their local terminal result.
     pub(crate) fn join(&self) -> ExecutionResult<()> {
-        let timeout_error = self
-            .runtime_state
-            .query_options()
-            .and_then(|opts| opts.query_timeout)
-            .filter(|secs| *secs > 0)
-            .map(|secs| {
-                crate::runtime::task::ExecutionFailure::from(
-                    super::driver_failure::DriverFailure::DeadlineExceeded(
-                        novarocks_failure_contract::BoundedDetail::truncating_display(
-                            format_args!("query timed out after {} ms", i64::from(secs) * 1000),
-                        ),
-                    ),
-                )
-            });
-        let result = match timeout_error {
-            Some(err) => {
-                let timeout = Duration::from_secs(
-                    self.runtime_state
-                        .query_options()
-                        .and_then(|opts| opts.query_timeout)
-                        .expect("timeout was checked") as u64,
-                );
-                let task_ctx = Arc::clone(&self.task_ctx);
-                let timeout_error = err.clone();
-                self.completion
-                    .wait_timeout_with_local_cancel(timeout, err, move || {
-                        task_ctx.set_final_status(timeout_error);
-                    })
-            }
-            None => self.completion.wait(),
-        };
+        let result = self.completion.wait();
         if let Err(err) = &result {
             self.task_ctx.set_final_status(err.clone());
         }
@@ -901,6 +869,7 @@ mod tests {
 
     use super::{
         PreparedPipelineExecution, prepare_compiled_program_pipeline_execution_with_profiler,
+        test_driver_executor,
     };
     use crate::exec::pipeline::operator_factory::OperatorFactory;
 
@@ -2016,7 +1985,7 @@ mod tests {
             None,
         );
         let schedule_state = driver.schedule_state();
-        let running = manually_prepared_execution(driver, runtime_state, None).start();
+        let running = manually_prepared_execution(driver, Arc::clone(&runtime_state), None).start();
 
         let deadline = Instant::now() + Duration::from_secs(1);
         while !schedule_state.is_in_blocked() && Instant::now() < deadline {
@@ -2028,7 +1997,7 @@ mod tests {
             schedule_state.is_in_blocked(),
             observable.num_observers(),
             running.conclusion(),
-            running.runtime_state.error()
+            runtime_state.error()
         );
         assert!(
             matches!(
@@ -2057,10 +2026,29 @@ mod tests {
     }
 
     #[test]
-    fn running_pipeline_timeout_wakes_parked_driver_then_drains() {
+    fn query_deadline_wakes_driver_even_without_join() {
+        assert_query_deadline_wakes_driver(false, true);
+    }
+
+    #[test]
+    fn replay_shortens_the_deadline_of_an_already_parked_driver() {
+        assert_query_deadline_wakes_driver(true, true);
+    }
+
+    #[test]
+    fn inherited_root_deadline_wakes_driver_with_synthetic_options() {
+        assert_query_deadline_wakes_driver(false, false);
+    }
+
+    fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bool) {
+        let initial = Duration::from_secs(if replay { 60 } else { 1 });
+        let query_max_run_time_ms = carries_session_run_time.then_some(initial.as_secs() * 1_000);
+        let deadline =
+            crate::runtime::query_options::InstalledQueryDeadline::new(Instant::now() + initial);
         let runtime_state = Arc::new(RuntimeState::for_local_execution(
             Some(QueryOptions {
-                query_timeout: Some(1),
+                query_max_run_time_ms,
+                query_deadline: Some(deadline.clone()),
                 ..Default::default()
             }),
             None,
@@ -2096,11 +2084,11 @@ mod tests {
         }
         assert!(
             schedule_state.is_in_blocked(),
-            "timeout driver must be parked before join: parked={} observers={} conclusion={:?} error={:?}",
+            "driver must be parked before the deadline: parked={} observers={} conclusion={:?} error={:?}",
             schedule_state.is_in_blocked(),
             observable.num_observers(),
             running.conclusion(),
-            running.runtime_state.error()
+            runtime_state.error()
         );
         assert!(
             matches!(
@@ -2110,38 +2098,34 @@ mod tests {
             "the parked driver owns the source's only scoped wake slot"
         );
 
-        let (result_tx, result_rx) = mpsc::sync_channel(1);
-        let join = std::thread::spawn(move || {
-            result_tx
-                .send(running.join())
-                .expect("test receiver remains available");
-        });
-        let initial_result = result_rx.recv_timeout(Duration::from_millis(1_250));
-        let returned_before_cleanup = initial_result.is_ok();
-
-        if schedule_state.is_in_blocked() {
-            runtime_state
-                .error_state()
-                .set_error(novarocks_functions::KernelFailure::Internal(
-                    novarocks_functions::KernelDiagnostic::new("test cleanup after timeout"),
-                ));
+        if replay {
+            let expired = Instant::now();
+            assert!(deadline.shorten(expired));
+            assert!(!deadline.shorten(expired + initial));
+            test_driver_executor().query_deadline_shortened(&deadline);
+        }
+        let observe_by = Instant::now() + Duration::from_secs(2);
+        while running.stopped_fact().is_none() && Instant::now() < observe_by {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stopped = running.stopped_fact();
+        if stopped.is_none() {
+            running.cancel(crate::runtime::task::TaskCancelDetail::new(
+                "test cleanup after deadline".to_owned(),
+            ));
             ready.store(true, Ordering::Release);
-            let notifier = observable.defer_notify();
-            notifier.arm();
+            observable.notify_observers();
         }
 
-        let result = initial_result
-            .or_else(|_| result_rx.recv_timeout(Duration::from_secs(1)))
-            .expect("timeout must wake the parked driver and finish join");
-        join.join().expect("join thread must not panic");
-
-        assert!(
-            returned_before_cleanup,
-            "timeout must wake the parked driver without test-side recovery"
-        );
+        let fact = stopped.expect("the deadline must wake the driver and obtain actual exit");
+        let result = running.join();
+        assert_eq!(fact.conclusion(), result);
+        let detail = query_max_run_time_ms
+            .map(|timeout_ms| format!("query timed out after {timeout_ms} ms"))
+            .unwrap_or_else(|| "query deadline elapsed".to_owned());
         assert_eq!(
             result.map_err(|source| source.detail().to_owned()),
-            Err("query timed out after 1000 ms".to_owned())
+            Err(detail)
         );
         assert!(
             !schedule_state.is_in_blocked(),

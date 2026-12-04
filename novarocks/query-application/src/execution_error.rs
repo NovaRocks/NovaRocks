@@ -201,6 +201,20 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
                 == novarocks_function_contract::kernel_failure::UNKNOWN_EPOCH_TIME_ZONE
         {
             K::UnknownEpochTimeZone
+        } else if self.fact().class() == FailureClass::Unsupported
+            && self.fact().reason()
+                == novarocks_failure_contract::execution_reason::RECURSION_DEPTH_EXCEEDED
+        {
+            K::RecursionDepthExceeded
+        } else if self.fact().class() == FailureClass::Resource
+            && self.fact().reason() == novarocks_failure_contract::memory_reason::NODE_QUERY_LIMIT
+        {
+            K::ExceededLocalMemoryLimit
+        } else if self.fact().class() == FailureClass::Control
+            && self.fact().reason()
+                == novarocks_failure_contract::execution_reason::DRIVER_DEADLINE_EXCEEDED
+        {
+            K::DeadlineExceeded
         } else {
             match self.fact().class() {
                 FailureClass::Unsupported if is_compiled_capability(self) => {
@@ -292,6 +306,8 @@ pub enum SqlExecutionErrorKind {
     UnsupportedCompiledShape,
     Unsupported,
     ResourceExhausted,
+    ExceededLocalMemoryLimit,
+    RecursionDepthExceeded,
     NumericOutOfRange,
     DivisionByZero,
     InvalidCastArgument,
@@ -324,6 +340,10 @@ impl SqlExecutionErrorDescriptor {
             UnsupportedCompiledShape => ("UnsupportedCompiledShape", 1105, "HY000"),
             Unsupported => ("query.execution.unsupported", 1105, "HY000"),
             ResourceExhausted => ("query.execution.resource_exhausted", 1041, "HY000"),
+            ExceededLocalMemoryLimit => {
+                ("query.execution.exceeded_local_memory_limit", 1041, "HY000")
+            }
+            RecursionDepthExceeded => ("query.execution.recursion_depth_exceeded", 1105, "HY000"),
             NumericOutOfRange => ("query.execution.numeric_out_of_range", 1690, "22003"),
             DivisionByZero => ("query.execution.division_by_zero", 1365, "22012"),
             InvalidCastArgument => ("query.execution.invalid_cast_argument", 1105, "HY000"),
@@ -377,6 +397,9 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Unsupported).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededLocalMemoryLimit)
+        .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::RecursionDepthExceeded).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NumericOutOfRange).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::DivisionByZero).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidCastArgument).descriptor,
@@ -406,6 +429,8 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         UnsupportedCompiledShape,
         Unsupported,
         ResourceExhausted,
+        ExceededLocalMemoryLimit,
+        RecursionDepthExceeded,
         NumericOutOfRange,
         DivisionByZero,
         InvalidCastArgument,

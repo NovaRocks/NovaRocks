@@ -34,7 +34,7 @@ INSERT INTO ${case_db}.explain_logical_r VALUES ROW(1, 100), ROW(3, 300);
 -- @result_contains=0:SCAN
 -- @result_not_contains=PLAN FRAGMENT
 -- @result_not_contains=HASH JOIN
-EXPLAIN WITH SESSION explain_detail = 'LOGICAL'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'LOGICAL'
 SELECT l.k, r.v
 FROM ${case_db}.explain_logical_l l
 INNER JOIN ${case_db}.explain_logical_r r ON l.k = r.k;

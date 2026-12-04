@@ -42,7 +42,7 @@ FROM (
 WHERE rk <= 2
 ORDER BY region, amount DESC;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 1b: rule OFF — EXPLAIN must NOT show partition_limit token.
 -- Result rows must be identical to Case 1a.
@@ -56,7 +56,7 @@ FROM (
 WHERE rk <= 2
 ORDER BY region, amount DESC;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- Case 2: row_number() <= 1 fires with topn_type=ROW_NUMBER.
 -- @explain_contains=partition_limit=1 topn_type=ROW_NUMBER

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::analysis::cte::CTERegistry;
+use crate::analysis::cte::{CTERegistry, CteDefinitionKind};
 use crate::analysis::*;
 use crate::column_id::ColumnRefFactory;
 use crate::compiler::SqlCompileError;
@@ -23,7 +23,7 @@ use crate::planner::logical::*;
 use crate::planner::payload::*;
 use novarocks_type_contract::PureCompileControl;
 
-use super::output::adapt_plan_output_with_qualifier;
+use super::output::{adapt_plan_output, adapt_plan_output_with_qualifier, plan_output_columns};
 use super::query::plan_scoped_query;
 
 // ---------------------------------------------------------------------------
@@ -216,16 +216,35 @@ pub(super) fn plan_relation_scoped(
             alias,
             output_columns,
             producer_column_ids,
-        } => Ok(LogicalPlanNode::new(
-            LogicalPlanKind::CTEConsume(PlanCTEConsumeNode {
-                cte_id,
-                alias,
-                output_columns: crate::analysis::schema::planner_columns(&output_columns),
-                producer_column_ids,
-            }),
-            vec![],
-            None,
-        )),
+        } => {
+            let output_columns = crate::analysis::schema::planner_columns(&output_columns);
+            if let Some(input) = cte_registry
+                .get(cte_id)
+                .filter(|entry| entry.kind == CteDefinitionKind::IndependentRecursiveInput)
+            {
+                // Emit the original private recipe exactly at its use. An
+                // ordinary CTE producer would own a separately demanded stream.
+                control.checkpoint(novarocks_type_contract::CompilePhase::LowerProgram, 1)?;
+                let input = plan_scoped_query(
+                    input.resolved_query.clone(),
+                    cte_registry,
+                    factory,
+                    control,
+                )?;
+                return adapt_plan_output_with_qualifier(input, &output_columns, Some(&alias))
+                    .map_err(SqlCompileError::Compilation);
+            }
+            Ok(LogicalPlanNode::new(
+                LogicalPlanKind::CTEConsume(PlanCTEConsumeNode {
+                    cte_id,
+                    alias,
+                    output_columns,
+                    producer_column_ids,
+                }),
+                vec![],
+                None,
+            ))
+        }
         Relation::IcebergMetadataScan(rel) => {
             plan_iceberg_metadata_scan(rel, factory).map_err(SqlCompileError::Compilation)
         }
@@ -456,6 +475,7 @@ pub(super) fn plan_set_operation_scoped(
         let ResolvedSetOp {
             kind,
             all,
+            right_recursion_probe_depth,
             left,
             right,
         } = current;
@@ -463,7 +483,13 @@ pub(super) fn plan_set_operation_scoped(
         // including nominal children and NULL neutrality. Flattening the set
         // spine must carry that declaration instead of deriving a new type
         // from Arrow carriers and erasing the original domains.
-        operations.push((kind, all, right, declared_output));
+        operations.push((
+            kind,
+            all,
+            right_recursion_probe_depth,
+            right,
+            declared_output,
+        ));
         let ResolvedQuery {
             body,
             order_by,
@@ -495,8 +521,11 @@ pub(super) fn plan_set_operation_scoped(
         };
     };
     let mut left = plan_scoped_query(base_left, cte_registry, factory, control)?;
-    while let Some((kind, all, right, output_columns)) = operations.pop() {
-        let right = plan_scoped_query(right.into_inner(), cte_registry, factory, control)?;
+    while let Some((kind, all, probe_depth, right, output_columns)) = operations.pop() {
+        let mut right = plan_scoped_query(right.into_inner(), cte_registry, factory, control)?;
+        if let Some(depth) = probe_depth {
+            right = project_recursion_probe(right, depth, factory, control)?;
+        }
         let payload = match kind {
             SetOpKind::Union => LogicalPlanKind::Union(LogicalUnionNode {
                 all,
@@ -515,6 +544,33 @@ pub(super) fn plan_set_operation_scoped(
         left = LogicalPlanNode::new(payload, vec![left, right], None);
     }
     Ok(left)
+}
+
+fn project_recursion_probe(
+    input: LogicalPlanNode,
+    depth: std::num::NonZeroU32,
+    factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    // The probe keeps the complete recursive round underneath it. Give the
+    // enclosing UNION its own projection so it can prune delivered columns
+    // without pruning the input the probe has to evaluate.
+    let mut delivered = plan_output_columns(&input)?;
+    factory.try_reserve_columns(delivered.len())?;
+    for column in &mut delivered {
+        control.checkpoint(novarocks_type_contract::CompilePhase::LowerProgram, 1)?;
+        let original = column.column_id;
+        column.column_id = factory.create(None, column.name.clone(), column.value_type.clone());
+        factory
+            .transfer_value_provenance(original, column.column_id)
+            .map_err(|error| SqlCompileError::Compilation(error.to_owned()))?;
+    }
+    let probe = LogicalPlanNode::new(
+        LogicalPlanKind::AssertOneRow(PlanAssertOneRowNode::recursion_probe(depth)),
+        vec![input],
+        None,
+    );
+    adapt_plan_output(probe, &delivered).map_err(SqlCompileError::Compilation)
 }
 
 // ---------------------------------------------------------------------------

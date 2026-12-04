@@ -69,11 +69,11 @@ EXPLAIN REFRESH MATERIALIZED VIEW pf_mv_${uuid0};
 -- @result_not_contains=__nova_base_row_id
 -- @result_contains=source: IcebergDeltaTable
 -- @result_contains=source: IcebergMvContentTarget
-SET SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_explain_detail = 'VERBOSE'
 ;
 EXPLAIN  REFRESH MATERIALIZED VIEW pf_mv_${uuid0}
 ;
-RESET SESSION explain_detail;
+RESET SESSION novarocks_explain_detail;
 
 -- query 6
 -- @cleanup=true

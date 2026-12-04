@@ -2927,7 +2927,8 @@ impl IcebergWriteSessionControl {
         } else {
             None
         };
-        let mut write_config = self.runtime.control_state().configuration().write;
+        let configuration = self.runtime.control_state().configuration();
+        let mut write_config = configuration.write;
         if let Some(value) = request
             .catalog_session
             .get(crate::catalog_config::MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY)
@@ -2945,6 +2946,14 @@ impl IcebergWriteSessionControl {
                     ));
                 }
             }
+        } else if configuration
+            .session
+            .is_private(crate::catalog_config::MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY)
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Iceberg catalog write requires a distributable value for max_partitions_per_writer",
+            ));
         }
         let material = IcebergSessionMaterial {
             write_binding: self.adapter.binding().clone(),

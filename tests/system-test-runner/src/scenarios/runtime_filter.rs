@@ -654,7 +654,7 @@ fn run_ncp5_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Resul
 
         rf_execute(
             control,
-            "SET SESSION enable_global_runtime_filter = false",
+            "SET SESSION enable_dynamic_filtering = false",
             deadline,
         )
         .context("disable Runtime Filter for NCP-5 baseline")?;
@@ -664,7 +664,7 @@ fn run_ncp5_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Resul
 
         rf_execute(
             control,
-            "SET SESSION enable_global_runtime_filter = true",
+            "SET SESSION enable_dynamic_filtering = true",
             deadline,
         )
         .context("enable Runtime Filter for NCP-5 candidate")?;
@@ -1351,7 +1351,7 @@ fn create_hadoop_catalog(
 fn configure_broadcast_runtime_filter(control: &mut SqlSession, deadline: Instant) -> Result<()> {
     configure_runtime_filter(
         control,
-        "SET SESSION cbo_broadcast_node_mem_budget_bytes = 10737418240",
+        "SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 10737418240",
         deadline,
     )
 }
@@ -1359,7 +1359,7 @@ fn configure_broadcast_runtime_filter(control: &mut SqlSession, deadline: Instan
 fn configure_partitioned_runtime_filter(control: &mut SqlSession, deadline: Instant) -> Result<()> {
     configure_runtime_filter(
         control,
-        "SET SESSION cbo_broadcast_node_mem_budget_bytes = 0",
+        "SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0",
         deadline,
     )
 }
@@ -1370,10 +1370,10 @@ fn configure_runtime_filter(
     deadline: Instant,
 ) -> Result<()> {
     for setting in [
-        "SET SESSION global_runtime_filter_build_max_size = 10737418240",
-        "SET SESSION global_runtime_filter_probe_min_selectivity = 0.0",
+        "SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240",
+        "SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0",
         join_distribution,
-        "SET SESSION disable_optimizer_rules = ''",
+        "SET SESSION novarocks_disable_optimizer_rules = ''",
     ] {
         rf_execute(control, setting, deadline)
             .with_context(|| format!("configure Runtime Filter setting {setting}"))?;
@@ -1399,7 +1399,7 @@ fn assert_partitioned_runtime_filter_plan(
     let explain: Vec<String> = rf_execute(
         control,
         format!(
-            "EXPLAIN WITH SESSION explain_detail = 'VERBOSE' {}",
+            "EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' {}",
             runtime_filter_count_query(tables)
         ),
         deadline,

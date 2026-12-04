@@ -503,6 +503,7 @@ pub(crate) fn compose_backend_server_config(
         function_set,
         memory_authority: std::sync::Arc::clone(&memory_authority),
         query_work_limit: Some(query_work_limit),
+        node_query_limit: runtime_config.memory.prepared_node_query_limit,
         native_transport: backend_native_transport(native_trust.transport()),
         native_ingress: runtime_config.native_ingress.to_adapter_config(),
         frontend_endpoint,
@@ -687,7 +688,14 @@ pub(crate) fn compose_frontend_role_config(
         novarocks_functions::ConstantValidation::INPUT_DERIVED,
         static_plan.frontend_carrier(),
         std::sync::Arc::new(static_plan.frontend_required_constant_interpreter()),
-        std::sync::Arc::new(provider_manifest.compose_session_property_registry()?),
+        std::sync::Arc::new(
+            provider_manifest.compose_configured_session_property_registry(
+                config
+                    .prepared_session_defaults
+                    .clone()
+                    .context("frontend session defaults were not prepared by the role directory")?,
+            )?,
+        ),
     )
     .with_default_statement_time_zone(default_time_zone)
     .with_catalog_desired_state_source(catalog_source)

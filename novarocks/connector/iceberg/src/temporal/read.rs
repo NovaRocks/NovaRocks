@@ -15,31 +15,30 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{alloc::Layout, collections::HashSet, ops::Range, sync::Arc};
 
 use arrow::array::{
-    Array, ArrayRef, FixedSizeBinaryBuilder, Float32Array, Float64Array, ListArray, MapArray,
-    StructArray, Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
-    make_array,
+    Array, ArrayRef, FixedSizeBinaryArray, Float32Array, Float64Array, Int64Array, ListArray,
+    MapArray, StructArray, Time64MicrosecondArray, TimestampMicrosecondArray,
+    TimestampNanosecondArray, make_array,
 };
-use arrow::buffer::OffsetBuffer;
+use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, FieldRef, Fields, TimeUnit};
 use arrow::row::{RowConverter, SortField};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_type_contract::{TemporalCarrier, TemporalType};
 use novarocks_value_arrays::{
-    decode::PreparedTemporalArray, reachability::SelectionSet, visit_reachable_child_rows_observed,
+    ValueFailure, control::Allocation, decode::PreparedTemporalArray, reachability::SelectionSet,
+    visit_reachable_child_rows_observed,
 };
 
 use crate::iceberg::spec::Type;
 
-type ConvertTemporalLeaf<C> = fn(
-    &ArrayRef,
-    TemporalType,
-    &str,
-    Option<&SelectionSet>,
-    &mut C,
-) -> Result<ArrayRef, ConnectorError>;
+struct TemporalConversion<'a, 'allocation> {
+    check_active: &'a mut dyn FnMut() -> Result<(), ConnectorError>,
+    allocation: &'a mut Allocation<'allocation, ConnectorError>,
+    writing: bool,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum TemporalReadProjection {
@@ -211,31 +210,66 @@ impl TemporalReadProjection {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn materialize(
         &self,
         input: ArrayRef,
         path: &str,
         check_active: &mut impl FnMut() -> Result<(), ConnectorError>,
     ) -> Result<ArrayRef, ConnectorError> {
-        self.convert(&input, path, None, check_active, read_leaf, false)
+        self.materialize_with_allocation(input, path, check_active, &mut allocate_direct)
     }
 
-    pub(crate) fn write(&self, input: &ArrayRef, path: &str) -> Result<ArrayRef, ConnectorError> {
-        self.convert(input, path, None, &mut || Ok(()), write_leaf, true)
+    pub(crate) fn materialize_with_allocation(
+        &self,
+        input: ArrayRef,
+        path: &str,
+        check_active: &mut impl FnMut() -> Result<(), ConnectorError>,
+        allocation: &mut Allocation<'_, ConnectorError>,
+    ) -> Result<ArrayRef, ConnectorError> {
+        self.convert(
+            &input,
+            path,
+            None,
+            &mut TemporalConversion {
+                check_active,
+                allocation,
+                writing: false,
+            },
+        )
     }
 
-    fn convert<C: FnMut() -> Result<(), ConnectorError>>(
+    pub(crate) fn write_with_allocation(
+        &self,
+        input: &ArrayRef,
+        path: &str,
+        allocation: &mut Allocation<'_, ConnectorError>,
+    ) -> Result<ArrayRef, ConnectorError> {
+        self.convert(
+            input,
+            path,
+            None,
+            &mut TemporalConversion {
+                check_active: &mut || Ok(()),
+                allocation,
+                writing: true,
+            },
+        )
+    }
+
+    fn convert(
         &self,
         input: &ArrayRef,
         path: &str,
         reachable: Option<&SelectionSet>,
-        check_active: &mut C,
-        leaf: ConvertTemporalLeaf<C>,
-        writing: bool,
+        conversion: &mut TemporalConversion<'_, '_>,
     ) -> Result<ArrayRef, ConnectorError> {
         match self {
             Self::Identity => Ok(input.clone()),
-            Self::Leaf(declaration) => leaf(input, *declaration, path, reachable, check_active),
+            Self::Leaf(declaration) if conversion.writing => {
+                write_leaf(input, *declaration, path, reachable, conversion)
+            }
+            Self::Leaf(declaration) => read_leaf(input, *declaration, path, reachable, conversion),
             Self::Struct(children) => {
                 let array = input
                     .as_any()
@@ -244,8 +278,9 @@ impl TemporalReadProjection {
                 if array.num_columns() != children.len() {
                     return Err(layout_error(path));
                 }
-                let mut columns = Vec::with_capacity(children.len());
-                let mut fields = Vec::with_capacity(children.len());
+                (conversion.check_active)()?;
+                let mut columns = reserve_vec(children.len(), conversion.allocation)?;
+                let mut fields = reserve_vec(children.len(), conversion.allocation)?;
                 for (ordinal, ((projection, column), field)) in children
                     .iter()
                     .zip(array.columns())
@@ -257,15 +292,8 @@ impl TemporalReadProjection {
                     } else {
                         let child_path = format!("{path}.{}", field.name());
                         let rows =
-                            child_rows(input, reachable, ordinal, 0..column.len(), check_active)?;
-                        projection.convert(
-                            column,
-                            &child_path,
-                            Some(&rows),
-                            check_active,
-                            leaf,
-                            writing,
-                        )?
+                            child_rows(input, reachable, ordinal, 0..column.len(), conversion)?;
+                        projection.convert(column, &child_path, Some(&rows), conversion)?
                     };
                     fields.push(projected_field(field, &column));
                     columns.push(column);
@@ -289,17 +317,10 @@ impl TemporalReadProjection {
                     .ok_or_else(|| layout_error(path))?;
                 let child_path = format!("{path}.{}", field.name());
                 let (offsets, span) =
-                    trim_offsets(array.offsets(), array.values().len(), path, check_active)?;
-                let rows = child_rows(input, reachable, 0, span.clone(), check_active)?;
+                    trim_offsets(array.offsets(), array.values().len(), path, conversion)?;
+                let rows = child_rows(input, reachable, 0, span.clone(), conversion)?;
                 let original = array.values().slice(span.start, span.len());
-                let values = element.convert(
-                    &original,
-                    &child_path,
-                    Some(&rows),
-                    check_active,
-                    leaf,
-                    writing,
-                )?;
+                let values = element.convert(&original, &child_path, Some(&rows), conversion)?;
                 let array = ListArray::try_new(
                     projected_field(field, &values),
                     offsets,
@@ -320,23 +341,16 @@ impl TemporalReadProjection {
                     .as_any()
                     .downcast_ref::<MapArray>()
                     .ok_or_else(|| layout_error(path))?;
-                let validate_keys = writing && *check_keys;
+                let validate_keys = conversion.writing && *check_keys;
                 if entries.is_identity() && !validate_keys {
                     return Ok(input.clone());
                 }
                 let child_path = format!("{path}.{}", field.name());
                 let (offsets, span) =
-                    trim_offsets(array.offsets(), array.entries().len(), path, check_active)?;
-                let rows = child_rows(input, reachable, 0, span.clone(), check_active)?;
+                    trim_offsets(array.offsets(), array.entries().len(), path, conversion)?;
+                let rows = child_rows(input, reachable, 0, span.clone(), conversion)?;
                 let original: ArrayRef = Arc::new(array.entries().slice(span.start, span.len()));
-                let entries = entries.convert(
-                    &original,
-                    &child_path,
-                    Some(&rows),
-                    check_active,
-                    leaf,
-                    writing,
-                )?;
+                let entries = entries.convert(&original, &child_path, Some(&rows), conversion)?;
                 let entries_field = projected_field(field, &entries);
                 let entries = entries
                     .as_any()
@@ -394,7 +408,7 @@ fn trim_offsets(
     offsets: &OffsetBuffer<i32>,
     child_len: usize,
     path: &str,
-    check_active: &mut impl FnMut() -> Result<(), ConnectorError>,
+    conversion: &mut TemporalConversion<'_, '_>,
 ) -> Result<(OffsetBuffer<i32>, Range<usize>), ConnectorError> {
     let start = usize::try_from(offsets[0]).map_err(|_| layout_error(path))?;
     let end = usize::try_from(offsets.last()).map_err(|_| layout_error(path))?;
@@ -405,12 +419,10 @@ fn trim_offsets(
     if start == 0 {
         return Ok((offsets.clone(), span));
     }
-    let mut rebased = Vec::new();
-    rebased.try_reserve_exact(offsets.len()).map_err(|error| {
-        ConnectorError::new(ConnectorErrorKind::ResourceExhausted, error.to_string())
-    })?;
+    (conversion.check_active)()?;
+    let mut rebased = reserve_vec(offsets.len(), conversion.allocation)?;
     for offset in offsets.chunks(256) {
-        check_active()?;
+        (conversion.check_active)()?;
         rebased.extend(offset.iter().map(|value| *value - offsets[0]));
     }
     Ok((OffsetBuffer::new(rebased.into()), span))
@@ -542,12 +554,21 @@ fn child_rows(
     reachable: Option<&SelectionSet>,
     ordinal: usize,
     span: Range<usize>,
-    check_active: &mut impl FnMut() -> Result<(), ConnectorError>,
+    conversion: &mut TemporalConversion<'_, '_>,
 ) -> Result<SelectionSet, ConnectorError> {
     let resource = |error: novarocks_value_arrays::ValueError| {
         ConnectorError::new(ConnectorErrorKind::ResourceExhausted, error.to_string())
     };
-    let mut rows = SelectionSet::try_new(span.len()).map_err(resource)?;
+    let check_active = &mut *conversion.check_active;
+    check_active()?;
+    let mut rows =
+        SelectionSet::try_new_with_allocation(span.len(), conversion.allocation, &mut |_| {
+            check_active()
+        })
+        .map_err(|error| match error {
+            ValueFailure::Caller(error) => error,
+            ValueFailure::Value(error) => resource(error),
+        })?;
     let parents =
         (0..input.len()).filter(|row| reachable.is_none_or(|reachable| reachable.contains(*row)));
     visit_reachable_child_rows_observed(
@@ -567,10 +588,8 @@ fn child_rows(
         },
     )
     .map_err(|error| match error {
-        novarocks_value_arrays::ValueFailure::Caller(error) => error,
-        novarocks_value_arrays::ValueFailure::Value(error) => {
-            layout_error_detail("nested temporal", error)
-        }
+        ValueFailure::Caller(error) => error,
+        ValueFailure::Value(error) => layout_error_detail("nested temporal", error),
     })?;
     Ok(rows)
 }
@@ -580,7 +599,7 @@ fn read_leaf(
     declaration: TemporalType,
     path: &str,
     reachable: Option<&SelectionSet>,
-    check_active: &mut impl FnMut() -> Result<(), ConnectorError>,
+    conversion: &mut TemporalConversion<'_, '_>,
 ) -> Result<ArrayRef, ConnectorError> {
     if !super::matches_read_storage_layout(declaration, input.data_type()) {
         return Err(layout_error(path));
@@ -605,6 +624,8 @@ fn read_leaf(
         }
         _ => return Err(layout_error(path)),
     };
+    let check_active = &mut *conversion.check_active;
+    check_active()?;
     let mut value_at =
         |row| -> Result<Option<TemporalCarrier>, ConnectorError> {
             if row % 256 == 0 {
@@ -629,31 +650,45 @@ fn read_leaf(
 
     match declaration.carrier() {
         DataType::Int64 => {
-            let mut builder = arrow::array::Int64Builder::with_capacity(input.len());
+            let mut values = reserve_vec(input.len(), conversion.allocation)?;
             for row in 0..input.len() {
                 match value_at(row)? {
-                    Some(TemporalCarrier::I64(value)) => builder.append_value(value),
-                    None => builder.append_null(),
+                    Some(TemporalCarrier::I64(value)) => values.push(value),
+                    None => values.push(0),
                     _ => return Err(layout_error(path)),
                 }
             }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
+            Ok(Arc::new(Int64Array::new(
+                ScalarBuffer::from(values),
+                input.nulls().cloned(),
+            )))
         }
         DataType::FixedSizeBinary(width) => {
-            let mut builder = FixedSizeBinaryBuilder::with_capacity(input.len(), width);
+            let value_width = usize::try_from(width).map_err(|_| layout_error(path))?;
+            let bytes = input
+                .len()
+                .checked_mul(value_width)
+                .ok_or_else(temporal_layout_overflow)?;
+            let mut values = reserve_vec(bytes, conversion.allocation)?;
             for row in 0..input.len() {
                 match value_at(row)? {
-                    Some(TemporalCarrier::Wide(value)) => builder
-                        .append_value(value)
-                        .map_err(|error| layout_error_detail(path, error))?,
-                    Some(TemporalCarrier::ZonedTimestamp(value)) => builder
-                        .append_value(value)
-                        .map_err(|error| layout_error_detail(path, error))?,
-                    None => builder.append_null(),
+                    Some(TemporalCarrier::Wide(value)) if value.len() == value_width => {
+                        values.extend_from_slice(&value);
+                    }
+                    Some(TemporalCarrier::ZonedTimestamp(value)) if value.len() == value_width => {
+                        values.extend_from_slice(&value);
+                    }
+                    None => values.resize(values.len() + value_width, 0),
                     _ => return Err(layout_error(path)),
                 }
             }
-            Ok(Arc::new(builder.finish()))
+            let array = FixedSizeBinaryArray::try_new(
+                width,
+                Buffer::from_vec(values),
+                input.nulls().cloned(),
+            )
+            .map_err(|error| layout_error_detail(path, error))?;
+            Ok(Arc::new(array))
         }
         _ => Err(layout_error(path)),
     }
@@ -681,45 +716,92 @@ fn write_leaf(
     declaration: TemporalType,
     path: &str,
     reachable: Option<&SelectionSet>,
-    check_active: &mut impl FnMut() -> Result<(), ConnectorError>,
+    conversion: &mut TemporalConversion<'_, '_>,
 ) -> Result<ArrayRef, ConnectorError> {
     let prepared = PreparedTemporalArray::bind(declaration, input.as_ref(), true)
         .map_err(|error| layout_error_detail(path, error))?;
-    let values = (0..input.len())
-        .map(|row| {
-            if row % 256 == 0 {
-                check_active()?;
-            }
-            if input.is_null(row) {
-                return Ok(None);
-            }
-            if reachable.is_some_and(|reachable| !reachable.contains(row)) {
-                return Ok(Some(0));
-            }
-            let invalid = |error: &dyn std::fmt::Display| {
-                ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    format!("Iceberg temporal field `{path}` cannot be written: {error}"),
-                )
-            };
-            let value = prepared.value(row).map_err(|error| invalid(&error))?;
-            value
-                .map(|value| super::to_storage(declaration, value).map_err(|error| invalid(&error)))
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, ConnectorError>>()?;
+    let mut values = reserve_vec(input.len(), conversion.allocation)?;
+    for row in 0..input.len() {
+        if (row % 256) == 0 {
+            (conversion.check_active)()?;
+        }
+        if input.is_null(row) || reachable.is_some_and(|reachable| !reachable.contains(row)) {
+            values.push(0);
+            continue;
+        }
+        let invalid = |error: &dyn std::fmt::Display| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                format!("Iceberg temporal field `{path}` cannot be written: {error}"),
+            )
+        };
+        let value = prepared
+            .value(row)
+            .map_err(|error| invalid(&error))?
+            .ok_or_else(|| layout_error(path))?;
+        values.push(super::to_storage(declaration, value).map_err(|error| invalid(&error))?);
+    }
+    let values = ScalarBuffer::from(values);
+    let nulls = input.nulls().cloned();
     Ok(match storage_layout(declaration) {
         DataType::Time64(TimeUnit::Microsecond) => {
-            Arc::new(Time64MicrosecondArray::from(values)) as ArrayRef
+            Arc::new(Time64MicrosecondArray::new(values, nulls)) as ArrayRef
         }
         DataType::Timestamp(TimeUnit::Microsecond, zone) => {
-            Arc::new(TimestampMicrosecondArray::from(values).with_timezone_opt(zone)) as ArrayRef
+            Arc::new(TimestampMicrosecondArray::new(values, nulls).with_timezone_opt(zone))
         }
         DataType::Timestamp(TimeUnit::Nanosecond, zone) => {
-            Arc::new(TimestampNanosecondArray::from(values).with_timezone_opt(zone)) as ArrayRef
+            Arc::new(TimestampNanosecondArray::new(values, nulls).with_timezone_opt(zone))
         }
         _ => unreachable!("only an Iceberg temporal primitive creates a storage projection"),
     })
+}
+
+#[cfg(test)]
+fn allocate_direct(_: Layout, allocate: &mut dyn FnMut() -> bool) -> Result<(), ConnectorError> {
+    allocate();
+    Ok(())
+}
+
+fn reserve_vec<T>(
+    count: usize,
+    allocation: &mut Allocation<'_, ConnectorError>,
+) -> Result<Vec<T>, ConnectorError> {
+    let mut values = Vec::new();
+    let layout = Layout::array::<T>(count).map_err(|_| temporal_layout_overflow())?;
+    if layout.size() == 0 {
+        return Ok(values);
+    }
+    let mut reserved = None;
+    let admission = allocation(layout, &mut || {
+        assert!(
+            reserved.is_none(),
+            "one original temporal buffer allocation"
+        );
+        let result = values.try_reserve_exact(count);
+        let succeeded = result.is_ok();
+        reserved = Some(result);
+        succeeded
+    });
+    if let Some(Err(error)) = reserved {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::ResourceExhausted,
+            error.to_string(),
+        ));
+    }
+    admission?;
+    assert!(
+        reserved.is_some(),
+        "admitted temporal allocation ran its original step"
+    );
+    Ok(values)
+}
+
+fn temporal_layout_overflow() -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::ResourceExhausted,
+        "Iceberg temporal buffer size exceeds its addressable layout",
+    )
 }
 
 fn layout_error(path: &str) -> ConnectorError {
@@ -776,6 +858,58 @@ mod tests {
     }
 
     #[test]
+    fn temporal_projection_admits_read_and_write_values_and_keeps_source_nulls() {
+        let projection =
+            TemporalReadProjection::from_type(&Type::Primitive(PrimitiveType::Timestamptz));
+        let source =
+            TimestampMicrosecondArray::from(vec![Some(14), Some(-1), None]).with_timezone_utc();
+        let input: ArrayRef = Arc::new(source.slice(1, 2));
+        let mut rejected = 0;
+        let error = projection
+            .materialize_with_allocation(
+                input.clone(),
+                "zoned",
+                &mut || Ok(()),
+                &mut |layout, _| {
+                    assert_eq!(layout, Layout::array::<u8>(28).unwrap());
+                    rejected += 1;
+                    Err(ConnectorError::new(
+                        ConnectorErrorKind::ResourceExhausted,
+                        "denied",
+                    ))
+                },
+            )
+            .unwrap_err();
+        assert_eq!(rejected, 1);
+        assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+        assert_eq!(error.message(), "denied");
+
+        let canonical = projection
+            .materialize(input.clone(), "zoned", &mut || Ok(()))
+            .unwrap();
+        let mut admitted = 0;
+        let stored = projection
+            .write_with_allocation(&canonical, "zoned", &mut |layout, allocate| {
+                assert_eq!(layout, Layout::array::<i64>(2).unwrap());
+                admitted += 1;
+                assert!(allocate());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(admitted, 1);
+        let stored = stored
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .unwrap();
+        assert_eq!(stored.value(0), -1);
+        let input_nulls = input.nulls().unwrap();
+        for nulls in [canonical.nulls().unwrap(), stored.nulls().unwrap()] {
+            assert_eq!(nulls, input_nulls);
+            assert!(nulls.buffer().ptr_eq(input_nulls.buffer()));
+        }
+    }
+
+    #[test]
     fn temporal_projection_rejects_map_keys_collapsed_to_the_same_storage_value() {
         let map_type = Type::Map(MapType::new(
             NestedField::map_key_element(2, Type::Primitive(PrimitiveType::Timestamp)).into(),
@@ -805,7 +939,7 @@ mod tests {
             false,
         ));
         let error = TemporalReadProjection::from_type(&map_type)
-            .write(&array, "payload")
+            .write_with_allocation(&array, "payload", &mut allocate_direct)
             .unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert!(error.message().contains("duplicate MAP keys"));
@@ -826,9 +960,27 @@ mod tests {
             None,
         );
         let selected: ArrayRef = Arc::new(source.slice(1, 1));
+        let mut layouts = Vec::new();
         let output = TemporalReadProjection::from_type(&list_type)
-            .materialize(selected, "clock", &mut || Ok(()))
+            .materialize_with_allocation(
+                selected,
+                "clock",
+                &mut || Ok(()),
+                &mut |layout, allocate| {
+                    layouts.push(layout);
+                    assert!(allocate());
+                    Ok(())
+                },
+            )
             .unwrap();
+        assert_eq!(
+            layouts,
+            [
+                Layout::array::<i32>(2).unwrap(),
+                Layout::array::<u64>(1).unwrap(),
+                Layout::array::<u8>(28).unwrap(),
+            ]
+        );
         let list = output.as_any().downcast_ref::<ListArray>().unwrap();
         assert_eq!(list.value_offsets(), &[0, 2]);
         assert_eq!(list.values().len(), 2);

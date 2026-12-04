@@ -17,21 +17,54 @@
 
 //! CTE (Common Table Expression) metadata types.
 //!
-//! The registry stores all non-recursive CTE definitions analyzed for the
-//! current query. Lexical visibility is tracked separately by the analyzer.
+//! The registry stores the analyzed CTE definitions and private recursion
+//! inputs. The analyzer owns lexical visibility.
 
 use super::{AnalyzedOutputField as OutputColumn, ResolvedQuery};
+use crate::analyze_error::AnalyzeError;
+use novarocks_parser::Span;
+use novarocks_type_contract::CompileControlError;
+use std::sync::Arc;
 
 /// Unique identifier for a CTE within a query.
 pub(crate) use crate::common::CteId;
 
-/// Accumulated registry of all non-recursive CTEs produced by the analyzer.
-/// The planner turns these definitions into `CTEProduce` / `CTEAnchor`
-/// structure; Cascades decides later whether to inline or reuse them.
+/// The planner turns named entries into regular CTE producers. A private
+/// prior-round entry carries the independently evaluated input at one use.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CTERegistry {
-    pub entries: Vec<CTEEntry>,
-    next_id: CteId,
+    pub entries: Vec<Arc<CTEEntry>>,
+    recursive_references: Vec<RecursiveReferences>,
+}
+
+/// The visible name still participates in normal lexical CTE resolution.
+/// Each recursive self-reference can designate its own producer within that scope.
+#[derive(Clone, Debug)]
+pub(crate) struct RecursiveReferences {
+    pub visible: CteId,
+    pub producers: Arc<[(RecursiveReferenceSite, CteId)]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RecursiveReferenceSite {
+    address: usize,
+    span: Span,
+}
+
+impl RecursiveReferenceSite {
+    pub fn new(table: &novarocks_parser::ast::Table) -> Self {
+        Self {
+            address: std::ptr::from_ref(table).addr(),
+            span: table.span,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CteDefinitionKind {
+    Named,
+    IndependentRecursiveInput,
+    RepeatableRecursiveInput,
 }
 
 impl CTERegistry {
@@ -45,20 +78,99 @@ impl CTERegistry {
         name: String,
         resolved_query: ResolvedQuery,
         output_columns: Vec<OutputColumn>,
-    ) -> CteId {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.entries.push(CTEEntry {
+    ) -> Result<CteId, AnalyzeError> {
+        self.register_definition(
+            name,
+            resolved_query,
+            output_columns,
+            CteDefinitionKind::Named,
+        )
+    }
+
+    pub fn register_recursive_input(
+        &mut self,
+        resolved_query: ResolvedQuery,
+        output_columns: Vec<OutputColumn>,
+        kind: CteDefinitionKind,
+    ) -> Result<CteId, AnalyzeError> {
+        debug_assert_ne!(kind, CteDefinitionKind::Named);
+        self.register_definition(String::new(), resolved_query, output_columns, kind)
+    }
+
+    fn register_definition(
+        &mut self,
+        name: String,
+        resolved_query: ResolvedQuery,
+        output_columns: Vec<OutputColumn>,
+        kind: CteDefinitionKind,
+    ) -> Result<CteId, AnalyzeError> {
+        let exhausted = |_| AnalyzeError::control(CompileControlError::ResourceExhausted);
+        let id = CteId::try_from(self.entries.len()).map_err(exhausted)?;
+        self.entries
+            .try_reserve(1)
+            .map_err(|_| AnalyzeError::control(CompileControlError::ResourceExhausted))?;
+        self.entries.push(Arc::new(CTEEntry {
             id,
             name,
             resolved_query,
             output_columns,
-        });
-        id
+            kind,
+        }));
+        Ok(id)
     }
 
     pub fn get(&self, id: CteId) -> Option<&CTEEntry> {
-        self.entries.iter().find(|e| e.id == id)
+        self.entries.get(id as usize).map(Arc::as_ref)
+    }
+
+    pub fn push_recursive_references(
+        &mut self,
+        references: RecursiveReferences,
+    ) -> Result<(), AnalyzeError> {
+        self.recursive_references
+            .try_reserve(1)
+            .map_err(|_| AnalyzeError::control(CompileControlError::ResourceExhausted))?;
+        self.recursive_references.push(references);
+        Ok(())
+    }
+
+    pub fn pop_recursive_references(&mut self) {
+        self.recursive_references.pop();
+    }
+
+    pub fn reference_producer(
+        &self,
+        visible: CteId,
+        table: &novarocks_parser::ast::Table,
+    ) -> Result<CteId, AnalyzeError> {
+        let scope = self
+            .recursive_references
+            .iter()
+            .rev()
+            .find(|scope| scope.visible == visible);
+        let Some(scope) = scope else {
+            return Ok(visible);
+        };
+        let actual = RecursiveReferenceSite::new(table);
+        if let Some((_, producer)) = scope
+            .producers
+            .iter()
+            .find(|(site, _)| site.address == actual.address)
+        {
+            return Ok(*producer);
+        }
+        // Subquery discovery can replay a cloned AST. Its original single
+        // source occurrence still identifies the recipe inside this scope.
+        let mut matches = scope
+            .producers
+            .iter()
+            .filter(|(site, _)| site.span == actual.span);
+        match (matches.next(), matches.next()) {
+            (Some((_, producer)), None) => Ok(*producer),
+            _ => Err(AnalyzeError::internal(
+                "recursive CTE reference has no unique prior-round binding",
+            )),
+        }
     }
 }
 
@@ -70,4 +182,5 @@ pub(crate) struct CTEEntry {
     pub name: String,
     pub resolved_query: ResolvedQuery,
     pub output_columns: Vec<OutputColumn>,
+    pub kind: CteDefinitionKind,
 }

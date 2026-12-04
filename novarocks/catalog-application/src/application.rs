@@ -57,6 +57,7 @@ pub struct CatalogConfigurationObservation {
     pub runtime: CatalogRuntimeObservation,
     pub control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
     pub configuration: Arc<crate::CatalogLogicalConfig>,
+    pub session_defaults: Arc<novarocks_spi::connector::ConnectorSessionDefaults>,
     /// The locally installed provider binding verified in this observation.
     pub binding_key: ConnectorProviderBindingKey,
 }

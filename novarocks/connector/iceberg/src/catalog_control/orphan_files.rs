@@ -41,7 +41,7 @@ use super::maintenance_error::{filesystem_failure, invalid_metadata};
 use super::statistics::scoped_cpu::{IcebergMetadataCpuOriginal, run_provider_metadata};
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;
-use crate::catalog_config::IcebergCatalogMaintenanceConfig;
+use crate::catalog_config::IcebergCatalogConfiguration;
 use crate::catalog_metadata_root::is_catalog_metadata_root;
 use crate::fs_io::{
     IcebergFsAccess, format_resolved_location, resolve_request_access_for_location,
@@ -143,7 +143,7 @@ pub(super) struct OrphanScan<'a> {
     pub(super) incarnation: ProviderBindingEpoch,
     pub(super) table_name: &'a str,
     pub(super) retention: ConnectorMaintenanceRetention,
-    pub(super) configuration: IcebergCatalogMaintenanceConfig,
+    pub(super) configuration: &'a IcebergCatalogConfiguration,
     pub(super) deletions: &'a Deletions,
 }
 
@@ -167,7 +167,10 @@ impl OrphanScan<'_> {
                 .map(String::as_str),
             self.table_name,
             self.retention,
-            self.configuration,
+            self.configuration.maintenance,
+            self.configuration.session.is_private(
+                crate::catalog_config::REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
+            ),
         )?;
         if metadata.current_snapshot().is_none() {
             return Ok(None);

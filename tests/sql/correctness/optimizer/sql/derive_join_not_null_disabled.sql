@@ -33,22 +33,22 @@ INSERT INTO ${case_db}.t_dnn_dr
 ANALYZE ${case_db}.t_dnn_dl;
 ANALYZE ${case_db}.t_dnn_dr;
 
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @result_contains=predicates: l.k IS NOT NULL
 -- @result_contains=predicates: r.k IS NOT NULL
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.v, r.v
 FROM ${case_db}.t_dnn_dl l
 INNER JOIN ${case_db}.t_dnn_dr r ON l.k = r.k;
 
-SET SESSION disable_optimizer_rules = 'DeriveJoinNotNullPredicate,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'DeriveJoinNotNullPredicate,JoinCommutativity';
 
 -- @result_not_contains=predicates: l.k IS NOT NULL
 -- @result_not_contains=predicates: r.k IS NOT NULL
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.v, r.v
 FROM ${case_db}.t_dnn_dl l
 INNER JOIN ${case_db}.t_dnn_dr r ON l.k = r.k;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

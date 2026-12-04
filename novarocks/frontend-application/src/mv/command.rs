@@ -658,7 +658,7 @@ mod tests {
         inputs.insert(
             registry
                 .prepare_sql(
-                    "explain_detail",
+                    "novarocks_explain_detail",
                     SessionPropertyValue::Varchar("LOGICAL_COSTS".into()),
                 )
                 .unwrap(),
@@ -667,7 +667,7 @@ mod tests {
         inputs.insert(
             registry
                 .prepare_sql(
-                    "explain_detail",
+                    "novarocks_explain_detail",
                     SessionPropertyValue::Varchar("CONTRACT".into()),
                 )
                 .unwrap(),

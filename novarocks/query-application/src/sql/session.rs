@@ -24,11 +24,14 @@ use novarocks_sql::compiler::SessionOptimizerSettings;
 use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 use novarocks_type_contract::StatementTimeEnvironment;
 use novarocks_types::naming::{DEFAULT_CATALOG, DEFAULT_DATABASE};
-use std::{fmt, sync::Arc};
+use std::{fmt, sync::Arc, time::Duration};
 mod property_error;
 pub mod registry;
 pub use property_error::session_property_error;
-use registry::{SessionCatalogPropertyPort, SessionPropertyInputs, SessionPropertyRegistry};
+use registry::{
+    SessionCatalogPropertyPort, SessionPropertyBaseline, SessionPropertyInputs,
+    SessionPropertyRegistry,
+};
 
 /// The connection owns input values and the derived execution projection.
 /// Runtime settings never author an explicit property override.
@@ -44,6 +47,7 @@ pub struct SessionSqlState {
     presentation: Option<ClientPresentationFamily>,
     time_zone: Option<SessionTimeZone>,
     time_zone_override: Option<SessionTimeZone>,
+    property_baseline: Option<Arc<SessionPropertyBaseline>>,
 }
 impl SessionSqlState {
     pub fn current_catalog(&self) -> Option<&str> {
@@ -126,7 +130,7 @@ impl SessionSqlState {
             current_schema: value.schema,
             presentation: Some(value.presentation),
             time_zone: value.time_zone,
-            ..Self::default()
+            ..registry.new_session_sql_state()
         };
         inputs
             .project_into(&mut state)
@@ -189,10 +193,7 @@ impl SessionSqlState {
             rebuild_system_settings |= staged.property_inputs.remove_sql_override(property);
         }
         if rebuild_system_settings {
-            // Rebuild only the execution projection from the original unset
-            // defaults and the retained validated inputs. This keeps optional
-            // settings absent and never publishes defaults as explicit values.
-            let defaults = Self::default();
+            let defaults = Self::with_property_baseline(staged.property_baseline.clone());
             staged.execution_settings = defaults.execution_settings;
             staged.optimizer_settings = defaults.optimizer_settings;
             staged.sql_semantics = defaults.sql_semantics;
@@ -204,6 +205,15 @@ impl SessionSqlState {
             staged.property_inputs = inputs;
         }
         Ok(staged)
+    }
+
+    fn with_property_baseline(baseline: Option<Arc<SessionPropertyBaseline>>) -> Self {
+        let mut state = Self::default();
+        if let Some(configured) = &baseline {
+            configured.project_into(&mut state);
+        }
+        state.property_baseline = baseline;
+        state
     }
     pub fn into_query_attempt_inputs(
         self,
@@ -276,11 +286,10 @@ impl ExplainDetail {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionExecutionSettings {
     explain_detail: ExplainDetail,
-    query_timeout_secs: Option<u64>,
+    query_max_run_time: Option<Duration>,
     query_mem_limit_bytes: Option<i64>,
 
     pipeline_dop: Option<i32>,
-    enable_parquet_reader_page_index: bool,
     enable_scan_datacache: bool,
     enable_populate_datacache: bool,
     runtime_filter_scan_wait_time_ms: Option<i64>,
@@ -297,18 +306,18 @@ impl SessionExecutionSettings {
     }
 
     pub fn set_query_mem_limit_bytes(&mut self, bytes: i64) -> Result<(), SessionSettingError> {
-        if bytes <= 0 {
-            return Err(SessionSettingError::NonPositiveQueryMemoryLimit);
+        if bytes < 0 {
+            return Err(SessionSettingError::NegativeQueryMemoryLimit);
         }
         self.query_mem_limit_bytes = Some(bytes);
         Ok(())
     }
-    pub const fn query_timeout_secs(&self) -> Option<u64> {
-        self.query_timeout_secs
+    pub const fn query_max_run_time(&self) -> Option<Duration> {
+        self.query_max_run_time
     }
 
-    pub fn set_query_timeout_secs(&mut self, seconds: u64) {
-        self.query_timeout_secs = (seconds > 0).then_some(seconds);
+    pub fn set_query_max_run_time(&mut self, duration: Duration) {
+        self.query_max_run_time = Some(duration);
     }
 
     pub const fn pipeline_dop(&self) -> Option<i32> {
@@ -317,14 +326,6 @@ impl SessionExecutionSettings {
 
     pub fn set_pipeline_dop(&mut self, value: i32) {
         self.pipeline_dop = (value > 0).then_some(value);
-    }
-
-    pub const fn enable_parquet_reader_page_index(&self) -> bool {
-        self.enable_parquet_reader_page_index
-    }
-
-    pub fn set_enable_parquet_reader_page_index(&mut self, enabled: bool) {
-        self.enable_parquet_reader_page_index = enabled;
     }
 
     pub const fn enable_scan_datacache(&self) -> bool {
@@ -377,7 +378,7 @@ impl SessionExecutionSettings {
 /// A closed validation failure for one SQL-session setting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionSettingError {
-    NonPositiveQueryMemoryLimit,
+    NegativeQueryMemoryLimit,
     NegativeRuntimeFilterScanWaitTime,
     NegativeRuntimeFilterWaitTimeout,
 }
@@ -385,8 +386,8 @@ pub enum SessionSettingError {
 impl fmt::Display for SessionSettingError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NonPositiveQueryMemoryLimit => {
-                formatter.write_str("query_mem_limit must be positive")
+            Self::NegativeQueryMemoryLimit => {
+                formatter.write_str("query_max_memory_per_node must be non-negative")
             }
             Self::NegativeRuntimeFilterScanWaitTime => {
                 formatter.write_str("runtime_filter_scan_wait_time must be non-negative")
@@ -404,6 +405,7 @@ impl std::error::Error for SessionSettingError {}
 mod tests {
     use super::{SessionExecutionSettings, SessionSettingError, SessionSqlState};
     use novarocks_types::naming::DEFAULT_DATABASE;
+    use std::time::Duration;
     #[test]
     fn default_sql_session_state_is_neutral_and_empty() {
         let state = SessionSqlState::default();
@@ -419,13 +421,13 @@ mod tests {
     #[test]
     fn preserves_session_values_before_wire_projection() {
         let mut settings = SessionExecutionSettings::default();
-        settings.set_query_timeout_secs(17);
+        settings.set_query_max_run_time(Duration::from_secs(17));
         settings.set_pipeline_dop(4);
         settings
             .set_runtime_filter_scan_wait_time_ms(0)
             .expect("zero is valid");
 
-        assert_eq!(settings.query_timeout_secs(), Some(17));
+        assert_eq!(settings.query_max_run_time(), Some(Duration::from_secs(17)));
         assert_eq!(settings.pipeline_dop(), Some(4));
         assert_eq!(settings.runtime_filter_scan_wait_time_ms(), Some(0));
     }
@@ -433,11 +435,9 @@ mod tests {
     #[test]
     fn preserves_boolean_switches() {
         let mut settings = SessionExecutionSettings::default();
-        settings.set_enable_parquet_reader_page_index(true);
         settings.set_enable_scan_datacache(true);
         settings.set_enable_populate_datacache(true);
 
-        assert!(settings.enable_parquet_reader_page_index());
         assert!(settings.enable_scan_datacache());
         assert!(settings.enable_populate_datacache());
     }

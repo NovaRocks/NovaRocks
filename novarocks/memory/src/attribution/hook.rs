@@ -27,7 +27,8 @@ use crate::observe::allocator::AllocatorSnapshot;
 use std::alloc::{GlobalAlloc, Layout};
 use std::ptr;
 /// Const construction permits installation before main. Hook paths allocate no
-/// metadata, acquire no locks, invoke no application policy and never unwind.
+/// metadata and invoke no application policy. Bound accounting may enter the
+/// Work and node-query leaves, which never allocate or call the underlying allocator.
 pub struct AttributingAllocator<A: GlobalAlloc> {
     inner: A,
     counters: BandCounters,
@@ -85,7 +86,11 @@ impl<A: GlobalAlloc> AttributingAllocator<A> {
             // owner or immortal unattributed record is held through publication.
             unsafe {
                 owner.write(p.add(layout.size()));
-                tls::add_tagged(owner, extended.size() as i64, 1);
+                if tls::redeem_prepaid_allocation(owner, layout) {
+                    tls::add_transfer(owner.split_footer().0, extended.size() as i64, 0, 1);
+                } else {
+                    tls::add_tagged(owner, extended.size() as i64, 1);
+                }
             }
         }
         p

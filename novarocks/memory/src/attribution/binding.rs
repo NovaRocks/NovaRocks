@@ -64,7 +64,10 @@ pub fn pending_bytes() -> u64 {
 /// describe facts exactly once and fit the signed 40-bit allocation count.
 #[doc(hidden)]
 pub unsafe fn publish_small(reference: RecordRef, bytes: i64, count: i64) {
-    unsafe { tls::add(reference, 0, bytes, count) };
+    unsafe {
+        tls::adjust_funded_bytes(reference, bytes);
+        tls::add(reference, 0, bytes, count);
+    }
 }
 
 /// # Safety
@@ -73,10 +76,19 @@ pub(crate) unsafe fn try_install_ambient(reference: RecordRef) -> Option<RecordR
     tls::try_replace(reference, false, false)
 }
 /// # Safety
-/// Same publication lifetime contract as publish_small; only for the positive
-/// small side of a tagged-to-small shrink, which creates no physical growth.
-pub(crate) unsafe fn publish_small_transfer(reference: RecordRef, bytes: i64, count: i64) {
-    unsafe { tls::add_transfer(reference, 0, bytes, count) };
+/// Same lifetime contract as publish_small. The tagged side already accounted
+/// for both parts of this physical resize.
+pub(crate) unsafe fn publish_small_after_tagged_resize(
+    reference: RecordRef,
+    bytes: i64,
+    count: i64,
+) {
+    if bytes > 0 {
+        // A tagged-to-small shrink cannot create a residual growth fault.
+        unsafe { tls::add_transfer(reference, 0, bytes, count) };
+    } else {
+        unsafe { tls::add(reference, 0, bytes, count) };
+    }
 }
 
 /// # Safety

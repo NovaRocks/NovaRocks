@@ -65,6 +65,8 @@ pub(super) mod constant_capacity;
 #[path = "raw_creation_controls.rs"]
 mod raw_creation_controls;
 
+mod replacement_memory;
+
 const REQUIRED_BACKENDS: usize = 3;
 const BASELINE_QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -92,6 +94,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(AcceptedPreparationControlRaces),
     ];
     scenarios.extend(constant_capacity::scenarios());
+    scenarios.extend(replacement_memory::scenarios());
     scenarios
 }
 

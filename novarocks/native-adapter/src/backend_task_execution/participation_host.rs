@@ -46,13 +46,14 @@
 //! order and deadlock.
 
 use novarocks_control_runtime::exit_custody::ExitObligation;
+use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
 use novarocks_execution::runtime::query_context::QueryContext;
 use novarocks_worker::{InstanceWorkIssuer, ParticipationInstanceGrant, RuntimeFilterSenderWork};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem::ManuallyDrop;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -76,6 +77,8 @@ use super::catalog_authority::{
     self, CatalogAuthority, CatalogAuthorityFailure, CatalogInstallation,
 };
 use super::execution_host::EstablishedQueryOptions;
+#[cfg(novarocks_dev_controls)]
+mod replacement_memory;
 use crate::runtime_filter_ingress::BackendRuntimeFilterParticipantAuthority;
 use crate::{
     BackendDataRuntime,
@@ -266,6 +269,7 @@ impl HostParticipations {
 /// The backend's real [`ParticipationHost`].
 pub struct NativeParticipationHost {
     queries: crate::native_query_context::NativeQueryContextRuntime,
+    execution_runtime: Weak<ExecutionRuntime>,
     catalog_manager: Arc<CatalogManager<ConnectorExecutionRoleBinding>>,
     catalog_management_mode: Option<CatalogManagementMode>,
     execution_role_binding_factories: Arc<ConnectorExecutionRoleBindingFactorySet>,
@@ -275,6 +279,8 @@ pub struct NativeParticipationHost {
     catalog_metrics_publish: Mutex<()>,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    #[cfg(novarocks_dev_controls)]
+    replacement_memory: replacement_memory::ReplacementMemory,
     #[cfg(novarocks_dev_controls)]
     observations: Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
 }
@@ -319,6 +325,29 @@ pub struct NativeQueryExecutionResourceSnapshot {
 }
 
 impl NativeParticipationHost {
+    pub(crate) fn shorten_query_deadline(
+        &self,
+        participation: ParticipationRef,
+        deadline: std::time::Instant,
+    ) {
+        let Ok(installed) = self.active_participation(participation) else {
+            return;
+        };
+        let clock = installed
+            .facts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .query_options
+            .as_ref()
+            .and_then(|options| options.runtime().query_deadline.clone());
+        if let Some(clock) = clock
+            && clock.shorten(deadline)
+            && let Some(runtime) = self.execution_runtime.upgrade()
+        {
+            runtime.query_deadline_shortened(&clock);
+        }
+    }
+
     pub fn query_resource_snapshot(&self) -> NativeQueryExecutionResourceSnapshot {
         let records = self
             .participations
@@ -346,9 +375,11 @@ impl NativeParticipationHost {
         execution_role_binding_factories: Arc<ConnectorExecutionRoleBindingFactorySet>,
         runtime_filter_installer: Arc<RuntimeFilterParticipantInstaller>,
         catalog_install_runtime: BackendDataRuntime,
+        execution_runtime: Weak<ExecutionRuntime>,
     ) -> Self {
         Self {
             queries,
+            execution_runtime,
             catalog_manager,
             catalog_management_mode: None,
             execution_role_binding_factories,
@@ -358,6 +389,8 @@ impl NativeParticipationHost {
             catalog_metrics_publish: Mutex::new(()),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
+            #[cfg(novarocks_dev_controls)]
+            replacement_memory: replacement_memory::ReplacementMemory::default(),
             #[cfg(novarocks_dev_controls)]
             observations: None,
         }
@@ -675,10 +708,18 @@ impl NativeParticipationHost {
 
         let context = self
             .queries
-            .establish_participation_query_resources(execution_id, options.exec_mem_limit(), issuer)
+            .establish_participation_query_resources(execution_id, (&options).into(), issuer)
             .map_err(|error| {
                 HostRejection::from_domain(super::execution_host::failure_category(&error), error)
             })?;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = self.test_controls.as_deref() {
+            self.replacement_memory.establish(
+                controls,
+                participation,
+                context.memory_binding().account(),
+            )?;
+        }
         {
             let facts = installed
                 .facts
@@ -769,7 +810,7 @@ impl NativeParticipationHost {
         .map_err(|_| cancelled_establish())?;
         // The original query options installed this policy while the
         // participation established. Validate against those same options.
-        let (context, limit) = {
+        let (context, memory_request) = {
             let facts = installed
                 .facts
                 .lock()
@@ -791,11 +832,16 @@ impl NativeParticipationHost {
                         participation,
                     ))
                 })?;
-            (context, options.runtime().exec_mem_limit())
+            (
+                context,
+                crate::native_query_context::NativeQueryMemoryRequest::from(
+                    options.runtime().as_ref(),
+                ),
+            )
         };
         let tracker = self
             .queries
-            .type_construction_tracker(context.as_ref(), limit)
+            .type_construction_tracker(context.as_ref(), memory_request)
             .map_err(|error| {
                 if installed.is_released() {
                     cancelled_establish()
@@ -1096,7 +1142,10 @@ impl ParticipationHostInstance for NativeParticipationInstance {
                 self.host.catalog_management_mode,
             )?;
             let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
-            let options = query_options(request.query_options().as_ref())?;
+            let mut options = query_options(request.query_options().as_ref())?;
+            options.query_deadline = request
+                .query_deadline()
+                .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
             let material = credential_material(request.initial_credential())?;
             self.host.still_establishing(&self.installed)?;
             self.host.install_shared_facts(
@@ -1827,6 +1876,17 @@ impl TaskParticipationFacts for NativeParticipationHost {
         })
     }
 
+    #[cfg(novarocks_dev_controls)]
+    fn prepare_replacement_memory(
+        &self,
+        identity: TaskIdentity,
+        work: &novarocks_memory::Account,
+    ) -> Result<(), HostRejection> {
+        self.replacement_memory.prepare_task(identity, work, || {
+            self.participation_for_execution(identity.query_execution_id())
+        })
+    }
+
     fn query_options(
         &self,
         execution: QueryExecutionId,
@@ -2462,6 +2522,7 @@ mod tests {
                     filter_installer.install(execution_id, contribution, work)
                 }),
                 test_backend_data_runtime(),
+                std::sync::Weak::new(),
             ));
             Self {
                 host,
@@ -2922,7 +2983,7 @@ mod tests {
                 Vec::new(),
                 no_contribution(),
                 proto::QueryOptions {
-                    query_mem_limit: 4096,
+                    work_memory_limit_bytes: Some(4096),
                     ..Default::default()
                 },
                 &credential(1, ANNOUNCED_SCOPE, live_until()),
@@ -2987,7 +3048,7 @@ mod tests {
                 Vec::new(),
                 no_contribution(),
                 proto::QueryOptions {
-                    query_mem_limit: 4096,
+                    work_memory_limit_bytes: Some(4096),
                     ..Default::default()
                 },
                 &empty_credential(),
@@ -3114,7 +3175,7 @@ mod tests {
                 Vec::new(),
                 participant_contribution(1),
                 proto::QueryOptions {
-                    query_mem_limit: query_limit,
+                    work_memory_limit_bytes: Some(query_limit),
                     ..Default::default()
                 },
                 &empty_credential(),
@@ -3144,9 +3205,8 @@ mod tests {
         let fixture = Fixture::new();
         let participation = participation(1);
         let wire = proto::QueryOptions {
-            query_mem_limit: 8192,
+            work_memory_limit_bytes: Some(8192),
             pipeline_dop: 3,
-            query_timeout: -1,
             runtime_filter_wait_timeout_ms: Some(0),
             ..proto::QueryOptions::default()
         };
@@ -3199,7 +3259,7 @@ mod tests {
                 Vec::new(),
                 participant_contribution(1),
                 proto::QueryOptions {
-                    query_mem_limit: session_limit,
+                    work_memory_limit_bytes: Some(session_limit),
                     ..Default::default()
                 },
                 &credential(1, ANNOUNCED_SCOPE, live_until()),

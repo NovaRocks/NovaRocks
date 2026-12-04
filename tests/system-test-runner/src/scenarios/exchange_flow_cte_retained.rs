@@ -36,8 +36,8 @@ const LIMIT_PROBE_PREFIX: i64 = 4096;
 const LIMIT_INSTANCE_SLOTS: u64 = 192;
 const LIMIT_FLOATING_SLOTS: u64 = 384;
 const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
-const HIGH_WORK_LIMIT: u64 = 128 * 1024 * 1024;
-const LOW_WORK_LIMIT: u64 = 24 * 1024 * 1024;
+const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
+const LOW_NODE_QUERY_LIMIT: u64 = 24 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -175,9 +175,9 @@ impl Scenario for RetainedCase {
             .collect();
         let sqls = match self.case {
             Case::QueryLimit => vec![
-                governed_sql(HIGH_WORK_LIMIT),
-                governed_sql(LOW_WORK_LIMIT),
-                governed_sql(LOW_WORK_LIMIT),
+                governed_sql(HIGH_NODE_QUERY_LIMIT),
+                governed_sql(LOW_NODE_QUERY_LIMIT),
+                governed_sql(LOW_NODE_QUERY_LIMIT),
             ],
             _ => vec![target_sql(self.case)],
         };
@@ -345,14 +345,16 @@ fn target_sql(case: Case) -> String {
 
 fn governed_sql(limit: u64) -> String {
     format!(
-        "WITH SESSION query_mem_limit = {limit} {}",
+        "WITH SESSION query_max_memory_per_node = '{limit}B' {}",
         target_sql(Case::QueryLimit)
     )
 }
 
 fn cte_settings() -> Vec<String> {
     let mut settings = settings(true, 120);
-    settings.push(format!("SET SESSION pipeline_dop = {PIPELINE_DOP}"));
+    settings.push(format!(
+        "SET SESSION novarocks_pipeline_dop = {PIPELINE_DOP}"
+    ));
     settings
 }
 
@@ -410,13 +412,13 @@ fn explain_retained(
         control.execute(setting)?;
     }
     let limit = limit
-        .map(|limit| format!(", query_mem_limit = {limit}"))
+        .map(|limit| format!(", query_max_memory_per_node = '{limit}B'"))
         .unwrap_or_default();
     let tree = plan_text(&control.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'VERBOSE'{limit} {sql}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'{limit} {sql}"
     ))?)?;
     let contract = plan_text(&control.execute(format!(
-        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT'{limit} {sql}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'{limit} {sql}"
     ))?)?;
     ExplainedPlan::new(tree, contract)
 }
@@ -833,7 +835,10 @@ impl RetainedCase {
         jobs: &mut Vec<QueryJob>,
     ) -> Result<()> {
         let body = target_sql(self.case);
-        for (name, limit) in [("high", HIGH_WORK_LIMIT), ("low", LOW_WORK_LIMIT)] {
+        for (name, limit) in [
+            ("high", HIGH_NODE_QUERY_LIMIT),
+            ("low", LOW_NODE_QUERY_LIMIT),
+        ] {
             let plan = explain_retained(context, &body, Some(limit))?;
             let (same_build, same_probe) = retained_join(&plan, self.case)?;
             retain(
@@ -897,7 +902,7 @@ impl RetainedCase {
                 "max_retained_batches": unheld.max_queued,
                 "receiver_stream_window": stream_window,
                 "transient_local_batch_ceiling": UNHELD_LOCAL_BATCH_CEILING,
-                "maximum_reserved_bytes": LOW_WORK_LIMIT / 16,
+                "required_headroom_bytes": LOW_NODE_QUERY_LIMIT / 16,
                 "retired_work": unheld.work,
             }),
         )?;
@@ -909,10 +914,10 @@ impl RetainedCase {
         ensure!(
             unheld.work.len() == context.handle().be_count()
                 && unheld.work.iter().all(|sample| {
-                    sample.limit == LOW_WORK_LIMIT
-                        && sample.peak <= LOW_WORK_LIMIT - LOW_WORK_LIMIT / 16
+                    sample.limit > LOW_NODE_QUERY_LIMIT
+                        && sample.peak <= LOW_NODE_QUERY_LIMIT - LOW_NODE_QUERY_LIMIT / 16
                 }),
-            "unheld control did not leave the original Work publication margin"
+            "unheld control did not leave headroom under the node query limit"
         );
 
         capture(
@@ -936,7 +941,7 @@ impl RetainedCase {
         let backend = low.target.stream().source().task().backend_process_id();
         let failed = jobs[2].finish_with_rows(
             context,
-            Outcome::WorkLimit(LOW_WORK_LIMIT, backend),
+            Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, backend),
             self.case.rows(),
         )?;
         retain(
@@ -953,7 +958,7 @@ impl RetainedCase {
                         && attempt.peer_cancelled
                         && attempt.stream_future_exited_at_millis.is_some()
                 }),
-            "low Work rejection did not exit its original held native stream"
+            "low node query limit did not exit its original held native stream"
         );
         retain(
             context,
@@ -972,7 +977,12 @@ impl RetainedCase {
             low_backlog.backend,
             "cte-retained-low-limit-work-retired.json",
         )?;
-        verify_ingress_publication_refusal(context, &low, &failed["work_limit"], &retirement)?;
+        verify_ingress_publication_refusal(
+            context,
+            &low,
+            &failed["node_query_limit"],
+            &retirement,
+        )?;
         short_query(context)?;
         Ok(())
     }
@@ -1025,22 +1035,36 @@ fn verify_ingress_publication_refusal(
 ) -> Result<()> {
     let execution = execution_marker(candidate);
     let log = context.handle().be_log_contents(retirement.backend)?;
-    let stage = terminal["stage"].as_u64().context("Work failure stage")?;
-    let task = terminal["task"].as_u64().context("Work failure Task")?;
-    let limit = terminal["limit_bytes"].as_u64().context("Work limit")?;
+    let stage = terminal["stage"]
+        .as_u64()
+        .context("node query failure stage")?;
+    let task = terminal["task"]
+        .as_u64()
+        .context("node query failure Task")?;
+    let limit = terminal["limit_bytes"]
+        .as_u64()
+        .context("node query limit")?;
     let committed = terminal["committed_bytes"]
         .as_u64()
-        .context("Work commitment")?;
+        .context("node query commitment")?;
+    let requested = terminal["requested"]
+        .as_u64()
+        .context("node query request")?;
+    let growth = terminal["required_growth"]
+        .as_u64()
+        .context("node query growth")?;
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_SNAPSHOT)
-            && line.contains("event=unit_work_publish_refused ")
+            && line.contains("event=unit_node_query_publish_refused ")
             && line.split_whitespace().any(|field| field == execution)
     }) {
         if scalar::<u64>(line, "destination_stage")? == stage
             && scalar::<u64>(line, "destination_task")? == task
             && scalar::<u64>(line, "work_account")? == retirement.account
-            && scalar::<u64>(line, "work_limit")? == limit
-            && scalar::<u64>(line, "work_committed")? == committed
+            && scalar::<u64>(line, "node_query_limit")? == limit
+            && scalar::<u64>(line, "node_query_committed")? == committed
+            && scalar::<u64>(line, "requested")? == requested
+            && scalar::<u64>(line, "required_growth")? == growth
         {
             return retain(
                 context,
@@ -1049,7 +1073,9 @@ fn verify_ingress_publication_refusal(
             );
         }
     }
-    bail!("no original ingress Work publication matched the Task failure and retired account")
+    bail!(
+        "no original ingress node query refusal matched the Task failure and retired Work account"
+    )
 }
 
 #[derive(Serialize)]

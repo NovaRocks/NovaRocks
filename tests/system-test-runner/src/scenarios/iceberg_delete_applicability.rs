@@ -384,7 +384,7 @@ impl Scenario for IcebergDeleteApplicability {
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         require_preconfigured_catalog(&mut connection, CATALOG, context.deadline())?;
-        connection.execute("SET SESSION enable_scan_datacache = false")?;
+        connection.execute("SET SESSION novarocks_enable_scan_datacache = false")?;
         let mut observations = Vec::new();
         for case in input.corpus.value["cases"]
             .as_array()

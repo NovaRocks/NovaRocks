@@ -1583,7 +1583,8 @@ mod data_stream_sink_hash_partition {
                 &|| Ok(()),
             )
             .unwrap();
-            let (pairs, _) = typed.as_slice().as_chunks::<2>();
+            let (pairs, remainder) = typed.as_slice().as_chunks::<2>();
+            assert!(remainder.is_empty());
             for [left, right] in pairs {
                 assert_eq!(left, right);
             }

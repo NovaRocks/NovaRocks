@@ -38,7 +38,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 -- query 3
 -- @skip_result_check=true
 USE ice_rest_mv.${case_db};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW recursive_mv AS
 SELECT label, payload, ordered FROM recursive_source;
 REFRESH MATERIALIZED VIEW recursive_mv;

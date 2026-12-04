@@ -64,7 +64,7 @@ printf 'UEA4G_IVM_STAGE_0_OK\n'
 -- query 3
 -- @skip_result_check=true
 USE ice_rest.uea4g_ivm_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW incremental_${uuid0} AS SELECT id, p, value FROM base;
 CREATE MATERIALIZED VIEW full_${uuid0} AS SELECT id, p, value FROM base;
 REFRESH MATERIALIZED VIEW incremental_${uuid0};
@@ -135,11 +135,11 @@ printf 'UEA4G_IVM_STAGE_1_OK\n'
 -- @result_contains=exact change-window volume, source and target manifests
 -- @result_contains=MV optimizer cost FullReplace:
 -- @result_contains=complete source manifests
-SET SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_explain_detail = 'VERBOSE'
 ;
 EXPLAIN  REFRESH MATERIALIZED VIEW incremental_${uuid0}
 ;
-RESET SESSION explain_detail;
+RESET SESSION novarocks_explain_detail;
 
 -- query 7
 -- @skip_result_check=true
@@ -201,11 +201,11 @@ printf 'UEA4G_IVM_STAGE_2_OK\n'
 -- @result_contains=exact change-window volume, source and target manifests
 -- @result_contains=MV optimizer cost FullReplace:
 -- @result_contains=complete source manifests
-SET SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_explain_detail = 'VERBOSE'
 ;
 EXPLAIN  REFRESH MATERIALIZED VIEW incremental_${uuid0}
 ;
-RESET SESSION explain_detail;
+RESET SESSION novarocks_explain_detail;
 
 -- query 11
 -- @skip_result_check=true
@@ -263,11 +263,11 @@ printf 'UEA4G_IVM_STAGE_3_OK\n'
 -- @result_contains=MV optimizer cost FullReplace:
 -- @result_contains=complete source manifests
 -- The artifact addresses change even though the independent visible bag stays equal.
-SET SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_explain_detail = 'VERBOSE'
 ;
 EXPLAIN  REFRESH MATERIALIZED VIEW incremental_${uuid0}
 ;
-RESET SESSION explain_detail;
+RESET SESSION novarocks_explain_detail;
 
 -- query 15
 -- @skip_result_check=true
@@ -324,11 +324,11 @@ printf 'UEA4G_IVM_STAGE_4_OK\n'
 -- @result_contains=exact change-window volume, source and target manifests
 -- @result_contains=MV optimizer cost FullReplace:
 -- @result_contains=complete source manifests
-SET SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_explain_detail = 'VERBOSE'
 ;
 EXPLAIN  REFRESH MATERIALIZED VIEW incremental_${uuid0}
 ;
-RESET SESSION explain_detail;
+RESET SESSION novarocks_explain_detail;
 
 -- query 19
 -- @skip_result_check=true

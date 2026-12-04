@@ -346,7 +346,10 @@ impl IcebergConnectorFactory {
                 Some(write_control),
                 Some(provider.clone()),
             )?
-            .try_with_view_metadata(Some(provider.clone()))?;
+            .try_with_view_metadata(Some(provider.clone()))?
+            .with_session_defaults(
+                unpublished.runtime().control_state().configuration().session_defaults(),
+            );
         // Desired state, not this FE-local control generation, owns the
         // immutable catalog version. Defer typed-read registration until that
         // owner stamps the binding with its exact CatalogHandle.

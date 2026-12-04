@@ -24,7 +24,7 @@ use super::*;
 use crate::query_execution::completion_facts::FrontendPlanningCpuSource;
 use novarocks_query_application::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
-    QuerySessionDeadline, StatementActionValue,
+    StatementActionValue,
 };
 use novarocks_query_application::{
     api::StatementNativeHealthFailure, sql::trino_admission::TrinoStatementSource,
@@ -294,7 +294,6 @@ impl FrontendQuerySession {
         self.admission.publish(admitted);
         *self.output_shape.lock().map_err(poisoned_state)? = Some(admitted.shape);
         let class = family.window_class();
-        let plain_explain = class == ResultWindowClass::Local;
         let needs_properties = !matches!(family, QueryFamily::Show(_))
             && (!family.query().session_properties.is_empty()
                 || parameters.as_ref().is_some_and(|parameters| {
@@ -303,21 +302,18 @@ impl FrontendQuerySession {
         #[cfg(novarocks_dev_controls)]
         let is_read = class == ResultWindowClass::Client;
         let token = self.token()?;
-        let (statement, declared_original) = if !needs_properties {
-            // A known session uses the original eager queue admission.
-            // Preserve Read and EXPLAIN's different deadline diagnostics.
-            let (deadline, mut timeout_ms) = {
-                let state = self.state.lock().map_err(poisoned_state)?;
-                governed_query_deadline(&state)?
-            };
-            if class != ResultWindowClass::Client {
-                timeout_ms = deadline.map(|end| {
-                    timeout_message_millis(end.saturating_duration_since(Instant::now()))
-                });
-            }
-            let statement = self
-                .service
-                .query_control
+        let original = self.state.lock().map_err(poisoned_state)?.clone();
+        let query_control = &self.service.query_control;
+        let statement = if needs_properties {
+            query_control.begin_governed_query_session_preparation(
+                token,
+                &self.service.workload_root_admission,
+                Arc::clone(&source),
+                class,
+            )
+        } else {
+            let (deadline, timeout_ms) = governed_query_deadline(&original)?;
+            query_control
                 .begin_queued_governed_query_statement_with_result(
                     token,
                     &self.service.workload_root_admission,
@@ -327,32 +323,8 @@ impl FrontendQuerySession {
                     class,
                 )
                 .await
-                .map_err(|error| self.governed_statement_begin_error(error))?;
-            (statement, None)
-        } else {
-            let original = self.state.lock().map_err(poisoned_state)?.clone();
-            let clock = if plain_explain {
-                let (deadline, timeout_ms) = governed_query_deadline(&original)?;
-                QuerySessionDeadline::Inherit {
-                    deadline: deadline.map(tokio::time::Instant::from_std),
-                    timeout_ms,
-                }
-            } else {
-                QuerySessionDeadline::ResolveFromProperties
-            };
-            let statement = self
-                .service
-                .query_control
-                .begin_governed_query_session_preparation(
-                    token,
-                    &self.service.workload_root_admission,
-                    clock,
-                    Arc::clone(&source),
-                    class,
-                )
-                .map_err(|error| self.governed_statement_begin_error(error))?;
-            (statement, Some(original))
-        };
+        }
+        .map_err(|error| self.governed_statement_begin_error(error))?;
         let planning_cpu = self.service.query_compiler.new_planning_cpu_source();
         #[cfg(novarocks_dev_controls)]
         let observation = match self
@@ -371,7 +343,7 @@ impl FrontendQuerySession {
         let handoff_target = observation
             .as_ref()
             .and_then(|handle| handle.statement_target());
-        let preparation = if let Some(original) = declared_original {
+        let preparation = if needs_properties {
             QueryFamilyPreparation::Declared(QuerySessionPreparation::new(
                 QuerySessionPreparationInput {
                     source: Arc::clone(&source),
@@ -390,7 +362,7 @@ impl FrontendQuerySession {
             QueryFamilyPreparation::Ready(Some(PreparedQuerySession {
                 statement: family,
                 parameters,
-                state: self.state.lock().map_err(poisoned_state)?.clone(),
+                state: original,
             }))
         };
         let action = ScopedQueryAction {
@@ -436,8 +408,8 @@ mod tests {
                 ResultWindowClass::Local,
             ),
             (
-                "EXPLAIN ANALYZE VERBOSE WITH SESSION pipeline_dop = 2 SELECT 1",
-                "WITH SESSION pipeline_dop = 2 SELECT 1",
+                "EXPLAIN ANALYZE VERBOSE WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
+                "WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
                 ResultWindowClass::Internal,
             ),
         ] {

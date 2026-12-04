@@ -8,7 +8,7 @@ rows	total
 rows	total
 1024	524800
 
--- query 9
+-- query 8
 -- types	bigint	bigint
 rows	total
 1024	524800
@@ -23,7 +23,27 @@ rows	total
 rows	total
 1024	524800
 
+-- query 12
+-- types	bigint	bigint
+rows	total
+1024	524800
+
 -- query 13
+-- types	bigint	bigint
+rows	total
+1024	524800
+
+-- query 15
+-- types	bigint	bigint
+rows	total
+1024	524800
+
+-- query 17
+-- types	bigint	bigint
+rows	total
+1024	524800
+
+-- query 18
 -- types	bigint	bigint
 rows	total
 1024	524800

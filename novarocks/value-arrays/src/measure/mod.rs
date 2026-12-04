@@ -24,7 +24,7 @@ mod execution;
 
 use crate::{
     ValueError, ValueFailure, ValueViolation,
-    control::{Growth, Work},
+    control::{Allocation, Growth, Work, allocate_direct, allocate_observed},
 };
 use arrow_array::ArrayRef;
 use arrow_schema::DataType;
@@ -377,7 +377,18 @@ impl OutputPrefix<'_> {
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
     ) -> Result<Vec<ArrayRef>, ValueFailure<E>> {
-        execution::build_prefix(self, growth, work)
+        self.build_with_allocation(growth, &mut allocate_direct, work)
+    }
+
+    /// The caller can authorize new output storage at the exact allocation.
+    /// Borrowed source buffers do not enter this callback.
+    pub fn build_with_allocation<E>(
+        &self,
+        growth: &mut Growth<'_, E>,
+        allocation: &mut Allocation<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<Vec<ArrayRef>, ValueFailure<E>> {
+        execution::build_prefix(self, growth, allocation, work)
     }
 }
 
@@ -393,15 +404,25 @@ fn arithmetic() -> ValueError {
 }
 
 fn allocate<T, E>(count: usize, growth: &mut Growth<'_, E>) -> Result<Vec<T>, ValueFailure<E>> {
+    allocate_with(count, growth, &mut allocate_direct)
+}
+
+fn allocate_with<T, E>(
+    count: usize,
+    growth: &mut Growth<'_, E>,
+    allocation: &mut Allocation<'_, E>,
+) -> Result<Vec<T>, ValueFailure<E>> {
     let layout = Layout::array::<T>(count).map_err(|_| arithmetic())?;
     let mut out = Vec::new();
     if layout.size() != 0 {
         growth(layout).map_err(ValueFailure::Caller)?;
-        out.try_reserve_exact(count)
-            .map_err(|source| ValueError::Allocation {
-                requested: layout.size(),
-                source,
-            })?;
+        allocate_observed(layout, allocation, || {
+            out.try_reserve_exact(count)
+                .map_err(|source| ValueError::Allocation {
+                    requested: layout.size(),
+                    source,
+                })
+        })?;
     }
     Ok(out)
 }

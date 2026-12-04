@@ -26,7 +26,7 @@ INSERT INTO build_1000
     SELECT generate_series FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 ANALYZE probe_1m;
 ANALYZE build_1000;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 268435456;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
 -- @explain_contains=HASH JOIN (BROADCAST
 -- @explain_contains=bcast_verdict=feasible
 SELECT COUNT() AS cnt FROM probe_1m p JOIN build_1000 b ON p.k = b.k;
@@ -41,7 +41,7 @@ SELECT COUNT() AS cnt FROM probe_1m p JOIN build_1000 b ON p.k = b.k;
 -- @result_contains=activation = BlockingSnapshot
 -- @result_not_contains=HASH JOIN (PARTITIONED
 -- @query_stats_contract={"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}
-EXPLAIN WITH SESSION explain_detail = 'COSTS'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
 WITH p AS (
     SELECT generate_series AS k
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series)

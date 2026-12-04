@@ -52,8 +52,8 @@ pub(super) fn verify(
     let artifact = context.scenario_root().join("join-empty-native");
     fs::create_dir(&artifact)?;
     for statement in [
-        "SET SESSION enable_global_runtime_filter = false".to_owned(),
-        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        "SET SESSION enable_dynamic_filtering = false".to_owned(),
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
             "CREATE TABLE {left} (k BIGINT, operand BIGINT, ballast VARBINARY) WITH (format_version=3)"
         ),
