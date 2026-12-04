@@ -110,6 +110,10 @@ def open_attempt(config, oss, task, qualifier, now, *, builder=False):
                'template': config['template'], 'launch_overrides': config['launch_overrides'], 'base_image_id': config['base_image_id'],
                'preparation_sha': config['preparation_sha'], 'role_name': config['instance_ram_role'],
                'data': config['data'], 'ssh': {k: v for k, v in config['ssh'].items() if k in ('user', 'home', 'bootstrap_from')}}
+    if config['ssh'].get('transport') == 'workbench':
+        from .dev_workbench import cli_path
+        cli_path(config['ssh'])
+        opening['ssh']['transport'] = 'workbench'
     if key_file := config['ssh'].get('public_key_file'):
         opening['ssh']['public_key'] = read_public_key(key_file)
     actual = elect(oss, attempt_root(config, opening) + '/open.json', opening)
@@ -138,7 +142,8 @@ def validate_launch(config, ecs, oss, opening):
         raise ValueError('no development security group is bound to this template request')
     if groups and 'SecurityGroupId' in overrides and set(groups) != {overrides['SecurityGroupId']}:
         raise ValueError('explicit security group differs from fixed template groups')
-    if not (opening['ssh'].get('public_key') or overrides.get('KeyPairName') or launch.get('KeyPairName') or launch.get('UserData')):
+    if not (opening['ssh'].get('transport') == 'workbench' or opening['ssh'].get('public_key')
+            or overrides.get('KeyPairName') or launch.get('KeyPairName') or launch.get('UserData')):
         raise ValueError('bind an SSH public_key_file, regional key pair or trusted SSH bootstrap before allocation')
     images = ecs.call('DescribeImages', RegionId=region, ImageId=opening['base_image_id'],
                       ImageOwnerAlias='system')['Images']['Image']

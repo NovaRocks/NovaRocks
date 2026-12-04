@@ -91,8 +91,21 @@ def validate_development(data):
     if (template['mode'] == 'cold') != (template['image_id'] == data['base_image_id']):
         raise ValueError('cold requires the official base image and prebaked requires a derived image')
     ssh = data['ssh']
-    if set(ssh) - {'user', 'home', 'identity_file', 'proxy_jump', 'known_hosts', 'bootstrap_from', 'public_key_file'} or not {'user', 'home'} <= set(ssh):
-        raise ValueError('ssh requires user and home and only the supported authentication and routing fields')
+    if not isinstance(ssh, dict) or not {'user', 'home'} <= set(ssh):
+        raise ValueError('ssh requires a development account and its absolute home')
+    transport = ssh.get('transport', 'ssh')
+    common = {'user', 'home', 'transport'}
+    if transport == 'ssh':
+        allowed = common | {'identity_file', 'proxy_jump', 'known_hosts', 'bootstrap_from', 'public_key_file'}
+    elif transport == 'workbench':
+        allowed = common | {'workbench_binary', 'workbench_profile'}
+        if not isinstance(ssh.get('workbench_profile'), str) or not re.fullmatch(
+                r'[A-Za-z0-9][A-Za-z0-9_.-]*', ssh['workbench_profile']):
+            raise ValueError('Workbench SSH requires its explicitly selected CLI profile')
+    else:
+        raise ValueError('ssh.transport must be ssh or workbench')
+    if set(ssh) - allowed:
+        raise ValueError('unexpected settings for the selected SSH transport')
     if ssh['user'] == 'root' or not re.fullmatch(r'[a-z_][a-z0-9_-]*', ssh['user']):
         raise ValueError('SSH must log in as the development account')
     if 'public_key_file' in ssh and 'bootstrap_from' in ssh:
@@ -104,7 +117,7 @@ def validate_development(data):
         raise ValueError('ssh.home must be a canonical absolute development home')
     if 'proxy_jump' in ssh and not re.fullmatch(r'[A-Za-z0-9_.@:\[\],-]+', ssh['proxy_jump']):
         raise ValueError('invalid SSH jump host')
-    for key in ('identity_file', 'known_hosts', 'public_key_file'):
+    for key in ('identity_file', 'known_hosts', 'public_key_file', 'workbench_binary'):
         if key in ssh and (not isinstance(ssh[key], str) or not ssh[key].startswith(('/', '~/')) or '\n' in ssh[key]):
             raise ValueError(f'ssh.{key} must be a local path')
     duration = data['deadline']

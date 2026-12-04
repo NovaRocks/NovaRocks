@@ -44,7 +44,7 @@ OFFICIAL = 'ubuntu_24_04_x64_20G_alibase_20261123.vhd'
 def config():
     value = json.loads((Path(__file__).parents[1] / 'config.dev.example.json').read_text())
     value.update(base_image_id=OFFICIAL, template={'id': 'lt-original', 'version': 7, 'mode': 'cold', 'image_id': OFFICIAL})
-    value['ssh'].pop('public_key_file', None)
+    value['ssh'] = {'user': 'ubuntu', 'home': '/home/ubuntu'}
     value['launch_overrides'] = {'security_group_id': 'sg-test', 'key_pair_name': 'development-ssh'}
     return validate_config(value)
 

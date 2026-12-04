@@ -16,7 +16,7 @@
 # under the License.
 
 
-"""SSH event transport. A pinned host key binds every connection to the original ECS."""
+"""SSH event transport for the original ECS via pinned OpenSSH or an official Workbench login."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -148,6 +148,17 @@ printf '%s %s %s\n' "$ID" "$VERSION_ID" "$(uname -m)"
 '''
 
 
+@contextmanager
+def guest_connection(factory, *args):
+    guest = factory(*args)
+    try:
+        yield guest
+    finally:
+        close = getattr(guest, 'close', None)
+        if close:
+            close()
+
+
 class SSHGuest:
     def __init__(self, config, ecs, opening, instance, directory, timeline, now, sleep):
         self.config, self.ecs, self.opening = config, ecs, opening
@@ -156,14 +167,20 @@ class SSHGuest:
         self.directory.mkdir(parents=True, exist_ok=True)
         recovery_end = now() + timedelta(minutes=config['deadline']['teardown_reserve_minutes'])
         self.control_deadline = timestamp(max(parse_time(opening['auto_release']), recovery_end))
-        self.start_process = None
+        self.start_process = self.workbench = None
         ssh = config['ssh']
         self.user, self.home = opening['ssh']['user'], opening['ssh']['home']
         addresses = instance.get('VpcAttributes', {}).get('PrivateIpAddress', {}).get('IpAddress', [])
         if not addresses:
             raise ValueError('running instance has no private VPC address')
         host = str(ipaddress.ip_address(addresses[0]))
-        if 'known_hosts' in ssh:
+        if ssh.get('transport') == 'workbench':
+            from .dev_workbench import WorkbenchSSH
+            self.workbench = WorkbenchSSH(ssh, config['region'], self.instance_id, self.user, self.home,
+                                          [str(ipaddress.ip_address(a)) for a in addresses], self._timeout)
+            self._cloud('test -r /etc/os-release && uname -m', 'remote-readiness')
+            timeline.mark('Tremote')
+        elif 'known_hosts' in ssh:
             trusted = Path(ssh['known_hosts']).expanduser().resolve(strict=True)
             self._cloud('test -r /etc/os-release && uname -m', 'remote-readiness')
             timeline.mark('Tremote')
@@ -185,8 +202,8 @@ class SSHGuest:
 
         disk = dev_storage.prepare_guest(config, ecs, opening, self.instance_id, prepare_storage)
         (directory / 'storage.json').write_text(json.dumps(disk, sort_keys=True) + '\n')
-        key = opening['ssh'].get('public_key')
-        source_account = opening['ssh'].get('bootstrap_from')
+        key = None if self.workbench else opening['ssh'].get('public_key')
+        source_account = None if self.workbench else opening['ssh'].get('bootstrap_from')
         key_args = None
         if key:
             key_args = ['public-key', key['algorithm'], key['body'], key['fingerprint']]
@@ -195,15 +212,25 @@ class SSHGuest:
         if key_args:
             self._cloud(shlex.join(['sh', '-c', ACCOUNT, 'bootstrap-development-account', self.user, self.home,
                                     *key_args]), 'development-account')
-        self.ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o',
-                    'UserKnownHostsFile=' + str(trusted), '-o', 'GlobalKnownHostsFile=/dev/null',
-                    '-o', 'ConnectTimeout=10', '-o', 'ForwardAgent=no', '-o', 'ServerAliveInterval=10',
-                    '-o', 'ServerAliveCountMax=3']
-        if 'proxy_jump' in ssh:
-            self.ssh.extend(['-J', ssh['proxy_jump']])
-        if 'identity_file' in ssh:
-            self.ssh.extend(['-o', 'IdentitiesOnly=yes', '-i', str(Path(ssh['identity_file']).expanduser())])
-        self.ssh.extend(['--', self.user + '@' + host])
+        if self.workbench:
+            # A system-only cold image may still need the frozen account. Official
+            # Workbench passwordless login owns its own access and needs no key material.
+            script = 'set -eu; if ! id "$1" >/dev/null 2>&1; then test ! -e "$2"; ' \
+                     'useradd --create-home --home-dir "$2" --shell /bin/bash "$1"; fi; ' \
+                     'test "$(getent passwd "$1" | cut -d: -f6)" = "$2"'
+            self._cloud(shlex.join(['sh', '-c', script, 'verify-development-account', self.user, self.home]),
+                        'development-account')
+            self.workbench.open()
+        else:
+            self.ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o',
+                        'UserKnownHostsFile=' + str(trusted), '-o', 'GlobalKnownHostsFile=/dev/null',
+                        '-o', 'ConnectTimeout=10', '-o', 'ForwardAgent=no', '-o', 'ServerAliveInterval=10',
+                        '-o', 'ServerAliveCountMax=3']
+            if 'proxy_jump' in ssh:
+                self.ssh.extend(['-J', ssh['proxy_jump']])
+            if 'identity_file' in ssh:
+                self.ssh.extend(['-o', 'IdentitiesOnly=yes', '-i', str(Path(ssh['identity_file']).expanduser())])
+            self.ssh.extend(['--', self.user + '@' + host])
         while True:
             try:
                 facts = self._run(['sh', '-c', PROBE, 'probe', self.user, self.home]).decode().strip()
@@ -212,13 +239,22 @@ class SSHGuest:
                 timeline.mark('Tremote')
                 host = {'instance_id': self.instance_id, 'verified_system': facts,
                         'development_account': self.user, 'home': self.home,
-                        'ssh_public_key_fingerprint': key['fingerprint'] if key else None}
+                        'ssh_public_key_fingerprint': key['fingerprint'] if key else None,
+                        'ssh_transport': 'workbench' if self.workbench else 'ssh'}
                 (self.directory / 'host.json').write_text(json.dumps(host, sort_keys=True) + '\n')
                 break
             except subprocess.CalledProcessError as error:
                 if error.returncode != 255 or self._timeout() <= 5:
+                    self.close()
                     raise
                 sleep(3)
+            except BaseException:
+                self.close()
+                raise
+
+    def close(self):
+        if self.workbench:
+            self.workbench.close()
 
     def _timeout(self):
         seconds = (parse_time(self.control_deadline) - self.now()).total_seconds()
@@ -237,15 +273,26 @@ class SSHGuest:
         return result['output']
 
     def _run(self, args, *, stdin=None):
+        if self.workbench:
+            if stdin is not None:
+                raise ValueError('Workbench file inputs must use the official upload operation')
+            return self.workbench.run(args)
         return subprocess.run([*self.ssh, shlex.join(args)], stdin=stdin or subprocess.DEVNULL,
                               stdout=subprocess.PIPE, check=True, timeout=self._timeout()).stdout
 
     def _upload(self, directory, name, path):
+        if self.workbench:
+            return self.workbench.upload(directory, name, path)
         with path.open('rb') as data:
             digest = hashlib.file_digest(data, 'sha256').hexdigest()
             data.seek(0)
             self._run(['sh', '-c', UPLOAD, 'upload', directory, name, digest], stdin=data)
         return digest
+
+    def read_file(self, remote):
+        if self.workbench:
+            return self.workbench.read_file(remote, self.directory)
+        return self._run(['cat', '--', str(remote)])
 
     def stage(self, request, archive, bundle_dir):
         self.timeline.mark('transfer_start')
@@ -279,6 +326,8 @@ class SSHGuest:
     def start(self, request):
         # Continue reading the already-attached event pipe while start awaits its
         # remote response on a separate connection.
+        if self.workbench:
+            return self.workbench.start(self._operation(request, 'start'))
         self.start_process = subprocess.Popen([*self.ssh, shlex.join(self._operation(request, 'start'))],
                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
@@ -289,11 +338,18 @@ class SSHGuest:
         return json.loads(self._run(self._operation(request, 'cancel')))
 
     def collect(self, request):
+        if self.workbench:
+            self._run(['sh', '-c', 'exec "$@" > /dev/null', 'finalize-archive', *self._operation(request, 'collect')])
+            return self.read_file(request['round_dir'] + '/evidence.tar.gz')
         return self._run(self._operation(request, 'collect'))
 
     @contextmanager
     def observe(self, request):
         command = self._operation(request, 'observe')
+        if self.workbench:
+            with self.workbench.observe(command, self.workbench.check_start) as events:
+                yield events
+            return
         process = subprocess.Popen([*self.ssh, shlex.join(command)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
         try:
             with selectors.DefaultSelector() as selector:

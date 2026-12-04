@@ -32,7 +32,7 @@ import uuid
 from . import dev_cloud as cloud
 from . import source_bundle
 from .dev_timing import Timeline, check_identity, receive
-from .dev_transport import SSHGuest, preparation_archive
+from .dev_transport import SSHGuest, guest_connection, preparation_archive
 from .lifecycle import delete_exact
 from .plan import parse_time
 
@@ -356,27 +356,27 @@ def run_dev(config, ecs, oss, *, task, source, sha, test='oss-smoke', rust_filte
                 upload.result()
         request = make_request(opening, action, instance['InstanceId'])
         oss.put(base + '/request.json', cloud.encode(request), write_once=True)
-        guest = guest_factory(config, ecs, opening, instance, timeline.directory, timeline, now, sleep)
-        for filename in ('host.json', 'storage.json'):
-            path = timeline.directory / filename
-            if path.exists():
-                oss.put(base + '/observations/' + timeline.observer + '/' + filename, path.read_bytes(), write_once=True)
-        if not cloud.optional(oss, base + '/staged.json'):
-            if action['bundle_sha256'] != manifest['bundle_sha256']:
-                source_dir = restore_input(oss, action, timeline.directory)
-            guest.stage(request, archive, source_dir)
-            oss.put(base + '/staged.json', cloud.encode({'staged': True}), write_once=True)
-        existing_dispatch = cloud.optional(oss, base + '/dispatch.json')
-        allow_start = True
-        if existing_dispatch:
-            status = guest.status(request)
-            check_identity(status, request)
-            if status['state'] == 'terminal':
-                return finish_round(oss, actions, action, request, terminal_end(status, request), guest, timeline, False)
-            if existing_dispatch['state'] != 'issued' or status['state'] not in ('running', 'not_started'):
-                raise ValueError('the original dispatch cannot be confirmed; inspect with dev-status')
-            allow_start = status['state'] == 'not_started'
-        return observe_round(oss, actions, action, request, guest, timeline, allow_start=allow_start, now=now, sleep=sleep)
+        with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep) as guest:
+            for filename in ('host.json', 'storage.json'):
+                path = timeline.directory / filename
+                if path.exists():
+                    oss.put(base + '/observations/' + timeline.observer + '/' + filename, path.read_bytes(), write_once=True)
+            if not cloud.optional(oss, base + '/staged.json'):
+                if action['bundle_sha256'] != manifest['bundle_sha256']:
+                    source_dir = restore_input(oss, action, timeline.directory)
+                guest.stage(request, archive, source_dir)
+                oss.put(base + '/staged.json', cloud.encode({'staged': True}), write_once=True)
+            existing_dispatch = cloud.optional(oss, base + '/dispatch.json')
+            allow_start = True
+            if existing_dispatch:
+                status = guest.status(request)
+                check_identity(status, request)
+                if status['state'] == 'terminal':
+                    return finish_round(oss, actions, action, request, terminal_end(status, request), guest, timeline, False)
+                if existing_dispatch['state'] != 'issued' or status['state'] not in ('running', 'not_started'):
+                    raise ValueError('the original dispatch cannot be confirmed; inspect with dev-status')
+                allow_start = status['state'] == 'not_started'
+            return observe_round(oss, actions, action, request, guest, timeline, allow_start=allow_start, now=now, sleep=sleep)
     except BaseException as error:
         value = {'error': type(error).__name__, 'task': task, 'attempt': opening['attempt'], 'round': action['slot'],
                  'timing': timeline.report(action['observer'] == timeline.observer)}
@@ -441,19 +441,19 @@ def recover_round(config, ecs, oss, opening, actions, action, instance, timeline
     if request != make_request(opening, action, identifier):
         raise ValueError('saved candidate request differs from its original ownership')
     cloud.check_role(ecs, opening, identifier)
-    guest = guest_factory(config, ecs, opening, instance, timeline.directory, timeline, now, sleep)
-    status = guest.status(request)
-    check_identity(status, request)
-    if cancel and status['state'] in ('running', 'unknown', 'not_started'):
-        status = guest.cancel(request)
+    with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep) as guest:
+        status = guest.status(request)
         check_identity(status, request)
-    if (end := terminal_end(status, request)) is not None:
-        return finish_round(oss, actions, action, request, end, guest, timeline, False)
-    if follow and status['state'] == 'running':
-        return observe_round(oss, actions, action, request, guest, timeline, allow_start=False, now=now, sleep=sleep)
-    return {'task': opening['task'], 'attempt': opening['attempt'], 'round': action['slot'], 'sha': action['sha'],
-            'instance_id': identifier, 'state': status['state'], 'compute': 'retained', 'sql': 'unknown',
-            'archive': 'pending', 'cleanup': 'unknown', 'timing': timeline.report(False)}
+        if cancel and status['state'] in ('running', 'unknown', 'not_started'):
+            status = guest.cancel(request)
+            check_identity(status, request)
+        if (end := terminal_end(status, request)) is not None:
+            return finish_round(oss, actions, action, request, end, guest, timeline, False)
+        if follow and status['state'] == 'running':
+            return observe_round(oss, actions, action, request, guest, timeline, allow_start=False, now=now, sleep=sleep)
+        return {'task': opening['task'], 'attempt': opening['attempt'], 'round': action['slot'], 'sha': action['sha'],
+                'instance_id': identifier, 'state': status['state'], 'compute': 'retained', 'sql': 'unknown',
+                'archive': 'pending', 'cleanup': 'unknown', 'timing': timeline.report(False)}
 
 
 def follow_pending(config, ecs, oss, opening, actions, action, observed, timeline, guest_factory, now, sleep):
@@ -556,8 +556,8 @@ def verify_before_release(config, ecs, oss, opening, actions, action, result, in
         if not original:
             return 'missing'
         cloud.check_role(ecs, opening, instance['InstanceId'])
-        guest = guest_factory(config, ecs, opening, original, timeline.directory, timeline, now, sleep)
-        archived = guest.collect(request)
+        with guest_connection(guest_factory, config, ecs, opening, original, timeline.directory, timeline, now, sleep) as guest:
+            archived = guest.collect(request)
         if validate_archive(archived, request, result['end']) != reference['sha256']:
             raise ValueError('guest archive differs from the retained original digest')
         oss.put(key, archived, write_once=True)
