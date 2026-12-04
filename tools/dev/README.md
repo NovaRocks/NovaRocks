@@ -19,7 +19,7 @@ under the License.
 
 # Linux 开发环境
 
-每个开发子任务独占一台临时阿里云 ECS。SQL 环境默认使用 Ubuntu 26.04 amd64、两个 Iceberg REST catalog、Spark 和同地域 OSS。本机编辑，目标机验证准确的候选提交。同一子任务在实例存续期间可复用编译结果。Rust 全批次已有[按需申请、执行和回收入口](../ci/aliyun_ci/README.md)。SQL 在具备 fixture 的实例上走下文的准备入口。
+每个开发子任务独占一台临时阿里云 ECS。SQL 环境默认使用 Ubuntu 24.04 amd64、两个 Iceberg REST catalog、Spark 和同地域 OSS。本机编辑，目标机验证准确的候选提交。同一子任务在实例存续期间可复用编译结果。Rust 全批次已有[按需申请、执行和回收入口](../ci/aliyun_ci/README.md)。SQL 在具备 fixture 的实例上走下文的准备入口。
 
 ## 从基础系统开始
 
@@ -33,7 +33,7 @@ sudo apt-get install -y ca-certificates git
 
 在源码根目录，以实际用于测试的账户运行下面对应的命令。安装器通过 passwd 取得该账户的 home。需要安装时，它会准备 native 编译依赖、libclang、protoc、OpenSSL、Rust、nextest、Docker/Compose/Buildx 和 locale。系统包来自发行版，Rust 版本取自 `rust-toolchain.toml`，rustup 和 nextest 按 `linux-env.inputs.json` 的 SHA-256 校验。Docker 使用已有的 `data-root`。
 
-### Ubuntu 26.04 与阿里云 OSS
+### Ubuntu 24.04 与阿里云 OSS
 
 使用有权访问本次测试数据的 ECS RAM 角色。在下例中填入部署的实际地域、bucket 和角色，给每个子任务和实例尝试分配独立前缀。保留 G16 运行证据的 OSS 目录单独使用。
 
@@ -51,25 +51,32 @@ sudo apt-get install -y ca-certificates git
 object_store_config=/absolute/path/object-store.json
 install_user="$(id -un)"
 sudo tools/dev/linux-env.sh prepare --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
-  --object-store-config "$object_store_config"
+  --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json --fixture iceberg-rest \
+  --object-store-config "$object_store_config" --worktree /absolute/path/to/candidate
 ```
 
 `--object-store-config` 必须是绝对路径。字段与前缀由 [OSS 操作模块](../../docker/iceberg-rest/oss_ops.py) 的同一校验作者解析；缺失或错误时直接失败，不回退到 MinIO。准备在安装账户的 `~/.cache/novarocks/linux-env/` 原子保存规范化的 `object-store.json` 和含 `object_store` 的 `fixture-machine.json`，环境变量 `NOVA_ENV_OBJECT_STORE_CONFIG` 指向前者。它们是本次期望配置，不能替代各代 runtime publication 的不可变输入快照。
 
-准备 fixture 直接调用 `fixture-runtime start -> up`：已有 ready 记录直接复用，确实缺失时才按 `versions.json` 推荐配方构建。OSS profile 请求 `iceberg-rest-oss` 闭包，不供给 MinIO/mc；首次创建传入上述 `fixture-machine.json`。不运行自动 BOM、版本、健康或能力检查，也不自动升级已有环境。没有 `object_store_kind` 的通用 profile 保持本地 MinIO/`iceberg-rest` 路径；向此类 profile 传入 OSS 配置会明确失败，避免参数被忽略。
+安装器从可信源码启动 machine，将本次 OSS 配置交给 G19。已有 ready generation 与本次角色、地域、bucket 和前缀一致时直接复用。首次创建按当前 profile 的 Python ABI 供给 `iceberg-rest-oss`，然后以测试账户运行候选 checkout 的 `up.sh`，将发布结果写入该 checkout 的 `docker/iceberg-rest/runtime/current/published`。未指定 `--worktree` 时就地发布，当前 checkout 需要允许测试账户写入。Ubuntu 26.04 amd64 的既有测试机可显式选择 `tools/dev/profiles/aliyun-ubuntu26-amd64.json`，继续使用 Python 3.14。
 
 推荐版本不同不会阻止使用已有机器；需要切换已有环境时，先确认资源、旧数据和维护窗口，再按 [fixture 文档](../../docker/iceberg-rest/README.md) 执行原 upgrade。不会自动清卷、删除云端旧数据、复制旧 READY 或创建第二套共享项目。释放旧 ECS 后，在新实例绑定同一角色，取得同一源码和非秘密配置，再执行相同准备命令；旧机器的磁盘、venv、运行状态和 target 都不能冒充新机器的创建事实。
 
 ### 快速启动
 
-制作可复用的 SQL 开发镜像时，在干净的 Ubuntu 26.04 amd64 构建机从源码根目录执行。选择新实例将使用的测试账户。
+制作可复用的 SQL 开发镜像时，在干净的 Ubuntu 24.04 amd64 构建机从源码根目录执行。选择新实例将使用的测试账户。
 
 ```bash
 sudo tools/dev/linux-env.sh prepare --user "$(id -un)" --oss-image-inputs
 ```
 
-这一步安装工具链和 Docker，再以该账户调用 `provision.sh --consumer iceberg-rest-oss`。它复用 OSS profile 的镜像源、下载源和超时，准备三个运行镜像 `iceberg-rest-oss`、`rest-mv-oss`、`iceberg-spark-oss` 和宿主机的 `oss-sdk` Python 环境。制镜 checkout 可放在独立临时盘；捕获时保留 Docker 层和该账户的 fixture store（含 venv 的原绝对路径）。捕获发生在创建任务 catalog、卷和运行凭证之前。首次启动时绑定本任务的角色和前缀，再执行上面的 `prepare --fixture iceberg-rest`。现有 G16 镜像只提供 Rust 工具，SQL 镜像的发布和自动分配仍待接入。供给参数见 [fixture 输入说明](../../docker/fixture-inputs/README.md)。
+制镜时，安装器以测试账户准备三个运行镜像 `iceberg-rest-oss`、`rest-mv-oss`、`iceberg-spark-oss` 和 Python 3.12 的 OSS SDK。准备回执 `~/.cache/novarocks/linux-env/oss-image-inputs.json` 保存实际镜像 ID 和 SDK 路径。捕获镜像时保留 Docker 数据目录、测试账户 home 和 venv 的原绝对路径。此时尚未绑定任务角色与前缀，也未启动 catalog。[fixture 输入说明](../../docker/fixture-inputs/README.md)
+
+从已验收镜像启动实例后，以测试账户从可信准备源码目录执行下列命令。激活直接绑定任务并发布候选 checkout，缺失的 fixture 输入由原供给器补齐。供给日志中的 `NOVA_FIXTURE_INPUT` JSON 行记录实际开始的镜像拉取、镜像构建、构件下载和 venv 创建。
+
+```bash
+tools/dev/linux-env.sh activate --user "$(id -un)" --fixture iceberg-rest \
+  --object-store-config /absolute/path/object-store.json --worktree /absolute/path/to/candidate
+```
 
 ### Ubuntu 24.04 与本机 MinIO
 
@@ -87,7 +94,7 @@ sudo tools/dev/linux-env.sh prepare --user "$install_user" --fixture iceberg-res
 
 ```bash
 install_user="$(id -un)"
-fixture_args=(--user "$install_user" --fixture iceberg-rest --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json
+fixture_args=(--user "$install_user" --fixture iceberg-rest --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json
               --object-store-config /absolute/path/object-store.json)
 account_env=$(tools/dev/linux-env.sh env "${fixture_args[@]}") && eval "$account_env"
 tools/dev/linux-env.sh check "${fixture_args[@]}"

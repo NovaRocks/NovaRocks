@@ -21,7 +21,7 @@ under the License.
 
 本目录提供机器级共享 stock REST、支持 MV `storage-table` 的 rest-mv 和 Spark。对象存储可显式选择阿里云 OSS，或使用本地 MinIO/mc。每个 Docker daemon 只有一个固定项目 `nr-fixture-machine`、一个固定网络 `nr-fixture-machine_iceberg_net`；输入变化通过显式维护切换，普通 worktree 不创建并存共享栈。私有 stock/publication-hook catalog 和 HMS 各自保留原 owner。
 
-开发子任务使用独占的阿里云 ECS。Ubuntu 26.04 amd64 节点选用下文的 OSS 配置。已有 Ubuntu 24.04 共享节点可显式选择 `ubuntu24-amd64-minio.json` 接入本机 MinIO。安装命令见 [Linux 环境准备](../../tools/dev/README.md)。
+开发子任务使用独占的阿里云 ECS。Ubuntu 24.04 amd64 节点默认选用下文的 OSS 配置。已有 Ubuntu 24.04 共享节点可显式选择 `ubuntu24-amd64-minio.json` 接入本机 MinIO。安装命令见 [Linux 环境准备](../../tools/dev/README.md)。
 
 ## 阿里云 OSS
 
@@ -65,7 +65,7 @@ docker/iceberg-rest/fixture-runtime.sh check --config "$machine_config"
 
 手动 provision 的 `--artifact-url-prefix` 仅选择传输位置，artifact 长度和 hash 约束不变，失败不自动回退。Linux prepare 从 profile 的 `fixture_artifact_url_prefixes` 显式转发到缺失输入的创建；已有机器直接复用，手动 check 不下载。完整约束见 [输入来源说明](../fixture-inputs/README.md)。
 
-当前 OSS host SDK 闭包仅声明 Ubuntu 26.04、原生 amd64、Python 3.14。缺失时按推荐 recipe 准备独立 venv 和 REST/Spark 凭证桥接镜像；已有环境直接消费，手动 check 不下载或修复。`iceberg-rest-oss` 只选择对应闭包，不拉取或编译 MinIO/mc；普通本地 MinIO 仍选择 `iceberg-rest`。OSS 配置缺失或错误时明确失败，不回退到 MinIO。
+OSS 宿主机 SDK 使用原生 amd64。Ubuntu 24.04 默认使用 Python 3.12，既有 Ubuntu 26.04 profile 继续使用 Python 3.14。两个解释器使用独立的 venv。缺失时按推荐 recipe 准备独立 venv 和 REST/Spark 凭证桥接镜像；已有环境直接消费，手动 check 不下载或修复。`iceberg-rest-oss` 只选择对应闭包，不拉取或编译 MinIO/mc；普通本地 MinIO 仍选择 `iceberg-rest`。OSS 配置缺失或错误时明确失败，不回退到 MinIO。
 
 机器将规范化五字段配置保存为 activation 目录中的不可变 `object-store.json`。publication 中的 `NOVA_ENV_OBJECT_STORE_CONFIG` 和 host SDK 路径固定到原激活输入，不能通过改写安装器的期望配置切换旧运行。需要切换已有机器的配置或输入时须显式 `upgrade --config "$machine_config"`，随后重新 attach；修改推荐清单不强制升级，已有 ready 记录的 `start` 直接复用原 generation。升级停止原共享 writer，确认旧 REST catalog 屏障，再使用新的机器 warehouse，保留旧 OSS 对象；不创建或撤销云 IAM，也不把换代当成旧 token 已失效。MinIO 与 OSS 的机器 owner 不在原地互相转换。
 

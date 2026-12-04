@@ -293,15 +293,27 @@ class CloudMachineTests(unittest.TestCase):
         self.assert_code("RuntimeIdentityMismatch", lambda: self.owner.activate(local, upgrade=True))
         self.assertEqual(events, self.backend.events)
 
+    def test_ready_machine_rejects_a_different_task_binding_without_reprovision(self):
+        ready = self.start()
+        altered = machine.machine_config({"object_store": {**CLOUD, "root_prefix": "other-task/"}})
+        events = list(self.backend.events)
+        with mock.patch.object(machine, "prepare_inputs") as provision:
+            self.assertEqual(self.owner.ensure_created(config=ready["config"]), ready)
+            self.assert_code("RuntimeIdentityMismatch", lambda: self.owner.ensure_created(config=altered))
+            self.assert_code("RuntimeIdentityMismatch", lambda: self.owner.activate(self.owner.required_definition(altered, self.inputs)))
+            provision.assert_not_called()
+        self.assertEqual(events, self.backend.events)
+
     def test_cli_chooses_cloud_verified_consumer(self):
         config_file = self.directory / "machine.json"
         config_file.write_text(json.dumps({"object_store": CLOUD}))
         with mock.patch.object(machine, "MachineOwner", return_value=self.owner), \
                 mock.patch.object(machine, "prepare_inputs", return_value=self.inputs) as verify, \
                 mock.patch.object(runtime, "install_signal_handlers"), mock.patch("sys.stdout", new_callable=io.StringIO):
-            self.assertEqual(0, machine.main(["start", "--config", str(config_file), "--store", "/verified-store"]))
+            self.assertEqual(0, machine.main(["start", "--config", str(config_file), "--store", "/verified-store", "--oss-sdk-python", "3.12"]))
         self.assertEqual(verify.call_args.args, (runtime.SCRIPT_DIR.parent.parent, Path("/verified-store")))
         self.assertEqual(verify.call_args.kwargs["consumer"], "iceberg-rest-oss")
+        self.assertEqual(verify.call_args.kwargs["oss_sdk_python"], "3.12")
 
     def test_native_activation_starts_only_three_services_and_keeps_authority(self):
         record = self.start()

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import urllib.request
 from urllib.parse import urlsplit
@@ -161,6 +162,12 @@ def artifact_url_prefix_build_args(item: dict[str, Any], url_prefixes: dict[str,
 
 
 
+def report_input_action(action: str, name: str) -> None:
+    # A single action line survives both direct and nested provisioning.
+    print("NOVA_FIXTURE_INPUT " + json.dumps({"action": action, "input": name}),
+          file=sys.stderr, flush=True)
+
+
 class InputBuilder:
     """The selected creation owns its dependencies; existing services need no builder."""
 
@@ -183,6 +190,7 @@ class InputBuilder:
                 reference = f"{source}:{item['version']}"
                 info = inspect_image(reference)
                 if info is None:
+                    report_input_action("image_pull", name)
                     run(["docker", "pull", "--platform", item["platform"], reference],
                         timeout_seconds=self.timeout)
                     info = inspect_image(reference)
@@ -210,6 +218,7 @@ class InputBuilder:
                               for argument in ("--build-arg", f"{key}={value}")]
                 arguments += artifact_url_prefix_build_args(item, self.url_prefixes)
                 iid = work / "image.iid"
+                report_input_action("derived_build", name)
                 run(["docker", "build", "--platform", item["platform"], *arguments,
                      "--iidfile", str(iid), "--tag", alias, str(context)])
                 try:
@@ -234,6 +243,7 @@ class InputBuilder:
             path.parent.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix="download-", dir=self.store / "builds"))
             temporary = work / "payload"
+            report_input_action("artifact_download", name)
             download(artifact_transport_url(item["url"], self.url_prefixes), temporary)
             validate_artifact(temporary, item)
             temporary.replace(path)
@@ -248,13 +258,31 @@ class InputBuilder:
             return self.outputs["python_environments"][name]
         from python_environment import prepare_environment
         item = self.inputs["python_environments"][name]
-        directory = self.store / "python-environments" / require_relative(name)
+        directory = self.store / "python-environments" / require_relative(item.get("storage_name", name))
+        pending = directory.with_name(f".{directory.name}.installing")
+        # Venv scripts embed their final absolute path. Keep that path during
+        # installation and reclaim only a creation interrupted under the store lock.
+        if pending.exists():
+            if directory.exists():
+                shutil.rmtree(directory)
+            pending.unlink()
         try:
             directory.stat()
         except FileNotFoundError:
             for artifact in item["artifacts"]:
                 self.artifact(artifact)
-            prepare_environment(item, self.inputs, self.store, directory)
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            pending.touch(exist_ok=False)
+            report_input_action("python_create", directory.name)
+            try:
+                prepare_environment(item, self.inputs, self.store, directory)
+            except BaseException:
+                # An incomplete venv contains bin/python before pip has installed its closure.
+                if directory.is_dir():
+                    shutil.rmtree(directory)
+                pending.unlink()
+                raise
+            pending.unlink()
         except OSError as error:
             raise FixtureInputError(f"cannot read fixture Python environment: {directory}") from error
         # A partial existing environment is not silently rebuilt.
@@ -285,13 +313,14 @@ class InputBuilder:
                 "versions": self.inputs.get("versions", {}), **self.outputs}
 
 
-def prepare_inputs(store, repo_root, *, consumer="iceberg-rest", platform=None,
+def prepare_inputs(store, repo_root, *, consumer="iceberg-rest", platform=None, oss_sdk_python=None,
                    versions_path=None, image_source_specs=(), artifact_url_prefix_specs=(),
                    pull_timeout_seconds=180):
     if pull_timeout_seconds < 1:
         raise FixtureInputError("--docker-pull-timeout-seconds must be positive")
     source = read_recommendations(Path(versions_path or SCRIPT_DIR / "versions.json"))
-    inputs = resolve_inputs(source, platform or __import__("fixture_inputs").native_platform(), consumer=consumer)
+    inputs = resolve_inputs(source, platform or __import__("fixture_inputs").native_platform(),
+                            consumer=consumer, oss_sdk_python=oss_sdk_python)
     sources = parse_image_sources(list(image_source_specs), set(source["images"]))
     prefixes = parse_artifact_url_prefixes(list(artifact_url_prefix_specs))
     store = Path(store).resolve()
@@ -326,6 +355,7 @@ def main():
     parser.add_argument("--repo-root", type=Path, default=SCRIPT_DIR.parents[1])
     parser.add_argument("--versions", type=Path, default=SCRIPT_DIR / "versions.json")
     parser.add_argument("--platform")
+    parser.add_argument("--oss-sdk-python", help="host Python minor version selected by the OSS profile")
     parser.add_argument("--consumer", default="iceberg-rest")
     parser.add_argument("--image-source", action="append", default=[])
     parser.add_argument("--artifact-url-prefix", action="append", default=[])
@@ -357,7 +387,8 @@ def main():
             print(args.out)
         else:
             result = prepare_inputs(fixture_store(args.store), args.repo_root,
-                consumer=args.consumer, platform=args.platform, versions_path=args.versions,
+                consumer=args.consumer, platform=args.platform, oss_sdk_python=args.oss_sdk_python,
+                versions_path=args.versions,
                 image_source_specs=args.image_source, artifact_url_prefix_specs=args.artifact_url_prefix,
                 pull_timeout_seconds=args.docker_pull_timeout_seconds)
             if args.result is not None:

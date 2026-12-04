@@ -17,7 +17,7 @@
 
 """Build a missing SDK interpreter; existing environments are used directly."""
 from pathlib import Path
-from fixture_inputs import require_relative, run
+from fixture_inputs import FixtureInputError, require_relative, run
 
 
 def prepare_environment(item, inputs, store, directory):
@@ -25,6 +25,9 @@ def prepare_environment(item, inputs, store, directory):
     # The command itself reports a missing or unusable interpreter.
     run([f"python{item['python_version']}", "-I", "-m", "venv", "--without-pip", str(directory)])
     python = directory / "bin/python"
+    actual = run([str(python), "-I", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], capture=True).strip()
+    if actual != item["python_version"]:
+        raise FixtureInputError(f"fixture Python version mismatch: expected {item['python_version']}, observed {actual}")
     artifacts = Path(store) / "artifacts"
     pip = artifacts / require_relative(item["pip_artifact"])
     runner = ("import sys,runpy; wheel=sys.argv.pop(1); sys.path.insert(0,wheel); "
@@ -38,3 +41,7 @@ def prepare_environment(item, inputs, store, directory):
     run([str(python), "-I", "-m", "pip", "--isolated", "install", "--no-index",
          "--find-links", str(artifacts / require_relative(item["wheelhouse"])),
          "--no-deps", "--no-build-isolation", "--no-compile", "--require-hashes", "-r", str(requirements)])
+    run([str(python), "-I", "-m", "pip", "--isolated", "check"])
+    if "oss2" in item["packages"]:
+        run([str(python), "-I", "-c",
+             "from oss2.credentials import Credentials; from alibabacloud_credentials.provider import EcsRamRoleCredentialsProvider"])

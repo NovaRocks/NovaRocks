@@ -214,8 +214,10 @@ else: sys.exit(13)
                 value=json.loads(result.read_text())
                 self.assertEqual(value['images']['trino']['version'],'42')
                 self.assertEqual(completed.stdout,'pull progress from Docker\n')
+                self.assertIn('NOVA_FIXTURE_INPUT '+json.dumps({'action':'image_pull','input':'trino'}),completed.stderr)
                 reused=subprocess.run(command,text=True,capture_output=True)
                 self.assertEqual(json.loads(reused.stdout),value)
+                self.assertNotIn('NOVA_FIXTURE_INPUT ',reused.stderr)
                 (root/'alias').unlink()
                 failed=subprocess.run([*command,'--result',str(root/'failed.json')],env={**os.environ,'FAKE_DOCKER_MODE':'mismatch'},text=True,capture_output=True)
                 self.assertNotEqual(failed.returncode,0)
@@ -233,6 +235,48 @@ else: sys.exit(13)
         self.assertLess(order.index('iceberg-spark'), order.index('iceberg-spark-oss'))
         with self.assertRaisesRegex(inputs.FixtureInputError, 'unsupported fixture input platform'):
             inputs.load_inputs(ROOT / 'versions.json', platform='linux/arm64', consumer='iceberg-rest-oss')
+
+    def test_oss_python_abis_select_distinct_complete_closures_at_the_same_platform(self):
+        def select(version):
+            return inputs.load_inputs(ROOT / 'versions.json', platform='linux/amd64', consumer='python:oss-sdk',
+                                      oss_sdk_python=version)
+        legacy = select(None)
+        self.assertEqual(legacy, select('3.14'))
+        noble = select('3.12')
+        old, new = [manifest['python_environments']['oss-sdk'] for manifest in (legacy, noble)]
+        self.assertNotIn('storage_name', old)
+        self.assertEqual(new['storage_name'], 'oss-sdk-3.12')
+        self.assertEqual(set(new['packages']) - set(old['packages']), {'typing-extensions'})
+        self.assertEqual(set(new['package_artifacts'].values()), set(noble['artifacts']))
+        for name, filename in old['package_artifacts'].items():
+            with self.subTest(name=name):
+                if '-cp314-' in filename:
+                    self.assertIn('-cp312-cp312-manylinux', new['package_artifacts'][name])
+                    self.assertTrue(new['package_artifacts'][name].endswith('x86_64.whl'))
+                else:
+                    self.assertEqual(new['package_artifacts'][name], filename)
+        for artifact in noble['artifacts'].values():
+            self.assertGreater(artifact['bytes'], 0)
+            self.assertRegex(artifact['sha256'], r'^[a-f0-9]{64}$')
+            self.assertRegex(artifact['sha1'], r'^[a-f0-9]{40}$')
+        with self.assertRaisesRegex(inputs.FixtureInputError, 'unsupported fixture Python version'):
+            select('3.13')
+
+    def test_side_by_side_sdk_reuses_only_the_requested_interpreter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for version, location in (('3.14', 'oss-sdk'), ('3.12', 'oss-sdk-3.12')):
+                python = root / 'python-environments' / location / 'bin/python'
+                python.parent.mkdir(parents=True)
+                python.touch()
+            for version, location in (('3.12', 'oss-sdk-3.12'), ('3.14', 'oss-sdk')):
+                selection = inputs.load_inputs(ROOT / 'versions.json', platform='linux/amd64',
+                    consumer='python:oss-sdk', oss_sdk_python=version)
+                builder = provision.InputBuilder(root, ROOT, selection)
+                with mock.patch('python_environment.prepare_environment') as create:
+                    output = builder.python('oss-sdk')
+                self.assertEqual(Path(output['path']), root / 'python-environments' / location / 'bin/python')
+                create.assert_not_called()
 
     def test_recipe_cycle_is_an_input_error(self):
         recipe = {'images': {}, 'artifacts': {}, 'derived_images': {
@@ -325,6 +369,27 @@ else: sys.exit(13)
                 value = builder.python('sdk')
             prepare.assert_not_called()
             self.assertEqual(str(root / 'python-environments/sdk/bin/python'), value['path'])
+
+    def test_interrupted_owned_creation_never_reuses_a_half_installed_interpreter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            selection = {"python_environments": {"oss-sdk": {"storage_name": "oss-sdk-3.12", "artifacts": []}}}
+            builder = provision.InputBuilder(root, ROOT, selection)
+            directory = root / "python-environments/oss-sdk-3.12"
+            (directory / "bin").mkdir(parents=True)
+            (directory / "bin/python").write_text("partial")
+            pending = directory.with_name(".oss-sdk-3.12.installing")
+            pending.touch()
+
+            def install(recipe, inputs, store, target):
+                self.assertFalse(target.exists())
+                (target / "bin").mkdir(parents=True)
+                (target / "bin/python").write_text("complete")
+
+            with mock.patch("python_environment.prepare_environment", side_effect=install):
+                output = builder.python("oss-sdk")
+            self.assertEqual(Path(output["path"]).read_text(), "complete")
+            self.assertFalse(pending.exists())
 
     def test_partial_existing_sdk_is_not_rebuilt(self):
         with tempfile.TemporaryDirectory() as temporary:

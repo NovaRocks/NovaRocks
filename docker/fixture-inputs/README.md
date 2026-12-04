@@ -71,7 +71,7 @@ docker/fixture-inputs/provision.sh --consumer iceberg-rest-oss --platform linux/
 
 ## OSS 与源码构建
 
-`iceberg-rest-oss` 包含 REST、REST-MV、Spark 的 ECS RAM Role 凭证桥和 host 对象操作 SDK；不包含 MinIO/mc。host SDK 配方声明 Ubuntu 26.04 amd64、Python 3.14 和固定依赖，在缺失时建立独立 venv；已有解释器路径直接使用，不遍历整个环境生成证明。已有目录但解释器缺失报错，交人工处理。
+`iceberg-rest-oss` 包含 REST、REST-MV、Spark 的 ECS RAM Role 凭证桥和宿主机对象操作 SDK。Ubuntu 24.04 amd64 的 profile 传入 `--oss-sdk-python 3.12`，在 store 的 `python-environments/oss-sdk-3.12/` 建立 venv。Ubuntu 26.04 的 profile 显式使用 3.14，沿用 `python-environments/oss-sdk/`。直接调用 provision 时，省略 ABI 选择仍使用原 3.14 配方。首次创建按选定 ABI 下载固定构件，以哈希校验的离线依赖安装，检查实际解释器版本、依赖完整性和 SDK 导入。后续创建请求复用选定路径，已有目录缺少解释器时报告错误。
 
 供给不申请 Bucket、不绑定 ECS 角色或安装长期密钥。新机使用已有 RAM 角色和 [Linux 准备入口](../../tools/dev/README.md)；对象存储配置和原 activation 路径遵守 [机器维护说明](../iceberg-rest/README.md)。OSS 不替代 MinIO IAM/STS、vended、Paimon 或 Hadoop 条件提交能力。
 

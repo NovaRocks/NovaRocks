@@ -1289,14 +1289,19 @@ class MachineOwner:
             result["oss_ops_python"] = sdk["path"]
         return result
 
-    def ensure_created(self, *, store=None, **build_options):
+    def ensure_created(self, *, store=None, config=None, **build_options):
         with self.maintenance_lock():
             saved = self.read_saved_state()
             if saved:
+                if config is not None and config.get("object_store") != saved["config"].get("object_store"):
+                    raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "saved machine uses a different object store binding")
                 if saved["phase"] != "ready":
                     raise runtime.RuntimeFailure("MachineMaintaining", "finish saved fixture maintenance manually")
                 return saved
-        config = self.load_config()
+            if config is None:
+                config = self.load_config()
+            else:
+                runtime.atomic_json(self.base / "config.json", config)
         prepared = prepare_inputs(runtime.SCRIPT_DIR.parent.parent, store,
             consumer="iceberg-rest-oss" if config.get("object_store") else "iceberg-rest", **build_options)
         return self.activate(self.required_definition(config, prepared))
@@ -1477,6 +1482,8 @@ class MachineOwner:
             if old and not is_cloud(old):
                 raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "machine storage provider cannot change in place")
             if old and not upgrade:
+                if old["config"]["object_store"] != definition["config"]["object_store"]:
+                    raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "saved machine uses a different object store binding")
                 if old["phase"] == "ready":
                     return old
                 raise runtime.RuntimeFailure("MachineMaintaining", "finish saved fixture maintenance manually")
@@ -1719,6 +1726,7 @@ def main(argv=None):
         sub.add_argument("--store", type=Path)
         if operation in {"start", "upgrade"}:
             sub.add_argument("--platform")
+            sub.add_argument("--oss-sdk-python")
             sub.add_argument("--image-source", action="append", default=[])
             sub.add_argument("--artifact-url-prefix", action="append", default=[])
             sub.add_argument("--docker-pull-timeout-seconds", type=int, default=180)
@@ -1738,19 +1746,15 @@ def main(argv=None):
             result = owner.check_environment()
             diagnostic_failed = bool(result["errors"])
         elif args.operation == "start":
-            if args.config:
-                with owner.maintenance_lock():
-                    if owner.read_saved_state() is None:
-                        config = machine_config(runtime.read_json(args.config))
-                        runtime.atomic_json(owner.base / "config.json", config)
-            result = owner.ensure_created(store=args.store, platform=args.platform,
+            config = machine_config(runtime.read_json(args.config)) if args.config else None
+            result = owner.ensure_created(store=args.store, platform=args.platform, config=config, oss_sdk_python=args.oss_sdk_python,
                 image_source_specs=args.image_source, artifact_url_prefix_specs=args.artifact_url_prefix,
                 pull_timeout_seconds=args.docker_pull_timeout_seconds)
         elif args.operation == "upgrade":
             config = machine_config(runtime.read_json(args.config)) if args.config else owner.load_config()
             prepared = prepare_inputs(runtime.SCRIPT_DIR.parent.parent, args.store,
                 consumer="iceberg-rest-oss" if config.get("object_store") else "iceberg-rest",
-                platform=args.platform, image_source_specs=args.image_source,
+                platform=args.platform, oss_sdk_python=args.oss_sdk_python, image_source_specs=args.image_source,
                 artifact_url_prefix_specs=args.artifact_url_prefix, pull_timeout_seconds=args.docker_pull_timeout_seconds)
             result = owner.activate(owner.required_definition(config, prepared), upgrade=True)
         elif args.operation == "resolve-readonly-observation":
