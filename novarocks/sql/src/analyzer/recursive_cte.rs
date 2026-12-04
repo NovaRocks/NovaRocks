@@ -53,6 +53,7 @@ fn reserve<T>(output: &mut Vec<T>, additional: usize) -> Result<(), AnalyzeError
 }
 
 impl AnalyzerContext<'_> {
+    // Design: ADR-0297 (docs/adr/ADR-0297-bind-trino-session-properties-to-role-and-query-owners.md)
     pub(super) fn analyze_recursive_cte(
         &mut self,
         cte: &ast::Cte,

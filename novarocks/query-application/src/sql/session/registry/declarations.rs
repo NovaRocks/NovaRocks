@@ -87,6 +87,7 @@ fn bigint_usize(
         .transpose()
 }
 
+// Design: ADR-0297 (docs/adr/ADR-0297-bind-trino-session-properties-to-role-and-query-owners.md)
 pub(super) fn system_declarations(
     baseline: &SessionPropertyBaseline,
 ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {

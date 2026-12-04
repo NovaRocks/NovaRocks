@@ -22,6 +22,7 @@ use crate::ids::{AccountId, ExternalRef};
 use crate::sync::{Arc, Mutex, Weak};
 use std::collections::BTreeMap;
 
+// Design: ADR-0297 (docs/adr/ADR-0297-bind-trino-session-properties-to-role-and-query-owners.md)
 /// The BE's immutable administrator limit and the original optional session request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NodeQueryMemoryLimit {
