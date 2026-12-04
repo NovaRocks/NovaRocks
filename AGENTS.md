@@ -1234,12 +1234,17 @@ platform, merge gate and scheduling. Local runs, including an admission rehearsa
 do not establish formal admission. See [layer rules](docs/guides/development/test-governance.md#三层验证与证据组合).
 
 Use `tools/ci/dev-verify.sh plan --base origin/main` to inspect native declarations,
-selection reasons and mapping gaps; `run --root <absolute-local-evidence-root>`
-executes the selection, and `resume` with the same root recomposes and reruns
-unsatisfied scopes. `compose` saves a new derived record without rewriting native
-results. These commands prepare the canonical graph unless `--prepared` names
-validated preparation inputs. Details and cleanup confirmation are in the
+selection reasons and mapping gaps. `run` creates a verification run with a fixed
+selection and one preparation. `resume` uses that selection and executes unsatisfied
+scopes while the run and preparation are current for the worktree. `compose` reads
+that run's materials and writes a derived record. See the
 [CI README](tools/ci/README.md#development-selection-and-evidence-composition).
+
+Run one verification command at a time in a worktree. Keep its source and
+prepared programs stable during verification. Use another worktree for concurrent
+builds or edits. The tool records HEAD and porcelain at preparation, attempt end
+and resume. A recorded source change invalidates the development run. Starting
+a new run ends the previous run's eligibility for resume.
 
 **Rust: choose the affected owner for the narrow edit loop.** Every first-party crate lives
 in the single root workspace. Narrow `cargo test -p <crate>` may change feature
@@ -1652,7 +1657,7 @@ FE preparation 只保留带独立 secret 鉴权的 `/statement/{arm,peek,drain}`
 SQL 仅传 `NOVAROCKS_BIN`，System 传 `--binary`；缺能力或授权明确失败，不能跳过断言或回退旧程序。
 
 [规范开发入口](tools/ci/dev-test.sh) 与 CI 共用 workspace/tests/bins/dev 主图和 worktree target；
-真实 Cargo JSON 绑定路径、自报与 hash，最后一次相关 Cargo 后刷新，消费前核对。
+一次联合准备从真实 Cargo JSON 绑定程序与测试二进制路径，并保留各程序的实际自报。
 Server CLI 保留 `novarocks-server`，SQL CLI 保留原 manifest/package；System CLI 为
 `novarocks-system-test-cli`，原 `novarocks-system-test-runner` 为库。来源仅薄入口冻结，库不监听 Git。
 不要用源码 HEAD、路径、identity 或 runner profile 代替实际 FE/BE 自报。

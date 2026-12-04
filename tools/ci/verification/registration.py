@@ -19,7 +19,7 @@ from copy import deepcopy
 
 
 def derive(registrations, full_composition, fix_links=()):
-    if full_composition.get("schema") != 1 or full_composition.get("layer") != "full":
+    if full_composition.get("schema") != 2 or full_composition.get("layer") != "full":
         raise ValueError("registration derivation requires a full composition")
     records = deepcopy(registrations)
     delta = {key: [] for key in ("new", "still_failing", "last_pass_open", "closed", "infra", "quarantine")}

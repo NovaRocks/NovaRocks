@@ -50,10 +50,10 @@ def domain_intersects(directory, patterns):
     return False
 
 
-def changed_paths(repo, base):
+def changed_paths(repo, base, *, merge_base=None):
     def git(*args):
         return subprocess.check_output(['git'] + list(args), cwd=repo, text=True)
-    merge = git('merge-base', 'HEAD', base).strip()
+    merge = merge_base or git('merge-base', 'HEAD', base).strip()
     # Preserve both old and new owners for a move between package domains.
     tracked = git('diff', '--no-renames', '--name-only', '-z', merge, '--').split('\0')
     untracked = git('ls-files', '--others', '--exclude-standard', '-z').split('\0')

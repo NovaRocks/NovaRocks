@@ -42,7 +42,7 @@ def required_scopes(layer, declarations):
             continue
         if layer == "admission" and scope.tier != "regular":
             continue
-        if layer == "dev" and not scope.selected:
+        if layer == "dev" and (not scope.selected or scope.executor == "independent"):
             continue
         result.append(scope)
     return sorted(result, key=lambda scope: scope.key)

@@ -17,24 +17,17 @@
 # under the License.
 """Generate the SQL routing table from native suite declarations, without TOML parsing."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
+from lib.program_receipt import program_path
+
 REPO = Path(__file__).resolve().parents[2]
 START = '<!-- sql-suite-map:start -->'
 END = '<!-- sql-suite-map:end -->'
-
-
-def digest(path):
-    value = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b''):
-            value.update(block)
-    return value.hexdigest()
 
 
 def declarations(options):
@@ -45,10 +38,7 @@ def declarations(options):
         receipt_path = options.receipt or os.environ.get('NOVA_CI_ARTIFACT_RECEIPT')
         if not receipt_path:
             raise ValueError('set NOVA_CI_ARTIFACT_RECEIPT to the joint preparation receipt, or provide --runner')
-        binding = json.loads(Path(receipt_path).read_text())['novarocks-sql-test']
-        runner = Path(binding['path'])
-        if digest(runner) != binding['sha256']:
-            raise ValueError('prepared SQL runner changed; refresh the joint preparation receipt')
+        runner = program_path(receipt_path, 'novarocks-sql-test')
     result = subprocess.run([str(runner), '--list-declarations'], cwd=REPO,
                             capture_output=True, text=True, check=True)
     return json.loads(result.stdout)

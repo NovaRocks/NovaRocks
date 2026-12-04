@@ -40,7 +40,7 @@ def native(names=None):
         for name, (ignored, status) in names.items()}}}}
 
 
-BINDINGS = {'schema': 1, 'binaries': {'native-binary': {'package-id': 'pkg-id'}}}
+BINDINGS = {'schema': 2, 'binaries': {'native-binary': {'package-id': 'pkg-id'}}}
 
 
 class Declarations(unittest.TestCase):

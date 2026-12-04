@@ -130,7 +130,7 @@ Options:
   --cargo-only          Run only the deterministic Cargo and repository guards.
                         This mode does not prepare runtime services or run SQL.
   --collect-all         Collect the complete default native set after ordinary test
-                        failures with confirmed exit, identity and cleanup. Raw
+                        failures with confirmed exit, run ownership and cleanup. Raw
                         failures remain failures; unsafe or incomplete work stops.
                         This is local collection, not admission or full-layer PASS.
   --all-discovered      Run every correctness suite through typed runner discovery.
@@ -374,7 +374,11 @@ init_run_dir() {
     CI_RUN_DIR="$REPO_ROOT/logs/ci-full/${stamp}-$$"
   fi
 
-  mkdir -p "$CI_RUN_DIR/sql"
+  mkdir -p "$REPO_ROOT/logs/ci-full" || return $?
+  mkdir "$CI_RUN_DIR" || return $?
+  mkdir "$CI_RUN_DIR/sql" || return $?
+  export NOVA_VERIFY_RUN_ID="${CI_RUN_DIR##*/}" NOVA_VERIFY_ATTEMPT_ID="${CI_RUN_DIR##*/}"
+  export NOVA_VERIFY_SOURCE_START="$CI_RUN_DIR/source-start.json"
   CI_SUMMARY="$CI_RUN_DIR/summary.md"
   ci_init_summary_state
   ci_set_repo_context \
@@ -382,7 +386,11 @@ init_run_dir() {
     "$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD || echo HEAD)" \
     "$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   ci_render_summary "RUNNING"
-  python3 "$SCRIPT_DIR/lib/identity_snapshot.py" source --repo "$REPO_ROOT" --output "$CI_RUN_DIR/identity/source-start.json"
+  python3 "$SCRIPT_DIR/lib/identity_snapshot.py" source --repo "$REPO_ROOT" --output "$NOVA_VERIFY_SOURCE_START" || return $?
+  if [ -n "${NOVA_VERIFY_FORMAL_HEAD:-}" ]; then
+    (cd "$SCRIPT_DIR" && python3 -B -m verification.admission source-start \
+      "$NOVA_VERIFY_SOURCE_START" "$NOVA_VERIFY_FORMAL_HEAD")
+  fi
 }
 
 cleanup() {
@@ -394,7 +402,12 @@ cleanup() {
     summary_ready=true
   fi
   if [ -n "${CI_RUN_DIR:-}" ] && [ -d "$CI_RUN_DIR" ]; then
-    python3 "$SCRIPT_DIR/lib/identity_snapshot.py" source --repo "$REPO_ROOT" --output "$CI_RUN_DIR/identity/source-end.json" || source_code=$?
+    python3 "$SCRIPT_DIR/lib/identity_snapshot.py" source --repo "$REPO_ROOT" --output "$CI_RUN_DIR/source-end.json" || source_code=$?
+    if [ "$source_code" -eq 0 ] && [ -z "${NOVA_VERIFY_FORMAL_HEAD:-}" ] &&
+       ! cmp -s "$CI_RUN_DIR/source-start.json" "$CI_RUN_DIR/source-end.json"; then
+      echo "error: source state changed during verification run" >&2
+      source_code=1
+    fi
   else
     source_code=1
   fi
@@ -409,7 +422,7 @@ cleanup() {
     } >>"$CI_RUN_DIR/env.log" 2>&1 || runtime_code=$?
   fi
 
-  if [ "$source_code" -ne 0 ] || [ "$stop_code" -ne 0 ] || [ "$runtime_code" -ne 0 ] ||
+  if { [ -z "${NOVA_VERIFY_FORMAL_HEAD:-}" ] && [ "$source_code" -ne 0 ]; } || [ "$stop_code" -ne 0 ] || [ "$runtime_code" -ne 0 ] ||
      [ "${CI_RUN_REACHED_END:-false}" != true ]; then
     [ "$status" -ne 0 ] || status=1
     finalization_status=FAIL
@@ -603,13 +616,17 @@ run_rust_batch_stage() {
 import json, sys
 from pathlib import Path
 root=Path(sys.argv[1])
-print(json.dumps({"execution_index":str(root/'execution-index.json'),"execution_identity":[str(root/'identity/nextest.json'),str(root/'identity/doctest.json')]}))
+print(json.dumps({"execution_index":str(root/'execution-index.json')}))
 MATERIALS
 )"
   record="$(ci_invocation_start stage "workspace nextest and doctests" python3 tools/ci/test-run.py batch --output "$CI_RUN_DIR/rust")" || return $?
   python3 tools/ci/test-run.py batch --output "$CI_RUN_DIR/rust"
   code=$?
   ci_invocation_finish "$record" "$code" "$log_path" "$materials" || return $?
+  if [ "$CARGO_ONLY" = true ]; then
+    (cd "$SCRIPT_DIR" && python3 -B -m verification.admission record-membership \
+      "$REPO_ROOT" "$CI_RUN_DIR" "$CI_RUN_DIR/rust/inputs") || return $?
+  fi
   duration=$(($(ci_epoch) - start))
   printf 'wrapper_exit=%s\n' "$code" >>"$log_path"
   local collect_safe=false
@@ -619,7 +636,7 @@ MATERIALS
       collect_safe=true
     elif [ "$code" -eq 0 ]; then
       ci_record_stage "workspace nextest and doctests" "FAIL" "$duration" "$log_path"
-      ci_mark_failure_tail "Rust collection has incomplete exit, identity or cleanup facts" "$log_path"
+      ci_mark_failure_tail "Rust collection has incomplete exit, run ownership or cleanup facts" "$log_path"
       return 1
     fi
   fi
@@ -637,6 +654,11 @@ MATERIALS
   ci_render_summary "RUNNING"
 }
 
+ci_report_preparation() {
+  local inputs="$1"
+  (cd "$SCRIPT_DIR" && python3 -B -m verification.run_store report --repo "$REPO_ROOT" --output "$inputs" "${@:2}")
+}
+
 run_cargo_gates() {
   run_fail_fast_stage "Linux environment tests" "linux-environment-tests.log" \
     python3 -m unittest discover -s tools/dev/tests -p 'test_*.py'
@@ -647,7 +669,7 @@ run_cargo_gates() {
     ci_validate_build_inputs "$NOVA_CI_CARGO_PROFILE"
   local main_target
   main_target="$(ci_target_directory main)" || return $?
-  if [ -z "${CI_SELECTED_STAGE:-}" ]; then NOVA_CI_ARTIFACT_RECEIPT="$CI_RUN_DIR/rust/final-prepare/artifacts.json"; fi
+  if [ -z "${CI_SELECTED_STAGE:-}" ]; then NOVA_CI_ARTIFACT_RECEIPT="$CI_RUN_DIR/rust/inputs/artifacts.json"; fi
   export NOVA_CI_ARTIFACT_RECEIPT
   run_fail_fast_stage "locked Cargo metadata" "cargo-metadata.log" \
     cargo metadata --locked --format-version 1
@@ -669,7 +691,7 @@ run_cargo_gates() {
     bash tools/ci/tests/local-full-ci-classification-test.sh
   run_fail_fast_stage "disabled SQL suite tests" "paimon-tests-disabled-test.log" \
     bash tools/ci/tests/paimon-tests-disabled-test.sh
-  run_fail_fast_stage "identity snapshot tests" "identity-snapshot-test.log" python3 tools/ci/tests/identity-snapshot-test.py
+  run_fail_fast_stage "identity snapshot tests" "identity-snapshot-test.log"     bash -c 'python3 -B tools/ci/tests/identity-snapshot-test.py && python3 -B tools/ci/tests/cargo-artifacts-test.py'
   run_fail_fast_stage "invocation record tests" "invocation-record-test.log" python3 tools/ci/tests/invocation-record-test.py
   CI_STAGE_OUTPUT_ARGS=1 run_fail_fast_stage "Rust executor regression tests" "test-run-test.log" \
     env NOVA_CI_TEST_EVIDENCE_ROOT="$CI_RUN_DIR/executor-regression" \
@@ -696,21 +718,30 @@ run_cargo_gates() {
   # The manifest path keeps the entry point explicit while Cargo resolves the
   # package through the repository workspace, profile, and committed lock.
   if [ "$SKIP_CARGO_TEST" = true ]; then
-    CI_STAGE_OUTPUT_ARGS=1 run_fail_fast_stage "joint tests and binaries preparation" "cargo-prepare.log" \
-      ci_prepare_main "$NOVA_CI_ARTIFACT_RECEIPT"
-    CI_STAGE_INPUT_ARGS=1 CI_STAGE_OUTPUT_ARGS=2 run_fail_fast_stage "main binary build information" "main-build-info.log" \
-      ci_capture_main_builds "$NOVA_CI_ARTIFACT_RECEIPT" "$CI_RUN_DIR/build-info/main"
+    local prepared="${NOVA_VERIFY_PREPARED:-$CI_RUN_DIR/rust/inputs}"
+    if [ -n "${NOVA_VERIFY_PREPARED:-}" ]; then
+      CI_STAGE_INPUT_ARGS=1 run_fail_fast_stage "joint tests and binaries preparation" "cargo-prepare.log" \
+        ci_report_preparation "$prepared"
+    else
+      local prep_command=(python3 "$SCRIPT_DIR/test-run.py" prepare --output "$prepared")
+      if [ -n "${NOVA_VERIFY_SOURCE_START:-}" ]; then
+        prep_command+=(--source-start "$NOVA_VERIFY_SOURCE_START")
+      fi
+      CI_STAGE_OUTPUT_ARGS=4 run_fail_fast_stage "joint tests and binaries preparation" "cargo-prepare.log" "${prep_command[@]}"
+    fi
+    CI_STAGE_INPUT_ARGS=1 run_fail_fast_stage "main binary build information" "main-build-info.log"       ci_report_preparation "$prepared" --build-info
     local error_manifest
     error_manifest="$(ci_bound_binary novarocks-error-manifest)" || return $?
-    run_fail_fast_stage "SQL error manifest freshness" "error-manifest-check.log" \
-      "$error_manifest" --check
+    run_fail_fast_stage "SQL error manifest freshness" "error-manifest-check.log"       "$error_manifest" --check
     ci_record_stage "workspace tests" "SKIP" "0" ""
     ci_record_stage "workspace doctests" "SKIP" "0" ""
+    if [ "$CARGO_ONLY" = true ]; then
+      (cd "$SCRIPT_DIR" && python3 -B -m verification.admission record-membership \
+        "$REPO_ROOT" "$CI_RUN_DIR" "$prepared") || return $?
+    fi
     return 0
   fi
-  # The batch owns failure control: an ordinary nextest assertion failure still
-  # runs independent doctests; cancellation or incomplete cleanup gates them.
-  # Its final joint preparation refreshes executable provenance after Cargo.
+  # The batch can continue to doctest after an ordinary nextest assertion failure.
   run_rust_batch_stage
 
 }
@@ -906,14 +937,14 @@ ci_run_recorded_external_sql() {
   local record code=0 cleanup_code=0
   CI_LAST_INVOCATION_RECORD=""
   record="$(ci_invocation_start sql-suite "$suite" "$@")" || return $?
-  ci_run_logged "$log" "$@" || code=$?
+  ci_run_bound_sql "$record" "$log" "$@" || code=$?
   ci_stop_external_sql_fixture || cleanup_code=$?
   if [ "$cleanup_code" -ne 0 ]; then
     printf 'External SQL fixture cleanup failed with status %s (runner exit %s).\n' "$cleanup_code" "$code" >>"$log"
-    [ "$code" -ne 0 ] || code="$cleanup_code"
   fi
   ci_invocation_finish "$record" "$code" "$log" "$materials" || return $?
   CI_LAST_INVOCATION_RECORD="${record%.started.json}.json"
+  if [ "$code" -eq 0 ]; then code="$cleanup_code"; fi
   return "$code"
 }
 
@@ -1022,7 +1053,7 @@ MATERIALS
       mkdir -p "$CI_RUN_DIR/collection/sql"
       if ! (cd "$SCRIPT_DIR" && python3 -m verification.collection sql "$results_file" "$code" --invocation "${CI_LAST_INVOCATION_RECORD:-}") >"$CI_RUN_DIR/collection/sql/${suite}.$(basename "$(dirname "$results_file")").json"; then
         ci_record_sql_suite "$suite" "FAIL" "$duration" "$log_path"
-        ci_mark_failure_tail "SQL collection has incomplete exit, identity or cleanup facts: $suite" "$log_path"
+        ci_mark_failure_tail "SQL collection has incomplete exit, run ownership or cleanup facts: $suite" "$log_path"
         ci_render_summary "FAIL"
         exit 1
       fi
@@ -1145,7 +1176,7 @@ MATERIALS
       mkdir -p "$CI_RUN_DIR/collection/sql"
       if ! (cd "$SCRIPT_DIR" && python3 -m verification.collection sql "$results_file" "$code" --invocation "${CI_LAST_INVOCATION_RECORD:-}") >"$CI_RUN_DIR/collection/sql/${suite}.$(basename "$(dirname "$results_file")").json"; then
         ci_record_sql_suite "$suite" "FAIL" "$duration" "$log_path"
-        ci_mark_failure_tail "SQL collection has incomplete exit, identity or cleanup facts: $suite" "$log_path"
+        ci_mark_failure_tail "SQL collection has incomplete exit, run ownership or cleanup facts: $suite" "$log_path"
         ci_render_summary "FAIL"
         exit 1
       fi
@@ -1237,7 +1268,9 @@ ci_execute_selected_stage() (
   ci_init_summary_state
   case "$CI_SELECTED_STAGE" in
     'workspace nextest and doctests')
-      ci_stage_native_command "$CI_SELECTED_STAGE" python3 "$SCRIPT_DIR/test-run.py" batch --output "$CI_RUN_DIR/rust-stage"
+      local batch=(python3 "$SCRIPT_DIR/test-run.py" batch --output "$CI_RUN_DIR/rust-stage")
+      if [ -n "${NOVA_VERIFY_PREPARED:-}" ]; then batch+=(--prepared "$NOVA_VERIFY_PREPARED"); fi
+      ci_stage_native_command "$CI_SELECTED_STAGE" "${batch[@]}"
       return $? ;;
     control-runtime:loom) ci_stage_native_command "$CI_SELECTED_STAGE" bash "$SCRIPT_DIR/control-runtime-model-checks.sh" --loom --output "$CI_RUN_DIR/control-runtime-models"; return $? ;;
     memory-model:loom) ci_stage_native_command "$CI_SELECTED_STAGE" bash "$SCRIPT_DIR/memory-model-checks.sh" --loom; return $? ;;

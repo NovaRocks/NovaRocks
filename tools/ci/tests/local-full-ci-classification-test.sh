@@ -27,7 +27,7 @@ from pathlib import Path
 root=Path(sys.argv[1])
 def records(status='pass',code=0):
     return [
-      {'kind':'run','schema':1,'mode':'verify','verification':{'verify_enabled':True,'record_from':'reference'},'platform':{'system':'fixture','machine':'fixture','release':'fixture'}},
+      {'kind':'run','schema':2,'attempt_id':'sql-native-fixture','verification_run':None,'mode':'verify','verification':{'verify_enabled':True,'record_from':'reference'},'platform':{'system':'fixture','machine':'fixture','release':'fixture'}},
       {'kind':'selection','suites':[{'suite':'s','inputs_sha256':'inputs','verify_enabled':True,'query_timeout_secs':60,'declaration':{'scope':'suite','initial_state':'isolated','env_inputs':[]},'cases':[{'case':'a'}]}]},
       {'kind':'case','suite':'s','case':'a','lifecycle_id':'L','status':status,'oracle':{'required':[{'step':1,'kind':'result_set'}],'executed':[]} if status=='fail' else {'required':[{'step':1,'kind':'expected_error'}],'executed':[{'step':1,'kind':'expected_error','outcome':'pass','policy':{}}]},'failure':{'class':'error_code','error_code':'NR-FAIL','statement_index':1,'actual_digest':None} if status=='fail' else None},
       {'kind':'suite','suite':'s','lifecycle_id':'L','inputs_end_sha256':'inputs','inputs_stable':True,'executed_cases':['a'],'cleanup':{'status':'ok'}},
@@ -192,7 +192,9 @@ chmod +x "$cleanup_root/docker/iceberg-rest/down.sh"
 ci_stop_all_in_one_server() { return "${FAKE_STOP_EXIT:-0}"; }
 python3() {
   if [[ "${1:-}" == */identity_snapshot.py ]] && [ "${2:-}" = source ]; then
-    return "${FAKE_SOURCE_EXIT:-0}"
+    [ "${FAKE_SOURCE_EXIT:-0}" -eq 0 ] || return "$FAKE_SOURCE_EXIT"
+    cp "${6%/*}/source-start.json" "$6"
+    return $?
   fi
   if [ "${FAKE_COLLECTION_WRITE_FAILURE:-false}" = true ] && [ "${1:-}" = - ] &&
      [[ "${2:-}" == */collection.json ]]; then return 13; fi
@@ -202,6 +204,7 @@ for mode in default collect-all; do
   for failure in success stop external-stop runtime source incomplete early-failure; do
     CI_RUN_DIR="$test_root/cleanup-$mode-$failure"; mkdir -p "$CI_RUN_DIR"
     CI_SUMMARY="$CI_RUN_DIR/summary.md"
+    printf '%s\n' '{"schema":2,"source":{"commit":"fixture","dirty":false,"porcelain":""}}' >"$CI_RUN_DIR/source-start.json"
     ci_init_summary_state
     CI_COLLECT_ALL=false; [ "$mode" != collect-all ] || CI_COLLECT_ALL=true
     CI_COLLECTION_REACHED_END=true; CI_RUN_REACHED_END=true; CI_COLLECTION_RESULT=0
@@ -265,19 +268,20 @@ for exits in "0 0 0" "0 7 7" "3 7 3"; do
       return "$stop_exit"
     }
     ci_invocation_finish() {
-      [ -f "$logs/stop" ] && [ "$2" -eq "$expected" ] || return 99
+      [ -f "$logs/stop" ] && [ "$2" -eq "$runner_exit" ] || return 99
       printf '%s\n' "$2" >"$logs/final"
     }
     ci_run_recorded_external_sql "$logs/payload.log" sample '{}' true
   ) || code=$?
   [ "$code" -eq "$expected" ]
-  [ "$(cat "$logs/final")" -eq "$expected" ]
+  [ "$(cat "$logs/final")" -eq "$runner_exit" ]
   if [ "$stop_exit" -ne 0 ]; then
     grep -F "cleanup failed with status $stop_exit (runner exit $runner_exit)" "$logs/payload.log"
   fi
 done
 # Failing the extra collector record is not a successful invocation either.
 CI_RUN_DIR="$test_root/cleanup-record-failure"; mkdir -p "$CI_RUN_DIR"
+printf '%s\n' '{"schema":2,"source":{"commit":"fixture","dirty":false,"porcelain":""}}' >"$CI_RUN_DIR/source-start.json"
 CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
 CI_COLLECT_ALL=true; CI_COLLECTION_REACHED_END=true; CI_RUN_REACHED_END=true
 export FAKE_SOURCE_EXIT=0 FAKE_STOP_EXIT=0 FAKE_RUNTIME_EXIT=0 FAKE_COLLECTION_WRITE_FAILURE=true

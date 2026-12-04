@@ -28,7 +28,14 @@ import shutil
 import subprocess
 import sys
 
-from identity_snapshot import atomic_json, digest, env_inputs, file_inputs, source_snapshot, tools
+from identity_snapshot import atomic_json, env_inputs
+
+
+VERIFICATION_ENV = {
+    'run_id': 'NOVA_VERIFY_RUN_ID',
+    'attempt_id': 'NOVA_VERIFY_ATTEMPT_ID',
+    'invocation_id': 'NOVA_VERIFY_INVOCATION_ID',
+}
 
 
 def now():
@@ -39,73 +46,16 @@ def execution_platform():
     return {'system': platform.system(), 'machine': platform.machine(), 'release': platform.release()}
 
 
-def snapshot(repo, spec, environment):
-    payload = {'env': env_inputs(spec.get('env_inputs', []), environment), 'toolchain': tools(),
-               'platform': execution_platform()}
-    if 'inputs' in spec:
-        payload['files'] = file_inputs(repo, spec['inputs'])
-    elif not spec.get('rust_batch'):
-        try:
-            payload['source'] = source_snapshot(repo)['source']
-        except (OSError, subprocess.SubprocessError) as error:
-            payload['source_error'] = str(error)
-    payload['files_explicit'] = {key: digest(path) if Path(path).is_file() else None for key, path in spec.get('files', {}).items()}
-    if 'execution_args' in spec:
-        payload['execution_args'] = spec['execution_args']
-    if 'declaration' in spec:
-        payload['declaration'] = spec['declaration']
-    return payload
-
-
-def execution_spec(kind, argv, spec=None):
-    spec = dict(spec or {})
-    native_argv = spec.get('native_command', argv) if kind == 'stage' else argv
-    if 'native_command' in spec and (not isinstance(native_argv, list) or not native_argv or any(not isinstance(arg, str) for arg in native_argv)):
-        raise ValueError('native execution command must be a nonempty string argv')
-    if kind == 'stage':
-        outputs = spec.get('output_args', [])
-        if not isinstance(outputs, list) or any(type(index) is not int or not 0 < index < len(native_argv) for index in outputs):
-            raise ValueError('stage output argument indexes must identify non-executable argv values')
-        input_args = spec.get('input_args', [])
-        if not isinstance(input_args, list) or any(type(index) is not int or not 0 < index < len(native_argv) or index in outputs for index in input_args):
-            raise ValueError('stage input argument indexes must identify non-output argv values')
-        inputs = command_inputs([arg for index, arg in enumerate(native_argv) if index not in outputs])
-        inputs.update({'input:%d' % index: native_argv[index] for index in input_args})
-        runtime = shutil.which(native_argv[0]) if native_argv else None
-        if runtime:
-            inputs['runtime_executor'] = runtime
-        spec['files'] = dict(spec.get('files', {}), **inputs)
-        spec['execution_args'] = stage_execution_args(native_argv, spec['files'], outputs)
-    else:
-        spec['files'] = dict(spec.get('files', {}), **command_inputs(native_argv))
-    if kind == 'system-scenario':
-        spec['execution_args'] = system_execution_args(argv)
-    return spec
-
-
-def stage_execution_args(argv, files, output_args):
-    outputs = set(output_args)
-    for index, arg in enumerate(argv[:-1]):
-        if arg in ('--output', '--artifact-root', '--results-file', '--junit'):
-            outputs.add(index + 1)
-    file_values = {str(value): '@file:' + key for key, value in files.items()}
-    result = []
-    for index, arg in enumerate(argv):
-        if index in outputs:
-            result.append('@output')
-        elif arg.startswith(('--output=', '--artifact-root=', '--results-file=', '--junit=')):
-            result.append(arg.split('=', 1)[0] + '=@output')
-        elif index == 0 and 'runtime_executor' in files:
-            result.append('@file:runtime_executor')
-        else:
-            result.append(file_values.get(arg, arg))
-    return result
-
-
 def stage_descriptor(name, argv, output_args=None, input_args=None):
+    output_args = output_args or []
+    input_args = input_args or []
+    if any(type(index) is not int or not 0 < index < len(argv) for index in output_args + input_args):
+        raise ValueError('stage argument indexes must identify non-executable argv values')
+    if set(output_args).intersection(input_args):
+        raise ValueError('stage input argument indexes must identify non-output argv values')
     return {'schema': 1, 'name': name, 'argv': argv,
-            'spec': execution_spec('stage', argv, {'env_inputs': [], 'native_command': argv,
-                                                  'output_args': output_args or [], 'input_args': input_args or []})}
+            'spec': {'env_inputs': [], 'native_command': argv,
+                     'output_args': output_args, 'input_args': input_args}}
 
 
 def stage_argument_indexes(name):
@@ -113,10 +63,20 @@ def stage_argument_indexes(name):
     return [int(index) for index in value.split(',')] if value else []
 
 
-def start(root, repo, kind, name, units, argv, spec=None, environment=None):
+def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, run_id=None, attempt_id=None):
     root, repo = Path(root), Path(repo)
     environment = effective_environment(argv, os.environ if environment is None else environment)
-    spec = execution_spec(kind, argv, spec)
+    spec = spec or {}
+    native_argv = spec.get('native_command', argv)
+    if not isinstance(native_argv, list) or not native_argv or any(not isinstance(arg, str) for arg in native_argv):
+        raise ValueError('native execution command must be a nonempty string argv')
+    attempt_id = attempt_id or environment.get(VERIFICATION_ENV['attempt_id']) or root.resolve().name
+    run_id = run_id or environment.get(VERIFICATION_ENV['run_id']) or attempt_id
+    files = command_inputs(native_argv, environment)
+    # The bound server is a program path even if an old declaration called it
+    # a file input. Its contents are never an invocation input.
+    declarations = [item for item in spec.get('env_inputs', []) if item['name'] != 'NOVAROCKS_BIN']
+    declared_environment = env_inputs(declarations, environment)
     directory = root / 'invocations'
     directory.mkdir(parents=True, exist_ok=True)
     (directory / '.reservations').mkdir(exist_ok=True)
@@ -132,27 +92,22 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None):
     else:
         raise ValueError('invocation sequence exhausted')
     slug = re.sub('[^a-zA-Z0-9_.-]+', '-', name).strip('-') or 'invocation'
-    path = directory / ('%04d-%s.started.json' % (seq, slug))
-    payload = snapshot(repo, spec, environment)
-    record = {'schema': 1, 'seq': seq, 'kind': kind, 'name': name, 'units': units, 'argv': argv,
-              'cwd': str(repo.resolve()), 'started_at': now(), 'inputs_start': payload, 'env': payload['env'], 'inputs_declared':spec.get('declared',True)}
-    atomic_json(directory / '.inputs' / path.name, spec)
+    invocation_id = '%04d-%s' % (seq, slug)
+    path = directory / (invocation_id + '.started.json')
+    primary = files.get('--binary') or environment.get('NOVAROCKS_BIN')
+    record = {'schema': 2, 'run_id': run_id, 'attempt_id': attempt_id, 'invocation_id': invocation_id,
+              'seq': seq, 'kind': kind, 'name': name, 'units': units, 'argv': argv,
+              'cwd': str(repo.resolve()), 'started_at': now(), 'platform': execution_platform(),
+              'env': declared_environment, 'programs': {'executor': files.get('executor'), 'primary': primary}}
+    if 'native_command' in spec:
+        record['native_argv'] = native_argv
     atomic_json(path, record)
     return path
 
 
-def system_execution_args(argv):
-    excluded = {'--artifact-root', '--binary', '--config'}
-    result = []
-    index = 1
-    while index < len(argv):
-        name = argv[index].split('=', 1)[0]
-        if name in excluded:
-            index += 1 if '=' in argv[index] else 2
-        else:
-            result.append(argv[index])
-            index += 1
-    return result
+def child_environment(path):
+    record = json.loads(Path(path).read_text())
+    return {variable: record[key] for key, variable in VERIFICATION_ENV.items()}
 
 
 def monitor_cleanup(path):
@@ -277,59 +232,71 @@ def cleanup_facts(kind, materials):
     return {'source': 'producer', 'refs': refs, 'summary': summary}
 
 
-def finish(path, code, log=None, materials=None, binaries=None, environment=None):
+def finish(path, code, log=None, materials=None, *, spawn_error=None):
     path = Path(path)
     record = json.loads(path.read_text())
-    spec = json.loads((path.parent / '.inputs' / path.name).read_text())
+    if record.get('schema') != 2 or path.name != record['invocation_id'] + '.started.json':
+        raise ValueError('invalid invocation start record: ' + str(path))
     materials = materials or {}
-    try:
-        end = snapshot(record['cwd'], spec, effective_environment(record['argv'], os.environ if environment is None else environment))
-    except (OSError, ValueError) as error:
-        end = {'error': str(error)}
     inferred = None
-    if 129 <= code <= 192:
+    if code is not None and (code < 0 or 129 <= code <= 192):
         try:
-            inferred = signal.Signals(code - 128).name
+            inferred = signal.Signals(-code if code < 0 else code - 128).name
         except ValueError:
             pass
-    record.update(ended_at=now(), exit={'code': code, 'signal_inferred': inferred}, log=log,
-                  materials=materials, binaries=binaries or {'primary': None},
-                  inputs_end=end, inputs_stable=record['inputs_start'] == end and not any(k.endswith('_error') for k in end),
-                  cleanup=cleanup_facts(record['kind'], materials))
-    destination = path.with_name(path.name.replace('.started.json', '.json'))
+    if code is None:
+        record['execution'] = {'started': False, 'error': spawn_error}
+        cleanup = {'source': 'none', 'refs': [], 'summary': 'ok'}
+    else:
+        cleanup = cleanup_facts(record['kind'], materials)
+    record.update(ended_at=now(), exit={'code': code, 'signal_inferred': inferred},
+                  log=log, materials=materials, cleanup=cleanup)
+    destination = path.with_name(record['invocation_id'] + '.json')
     atomic_json(destination, record)
     return destination
 
 
-def command_inputs(argv):
-    """Capture actual binary/config inputs, excluding attempt material paths."""
-    files = {}
-    for arg in argv:
-        if Path(arg).is_file() and os.access(arg, os.X_OK):
-            files['executor'] = arg
+def env_command(argv, environment):
+    effective = dict(environment)
+    if not argv or argv[0] != 'env':
+        return argv, effective
+    index = 1
+    while index < len(argv):
+        arg = argv[index]
+        if arg == '-u' and index + 1 < len(argv):
+            effective.pop(argv[index + 1], None)
+            index += 2
+            continue
+        if '=' not in arg or arg.startswith('-'):
             break
-    for index, arg in enumerate(argv[:-1]):
-        if arg in ('--binary', '--config', '--external-fixture-proof'):
-            files[arg] = argv[index + 1]
-        elif arg.startswith(('NOVAROCKS_BIN=', 'NOVA_ENV_REST_ENV_FILE=')):
-            name, value = arg.split('=', 1)
-            files[name] = value
-    return files
+        name, value = arg.split('=', 1)
+        effective[name] = value
+        index += 1
+    return argv[index:], effective
 
 
 def effective_environment(argv, environment):
-    effective = dict(environment)
-    if argv and argv[0] == 'env':
-        arguments = iter(argv[1:])
-        for arg in arguments:
-            if arg == '-u':
-                effective.pop(next(arguments, None), None)
-                continue
-            if '=' not in arg or arg.startswith('-'):
-                break
-            name, value = arg.split('=', 1)
-            effective[name] = value
-    return effective
+    return env_command(argv, environment)[1]
+
+
+def command_inputs(argv, environment=None):
+    """Resolve the executor and explicit input paths without reading them."""
+    command, effective = env_command(argv, os.environ if environment is None else environment)
+    files = {}
+    if not command:
+        return files
+    executor = shutil.which(command[0], path=effective.get('PATH', os.defpath))
+    if executor:
+        files['executor'] = executor
+    path_options = {'--binary', '--config', '--external-fixture-proof'}
+    for index, arg in enumerate(command[1:], 1):
+        option, separator, value = arg.partition('=')
+        if option in path_options:
+            if separator:
+                files[option] = value
+            elif index + 1 < len(command):
+                files[option] = command[index + 1]
+    return files
 
 
 def sql_selection(repo, name, argv, files):
@@ -347,7 +314,7 @@ def sql_selection(repo, name, argv, files):
     if '--limit' in argv:
         cases = cases[:int(option('--limit'))]
     reuse = suite['reuse']
-    spec = {'inputs':[], 'env_inputs':reuse.get('env_inputs') or [], 'declared':reuse.get('env_inputs') is not None}
+    spec = {'env_inputs': reuse.get('env_inputs') or []}
     return ['sql-case:'+name+'/'+case for case in cases], spec
 
 
@@ -378,24 +345,14 @@ def main():
     if options.action == 'start':
         argv = options.argv[1:] if options.argv[:1] == ['--'] else options.argv
         spec = json.loads(Path(options.spec).read_text()) if options.spec else {}
-        files = command_inputs(argv)
-        if options.kind == 'stage':
-            spec.setdefault('output_args', stage_argument_indexes('CI_STAGE_OUTPUT_ARGS'))
-            spec.setdefault('input_args', stage_argument_indexes('CI_STAGE_INPUT_ARGS'))
         if options.kind == 'sql-suite':
-            options.unit, sql_spec = sql_selection(options.repo, options.name, argv, files)
-            spec.update(sql_spec)
-        if options.kind != 'stage' or 'native_command' not in spec:
-            spec.setdefault('files', {}).update(files)
+            selected, sql_spec = sql_selection(options.repo, options.name, argv, command_inputs(argv))
+            if not options.unit:
+                options.unit = selected
+            spec.setdefault('env_inputs', sql_spec['env_inputs'])
         print(start(options.root, options.repo, options.kind, options.name, options.unit, argv, spec))
     else:
-        path = Path(options.record)
-        start_record = json.loads(path.read_text())
-        files = command_inputs(start_record['argv'])
-        primary = files.get('--binary') or files.get('NOVAROCKS_BIN')
-        def binary(path):
-            return {'path': path, 'sha256': next((value for key,value in start_record['inputs_start']['files_explicit'].items() if files.get(key)==path),None)}
-        print(finish(path, options.code, options.log, json.loads(options.materials), {'primary': binary(primary) if primary else None}))
+        print(finish(options.record, options.code, options.log, json.loads(options.materials)))
 
 
 if __name__ == '__main__':

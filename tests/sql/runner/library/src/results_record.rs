@@ -888,6 +888,28 @@ fn execution_platform() -> Result<Value> {
     Ok(json!({"system":uname("-s")?,"machine":uname("-m")?,"release":uname("-r")?}))
 }
 
+fn verification_run() -> Result<Option<Value>> {
+    let read = |name| match std::env::var(name) {
+        Ok(value) if !value.is_empty() => Ok(Some(value)),
+        Ok(_) => anyhow::bail!("verification binding field {name} is empty"),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    };
+    // A SQL runner started by a test can inherit the containing run and
+    // attempt, while the invocation ID comes from its direct CI owner.
+    let Some(invocation_id) = read("NOVA_VERIFY_INVOCATION_ID")? else {
+        return Ok(None);
+    };
+    match (read("NOVA_VERIFY_RUN_ID")?, read("NOVA_VERIFY_ATTEMPT_ID")?) {
+        (Some(run_id), Some(attempt_id)) => Ok(Some(json!({
+            "run_id": run_id,
+            "attempt_id": attempt_id,
+            "invocation_id": invocation_id,
+        }))),
+        _ => anyhow::bail!("verification run, attempt and invocation binding must be complete"),
+    }
+}
+
 pub(crate) fn run_record(
     cli: &crate::Cli,
     root: &Path,
@@ -910,11 +932,12 @@ pub(crate) fn run_record(
         Some(crate::cluster::discover_novarocks_binary(root)?)
     };
     Ok(
-        json!({"kind":"run","schema":1,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
-        "source":{"commit":git(&["rev-parse","HEAD"])?,"dirty":!git(&["status","--porcelain"])?.is_empty()},
+        json!({"kind":"run","schema":2,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
+        "verification_run":verification_run()?,
+        "source":{"commit":git(&["rev-parse","HEAD"])?,"dirty":!git(&["status","--porcelain","--untracked-files=all"])?.is_empty()},
         "platform":execution_platform()?,
-        "runner":{"path":runner,"sha256":hash_file(&runner)?},
-        "server":{"path":binary,"sha256":binary.as_deref().map(hash_file).transpose()?,"launched":if binary.is_none(){"external"}else{"novarocks-bin"}},
+        "runner":{"path":runner},
+        "server":{"path":binary,"launched":if binary.is_none(){"external"}else{"novarocks-bin"}},
         "config":{"path":config,"sha256":optional_hash(config)?},"fixture_root":fixture_root,
         "topology":{"cluster_mode":match cli.cluster_mode {crate::ClusterMode::AllInOne=>"all-in-one",crate::ClusterMode::CrossProcess=>"cross-process"},"cluster_size":cli.cluster_size.unwrap_or(1),"launch_profile":match cli.cluster_launch_profile.unwrap_or(novarocks_cluster_harness::LaunchProfile::FaultScenario){novarocks_cluster_harness::LaunchProfile::FaultScenario=>"fault-scenario",novarocks_cluster_harness::LaunchProfile::Performance=>"performance"}},
         "mode":crate::mode_name(cli.mode),
@@ -1382,7 +1405,7 @@ mod lifecycle_tests {
             ResultsWriter::create(dir.path(), dir.path().join("results.jsonl").to_str()).unwrap();
         let old = register(dir.path(), "fixture", "old", "previous-invocation").unwrap();
         let before = list(dir.path()).unwrap();
-        writer.write(json!({"kind":"run","schema":1})).unwrap();
+        writer.write(json!({"kind":"run","schema":2})).unwrap();
         let result: Result<()> = fixture_start(&writer, Some(dir.path()), &before, || {
             assert_eq!(rows(dir.path()).len(), 1);
             assert_eq!(rows(dir.path())[0]["kind"], "run");
@@ -2062,28 +2085,30 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn selected_program_hash_is_the_actual_discovered_binary() {
+    fn selected_program_paths_and_verification_owner_are_recorded() {
         use clap::Parser;
         const CHILD: &str = "NOVAROCKS_RESULTS_RECORD_PROGRAM_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let dir = tempfile::tempdir().unwrap();
             let binary = dir.path().join("novarocks");
-            fs::write(&binary, b"selected server contents").unwrap();
-            let output = dir.path().join("observed-program.json");
+            fs::write(&binary, b"program contents").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&binary, fs::Permissions::from_mode(0o111)).unwrap();
+            }
             // Isolate environment observation from every parallel in-process test.
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "results_record::lifecycle_tests::selected_program_hash_is_the_actual_discovered_binary"])
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "results_record::lifecycle_tests::selected_program_paths_and_verification_owner_are_recorded"])
                 .env(CHILD, "1")
                 .env("NOVAROCKS_BIN", &binary)
-                .env("NOVAROCKS_RESULTS_RECORD_PROGRAM_OUTPUT", &output)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            let observed: Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
-            assert_eq!(
-                observed["server"]["sha256"],
-                digest(b"selected server contents")
-            );
+                .env("NOVA_VERIFY_RUN_ID", "run-a")
+                .env("NOVA_VERIFY_ATTEMPT_ID", "attempt-b")
+                .env_remove("NOVA_VERIFY_INVOCATION_ID");
+            assert!(command.status().unwrap().success());
+            command.env("NOVA_VERIFY_INVOCATION_ID", "0001-optimizer");
+            assert!(command.status().unwrap().success());
             return;
         }
         let cli = crate::Cli::try_parse_from([
@@ -2105,22 +2130,26 @@ mod lifecycle_tests {
         } else if cfg!(target_os = "linux") {
             assert_eq!(platform["system"], "Linux");
         }
+        assert_eq!(record["schema"], 2);
         assert_eq!(
-            record["server"]["path"],
-            std::env::var("NOVAROCKS_BIN").unwrap()
+            record["server"],
+            json!({"path":std::env::var("NOVAROCKS_BIN").unwrap(), "launched":"novarocks-bin"})
         );
         assert_eq!(
-            record["server"]["sha256"],
-            digest(b"selected server contents")
+            record["runner"],
+            json!({"path":std::env::current_exe().unwrap()})
         );
-        assert_eq!(record["server"]["launched"], "novarocks-bin");
+        if std::env::var_os("NOVA_VERIFY_INVOCATION_ID").is_some() {
+            assert_eq!(
+                record["verification_run"],
+                json!({"run_id":"run-a", "attempt_id":"attempt-b", "invocation_id":"0001-optimizer"})
+            );
+        } else {
+            assert_eq!(record["verification_run"], Value::Null);
+        }
+        assert!(record["attempt_id"].as_str().unwrap().starts_with("sql-"));
         assert_eq!(record["convert_legacy"], false);
         assert!(record["legacy_variant_offset_seconds"].is_null());
-        fs::write(
-            std::env::var("NOVAROCKS_RESULTS_RECORD_PROGRAM_OUTPUT").unwrap(),
-            serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
         let cli = crate::Cli::try_parse_from([
             "sql-test",
             "--suite",
@@ -2147,7 +2176,7 @@ mod lifecycle_tests {
         let dir = tempfile::tempdir().unwrap();
         let writer =
             ResultsWriter::create(dir.path(), dir.path().join("results.jsonl").to_str()).unwrap();
-        let file = dir.path().join("server");
+        let file = dir.path().join("configuration");
         fs::write(&file, b"old").unwrap();
         let recorded = writer.track_file(&file).unwrap();
         assert_eq!(recorded, digest(b"old"));

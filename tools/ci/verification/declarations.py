@@ -72,7 +72,7 @@ def native_selector_requests(metadata):
 
 
 def _native_cases(native, bindings, matched_only=False):
-    if bindings.get("schema") != 1:
+    if bindings.get("schema") != 2:
         raise ValueError("unsupported native test-bindings schema")
     result = {}
     for binary_id, suite in native["rust-suites"].items():

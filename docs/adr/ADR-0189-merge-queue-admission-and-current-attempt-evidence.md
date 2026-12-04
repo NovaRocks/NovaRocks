@@ -6,6 +6,8 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0296
+    scope: "Decision 4, formal provenance from confirmed execution identities"
   - id: ADR-0188
     scope: "PR-only fast precheck cost decision; formal admission and evidence rules remain active"
 partially-supersedes:

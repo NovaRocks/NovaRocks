@@ -5,6 +5,9 @@ domain: [test-capabilities]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0296
+    scope: "Decision 6, executable content checks and post-execution preparation"
 partially-supersedes: [ADR-0175]
 date: 2026-10-17
 provenance:

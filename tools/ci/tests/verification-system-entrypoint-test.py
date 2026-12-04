@@ -15,7 +15,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Compare P09 target identities with the actual native shell-owned argv/spec."""
+"""Check development and the native shell stage pass the same System inputs."""
 import json
 import os
 from pathlib import Path
@@ -23,7 +23,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification import run
@@ -60,10 +59,6 @@ class SystemIdentity(unittest.TestCase):
             'json.dump({"argv":sys.argv[5:],"spec":json.load(open(sys.argv[2]))},open(sys.argv[1],"w"))\n')
         self.selection = self.root / 'selected'
         self.selection.write_text('fixture/one\n')
-        patch = mock.patch.object(run.invocation_record, 'tools', return_value={'fixture': 'toolchain'})
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def shell_facts(self):
         output = self.root / 'shell'
         output.mkdir()
@@ -89,10 +84,6 @@ ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$CONFIG" "$OUTPUT/artifacts" 3 900
         subprocess.run(['bash', '-c', script], env=env, check=True, capture_output=True, text=True)
         return json.loads(capture.read_text())
 
-    def identity(self, argv, spec):
-        return run.invocation_record.snapshot(self.repo,
-            run.invocation_record.execution_spec('system-scenario', argv, spec), {})
-
     def test_native_owner_and_development_share_the_same_single_server(self):
         native = self.shell_facts()
         target_argv = run.system_argv(self.native, self.item, self.root / 'different-output')
@@ -101,26 +92,13 @@ ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$CONFIG" "$OUTPUT/artifacts" 3 900
         for argv in (native['argv'], target_argv):
             self.assertEqual(argv[:3], [str(self.runner), '--binary', str(self.server)])
             self.assertEqual(argv.count('--binary'), 1)
-        self.assertEqual(self.identity(target_argv, target_spec),
-                         self.identity(native['argv'], native['spec']))
+        output_index = target_argv.index('--artifact-root') + 1
+        self.assertEqual(target_argv[:output_index], native['argv'][:output_index])
+        self.assertEqual(target_argv[output_index+1:], native['argv'][output_index+1:])
         started = run.invocation_record.start(self.root / 'records', self.repo,
             'system-scenario', self.item['name'], ['system-scenario:fixture/one'],
             native['argv'], native['spec'], {})
         self.assertEqual(json.loads(started.read_text())['argv'], native['argv'])
-
-    def test_real_semantic_or_file_changes_remain_distinct(self):
-        native = self.shell_facts()
-        original = self.identity(native['argv'], native['spec'])
-        for flag, value in (('--cluster-size', '4'), ('--timeout-secs', '901'), ('--only', 'fixture/two')):
-            argv = list(native['argv'])
-            argv[argv.index(flag) + 1] = value
-            self.assertNotEqual(original, self.identity(argv, native['spec']))
-        for path in (self.runner, self.server,
-                     self.repo / 'tools/ci/fixtures/system-scenarios-base.toml'):
-            before = path.read_bytes()
-            path.write_bytes(before + b'changed')
-            self.assertNotEqual(original, self.identity(native['argv'], native['spec']))
-            path.write_bytes(before)
 
     def test_missing_env_declaration_is_not_declared(self):
         item = dict(self.item, declaration=dict(self.declaration, env_inputs=None))

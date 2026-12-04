@@ -24,12 +24,13 @@ Python 3.9 and the standard library are sufficient.
 import argparse
 import collections
 import ctypes
+import datetime
 import errno
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import queue
 import shutil
 import signal
@@ -42,8 +43,11 @@ import uuid
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import identity_snapshot
 import build_jobs
+from lib.program_receipt import executable_path, read_programs
+from verification.run_store import begin_preparation, finish_preparation, verified_preparation
 
 REPO = Path(__file__).resolve().parents[2]
 ARTIFACTS = REPO / "tools/ci/cargo-artifacts.py"
@@ -51,6 +55,8 @@ CANCEL = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 PAUSE = (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU)
 DIAGNOSTIC = tuple(getattr(signal, name) for name in ("SIGUSR1", "SIGINFO") if hasattr(signal, name))
 POLL = 0.02
+BUILD_ENVIRONMENT = ("CARGO_BUILD_JOBS", "RUSTUP_TOOLCHAIN", "CARGO_INCREMENTAL",
+                     "CARGO_BUILD_BUILD_DIR", "CARGO_NET_OFFLINE")
 
 
 def write_json(path, value):
@@ -62,33 +68,28 @@ def write_json(path, value):
     temporary.replace(path)
 
 
-def digest(path):
-    value = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            value.update(chunk)
-    return value.hexdigest()
-
-
 def command_file(root, name, argv, *, cwd=None):
     """Preparation commands preserve raw output and actual exit, including failures."""
     cwd = REPO if cwd is None else cwd
-    write_json(root / (name + ".command.json"), dict(argv=list(map(str, argv)), cwd=str(cwd)))
+    start = datetime.datetime.now(datetime.timezone.utc)
+    write_json(root / (name + ".command.json"), dict(argv=list(map(str, argv)), cwd=str(cwd),
+                                                   started_at=start.isoformat()))
     with (root / (name + ".stdout")).open("xb") as out, (root / (name + ".stderr")).open("xb") as err:
         result = subprocess.run(list(map(str, argv)), cwd=cwd, stdout=out, stderr=err)
-    write_json(root / (name + ".exit.json"), dict(returncode=result.returncode))
+    finished = datetime.datetime.now(datetime.timezone.utc)
+    write_json(root / (name + ".exit.json"), dict(returncode=result.returncode, finished_at=finished.isoformat()))
     if result.returncode:
         raise RuntimeError("{} failed (exit {}); see {}".format(name, result.returncode, root))
     return root / (name + ".stdout")
 
 
-def native_options(arguments):
+def native_options(arguments, default_profile=None):
     """Keep native selectors; exclude run-only flags from the full-list command.
 
     Build inputs and metadata are owned by this workspace entry. Narrow selection
     uses nextest's package()/binary()/test()/rdeps() filtersets, never a second graph.
     """
-    list_args, run_args = [], list(arguments)
+    list_args, run_args = [], []
     shared_values = {"-E", "--filterset", "-P", "--profile", "--run-ignored", "--partition",
                      "--platform-filter", "--color", "--show-progress"}
     shared_flags = {"--ignore-default-filter", "--no-pager", "-v", "--verbose"}
@@ -96,11 +97,12 @@ def native_options(arguments):
                   "--status-level", "--final-status-level", "--max-progress-running",
                   "--debugger", "--tracer", "--stress-count", "--stress-duration"}
     run_flags = {"--no-capture", "--no-output-indent", "--no-input-handler", "--hide-progress-bar", "--no-fail-fast", "--nff"}
-    profile, index = os.environ.get("NEXTEST_PROFILE", "default"), 0
+    profile, index = default_profile or os.environ.get("NEXTEST_PROFILE", "default"), 0
     while index < len(arguments):
         arg = arguments[index]
         if arg == "--":
             list_args += arguments[index:]
+            run_args += arguments[index:]
             break
         key, equal, value = arg.partition("=")
         if key in shared_values or key in run_values:
@@ -113,16 +115,20 @@ def native_options(arguments):
                 item.append(value)
             if key in ("--profile", "-P"):
                 profile = value
-            if key in shared_values:
-                list_args += item
+            else:
+                run_args += item
+                if key in shared_values:
+                    list_args += item
         elif key in shared_flags:
             list_args.append(arg)
+            run_args.append(arg)
         elif key in run_flags:
-            pass
+            run_args.append(arg)
         elif arg.startswith("-"):
             raise ValueError("unsupported entry option {}; use native runtime filters and the fixed workspace build".format(arg))
         else:
             list_args.append(arg)
+            run_args.append(arg)
         index += 1
     if not profile or "/" in profile or "\\" in profile or profile in (".", ".."):
         raise ValueError("invalid nextest profile")
@@ -136,74 +142,143 @@ def nextest_executable():
     return str(Path(selected).resolve(strict=True))
 
 
-def prepare(root, arguments, formal_store=None):
+def prepare(root, profile=None, formal=False, source_start=None):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=False)
-    profile, selection, run_options = native_options(arguments)
+    profile, _, _ = native_options(["--profile", profile] if profile is not None else [])
+    registration = begin_preparation(REPO, root, source_start)
+    exit_code = 2
+    try:
+        value = prepare_inputs(root, profile, formal)
+        exit_code = 0
+        return value
+    finally:
+        finish_preparation(root, registration, exit_code)
+
+
+def prepare_inputs(root, profile, formal):
+    build_jobs.configure()
+    shell = 'source "$1/tools/ci/lib/build_capabilities.sh"; REPO_ROOT="$1"; ci_validate_build_inputs dev'
+    command_file(root, "build-inputs", ["bash", "-c", shell, "build-inputs", str(REPO)])
     nextest = nextest_executable()
-    version = command_file(root, "nextest-version", [nextest, "nextest", "--version"])
-    if formal_store is not None and not version.read_text().splitlines()[0].startswith("cargo-nextest 0.9.148 "):
+    version = command_file(root, "nextest-version", [nextest, "nextest", "--version"]).read_text()
+    if formal and not pinned_nextest(version):
         raise ValueError("formal tool preparation requires the pinned nextest 0.9.148")
     compiler = command_file(root, "rustc-version", ["rustc", "-vV"]).read_text()
     host = next(line.removeprefix("host: ") for line in compiler.splitlines() if line.startswith("host: "))
-    shell = 'source "$1/tools/ci/lib/build_capabilities.sh"; REPO_ROOT="$1"; ci_validate_build_inputs dev'
-    command_file(root, "build-inputs", ["bash", "-c", shell, "build-inputs", str(REPO)])
-    cargo_metadata = command_file(root, "cargo-metadata", ["cargo", "metadata", "--format-version", "1", "--locked"])
+    cargo = command_file(root, "cargo-version", ["cargo", "--version"]).read_text()
+    target = (REPO / "target").resolve()
+    cargo_metadata = command_file(root, "cargo-metadata", ["cargo", "metadata", "--format-version", "1", "--locked",
+                                  "--config", "build.target-dir=" + json.dumps(str(target))])
     shutil.copyfile(cargo_metadata, root / "cargo-metadata.json")
     config = REPO / ".config/nextest.toml"
     shutil.copyfile(config, root / "nextest.toml")
     config_options = ["--config-file", str(root / "nextest.toml")]
-    if formal_store is not None:
-        tool_config = root / "tool-config.toml"
-        tool_config.write_text("[store]\ndir = " + json.dumps(str(formal_store)) + "\n")
-        config_options += ["--tool-config-file", "novarocks:" + str(tool_config)]
+    shell = ('source "$1/tools/ci/lib/build_capabilities.sh"; REPO_ROOT="$1"; '
+             'ci_prepare_main "$2/artifacts.json" --registered')
+    command_file(root, "joint-prepare", ["bash", "-c", shell, "joint-prepare", str(REPO), str(root)])
+    # Nextest asks Cargo for the same graph to construct its native metadata.
+    # Save Cargo's freshness records alongside the native metadata for audit.
     binaries = command_file(root, "binaries-metadata", [nextest, "nextest", "list", "--workspace", "--tests", "--bins",
-        "--cargo-profile", "dev", "--locked", "--target-dir", str(REPO / "target"),
-        "--list-type", "binaries-only", "--message-format", "json"] + config_options)
-    shutil.copyfile(binaries, root / "binaries-metadata.json")
-    if Path(json.loads(binaries.read_text())["rust-build-meta"]["target-directory"]).resolve() != (REPO / "target").resolve():
+        "--cargo-profile", "dev", "--locked", "--target-dir", str(target),
+        "--cargo-metadata", str(root / "cargo-metadata.json"),
+        "--list-type", "binaries-only", "--message-format", "json", "--cargo-message-format", "json"] + config_options)
+    cargo_lines, _, native = binaries.read_text().rstrip("\n").rpartition("\n")
+    (root / "binaries-metadata.cargo.jsonl").write_text(cargo_lines + "\n")
+    (root / "binaries-metadata.json").write_text(native + "\n")
+    if Path(json.loads(native)["rust-build-meta"]["target-directory"]).resolve() != target:
         raise ValueError("native binaries metadata refers to a different target directory")
     shell = ('source "$1/tools/ci/lib/build_capabilities.sh"; REPO_ROOT="$1"; '
-             'ci_prepare_main "$2/artifacts.json" && ci_capture_main_builds "$2/artifacts.json" "$2/build-info"')
-    command_file(root, "joint-prepare", ["bash", "-c", shell, "joint-prepare", str(REPO), str(root)])
+             'ci_capture_main_builds "$2/artifacts.json" "$2/build-info"')
+    command_file(root, "build-info", ["bash", "-c", shell, "build-info", str(REPO), str(root)])
     command_file(root, "bind-tests", [sys.executable, str(ARTIFACTS), "bind-tests", str(root / "binaries-metadata.json"),
         str(root / "artifacts.json.cargo.jsonl"), str(root / "test-artifacts.json"), host])
     reuse = ["--cargo-metadata", str(root / "cargo-metadata.json"), "--binaries-metadata", str(root / "binaries-metadata.json")]
-    selected = command_file(root, "selected-tests", [nextest, "nextest", "list"] + reuse + config_options +
-        ["--message-format", "json"] + selection)
-    shutil.copyfile(selected, root / "selected-tests.json")
-    native_list = json.loads(selected.read_text())
-    selected_count = sum(case["filter-match"]["status"] == "matches"
-        for suite in native_list["rust-suites"].values() for case in suite["testcases"].values())
-    if not selected_count:
-        raise ValueError("native nextest selection is empty")
-    control = ["--no-tests", "fail", "--retries", "0"]
-    if not any(value in ("--no-fail-fast", "--nff") for value in run_options):
-        control.append("--no-fail-fast")
-    if formal_store is not None and not any(value.split("=")[0] in ("-j", "--test-threads", "--jobs") for value in run_options):
-        control += ["--test-threads", "4"]
-    run_argv = [nextest, "nextest", "run"] + reuse + config_options + control + run_options
-    value = dict(schema=1, profile=profile, selected_count=selected_count, run_argv=run_argv,
-                 arguments=arguments, nextest_version=version.read_text(), config_sha256=digest(root / "nextest.toml"))
-    if formal_store is not None:
-        value["tool_config_sha256"] = digest(root / "tool-config.toml")
-        value["junit"] = str(formal_store / profile / "junit.xml")
+    list_argv = [nextest, "nextest", "list"] + reuse + config_options + ["--message-format", "json"]
+    build_environment = {name: os.environ[name] for name in BUILD_ENVIRONMENT if name in os.environ}
+    value = dict(schema=2, profile=profile, cargo_profile="dev", cwd=str(REPO), target_directory=str(target),
+                 list_argv=list_argv, nextest_version=version, rustc_version=compiler, cargo_version=cargo,
+                 host=host, platform=platform.platform(), build_environment=build_environment, formal=formal,
+                 config_sha256=identity_snapshot.digest(root / "nextest.toml"))
     write_json(root / "prepared.json", value)
     return value
 
 
+def pinned_nextest(version):
+    return version.startswith("cargo-nextest 0.9.148 ")
+
+
 def verify_prepared(root):
-    subprocess.run([sys.executable, str(ARTIFACTS), "verify-tests", str(root / "test-artifacts.json")], check=True)
-    receipt = json.loads((root / "artifacts.json").read_text())
-    for name, value in receipt.items():
-        if digest(value["path"]) != value["sha256"]:
-            raise ValueError("prepared executable changed: " + name)
+    root = Path(root)
     prepared = json.loads((root / "prepared.json").read_text())
-    if digest(root / "nextest.toml") != prepared["config_sha256"]:
+    if prepared.get("schema") != 2:
+        raise ValueError("unsupported native preparation schema")
+    if identity_snapshot.digest(root / "nextest.toml") != prepared["config_sha256"]:
         raise ValueError("prepared nextest configuration changed")
-    if "tool_config_sha256" in prepared and digest(root / "tool-config.toml") != prepared["tool_config_sha256"]:
-        raise ValueError("prepared nextest store configuration changed")
+    if Path(prepared["target_directory"]) != (REPO / "target").resolve():
+        raise ValueError("native preparation uses a different target directory")
+    test_bindings = json.loads((root / "test-artifacts.json").read_text())
+    if test_bindings.get("schema") != 2 or not test_bindings["binaries"]:
+        raise ValueError("unsupported or empty native test bindings")
+    for value in test_bindings["binaries"].values():
+        executable_path(value["path"])
+    for value in read_programs(root / "artifacts.json").values():
+        executable_path(value["path"])
     return prepared
+
+
+def select_tests(root, prepared, arguments, *, executor=None, expected=None):
+    profile, selection, run_options = native_options(arguments, prepared["profile"])
+    junit = None
+    options = []
+    if executor is not None:
+        if profile != prepared["profile"]:
+            raise ValueError("batch nextest profile differs from the frozen preparation")
+        if prepared["formal"] and not pinned_nextest(prepared["nextest_version"]):
+            raise ValueError("formal tool preparation requires the pinned nextest 0.9.148")
+        store = root / "nextest"
+        tool_config = root / "tool-config.toml"
+        tool_config.write_text("[store]\ndir = " + json.dumps(str(store)) + "\n")
+        options = ["--tool-config-file", "novarocks:" + str(tool_config)]
+        junit = store / profile / "junit.xml"
+    # Always pass the resolved profile. A batch uses the original prepared profile.
+    options += ["--profile", profile]
+    list_argv = prepared["list_argv"] + options + selection
+    if executor is None:
+        selected = command_file(root, "selected-tests", list_argv)
+    else:
+        native_list = root / "native-list"
+        result = executor.execute(native_list, list_argv, "nextest-list")
+        executor.observe_idle()
+        if result["returncode"] != 0 or result["errors"] or executor.cancelled:
+            raise RuntimeError("native nextest list failed or was cancelled")
+        selected = native_list / "stdout.log"
+    shutil.copyfile(selected, root / "selected-tests.json")
+    native_list = json.loads(selected.read_text())
+    members = sorted(
+        "rust-test:" + binary + "::" + name
+        for binary, suite in native_list["rust-suites"].items()
+        for name, case in suite["testcases"].items()
+        if case["filter-match"]["status"] == "matches"
+    )
+    if not members:
+        raise ValueError("native nextest selection is empty")
+    if expected is not None and members != sorted(json.loads(expected.read_text())):
+        raise ValueError("native nextest selection differs from the frozen members")
+    control = ["--no-tests", "fail", "--retries", "0"]
+    if not any(value in ("--no-fail-fast", "--nff") for value in run_options):
+        control.append("--no-fail-fast")
+    if prepared["formal"] and not any(value.split("=")[0] in ("-j", "--test-threads", "--jobs") for value in run_options):
+        control += ["--test-threads", "4"]
+    prefix = prepared["list_argv"]
+    assert prefix[-2:] == ["--message-format", "json"]
+    run_argv = prefix[:2] + ["run"] + prefix[3:-2] + options + control + run_options
+    value = dict(schema=2, profile=profile, selected_count=len(members), run_argv=run_argv, arguments=arguments)
+    if junit is not None:
+        value["tool_config_sha256"] = identity_snapshot.digest(tool_config)
+        value["junit"] = str(junit)
+    write_json(root / "batch-selection.json", value)
+    return value
 
 
 def local_filesystem(fd):
@@ -336,10 +411,10 @@ def cleanup(root, deadline):
 
 class Display:
     """Best-effort display copies never own lifecycle or delay bounded shutdown."""
-    def __init__(self, paths):
+    def __init__(self, outputs):
         self.streams = []
         self.errors = []
-        for path, destination in zip(paths, (1, 2)):
+        for path, destination in outputs:
             pending = queue.Queue(maxsize=4)
             state = dict(path=path.name, queued_bytes=0, displayed_bytes=0)
             def writer(pending=pending, destination=destination, state=state):
@@ -458,7 +533,7 @@ class Executor:
         finally:
             for fd in [stdin] + outputs:
                 os.close(fd)
-        result.update(started=True, pid=pid)
+        result.update(started=True, pid=pid, started_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
         display = None
         live = True
         stopped, pause_deadline, killed = False, None, False
@@ -479,11 +554,14 @@ class Executor:
             live = False
             result["wait_status"] = status
             result["returncode"] = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
+            result["finished_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
             # Normal exit gets a local cleanup budget in execute_domain.
             # Persistent deadlines belong only to cancellation/control failure.
         try:
             write_json(root / "executor.json", result)
-            display = Display(paths)
+            # Machine-readable listing goes to its raw material, not the terminal.
+            destinations = zip(paths, (1, 2))
+            display = Display([(path, fd) for path, fd in destinations if adapter != "nextest-list" or fd == 2])
             while True:
                 display.poll()
                 child, status = os.waitpid(pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
@@ -577,7 +655,8 @@ class Executor:
 
 
 def reference(root, path, format_name):
-    result = dict(path=str(path.relative_to(root)), format=format_name, exists=path.is_file())
+    relative = path.relative_to(root) if path.is_relative_to(root) else path
+    result = dict(path=str(relative), format=format_name, exists=path.is_file())
     if result["exists"]:
         try:
             with path.open("rb") as stream:
@@ -614,76 +693,88 @@ def execute_domain(executor, root, argv, adapter, environment, before=None):
         os.close(pin)
 
 
-def confirm_domain_identity(path, record, inputs, environment, domain):
-    try:
-        scopes = identity_snapshot.rust_snapshot(REPO, inputs, environment, domain)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        record["confirmation_error"] = str(error)
-        scopes = {}
-    identity_snapshot.confirm(path, record, scopes)
-
-
-def batch(root, arguments):
+def batch(root, arguments, *, prepared_inputs=None, run_id=None, attempt_id=None,
+          skip_doctest=False, expected_selection=None):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=False, mode=0o700)
-    inputs = root / "inputs"
-    index = dict(schema=1, complete=False, cwd=str(REPO), argv=sys.argv, arguments=arguments,
-                 cargo_profile="dev", stages={}, materials={"inputs": dict(path="inputs", format="native-cargo-and-nextest")})
-    write_json(root / "execution-index.json", index)
+    run_id = run_id or os.environ.get("NOVA_VERIFY_RUN_ID") or uuid.uuid4().hex
+    attempt_id = attempt_id or os.environ.get("NOVA_VERIFY_ATTEMPT_ID") or root.name
+    inputs = Path(prepared_inputs).resolve() if prepared_inputs is not None else root / "inputs"
+    inputs_path = str(inputs) if prepared_inputs is not None else "inputs"
+    index = dict(schema=2, run_id=run_id, attempt_id=attempt_id, batch_id=root.name, complete=False,
+                 cwd=str(REPO), argv=sys.argv, arguments=arguments, cargo_profile="dev", stages={},
+                 materials={"inputs": dict(path=inputs_path, format="native-cargo-and-nextest")})
+    index_path = root / "execution-index.json"
+    write_json(index_path, index)
     executor = Executor()
     executor.install()
     code = 2
-    identity_root = root / "identity"
     try:
-        # Validation is capability based, including the filesystem actually holding
-        # this attempt. No Python release or inherited global environment dump.
+        # The executor's flock protects its monitor records and local resources.
         if not hasattr(os, "posix_spawn") or not hasattr(fcntl, "flock"):
-            raise ValueError("formal executor requires posix_spawn and flock")
+            raise ValueError("native executor requires posix_spawn and flock")
         directory = os.open(str(root), os.O_RDONLY | os.O_CLOEXEC)
         try:
             local_filesystem(directory)
         finally:
             os.close(directory)
-        identity_snapshot.atomic_json(identity_root / "source-start.json", identity_snapshot.source_snapshot(REPO))
-        git = subprocess.run(["git", "status", "--porcelain"], cwd=REPO, capture_output=True, text=True, check=True)
-        index["source"] = dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(), dirty=bool(git.stdout), status=git.stdout)
-        preparation = executor.execute(root / "prepare", [sys.executable, str(Path(__file__).resolve()), "prepare",
-            "--output", str(inputs), "--formal-store", str(root / "nextest"), "--"] + arguments, "cargo")
-        index["stages"]["prepare"] = preparation
-        executor.observe_idle()
-        if preparation["returncode"] != 0 or executor.cancelled or preparation["errors"]:
-            raise RuntimeError("native preparation failed or was cancelled")
+        if prepared_inputs is None:
+            start = root / "source-start.json"
+            source_path = os.environ.get("NOVA_VERIFY_SOURCE_START")
+            source = json.loads(Path(source_path).read_text()) if source_path else identity_snapshot.source_snapshot(REPO)
+            identity_snapshot.atomic_json(start, source)
+            index["source"] = source["source"]
+            profile, _, _ = native_options(arguments)
+            preparation = executor.execute(root / "prepare", [sys.executable, str(Path(__file__).resolve()),
+                "prepare", "--output", str(inputs), "--profile", profile, "--formal", "--source-start", str(start)], "cargo")
+            index["stages"]["prepare"] = dict(preparation, adopted=False)
+            executor.observe_idle()
+            if preparation["returncode"] != 0 or executor.cancelled or preparation["errors"]:
+                raise RuntimeError("native preparation failed or was cancelled")
+        origin = verified_preparation(REPO, inputs)
+        index["source"] = origin["source_start"]["source"]
+        index["preparation"] = {"id": origin["preparation_id"], "inputs": str(inputs),
+                                "adopted": prepared_inputs is not None}
+        if prepared_inputs is not None:
+            index["stages"]["prepare"] = dict(started=False, adopted=True, returncode=origin["exit_code"],
+                                               preparation_id=origin["preparation_id"])
         executor.deadline = None
         prepared = verify_prepared(inputs)
         index["nextest_profile"] = prepared["profile"]
         index["nextest_version"] = prepared["nextest_version"]
-        index["materials"]["inputs"] = dict(path="inputs", format="native-cargo-and-nextest")
-        for key, filename, format_name in (("cargo_metadata", "cargo-metadata.json", "cargo-metadata-v1"),
+        for key, filename, format_name in (("preparation", "preparation.json", "novarocks-preparation-v1"),
+                ("cargo_metadata", "cargo-metadata.json", "cargo-metadata-v1"),
                 ("binaries_metadata", "binaries-metadata.json", "nextest-native-binaries"),
-                ("selection", "selected-tests.json", "nextest-native-full-list"),
+                ("binaries_metadata_cargo", "binaries-metadata.cargo.jsonl", "cargo-compiler-artifact-jsonl"),
                 ("cargo_artifacts", "artifacts.json.cargo.jsonl", "cargo-compiler-artifact-jsonl"),
                 ("program_bindings", "artifacts.json", "novarocks-program-bindings-v1"),
-                ("test_bindings", "test-artifacts.json", "novarocks-test-bindings-v1"),
-                ("nextest_config", "nextest.toml", "nextest-toml"),
-                ("tool_config", "tool-config.toml", "nextest-tool-toml")):
+                ("test_bindings", "test-artifacts.json", "novarocks-test-bindings-v2"),
+                ("nextest_config", "nextest.toml", "nextest-toml")):
             index["materials"][key] = reference(root, inputs / filename, format_name)
-        binaries = json.loads((inputs / "artifacts.json").read_text())
+        selection = select_tests(root, prepared, arguments, executor=executor, expected=expected_selection)
+        index["materials"]["selection"] = reference(root, root / "selected-tests.json", "nextest-native-full-list")
+        index["materials"]["tool_config"] = reference(root, root / "tool-config.toml", "nextest-tool-toml")
+        write_json(index_path, index)
+        binaries = read_programs(inputs / "artifacts.json")
         environment = os.environ.copy()
-        environment.update(NOVAROCKS_BIN=binaries["novarocks"]["path"], NOVAROCKS_WORKSPACE_ROOT=str(REPO))
+        for name in BUILD_ENVIRONMENT:
+            environment.pop(name, None)
+        environment.update(prepared["build_environment"])
+        environment.update(NOVAROCKS_BIN=binaries["novarocks"]["path"], NOVAROCKS_WORKSPACE_ROOT=str(REPO),
+                           NOVA_VERIFY_RUN_ID=run_id, NOVA_VERIFY_ATTEMPT_ID=attempt_id)
         freshness = executor.execute(root / "error-manifest", [binaries["novarocks-error-manifest"]["path"], "--check"], "cargo", environment)
         index["stages"]["error_manifest"] = freshness
+        write_json(index_path, index)
         executor.observe_idle()
         if freshness["returncode"] or freshness["errors"] or executor.cancelled:
             raise RuntimeError("SQL error manifest precondition failed")
         executor.deadline = None
         environment["NOVAROCKS_TEST_RUN_ROOT"] = str(root / "rust-run")
-        nextest_identity = identity_snapshot.begin(identity_root / "nextest.json", "nextest",
-            identity_snapshot.rust_snapshot(REPO, inputs, environment, "nextest"))
-        rust, collected, closing_deadline = execute_domain(executor, root / "rust-run", prepared["run_argv"],
-            "nextest", environment, before=lambda: verify_prepared(inputs))
+        rust, collected, closing_deadline = execute_domain(executor, root / "rust-run", selection["run_argv"],
+                                                          "nextest", environment)
         index["stages"]["nextest"] = rust
         index["materials"]["rust_cleanup"] = reference(root, root / "rust-run/cleanup-summary.json", "novarocks-cleanup-summary-v1")
-        junit = Path(prepared["junit"])
+        junit = Path(selection["junit"])
         report = reference(root, junit, "junit-xml")
         try:
             if time.monotonic() >= closing_deadline:
@@ -695,78 +786,90 @@ def batch(root, arguments):
         except (OSError, ET.ParseError) as error:
             report.update(complete=False, error=str(error))
         index["materials"]["junit"] = report
-        confirm_domain_identity(identity_root / "nextest.json", nextest_identity, inputs, environment, "nextest")
-        index["materials"]["nextest_identity"] = reference(root, identity_root / "nextest.json", "novarocks-execution-identity-v1")
-        write_json(root / "execution-index.json", index)
+        write_json(index_path, index)
         executor.observe_idle()
-        # Nextest's ordinary assertion-failure exit is 100. Other nonzero exits
-        # denote preconditions, execution errors or cancellation and gate doctest.
+        # Nextest's ordinary assertion-failure exit is 100. Environment errors,
+        # cancellation and incomplete cleanup must gate doctest.
         if (rust["returncode"] not in (0, 100) or rust["errors"] or executor.cancelled or
                 not collected["ok"] or not report["complete"]):
             raise RuntimeError("nextest cancellation, environment, report or cleanup failure gates doctest")
-        executor.deadline = None
-        environment["NOVAROCKS_TEST_RUN_ROOT"] = str(root / "doctest-run")
-        doctest_identity = identity_snapshot.begin(identity_root / "doctest.json", "doctest",
-            identity_snapshot.rust_snapshot(REPO, inputs, environment, "doctest"))
-        doctest, doc_cleanup, _ = execute_domain(executor, root / "doctest-run",
-            ["cargo", "test", "--workspace", "--doc", "--profile", "dev", "--locked", "--target-dir",
-             str(REPO / "target"), "--no-fail-fast"], "cargo", environment)
-        index["stages"]["doctest"] = doctest
-        index["materials"]["doctest_cleanup"] = reference(root, root / "doctest-run/cleanup-summary.json", "novarocks-cleanup-summary-v1")
-        confirm_domain_identity(identity_root / "doctest.json", doctest_identity, inputs, environment, "doctest")
-        index["materials"]["doctest_identity"] = reference(root, identity_root / "doctest.json", "novarocks-execution-identity-v1")
-        write_json(root / "execution-index.json", index)
-        executor.observe_idle()
-        # Cargo doctests can relink real programs: refresh from a new joint build,
-        # never recollect hashes from an older compiler-artifact stream.
-        if not executor.cancelled and doc_cleanup["ok"] and not doctest["errors"]:
-            executor.deadline = None
-            shell = ('source "$1/tools/ci/lib/build_capabilities.sh"; REPO_ROOT="$1"; '
-                'ci_prepare_main "$2/artifacts.json" && ci_capture_main_builds "$2/artifacts.json" "$2/build-info-final"')
-            refresh = executor.execute(root / "final-prepare", ["bash", "-c", shell, "final-prepare", str(REPO), str(root / "final-prepare")], "cargo")
-            index["stages"]["final_prepare"] = refresh
-            index["materials"]["final_program_bindings"] = reference(root, root / "final-prepare/artifacts.json", "novarocks-program-bindings-v1")
+        code = rust["returncode"] != 0
+        if skip_doctest:
+            index["stages"]["doctest"] = dict(started=False, returncode=None, skipped=True,
+                                              reason="doctest is outside the selected obligations")
+            index["complete"] = True
         else:
-            refresh = dict(returncode=None)
-        executor.observe_idle()
-        index["complete"] = bool(collected["ok"] and doc_cleanup["ok"] and report["complete"] and
-            all(stage.get("returncode") is not None and not stage.get("errors") for stage in (rust, doctest, refresh)))
-        code = 0 if index["complete"] and not executor.cancelled and all(stage["returncode"] == 0 for stage in (rust, doctest, refresh)) else 1
+            executor.deadline = None
+            environment["NOVAROCKS_TEST_RUN_ROOT"] = str(root / "doctest-run")
+            doctest, doc_cleanup, _ = execute_domain(executor, root / "doctest-run",
+                ["cargo", "test", "--workspace", "--doc", "--profile", "dev", "--locked", "--target-dir",
+                 prepared["target_directory"], "--no-fail-fast"], "cargo", environment)
+            index["stages"]["doctest"] = doctest
+            index["materials"]["doctest_cleanup"] = reference(root, root / "doctest-run/cleanup-summary.json", "novarocks-cleanup-summary-v1")
+            index["complete"] = bool(doc_cleanup["ok"] and doctest["returncode"] is not None and not doctest["errors"])
+            code = not index["complete"] or code or doctest["returncode"] != 0
+        code = int(code)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         index["error"] = str(error)
     finally:
         executor.observe_idle()
         index["cancelled"] = executor.cancelled
-        for name in ("nextest", "doctest", "final_prepare"):
-            index["stages"].setdefault(name, dict(started=False, returncode=None, reason=index.get("error", "earlier domain gated this stage")))
-        try:
-            identity_snapshot.atomic_json(identity_root / "source-end.json", identity_snapshot.source_snapshot(REPO))
-        except (OSError, subprocess.SubprocessError) as error:
-            index["source_end_error"] = str(error)
+        for name in ("prepare", "error_manifest", "nextest", "doctest"):
+            index["stages"].setdefault(name, dict(started=False, returncode=None,
+                                                  reason=index.get("error", "earlier domain gated this stage")))
+        if prepared_inputs is None:
+            try:
+                identity_snapshot.atomic_json(root / "source-end.json", identity_snapshot.source_snapshot(REPO))
+            except (OSError, subprocess.SubprocessError) as error:
+                index["source_end_error"] = str(error)
         executor.observe_idle()
         index["exit_code"] = 128 + executor.cancelled[0] if executor.cancelled else code
-        write_json(root / "execution-index.json", index)
+        write_json(index_path, index)
         executor.restore()
     return index["exit_code"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "batch", "exec-argv"))
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--formal-store", type=Path)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("prepare", "select", "batch", "exec-argv"):
+        actions.add_parser(name).add_argument("--output", required=True, type=Path)
+    prepare_options = actions.choices["prepare"]
+    prepare_options.add_argument("--profile")
+    prepare_options.add_argument("--formal", action="store_true")
+    prepare_options.add_argument("--source-start", type=Path)
+    actions.choices["select"].add_argument("--prepared", required=True, type=Path)
+    batch_options = actions.choices["batch"]
+    batch_options.add_argument("--prepared", type=Path)
+    batch_options.add_argument("--run-id")
+    batch_options.add_argument("--attempt-id")
+    batch_options.add_argument("--no-doctest", action="store_true")
+    batch_options.add_argument("--expected-selection", type=Path)
     argv = sys.argv[1:]
     separator = argv.index("--") if "--" in argv else len(argv)
     options = parser.parse_args(argv[:separator])
     arguments = argv[separator + 1:]
-    build_jobs.configure()
     if options.action == "prepare":
-        prepare(options.output, arguments, options.formal_store)
+        if arguments:
+            parser.error("native selectors belong to select or batch")
+        source = json.loads(options.source_start.read_text()) if options.source_start else None
+        prepare(options.output, options.profile, options.formal, source)
+        return 0
+    if options.action == "select":
+        verified_preparation(REPO, options.prepared)
+        prepared = verify_prepared(options.prepared)
+        root = options.output.resolve()
+        root.mkdir(parents=True, exist_ok=False)
+        select_tests(root, prepared, arguments)
         return 0
     if options.action == "exec-argv":
-        prepared = verify_prepared(options.output)
-        os.execv(prepared["run_argv"][0], prepared["run_argv"])
-    return batch(options.output, arguments)
+        selection = json.loads((options.output / "batch-selection.json").read_text())
+        if selection.get("schema") != 2:
+            raise ValueError("unsupported native batch selection schema")
+        os.execv(selection["run_argv"][0], selection["run_argv"])
+    return batch(options.output, arguments, prepared_inputs=options.prepared,
+                 run_id=options.run_id, attempt_id=options.attempt_id,
+                 skip_doctest=options.no_doctest, expected_selection=options.expected_selection)
 
 
 if __name__ == "__main__":

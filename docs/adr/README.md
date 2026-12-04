@@ -75,6 +75,8 @@ code-anchors:
 
 ### test-capabilities
 
+- [ADR-0296](ADR-0296-bind-verification-evidence-to-one-run.md) — 验证如何按运行固定选择、共用准备并保存实际来源（active，部分替代 ADR-0181、ADR-0186 和 ADR-0189）
+
 领域哲学：实际 debug assertions 决定开发接缝是否编入，默认开发共用主测试图与产品装配，标准 release 排除接缝；编入的能力仍须经每个实际角色启动的有限授权，准确绑定产品 owner 签发的工作身份。来源只在薄 CLI 冻结。构建事实、权限、控制结束、helper join、角色退出与资源收敛分别取证。共享测试层只提供机械能力，领域解释和生命周期仍属于原 owner。
 
 - [ADR-0291](ADR-0291-participation-observations-follow-original-close-facts.md) — Participation 本地到期与实际收敛如何由原协议事实签发，开发输出为何独立于清理（active）

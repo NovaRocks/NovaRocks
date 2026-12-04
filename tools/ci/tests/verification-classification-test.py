@@ -33,7 +33,9 @@ class Classification(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'raw.jsonl'
         self.records = [
-            {'kind':'run','schema':1,'mode':'verify','verification':{'verify_enabled':True},
+            {'kind':'run','schema':2,'attempt_id':'sql-native-a','verification_run':None,
+             'runner':{'path':'/test/runner'},'server':{'path':None,'launched':'external'},
+             'mode':'verify','verification':{'verify_enabled':True},
              'platform':{'system':'fixture','machine':'fixture','release':'fixture'}},
             {'kind':'selection','suites':[{'suite':'s','inputs_sha256':'A','verify_enabled':True,
               'declaration':{'scope':'suite','env_inputs':[],'initial_state':'isolated'},
@@ -70,6 +72,13 @@ class Classification(unittest.TestCase):
         self.assertEqual(self.evaluate()['status'],'PASS')
         self.records[-1]['exit_code']=1
         self.assertEqual(self.evaluate()['status'],'FAIL')
+
+    def test_bound_native_sql_remains_locally_classifiable(self):
+        self.records[0]['verification_run'] = {
+            'run_id':'dev-run','attempt_id':'dev-attempt','invocation_id':'0001-sql'}
+        result = self.evaluate()
+        self.assertEqual(result['status'],'PASS')
+        self.assertEqual(result['composition']['target']['run_id'],'dev-run')
 
     def test_prelaunch_failure_preserves_selected_but_unexecuted_cases(self):
         self.records = [record for record in self.records

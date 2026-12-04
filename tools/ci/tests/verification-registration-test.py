@@ -26,7 +26,7 @@ from verification.registration import derive
 
 def full(verdict, target='new', cleanup=False, quarantine=False):
     counter = verdict in ('failed', 'inconsistent')
-    return {'schema': 1, 'layer': 'full', 'target': {'commit': target}, 'scopes': [{
+    return {'schema': 2, 'layer': 'full', 'target': {'commit': target}, 'scopes': [{
         'key': 'sql-suite:s', 'verdict': verdict, 'excluded': {},
         'quarantined': {'sql-case:s/a': {}} if quarantine else {},
         'observations': [{'unit': 'sql-case:s/a', 'category': 'counterexample' if counter else 'pass'}],

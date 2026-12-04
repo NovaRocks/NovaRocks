@@ -36,12 +36,25 @@ ci_invocation_finish() {
     --record "$record" --code "$code" --log "$log" --materials "$materials" >/dev/null
 }
 
+ci_run_bound_sql() (
+  local record="$1"; shift
+  local invocation_id="${record##*/}"
+  export NOVA_VERIFY_RUN_ID="${NOVA_VERIFY_RUN_ID:-${CI_RUN_DIR##*/}}"
+  export NOVA_VERIFY_ATTEMPT_ID="${NOVA_VERIFY_ATTEMPT_ID:-${CI_RUN_DIR##*/}}"
+  export NOVA_VERIFY_INVOCATION_ID="${invocation_id%.started.json}"
+  ci_run_logged "$@"
+)
+
 ci_run_recorded_logged() {
   local log="$1" kind="$2" name="$3" materials="$4"; shift 4
   local record code=0
   CI_LAST_INVOCATION_RECORD=""
   record="$(ci_invocation_start "$kind" "$name" "$@")" || return $?
-  ci_run_logged "$log" "$@" || code=$?
+  if [ "$kind" = sql-suite ]; then
+    ci_run_bound_sql "$record" "$log" "$@" || code=$?
+  else
+    ci_run_logged "$log" "$@" || code=$?
+  fi
   ci_invocation_finish "$record" "$code" "$log" "$materials" || return $?
   CI_LAST_INVOCATION_RECORD="${record%.started.json}.json"
   return "$code"
@@ -164,18 +177,7 @@ INPUTS
       --artifact-root "$artifact_dir" --cluster-size "$cluster_size" --timeout-secs "$timeout_secs" --only "$scenario")
     record="$(CI_INVOCATION_SPEC="$spec_file" ci_invocation_start system-scenario "$scenario" "${invocation_args[@]}")" || return $?
     code=0
-    local bound_binary bound_runner
-    bound_binary="$(ci_bound_binary novarocks 2>"$log_path")" || code=$?
-    if [ "$code" -eq 0 ]; then
-      bound_runner="$(ci_bound_binary novarocks-system-tests 2>>"$log_path")" || code=$?
-    fi
-    if [ "$code" -eq 0 ] && { [ "$bound_binary" != "$binary" ] || [ "$bound_runner" != "$runner" ]; }; then
-      echo "error: bound System programs changed since selection" >>"$log_path"
-      code=1
-    fi
-    if [ "$code" -eq 0 ]; then
-      ci_run_logged "$log_path" "${invocation_args[@]}" || code=$?
-    fi
+    ci_run_logged "$log_path" "${invocation_args[@]}" || code=$?
     ci_invocation_finish "$record" "$code" "$log_path" "$scenario_materials" || return $?
     duration=$(($(ci_epoch) - start))
     local collection_safe=true

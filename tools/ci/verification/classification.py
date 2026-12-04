@@ -24,7 +24,7 @@ import sys
 
 from .compose import compose
 from .dispositions import Dispositions
-from .materials import read_sql, sql_scope_identity
+from .materials import read_sql
 from .model import Attempt, Scope, UnitKey
 
 
@@ -42,6 +42,7 @@ def classify(path, dispositions=None, admission_membership=False):
     except (OSError, ValueError) as error:
         errors.append(str(error))
     run = records[0] if records and records[0].get('kind') == 'run' else {}
+    run_id = (run.get('verification_run') or {}).get('run_id') or path.stem
     selection = next((row for row in records if row.get('kind') == 'selection'), {})
     # A code observed while a negative oracle fails is not a direct refusal.
     # Other failed oracles remain independent facts after the primary refusal;
@@ -73,22 +74,21 @@ def classify(path, dispositions=None, admission_membership=False):
         declaration = suite.get('declaration', {})
         # Local CI is a rehearsal. It does not mint formal-attempt authority.
         scopes.append(Scope('sql-suite:' + suite['suite'], units,
-            sql_scope_identity(run, selection, suite), declaration.get('initial_state'),
-            declaration.get('env_inputs') is not None))
+            initial_state=declaration.get('initial_state')))
     # The raw reader respects case-scoped declarations. Normalize grouping only
     # for this invocation summary; no cross-lifecycle or cross-attempt reuse.
     for observation in observations:
         observation.scope = 'sql-suite:' + observation.unit.id.split('/', 1)[0]
-    attempt = Attempt(path.stem, observations, current=True, errors=errors)
-    composition = compose({}, 'dev', [attempt], scopes, disposition)
+    attempt = Attempt(path.stem, run_id, observations, current=True, errors=errors)
+    composition = compose({'run_id': run_id}, 'dev', [attempt], scopes, disposition)
     # A local admission rehearsal uses the same membership exclusions while
     # retaining its local source. It never enters the formal observation pool.
     excluded = {unit: disposition.excluded(unit) for scope in scopes for unit in scope.units
                 if admission_membership and disposition.excluded(unit)}
     gate_scopes = [Scope(scope.key, tuple(unit for unit in scope.units if unit not in excluded),
-                         scope.identity, scope.initial_state, scope.inputs_declared) for scope in scopes
+                         initial_state=scope.initial_state) for scope in scopes
                    if any(unit not in excluded for unit in scope.units)]
-    gate = compose({}, 'dev', [attempt], gate_scopes, disposition) if excluded else composition
+    gate = compose({'run_id': run_id}, 'dev', [attempt], gate_scopes, disposition) if excluded else composition
     rows = []
     for item in composition['scopes']:
         for raw in item['observations']:
@@ -115,7 +115,7 @@ def classify(path, dispositions=None, admission_membership=False):
                 'failure':raw.get('failure'),'ref':raw['ref']})
     status = 'FAIL'
     cleanup_ok = not any(item['cleanup_obligations'] for item in composition['scopes'])
-    if scopes and gate['layer_ok'] and cleanup_ok and not errors:
+    if scopes and (gate['layer_ok'] or (excluded and not gate_scopes)) and cleanup_ok and not errors:
         status = 'UNEXPECTED_PASS' if any(row['status'] == 'STALE_KNOWN_FAILURE' for row in rows) else 'KNOWN_FAIL' if any(item['verdict'] == 'known_failure' for item in gate['scopes']) else 'PASS'
     end = next((row for row in reversed(records) if row.get('kind') == 'end'), {})
     # A single-invocation summary additionally describes the actual invocation.

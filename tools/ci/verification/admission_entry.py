@@ -176,6 +176,9 @@ def run_admission(output, repo=REPO, environment=None):
         load_enablement(declaration)
         evidence_class, run_identity = execution_context(environment)
         entry.update(evidence_class=evidence_class, run_identity=run_identity)
+        environment.pop("NOVA_VERIFY_FORMAL_HEAD", None)
+        if evidence_class == "formal-admission":
+            environment["NOVA_VERIFY_FORMAL_HEAD"] = run_identity["head_sha"]
         created, native_exit = run_native(repo, environment)
         entry.update(native_exit=native_exit, attempt_candidates=[str(path) for path in created])
         if len(created) != 1:
@@ -187,7 +190,7 @@ def run_admission(output, repo=REPO, environment=None):
         code = 0 if record["layer_ok"] else 1
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         entry["error"] = str(error)
-        record = {"schema": 1, "layer": "admission", "layer_ok": False,
+        record = {"schema": 2, "layer": "admission", "layer_ok": False,
                   "evidence_class": entry["evidence_class"], "scopes": [],
                   "errors": [str(error)],
                   "admission_gaps": {"not_admitted": [], "enumeration": [],

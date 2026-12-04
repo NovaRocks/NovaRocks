@@ -123,73 +123,93 @@ def load_enablement(path, declarations=None):
     return value.validate(declarations) if declarations is not None else value
 
 
+def check_source_start(source, head):
+    if (not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
+            or source.get("commit") != head or source.get("dirty") is not False
+            or source.get("porcelain") != ""):
+        raise ValueError("formal admission requires the exact clean source at the start; "
+                         "expected HEAD {!r}, observed HEAD {!r}, porcelain {!r}".format(
+                             head, source.get("commit"), source.get("porcelain")))
+
+
+def record_membership(repo, attempt, inputs):
+    """Freeze the native members while this attempt's preparation is available."""
+    from . import run
+    from .run_store import verified_preparation
+    path = Path(attempt)
+    members = {"schema": 1, "run_id": path.name, "declarations": [],
+               "errors": [], "unavailable": []}
+    try:
+        preparation = verified_preparation(repo, inputs)
+        members["preparation_id"] = preparation["preparation_id"]
+        native = run.inventory(repo, inputs)
+        chosen = {"rust_filterset": None, "doctest": True, "sql_suites": [],
+                  "system_scenarios": [], "stages": []}
+        members["declarations"] = [run.scope_dict(scope) for scope in run.scopes(repo, native, chosen)]
+        if not any(scope["key"].startswith("rust-test:") for scope in members["declarations"]):
+            raise ValueError("native Rust member enumeration is empty")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        members["errors"].append(str(error))
+        members["unavailable"] = ["rust-test", "rust-doctest", "sql-suite", "system-scenario"]
+        members["declarations"] = []
+        try:
+            stages = run.json_command(["bash", str(Path(repo) / "tools/ci/local-full-ci.sh"),
+                                       "--list-stages"], repo)["stages"]
+            for item in stages:
+                unit = UnitKey("stage", item["name"], native_stage_mode(item))
+                members["declarations"].append(run.scope_dict(Scope(
+                    str(unit), (unit,), tier="heavy" if item["tier"] == "full" else "regular")))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as stage_error:
+            members["errors"].append(str(stage_error))
+            members["unavailable"].append("stage")
+    write_record(path / "admission-members.json", members)
+
+
 def compose_attempt(repo, attempt_dir, declaration_path, run_identity, output_dir,
                     evidence_class="local-rehearsal", *, declarations=None, native_exit=None):
-    """Compose one native attempt, retaining a blocking report on enumeration failure.
-
-    ``declarations`` is an injection point for owner-local synthetic tests. Normal
-    admission obtains a fresh native preparation and listing unless a failed
-    native invocation never reached the Rust batch. That case retains stage
-    facts and explicit enumeration gaps without building merely to report failure.
-    Rehearsal uses admission membership without granting formal authority.
-    """
+    """Read one native attempt and its persisted membership without preparing."""
     from . import run
     from .compose import compose
     from .dispositions import Dispositions
-    from .identity import same_identity
     from .materials import read_json
     if evidence_class not in {"formal-admission", "local-rehearsal", "diagnostic"}:
         raise ValueError("unknown admission evidence class")
-    repo, output_dir = Path(repo).resolve(), Path(output_dir).resolve()
+    repo, output_dir, attempt_dir = map(lambda path: Path(path).resolve(),
+                                       (repo, output_dir, attempt_dir))
     enablement = load_enablement(declaration_path)
     unavailable, enumeration_errors = [], []
+    run_id = attempt_dir.name
+    formal = evidence_class == "formal-admission"
     if declarations is None:
         try:
-            if (native_exit is not None and native_exit != 0
-                    and not (Path(attempt_dir) / "rust/execution-index.json").is_file()):
-                raise ValueError("native Rust batch was not reached")
-            inputs = run.prepare(repo, output_dir)
-            native = run.inventory(repo, inputs)
-            chosen = {"rust_filterset": None, "doctest": True, "sql_suites": [], "system_scenarios": [], "stages": []}
-            declarations = run.scopes(repo, native, chosen)
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-            enumeration_errors.append(str(error))
-            unavailable = ["rust-test", "rust-doctest", "sql-suite", "system-scenario"]
+            membership = read_json(attempt_dir / "admission-members.json")
+            if membership["run_id"] != run_id:
+                raise ValueError("admission membership belongs to another run")
+            declarations = membership["declarations"]
+            unavailable = membership["unavailable"]
+            enumeration_errors = membership["errors"]
+        except (ValueError, OSError, KeyError) as error:
+            enumeration_errors = [str(error)]
+            unavailable = sorted(KINDS)
             declarations = []
-            # Stage registration does not depend on a successful candidate build.
-            try:
-                native_stages = run.json_command(["bash", str(repo / "tools/ci/local-full-ci.sh"), "--list-stages"], repo)
-                for item in native_stages["stages"]:
-                    mode = native_stage_mode(item)
-                    unit = UnitKey("stage", item["name"], mode)
-                    declarations.append(Scope(str(unit), (unit,), tier="heavy" if item["tier"] == "full" else "regular"))
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as stage_error:
-                enumeration_errors.append(str(stage_error))
-                unavailable.append("stage")
+            # A failure before inventory can still report already-observed stages.
+            for path in sorted((attempt_dir / "invocations").glob("*.json")):
+                try:
+                    row = read_json(path, 2)
+                except ValueError:
+                    continue
+                for unit in row.get("units", []):
+                    unit = UnitKey.parse(unit)
+                    if unit.kind == "stage" and all(item.key != str(unit) for item in declarations):
+                        declarations.append(Scope(str(unit), (unit,)))
     declarations = [Scope.parse(value) for value in declarations]
     if enablement:
         enablement.validate(declarations, unavailable)
-    attempt = run.owned_attempt(attempt_dir, declarations, current=True)
-    formal = evidence_class == "formal-admission"
+    attempt = run.owned_attempt(attempt_dir, declarations, current=True, run_id=run_id)
     attempt.formal = formal
     if formal:
-        source = attempt.source
-        if (source.get("dirty") is not False or not isinstance(source.get("commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", source.get("commit", ""))
-                or source.get("commit") != run_identity.get("head_sha")):
-            raise ValueError("formal admission requires clean source at the exact full head SHA")
-        end_path = Path(attempt_dir) / "identity/source-end.json"
-        if not end_path.is_file():
-            raise ValueError("formal admission requires the final source record")
-        if not same_identity(source, read_json(end_path).get("source")):
-            raise ValueError("formal admission source changed during the attempt")
-    identities = {}
-    for observation in attempt.observations:
-        if observation.identity_confirmed:
-            key = str(observation.unit)
-            if key in identities and not same_identity(identities[key], observation.identity):
-                raise ValueError("conflicting confirmed identities for current admission unit: " + key)
-            identities[key] = observation.identity
-    target = {"identities": identities, "current_attempt": attempt.id}
+        check_source_start(attempt.source, run_identity.get("head_sha"))
+    target = {"run_id": run_id, "current_attempt": attempt.id}
     value = compose(target, "admission", [attempt], declarations,
                     Dispositions.read(repo / "tools/ci/baselines/dispositions.json"),
                     run.confirmations(attempt_dir), enablement, admission_current=not formal)
@@ -197,10 +217,37 @@ def compose_attempt(repo, attempt_dir, declaration_path, run_identity, output_di
     if formal:
         value["formal_run"] = run_identity
     value["run_identity"] = run_identity
-    value.setdefault("admission_gaps", {"not_admitted": [], "enumeration": []})
-    value["admission_gaps"]["unenumerated"] = [{"kind": kind, "reason": "; ".join(enumeration_errors)} for kind in unavailable]
+    value["admission_gaps"]["unenumerated"] = [{"kind": kind, "reason": "; ".join(enumeration_errors)}
+                                                for kind in unavailable]
     value["enumeration_errors"] = enumeration_errors
     if enumeration_errors:
         value["layer_ok"] = False
     write_record(output_dir / "composition.json", value)
     return value
+
+
+def main():
+    import argparse
+    from .materials import read_json
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    source = sub.add_parser("source-start")
+    source.add_argument("record", type=Path)
+    source.add_argument("head")
+    members = sub.add_parser("record-membership")
+    members.add_argument("repo", type=Path)
+    members.add_argument("attempt", type=Path)
+    members.add_argument("inputs", type=Path)
+    options = parser.parse_args()
+    try:
+        if options.action == "source-start":
+            check_source_start(read_json(options.record, 2)["source"], options.head)
+        else:
+            record_membership(options.repo, options.attempt, options.inputs)
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(2, "error: " + str(error) + "\n")
+
+
+if __name__ == "__main__":
+    main()

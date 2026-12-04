@@ -23,7 +23,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 REPO=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(REPO/'tools/ci'))
@@ -52,7 +51,7 @@ class Stages(unittest.TestCase):
             self.assertFalse(output.exists())
         self.assertFalse(marker.exists())
 
-    def test_real_default_stage_and_target_identity_match_without_rewriting_argv(self):
+    def test_real_default_stage_and_target_keep_the_native_argv(self):
         output=self.root/'native';output.mkdir()
         shell="""source tools/ci/local-full-ci.sh --source-only
 CI_RUN_DIR="$1"
@@ -66,11 +65,10 @@ run_fail_fast_stage 'CI build inputs' stage.log ci_validate_build_inputs dev
         actual=json.loads(path.read_text())
         item={'name':'CI build inputs'}
         spec=run.stage_spec(REPO,self.native,item,self.root/'wrapper-output')
-        expected=record.snapshot(REPO,record.execution_spec('stage',run.stage_argv(REPO,self.native,item,self.root/'wrapper-output'),spec),os.environ)
-        self.assertEqual(actual['inputs_start'],expected)
-        self.assertEqual(actual['argv'],['ci_validate_build_inputs','dev'])
-        self.assertIn('source',expected)
-        self.assertTrue(actual['inputs_stable'])
+        self.assertEqual(actual['argv'], spec['native_command'])
+        self.assertEqual(actual['argv'], ['ci_validate_build_inputs', 'dev'])
+        self.assertEqual(actual['run_id'], output.name)
+        self.assertEqual(actual['exit']['code'], 0)
 
     def test_selected_middle_stage_preserves_native_failure_and_runs_no_other_commands(self):
         marker=self.root/'cargo-args';bin_dir=self.root/'bin';bin_dir.mkdir()
@@ -84,44 +82,21 @@ run_fail_fast_stage 'CI build inputs' stage.log ci_validate_build_inputs dev
         self.assertEqual(result.returncode,23,result.stderr)
         self.assertEqual(result.stderr,'')
 
-    def test_native_script_and_config_facts_survive_wrapper_and_output_changes(self):
-        script=self.root/'native';script.write_text('#!/bin/sh\nexit 0\n');script.chmod(0o755)
-        config=self.root/'config';config.write_text('config-one')
-        argv=[str(script),'--config',str(config)]
-        spec=record.stage_descriptor('fixture',argv)['spec']
-        wrapper=['bash',str(REPO/'tools/ci/local-full-ci.sh'),'--run-stage','fixture','receipt','output-one']
-        with mock.patch.object(record,'source_snapshot',return_value={'source':{'worktree_tree':'same'}}),mock.patch.object(record,'tools',return_value={'fixed':'tools'}):
-            actual=record.start(self.root,self.root,'stage','fixture',['stage:fixture'],argv)
-            wrapped=record.start(self.root,self.root,'stage','fixture',['stage:fixture'],wrapper,spec)
-            left=json.loads(actual.read_text());right=json.loads(wrapped.read_text())
-            self.assertEqual(left['inputs_start'],right['inputs_start'])
-            self.assertEqual(left['argv'],argv);self.assertEqual(right['argv'],wrapper)
-            wrapper[-1]='output-two'
-            self.assertEqual(left['inputs_start'],record.snapshot(self.root,record.execution_spec('stage',wrapper,spec),os.environ))
-            script.write_text('#!/bin/sh\nexit 1\n')
-            self.assertNotEqual(left['inputs_start'],record.snapshot(self.root,spec,os.environ))
-            script.write_text('#!/bin/sh\nexit 0\n');config.write_text('config-two')
-            self.assertNotEqual(left['inputs_start'],record.snapshot(self.root,spec,os.environ))
-            self.assertIn('executor',right['inputs_start']['files_explicit'])
-            self.assertIn('--config',right['inputs_start']['files_explicit'])
-
-    def test_effective_stage_values_and_only_declared_outputs_affect_identity(self):
-        def capture(argv,outputs=()):
-            spec=record.stage_descriptor('same-unit',argv,list(outputs))['spec']
-            return record.snapshot(self.root,spec,{})
-        with mock.patch.object(record,'source_snapshot',return_value={'source':{'worktree_tree':'same'}}),mock.patch.object(record,'tools',return_value={'fixed':'tools'}):
-            self.assertNotEqual(capture(['ci_validate_build_inputs','dev']),capture(['ci_validate_build_inputs','release']))
-            self.assertNotEqual(capture(['cargo','build','--profile','dev']),capture(['cargo','build','--profile','release']))
-            self.assertEqual(capture(['ci_prepare_main','/output/one'],[1]),capture(['ci_prepare_main','/output/two'],[1]))
-            self.assertEqual(capture(['python3','owner.py','--output','one']),capture(['python3','owner.py','--output','two']))
-            self.assertNotEqual(capture(['owner','input-one']),capture(['owner','input-two']))
-            one=self.root/'receipt-one';one.write_text('same content')
-            two=self.root/'receipt-two';two.write_text('same content')
-            first=record.stage_descriptor('same-unit',['ci_capture_main_builds',str(one),'out-one'],[2],[1])['spec']
-            second=record.stage_descriptor('same-unit',['ci_capture_main_builds',str(two),'out-two'],[2],[1])['spec']
-            self.assertEqual(record.snapshot(self.root,first,{}),record.snapshot(self.root,second,{}))
-            two.write_text('changed content')
-            self.assertNotEqual(record.snapshot(self.root,first,{}),record.snapshot(self.root,second,{}))
+    def test_record_keeps_native_and_dispatcher_commands(self):
+        script = self.root / 'native'
+        script.write_text('#!/bin/sh\nexit 0\n')
+        script.chmod(0o100)
+        config = self.root / 'config'
+        config.write_text('config-one')
+        argv = [str(script), '--config', str(config)]
+        spec = record.stage_descriptor('fixture', argv)['spec']
+        wrapper = ['bash', str(REPO/'tools/ci/local-full-ci.sh'), '--run-stage',
+                   'fixture', 'receipt', 'output-one']
+        path = record.start(self.root, self.root, 'stage', 'fixture', ['stage:fixture'],
+                            wrapper, spec)
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['argv'], wrapper)
+        self.assertEqual(saved['native_argv'], argv)
 
     def test_unknown_stage_description_fails_and_cannot_bootstrap(self):
         output=self.root/'runtime'

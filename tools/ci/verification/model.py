@@ -56,13 +56,12 @@ class UnitKey:
 class Scope:
     key: str
     units: Tuple[UnitKey, ...]
-    identity: Any = None
     initial_state: Optional[str] = None
-    inputs_declared: bool = True
     selected: bool = True
     tier: str = "regular"
     suspended: bool = False
     deferred: Optional[Dict[str, str]] = None
+    executor: str = "prepared"
 
     def __post_init__(self):
         self.units = tuple(UnitKey.parse(unit) for unit in self.units)
@@ -72,6 +71,8 @@ class Scope:
             raise ValueError("unknown initial-state contract")
         if self.tier not in ("regular", "heavy"):
             raise ValueError("unknown verification tier")
+        if self.executor not in {"prepared", "independent"}:
+            raise ValueError("unknown verification executor")
         if self.deferred and not all(self.deferred.get(key) for key in ("reason", "backstop")):
             raise ValueError("deferred scope needs reason and backstop")
 
@@ -86,16 +87,14 @@ class Observation:
     scope: str
     attempt: str
     lifecycle: str
-    identity: Any = None
+    run_id: str
     result: str = "unknown"
-    identity_confirmed: bool = False
     record_complete: bool = False
     terminated: bool = False
     cleanup: str = "unknown"
     applicability: str = "canonical"
     failure: Optional[Dict[str, Any]] = None
     ref: str = ""
-    inputs_declared: bool = True
     detail: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -114,6 +113,7 @@ class Observation:
 @dataclass
 class Attempt:
     id: str
+    run_id: str
     observations: List[Observation] = field(default_factory=list)
     formal: bool = False
     current: bool = False
@@ -124,5 +124,10 @@ class Attempt:
     def __post_init__(self):
         self.observations = [item if isinstance(item, Observation) else Observation(**item)
                              for item in self.observations]
-        if any(item.attempt != self.id for item in self.observations):
-            raise ValueError("observation belongs to another attempt")
+        if not self.run_id:
+            raise ValueError("attempt requires a verification run ID")
+        self.validate_observations()
+
+    def validate_observations(self):
+        if any(item.attempt != self.id or item.run_id != self.run_id for item in self.observations):
+            raise ValueError("observation belongs to another run or attempt")
