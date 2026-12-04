@@ -55,7 +55,7 @@ impl BackendTestSessionConfig {
         let scope = role.scope();
         let allowed = [
             "native",
-            "native-observation",
+            "execution-observation",
             "iceberg-observation",
             "storage-authority",
             MANAGEMENT_RESPONSE_DOMAIN,
@@ -65,15 +65,15 @@ impl BackendTestSessionConfig {
             return Err("unsupported BE test-session domain".into());
         }
         let management_response = ManagementResponseObservation::from_scope(scope)?;
-        let native = Arc::new(crate::test_controls::NativeTestControls::from_grants(
+        let rpc_controls = Arc::new(crate::test_controls::RpcTestControls::from_grants(
             scope.grants_for("native"),
         )?);
-        let observation_grants = scope.grants_for("native-observation");
+        let observation_grants = scope.grants_for("execution-observation");
         let observation = if observation_grants.is_empty() {
             None
         } else {
             Some(Arc::new(
-                crate::test_observation_controls::NativeObservationControls::from_grants(
+                crate::test_observation_controls::BackendObservationControls::from_grants(
                     observation_grants,
                 )?,
             ))
@@ -120,7 +120,7 @@ impl BackendTestSessionConfig {
         };
         Ok(BackendTestSession {
             role,
-            native,
+            rpc_controls,
             observation,
             management_response,
             participation_output,
@@ -131,9 +131,9 @@ impl BackendTestSessionConfig {
 }
 pub(crate) struct BackendTestSession {
     role: RoleSessionOwner,
-    pub(crate) native: Arc<crate::test_controls::NativeTestControls>,
+    pub(crate) rpc_controls: Arc<crate::test_controls::RpcTestControls>,
     pub(crate) observation:
-        Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,
     participation_output: Option<ParticipationObservationOutput>,
     cleanup: Option<std::thread::JoinHandle<Result<(), String>>>,

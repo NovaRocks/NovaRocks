@@ -40,7 +40,7 @@ ANALYZE ${case_db}.t_agg_pd_b;
 -- @result_contains=INNER, eq:
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [a.k])
 -- @result_contains=HASH AGGREGATE (LOCAL, group by: [a.k])
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, SUM(a.v)
 FROM ${case_db}.t_agg_pd_a a
 INNER JOIN ${case_db}.t_agg_pd_b b ON a.k = b.k

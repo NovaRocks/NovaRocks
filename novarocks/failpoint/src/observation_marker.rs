@@ -20,9 +20,9 @@
 //! Constants keep producers and Rust consumers on one vocabulary. Metadata
 //! selects observation requests; it never grants a role session or permission.
 //! Domain owners still decide when a real event may be emitted. Markers without
-//! a Native observation action retain their existing fixture or control gates.
+//! an observation action retain their existing fixture or control gates.
 
-/// A Native observation requested by the SQL runner and bound by the role owner.
+/// A observation requested by the SQL runner and bound by the role owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ObservationAction {
     TaskProtocol,
@@ -67,7 +67,7 @@ pub enum MarkerFamily {
 pub enum MarkerActivation {
     Observation(ObservationAction),
     FaultInjection,
-    /// No Native observation request; the original producer's gates still apply.
+    /// No observation request; the original producer's gates still apply.
     Unconditional,
 }
 
@@ -106,10 +106,11 @@ marker_registry! {
     ROLE_TERMINATION_OBSERVED => ("NOVAROCKS_ROLE_TERMINATION_OBSERVED", Process, Unconditional, ["pid"]),
     WORKER_DRAIN_ACQUIRE_REFUSED => ("NOVAROCKS_WORKER_DRAIN_ACQUIRE_REFUSED", Process, FaultInjection, ["process_id", "operation_id", "cause"]),
     WORKER_DRAIN_ESTABLISH_DELIVERY => ("NOVAROCKS_WORKER_DRAIN_ESTABLISH_DELIVERY", Process, FaultInjection, ["process_id", "execution_id", "operation_id", "outcome"]),
-    TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
+    TST_G9B3_BACKEND_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_BACKEND_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
     MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),
     MEM_1_M07_HELD_LIVE_LOG_OWNER => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_LOG_OWNER", Fixture, Unconditional, ["role", "dev", "ino"]),
     QUERY_WORK_RETIREMENT => ("NOVAROCKS_QUERY_WORK_RETIREMENT", Participation, Unconditional, ["account", "attempt", "backend", "committed_bytes", "limit_bytes", "peak_committed_bytes", "query"]),
+    REPLACEMENT_QUERY_BACKING => ("NOVAROCKS_REPLACEMENT_QUERY_BACKING", Participation, FaultInjection, ["account", "attempt", "backend", "bytes", "event", "query_high", "query_low", "token"]),
     CATALOG_INSTALL_FAILED => ("NOVAROCKS_CATALOG_INSTALL_FAILED", Catalog, Observation(CatalogLifecycle), ["execution_id"]),
     CATALOG_INSTALL_STARTED => ("NOVAROCKS_CATALOG_INSTALL_STARTED", Catalog, Observation(CatalogLifecycle), ["catalog_count", "execution_id"]),
     CATALOG_RUNTIME_MATERIALIZED => ("NOVAROCKS_CATALOG_RUNTIME_MATERIALIZED", Catalog, Observation(CatalogMaterialization), ["catalog"]),
@@ -117,11 +118,11 @@ marker_registry! {
     CONNECTOR_PAGE_SOURCE_OPEN => ("NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN", Reader, Observation(ReaderMarker), ["plan_node", "sequence"]),
     CONNECTOR_PARQUET_FIRST_BATCH => ("NOVAROCKS_CONNECTOR_PARQUET_FIRST_BATCH", Reader, Observation(ReaderMarker), ["provider", "plan_node", "scheduled_split_sequence_id", "max_read_rows", "max_read_bytes", "reader_batch_rows", "decoded_rows"]),
     CONNECTOR_SCAN_FIRST_CHUNK => ("NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK", Reader, Observation(ReaderMarker), ["provider", "plan_node", "scheduled_split_sequence_id", "rows", "utf8_offsets", "utf8_view", "utf8_dictionary", "binary_offsets", "binary_view"]),
-    CONNECTOR_UNIT_READER_CLOSE => ("NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE", Reader, Observation(ReaderMarker), ["batches_delivered", "catalog_version", "instance", "provider", "rows_decoded", "scheduled_split_sequence_id"]),
+    CONNECTOR_UNIT_READER_CLOSE => ("NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE", Reader, Observation(ReaderMarker), ["batches_delivered", "catalog_version", "instance", "page_index_attempts", "page_index_rows_pruned", "provider", "rows_decoded", "scheduled_split_sequence_id"]),
     CONNECTOR_UNIT_READER_OPEN => ("NOVAROCKS_CONNECTOR_UNIT_READER_OPEN", Reader, Observation(ReaderMarker), ["catalog_version", "instance", "provider", "scheduled_split_sequence_id"]),
     CONNECTOR_WRITER_OPENED => ("NOVAROCKS_CONNECTOR_WRITER_OPENED", Writer, Observation(WriterMarker), ["driver_id", "execution_id", "plan_node", "role", "task_key", "write_target", "writer_ordinal"]),
     EXACT_MYSQL_TARGET_BOUND => ("NOVAROCKS_EXACT_MYSQL_TARGET_BOUND", Frontend, Unconditional, ["connection_generation", "connection_id", "session_connection_id", "session_key", "sql_sha256", "statement_generation"]),
-    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "close", "current_generation", "custody_through", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "event", "execution_id", "expected_senders", "frozen_generation", "granted_through", "node_id", "reason", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "task_key", "work_account", "work_committed", "work_limit"]),
+    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "close", "current_generation", "custody_through", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "event", "execution_id", "expected_senders", "frozen_generation", "granted_through", "node_id", "node_query_committed", "node_query_limit", "reason", "requested", "required_growth", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "task_key", "work_account", "work_committed", "work_limit"]),
     EXCHANGE_CTE_RETAINED => ("NOVAROCKS_EXCHANGE_CTE_RETAINED", Exchange, Observation(ExchangeSnapshot), ["cursor_capacity", "directory_capacity", "edge_id", "event", "execution_id", "lane", "published_rows", "queued_batches", "queued_rows", "reader_lag", "removed_batches", "retained_columns", "segment_slots", "source_stage", "source_task"]),
     EXCHANGE_MULTICAST_DRIVER_ENQUEUED => ("NOVAROCKS_EXCHANGE_MULTICAST_DRIVER_ENQUEUED", Exchange, Observation(ExchangeSnapshot), ["backend", "destination_task", "destination_task_key", "driver_id", "edge_id", "execution_id", "node_id", "rows", "stage", "task", "task_key"]),
     EXCHANGE_GRANT_ONLY_PROBE => ("NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE", Exchange, Observation(ExchangeSnapshot), ["destination", "destination_stage", "destination_task", "event", "execution_id", "node_id", "sender_ordinal", "source", "source_stage", "source_task"]),
@@ -157,6 +158,7 @@ marker_registry! {
     REGEXP_SEARCH_STOPPED => ("NOVAROCKS_REGEXP_SEARCH_STOPPED", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
     QUERY_PROCESS_NAMESPACE => ("NOVAROCKS_QUERY_PROCESS_NAMESPACE", Frontend, Unconditional, ["query_process_namespace"]),
     READY => ("NOVAROCKS_READY", Process, Unconditional, ["advertise_host", "control_grpc_port", "grpc_port", "mysql_port", "pid", "role", "trino_port"]),
+    ICEBERG_MANIFEST_SPLIT_OPEN => ("NOVAROCKS_ICEBERG_MANIFEST_SPLIT_OPEN", Frontend, FaultInjection, ["token", "execution", "fragment_id", "plan_node_id"]),
     RESULT_HANDOFF_TERMINAL_OBSERVED => ("NOVAROCKS_RESULT_HANDOFF_TERMINAL_OBSERVED", Frontend, Unconditional, ["statement", "token"]),
     RF_SPLIT_INITIAL_WAIT_RESOLVED => ("NOVAROCKS_RF_SPLIT_INITIAL_WAIT_RESOLVED", Frontend, Unconditional, ["execution_id", "outcome", "scan"]),
     RUNTIME_FILTER_ROW_GROUP_PRUNED => ("NOVAROCKS_RUNTIME_FILTER_ROW_GROUP_PRUNED", Reader, Observation(ReaderMarker), ["checkpoint", "row_group_ordinal", "scheduled_split_sequence_id"]),

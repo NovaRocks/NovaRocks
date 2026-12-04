@@ -30,16 +30,16 @@ INSERT INTO ${case_db}.orders VALUES ROW(1, 100), ROW(2, 200);
 ANALYZE ${case_db}.lineitem;
 ANALYZE ${case_db}.orders;
 
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @result_contains=LEFT OUTER, eq: [l.k = r.k]
 -- @result_contains=partition by: [l.v ASC NULLS FIRST]
 -- @result_contains=PARTITION: HASH_PARTITIONED (l.v)
 -- @result_contains=:HASH EXCHANGE stats={rows=2}
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.k, l.v, r.w,
        ROW_NUMBER() OVER (PARTITION BY l.v ORDER BY l.k) AS rn
 FROM ${case_db}.lineitem l
 LEFT JOIN ${case_db}.orders r ON l.k = r.k;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

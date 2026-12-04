@@ -13,7 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
-novarocks-worker-protocol.workspace = true
+novarocks-worker-decisions.workspace = true
 novarocks-control-runtime.workspace = true
 novarocks-control-runtime-core.workspace = true
 novarocks-failpoint = { workspace = true }
@@ -25,7 +25,7 @@ novarocks-execution-contract.workspace = true
 novarocks-execution.workspace = true
 novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
-novarocks-result-contract.workspace = true
+novarocks-result-types.workspace = true
 novarocks-spi.workspace = true
 novarocks-types.workspace = true
 novarocks-type-contract.workspace = true

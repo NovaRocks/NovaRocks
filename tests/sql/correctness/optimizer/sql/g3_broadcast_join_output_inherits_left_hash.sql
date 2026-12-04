@@ -38,7 +38,7 @@ ANALYZE ${case_db}.g3_bj_small;
 -- Inner BROADCAST(small) join above an INNER SHUFFLE join keyed on a.k.
 -- Window keyed on a.k must add a ShuffleAgg HASH EXCHANGE above the
 -- Broadcast output instead of reusing the ShuffleJoin source directly.
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, a.v, b.w, ROW_NUMBER() OVER (PARTITION BY a.k ORDER BY a.v NULLS FIRST) AS rn
 FROM ${case_db}.g3_bj_left  a
 INNER JOIN ${case_db}.g3_bj_right b ON a.k = b.k

@@ -41,13 +41,13 @@ pub struct MetadataOwnerLimits {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MetadataOwnerError {
     CapacityExceeded,
-    AllocationFailed(novarocks_failure_contract::SharedFailureCause),
+    AllocationFailed(novarocks_failure_types::SharedFailureCause),
     DuplicateKey,
     MissingFieldOrigin,
 }
 impl MetadataOwnerError {
     fn allocation_failed(source: std::collections::TryReserveError) -> Self {
-        Self::AllocationFailed(novarocks_failure_contract::SharedFailureCause::new(
+        Self::AllocationFailed(novarocks_failure_types::SharedFailureCause::new(
             MetadataReservationFailure(source),
         ))
     }
@@ -68,9 +68,9 @@ impl std::error::Error for MetadataReservationFailure {
         Some(&self.0)
     }
 }
-impl novarocks_failure_contract::FailureProjection for MetadataReservationFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for MetadataReservationFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         FailureFact::new(
             FailureClass::Resource,
             FailureReason::new(domain::METADATA, std::num::NonZeroU16::new(2).unwrap()),
@@ -96,9 +96,9 @@ impl std::error::Error for MetadataOwnerError {
         }
     }
 }
-impl novarocks_failure_contract::FailureProjection for MetadataOwnerError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for MetadataOwnerError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let (class, code) = match self {
             Self::CapacityExceeded => (FailureClass::Resource, 1),
             Self::AllocationFailed(source) => return source.failure_fact(),
@@ -528,7 +528,7 @@ impl FieldMetadataOrigins {
 #[cfg(test)]
 mod failure_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureClass, FailureProjection};
+    use novarocks_failure_types::{FailureClass, FailureProjection};
     #[test]
     fn actual_standard_reservation_source_survives_clone_without_inferred_quota() {
         use std::error::Error;

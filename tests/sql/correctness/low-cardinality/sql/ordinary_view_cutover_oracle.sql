@@ -34,7 +34,7 @@ CREATE TABLE ${case_db}.cities (city VARCHAR) WITH (format_version = 3);
 -- query 4
 -- @skip_result_check=true
 INSERT INTO ${case_db}.cities VALUES 'Brighton Marina', 'Oslo';
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 -- query 5
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 -- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0

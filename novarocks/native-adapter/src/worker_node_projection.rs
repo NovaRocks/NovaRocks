@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure projection shared by the Node's bounded source and Native delivery.
+//! Pure projection shared by the Node's bounded source and RPC delivery.
 //! No clock, I/O, opaque getter or captured application owner enters this port.
 
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::operation::{
     CoveredCatchUpComplete, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-    NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES, covered_quiesce_fact_size_bound,
+    RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, covered_quiesce_fact_size_bound,
     encode_covered_status_event,
 };
 use novarocks_worker::{
@@ -34,8 +34,8 @@ use std::num::NonZeroUsize;
 pub(crate) fn observation_projection() -> ObservationProjection {
     ObservationProjection {
         fact_bytes,
-        max_frame_bytes: NonZeroUsize::new(NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES)
-            .expect("the frozen Native frame limit is positive"),
+        max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES)
+            .expect("the frozen RPC frame limit is positive"),
         // The retained catch-up policy is explicit and independent of a live
         // frame's bound. Source rejects a larger snapshot before completion.
         max_initial_bytes: NonZeroUsize::new(64 * 1024 * 1024)

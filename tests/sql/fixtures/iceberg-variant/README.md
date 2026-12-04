@@ -16,7 +16,7 @@ The Iceberg connector owns this fixture and its maintenance. Consumers are the
 `java_variant_*`, `java_uuid_write_rejected`, and
 `java_timestamptz_write_adaptation` cases in `iceberg-compatibility`, the three
 `iceberg-dml/variant_*` cases, and `trino-interop/encoding-conformance`. Run the
-affected native cases when changing the corresponding fixture mode; the full
+affected SQL cases and System scenarios when changing the corresponding fixture mode; the full
 independent type matrix is a separate validation boundary described below.
 
 ```bash
@@ -67,7 +67,7 @@ Trino result, checks the negotiated Variant binary against the declared Java
 inputs, and cleans up through the scope owner.
 
 Each run requires a fresh output directory. SQL consumers allocate it under the
-existing XDG state experiment root; `IRU9_ARTIFACT_DIR` in the native shell output
+existing XDG state experiment root; `IRU9_ARTIFACT_DIR` in the fixture script output
 links retained Scala and Spark output to that case. The connector owner retains
 failed and formally referenced inputs until their investigation and handoff are
 complete; successful probes are not automatically deleted. It retains the exact generated Scala

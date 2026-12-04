@@ -16,7 +16,7 @@
 // under the License.
 
 //! Cross-check the borrowed invoice against the original operation and method
-//! codecs. These fixtures create no Native execution or resource authority.
+//! codecs. These fixtures create no RPC execution or resource authority.
 use super::wire_size as size;
 use super::*;
 use crate::domain::MANAGED_CATALOG_DOMAIN_TAG;
@@ -32,7 +32,7 @@ use novarocks_execution_contract::task_execution::{
     },
     status::{AbortCause, CancelReason},
 };
-use novarocks_proto_models::{catalog, filter};
+use novarocks_proto::{catalog, filter};
 use novarocks_types::identity::{StageId, TaskId};
 use std::time::Duration;
 
@@ -172,6 +172,41 @@ fn encoded_establish(value: &EstablishParticipation) -> novarocks::TaskOperation
 }
 
 #[test]
+fn establish_preserves_a_root_deadline_with_synthetic_query_options() {
+    let (participation, _) = pair(1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let request = establish_request(
+        participation,
+        Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(0))),
+        Arc::new(WireContent::new(
+            ESTABLISH_FILTER_DOMAIN_TAG,
+            contribution(1),
+        )),
+        Arc::new(WireContent::new(
+            ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+            novarocks::QueryOptions::default(),
+        )),
+        credential(1, false),
+        30_000,
+    )
+    .with_query_deadline(Some(deadline));
+    let encoded = encoded_establish(&request);
+    assert_eq!(size::establish(&request).unwrap(), encoded.encoded_len());
+    let batch = encode_operation_batch(vec![encoded], TransportBudget::DEFAULT).unwrap();
+    let decoded =
+        decode_operation_batch(&batch, TransportBudget::DEFAULT, FieldPath::root("batch")).expect(
+            "a governed Root may use synthetic execution options for an Internal computation",
+        );
+    let DecodedOperation::UpdateParticipation(operation) = &decoded[0] else {
+        panic!("expected an UpdateParticipation");
+    };
+    let Some(UpdateParticipation::Establish(establish)) = operation.as_neutral() else {
+        panic!("expected an Establish");
+    };
+    assert!(establish.query_deadline().is_some());
+}
+
+#[test]
 fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_boundaries() {
     for value in [1u32, 127, 128, 16383, 16384] {
         let (participation, _) = pair(value);
@@ -196,7 +231,7 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
     for width in [0usize, 1, 127, 128, 16383, 16384] {
         let (participation, _) = pair(1);
         let options = novarocks::QueryOptions {
-            query_mem_limit: width as i64,
+            node_query_memory_limit_bytes: Some(width as i64),
             pipeline_dop: if width == 0 { 0 } else { 128 },
             ..Default::default()
         };
@@ -419,7 +454,7 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
             SplitOffer::Seal,
             Arc::new(WireContent::new(
                 b"size.split",
-                novarocks_proto_models::connector_read::SplitAssignment {
+                novarocks_proto::connector_read::SplitAssignment {
                     plan_node_id: if bound == 1 { 0 } else { bound as i32 },
                     splits: vec![],
                     no_more_splits: bound != 1,

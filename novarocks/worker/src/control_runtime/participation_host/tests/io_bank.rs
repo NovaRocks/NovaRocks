@@ -16,7 +16,7 @@
 // under the License.
 
 //! The original Participation funds these unused metadata roles. No host instance,
-//! M/R callback, Native materialization or successful Core fact is fabricated.
+//! M/R callback, materialization or successful Core fact is fabricated.
 
 use super::*;
 use crate::control_runtime::participation_io::{

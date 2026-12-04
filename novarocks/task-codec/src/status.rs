@@ -33,7 +33,7 @@ use novarocks_execution_contract::task_execution::status::{
     TaskResourceFacts, TaskState, TaskStatus, TaskStatusCursor, TaskStatusVersion, TaskWriterFacts,
     TerminationDetail,
 };
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 use novarocks_proto_codec::{FieldPath, ProtocolError};
 

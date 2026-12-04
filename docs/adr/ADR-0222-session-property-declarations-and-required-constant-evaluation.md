@@ -5,7 +5,7 @@ domain: [sql-language, sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0245]
+partially-superseded-by: [ADR-0245, ADR-0298]
 date: 2026-11-07
 symptoms:
   - "同一属性从 SQL 和请求头设置时表现不同"

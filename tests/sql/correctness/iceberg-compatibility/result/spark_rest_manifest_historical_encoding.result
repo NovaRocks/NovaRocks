@@ -1,11 +1,21 @@
--- query 5
+-- query 3
+-- types	bigint
+id
+11
+
+-- query 4
+-- types	bigint
+id
+12
+
+-- query 7
 -- types	bigint	varchar
 id	value
 1	old
 2	old
 3	new
 
--- query 6
+-- query 8
 -- types	bigint	bigint	bigint
 id	p	q_times_100
 11	11	125

@@ -1,4 +1,4 @@
-//! Validated, role-neutral native query values.
+//! Validated, role-neutral query values.
 //!
 //! What is left here after the fragment query lifecycle was retired is the
 //! vocabulary the task protocol still shares with both roles: query-attempt
@@ -20,7 +20,7 @@ pub mod terminal;
 /// retired fragment lifecycle. It survives as the vocabulary the backend's own
 /// runtime-filter participant close path is driven by from the task protocol's
 /// query-context host.
-pub use novarocks_proto_models::novarocks::QueryTerminationReason;
+pub use novarocks_proto::novarocks::QueryTerminationReason;
 
 pub use credential_lease::{
     decode_credential_lease_descriptor, encode_credential_lease_descriptor,

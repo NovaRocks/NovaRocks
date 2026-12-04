@@ -17,4 +17,4 @@
 
 //! The pure protocol owns convergence policy.
 
-pub use novarocks_worker_protocol::convergence::*;
+pub use novarocks_worker_decisions::convergence::*;

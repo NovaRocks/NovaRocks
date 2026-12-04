@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
 USE ice_rest_mv.${case_db};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE recovery_source (rid BIGINT, k BIGINT, visible BOOLEAN, payload VARCHAR)
 WITH (format_version = 3);
 INSERT INTO recovery_source

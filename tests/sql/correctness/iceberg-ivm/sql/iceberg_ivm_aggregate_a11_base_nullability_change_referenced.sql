@@ -31,7 +31,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.orders (
 ) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 10), ROW('west', 5);
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW agg_mv_${uuid0} AS SELECT region, COUNT(*) AS c
 FROM orders
 WHERE amount IS NOT NULL

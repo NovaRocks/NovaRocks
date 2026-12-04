@@ -312,7 +312,7 @@ impl RunnerSession {
                             "test-session Hello does not match this role launch",
                         ));
                     }
-                    // Validate canonical Native UUIDv7 using the existing identity owner.
+                    // Validate canonical UUIDv7 using the existing identity owner.
                     match role {
                         SessionRole::Fe => {
                             process_id

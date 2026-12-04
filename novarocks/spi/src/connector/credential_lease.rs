@@ -19,7 +19,7 @@
 //!
 //! A descriptor is immutable attempt metadata and may be included in the
 //! participant-manifest digest. Credential values intentionally do not appear
-//! here: the native lifecycle confidential carrier owns their short-lived
+//! here: the lifecycle confidential carrier owns their short-lived
 //! transport and execution-side installation.
 
 use std::num::NonZeroU8;
@@ -235,7 +235,7 @@ impl VendedS3CredentialLeaseEntry {
 ///
 /// This value is deliberately move-only. It may travel only from a provider's
 /// metadata-response adapter to an in-process query-attempt collector; it is
-/// never a table attribute, cache value, SQL plan field, or native wire value.
+/// never a table attribute, cache value, SQL plan field, or RPC wire value.
 pub struct VendedS3CredentialLeaseContribution {
     entries: Vec<VendedS3CredentialLeaseEntry>,
     deployment_catalog: Option<CatalogHandle>,
@@ -599,7 +599,7 @@ impl CredentialLeaseSecretEnvelope {
 
     /// Wraps plain scalars a coordinator-local provider response produced.
     ///
-    /// No longer a wire boundary: nothing decodes material from the native
+    /// No longer a wire boundary: nothing decodes material from the RPC
     /// transport any more. It remains because the provider hands its response
     /// over as strings (CAD-1 C07b).
     pub fn try_new_from_scalars(

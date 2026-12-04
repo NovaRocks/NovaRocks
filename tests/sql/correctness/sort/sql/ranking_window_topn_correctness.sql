@@ -65,7 +65,7 @@ FROM (
 WHERE rk = 1
 ORDER BY grp, oid;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 1 rule OFF — must produce identical rows as Case 1 rule ON.
 SELECT grp, oid, score, rk
@@ -77,7 +77,7 @@ FROM (
 WHERE rk = 1
 ORDER BY grp, oid;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 2: rank() <= 2 with tie AT boundary (group B has 2 rows at rank 2).
@@ -92,7 +92,7 @@ FROM (
 WHERE rk <= 2
 ORDER BY grp, rk, oid;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 2 rule OFF — must produce identical rows as Case 2 rule ON.
 SELECT grp, oid, score, rk
@@ -104,7 +104,7 @@ FROM (
 WHERE rk <= 2
 ORDER BY grp, rk, oid;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 3: dense_rank() <= 2 with ties (group B has two rows at dense_rank=2).
@@ -118,7 +118,7 @@ FROM (
 WHERE drk <= 2
 ORDER BY grp, drk, oid;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 3 rule OFF — must produce identical rows as Case 3 rule ON.
 SELECT grp, oid, score, drk
@@ -130,7 +130,7 @@ FROM (
 WHERE drk <= 2
 ORDER BY grp, drk, oid;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 4: row_number() <= 2 (exactly 2 rows per partition, no tie expansion).
@@ -144,7 +144,7 @@ FROM (
 WHERE rn <= 2
 ORDER BY grp, rn;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 4 rule OFF — must produce identical rows as Case 4 rule ON.
 SELECT grp, oid, score, rn
@@ -156,7 +156,7 @@ FROM (
 WHERE rn <= 2
 ORDER BY grp, rn;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 5: NULL in ORDER BY key — group D has one NULL score.
@@ -172,7 +172,7 @@ FROM (
 WHERE rk <= 1
 ORDER BY grp, oid;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 5 rule OFF — must produce identical rows as Case 5 rule ON.
 SELECT grp, oid, score, rk
@@ -185,7 +185,7 @@ FROM (
 WHERE rk <= 1
 ORDER BY grp, oid;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 6: Single-row partition (group C). rank()<=1 must still return that row.
@@ -200,7 +200,7 @@ FROM (
 WHERE rk <= 1
 ORDER BY grp, oid;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 6 rule OFF — must produce identical rows as Case 6 rule ON.
 SELECT grp, oid, score, rk
@@ -213,7 +213,7 @@ FROM (
 WHERE rk <= 1
 ORDER BY grp, oid;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 7: Scalar subquery with rank window — returns exactly 1 row (OK path).
@@ -230,7 +230,7 @@ SELECT (
     WHERE rk <= 1
 ) AS top_c_score;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 7 rule OFF — scalar subquery still returns the same single value.
 SELECT (
@@ -244,7 +244,7 @@ SELECT (
     WHERE rk <= 1
 ) AS top_c_score;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 8: Scalar subquery that returns >1 row must error identically rule ON and OFF.
@@ -264,7 +264,7 @@ SELECT (
     WHERE rk = 1
 );
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 8 rule OFF — same error must fire.
 -- @expect_sql_code=query.execution.invalid_data
@@ -280,7 +280,7 @@ SELECT (
     WHERE rk = 1
 );
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- ===========================================================================
 -- Case 9: Two ranking fns with DIFFERENT ORDER BY — rule must NOT fire.
@@ -304,7 +304,7 @@ FROM (
 WHERE rkb <= 2
 ORDER BY b DESC;
 
-SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 9 rule OFF — must produce identical rows as Case 9 rule ON.
 SELECT grp,a,b,rka,rkb
@@ -317,4 +317,4 @@ FROM (
 WHERE rkb <= 2
 ORDER BY b DESC;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

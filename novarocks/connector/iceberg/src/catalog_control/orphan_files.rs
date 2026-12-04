@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures::StreamExt;
-use novarocks_failure_contract::{FailureClass, FailureProjection};
+use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_fs::FsScheme;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorListingPageSize,
@@ -41,7 +41,7 @@ use super::maintenance_error::{filesystem_failure, invalid_metadata};
 use super::statistics::scoped_cpu::{IcebergMetadataCpuOriginal, run_provider_metadata};
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;
-use crate::catalog_config::IcebergCatalogMaintenanceConfig;
+use crate::catalog_config::IcebergCatalogConfiguration;
 use crate::catalog_metadata_root::is_catalog_metadata_root;
 use crate::fs_io::{
     IcebergFsAccess, format_resolved_location, resolve_request_access_for_location,
@@ -143,7 +143,7 @@ pub(super) struct OrphanScan<'a> {
     pub(super) incarnation: ProviderBindingEpoch,
     pub(super) table_name: &'a str,
     pub(super) retention: ConnectorMaintenanceRetention,
-    pub(super) configuration: IcebergCatalogMaintenanceConfig,
+    pub(super) configuration: &'a IcebergCatalogConfiguration,
     pub(super) deletions: &'a Deletions,
 }
 
@@ -167,7 +167,10 @@ impl OrphanScan<'_> {
                 .map(String::as_str),
             self.table_name,
             self.retention,
-            self.configuration,
+            self.configuration.maintenance,
+            self.configuration.session.is_private(
+                crate::catalog_config::REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
+            ),
         )?;
         if metadata.current_snapshot().is_none() {
             return Ok(None);
@@ -447,7 +450,7 @@ impl OrphanScan<'_> {
         }
         #[cfg(test)]
         crate::fs_io::note_test_storage_request("orphan_delete_batch", &storage.full_root);
-        if storage.native_batch {
+        if storage.batch {
             let bytes = candidates.iter().try_fold(0u64, |sum, file| {
                 sum.checked_add(file.size).ok_or_else(resource)
             })?;
@@ -519,7 +522,7 @@ struct ScanStorage<'a> {
     prefix: String,
     full_root: String,
     recursive: bool,
-    native_batch: bool,
+    batch: bool,
     batch_size: usize,
     table_name: &'a str,
 }
@@ -545,8 +548,8 @@ impl<'a> ScanStorage<'a> {
             ));
         }
         let recursive = access.handle().scheme() == FsScheme::ObjectStore;
-        let native_batch = recursive && capability.delete_max_size.is_some_and(|size| size > 1);
-        let batch_size = if native_batch {
+        let batch = recursive && capability.delete_max_size.is_some_and(|size| size > 1);
+        let batch_size = if batch {
             DELETE_BATCH_SIZE.min(capability.delete_max_size.unwrap())
         } else {
             DELETE_BATCH_SIZE
@@ -574,7 +577,7 @@ impl<'a> ScanStorage<'a> {
             prefix,
             full_root,
             recursive,
-            native_batch,
+            batch,
             batch_size,
             table_name,
         })

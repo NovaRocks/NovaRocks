@@ -80,7 +80,7 @@ impl Scenario for SharedCtasCount {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "shared-client CTAS count requires native 1FE+3BE"
+            "shared-client CTAS count requires 1FE+3BE"
         );
         let mut client =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;

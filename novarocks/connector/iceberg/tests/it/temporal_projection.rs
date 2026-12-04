@@ -16,11 +16,11 @@
 // under the License.
 
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_connector_iceberg::iceberg::spec::{
+use novarocks_iceberg::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
     TableMetadataBuilder, Transform, Type,
 };
-use novarocks_connector_iceberg::metadata_batch_reader::{
+use novarocks_iceberg::metadata_batch_reader::{
     MetadataTableType, metadata_output_execution_schema, metadata_output_schema,
     metadata_table_output_columns,
 };

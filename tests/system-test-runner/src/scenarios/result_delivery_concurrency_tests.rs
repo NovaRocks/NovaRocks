@@ -241,7 +241,7 @@ fn first_original_reader_failure_sends_exact_peer_deletes_before_remaining_actua
             current_uri: Arc::new(Mutex::new(post.next_uri()?)),
         });
     }
-    // This invokes the same owner as the real Native scene. Only the peer's
+    // This invokes the same owner as the real scene. Only the peer's
     // second data row is wrong; the other peers cannot exit until real DELETE.
     let group = drive_original_readers(
         &runtime,

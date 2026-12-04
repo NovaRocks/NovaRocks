@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Leaf-only ScalarValueV1 Native source bridge. The immutable source stays
+//! Leaf-only ScalarValueV1 RPC source bridge. The immutable source stays
 //! owned across turns; each turn borrows its selected cell anew. No lifetime
 //! extension, hydration, dictionary expansion, or variable-value copy occurs.
 //!
@@ -40,17 +40,17 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, TimeUnit};
 use novarocks_execution::exec::chunk::Chunk;
-use novarocks_result_contract::{
+use novarocks_result_render::{RenderTurn, RenderTurnStatus};
+use novarocks_result_types::{
     BorrowedScalarLeaf, FrozenRootOutput, RootOutputContract, ScalarField, ScalarLeafCursor,
     ScalarLeafError, ScalarOpaqueType, ScalarSchema, ScalarTimestampUnit, ScalarValueType,
 };
-use novarocks_result_render::{RenderTurn, RenderTurnStatus};
 use novarocks_type_contract::ValueLogicalType;
 use novarocks_type_contract::result_scalar_type::scalar_field_matches_storage;
 use novarocks_types::logical::NR_LOGICAL_TYPE_KEY;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NativeScalarLeafError {
+pub enum RpcScalarLeafError {
     Shape,
     EmptyInput,
     Slot,
@@ -63,24 +63,24 @@ pub enum NativeScalarLeafError {
     ChangedInput,
     Failed,
 }
-impl std::fmt::Display for NativeScalarLeafError {
+impl std::fmt::Display for RpcScalarLeafError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Shape => "scalar leaf input must contain exactly one column and at most one row",
             Self::EmptyInput => "empty scalar input does not encode a value",
-            Self::Slot => "scalar leaf input differs from its exact Native source slot",
+            Self::Slot => "scalar leaf input differs from its exact source slot",
             Self::Type => "scalar leaf input differs from its exact physical carrier",
             Self::LogicalMetadata => "scalar leaf logical metadata differs from its frozen facts",
             Self::UnsupportedContainer => "scalar container value requires the container cursor",
             Self::ScratchLimit => "scalar leaf cursor exceeds its prepaid scratch capacity",
-            Self::MalformedJson => "scalar leaf contains a malformed native JSON root",
+            Self::MalformedJson => "scalar leaf contains a malformed JSON value root",
             Self::Leaf(error) => return std::fmt::Display::fmt(error, f),
             Self::ChangedInput => "scalar leaf input changed during emission",
-            Self::Failed => "Native scalar leaf cursor is failed",
+            Self::Failed => "scalar leaf cursor is failed",
         })
     }
 }
-impl std::error::Error for NativeScalarLeafError {
+impl std::error::Error for RpcScalarLeafError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Leaf(cause) => Some(cause),
@@ -88,7 +88,7 @@ impl std::error::Error for NativeScalarLeafError {
         }
     }
 }
-impl From<ScalarLeafError> for NativeScalarLeafError {
+impl From<ScalarLeafError> for RpcScalarLeafError {
     fn from(value: ScalarLeafError) -> Self {
         Self::Leaf(value)
     }
@@ -105,10 +105,10 @@ impl ScalarSchemaOwner {
     /// Only a ScalarValue root output owns a scalar schema.
     pub fn try_from_contract(
         contract: Arc<RootOutputContract>,
-    ) -> Result<Self, NativeScalarLeafError> {
+    ) -> Result<Self, RpcScalarLeafError> {
         match contract.output() {
             FrozenRootOutput::ScalarValue(_) => Ok(Self::Contract(contract)),
-            _ => Err(NativeScalarLeafError::Type),
+            _ => Err(RpcScalarLeafError::Type),
         }
     }
     pub fn schema(&self) -> &ScalarSchema {
@@ -129,7 +129,7 @@ impl From<Arc<ScalarSchema>> for ScalarSchemaOwner {
 
 /// No extra cursor heap storage exists besides the separately prepaid Box and
 /// RecordBatch columns Vec. The schema owner retains an existing frozen owner.
-pub struct NativeScalarLeafEncoder {
+pub struct RpcScalarLeafEncoder {
     batch: RecordBatch,
     slot_field: FieldRef,
     schema: ScalarSchemaOwner,
@@ -149,7 +149,7 @@ enum ScalarLeafPhase {
     Complete(ValidatedLeaf),
     Failed,
 }
-impl NativeScalarLeafEncoder {
+impl RpcScalarLeafEncoder {
     pub const fn inline_capacity_bytes() -> usize {
         size_of::<Self>()
     }
@@ -166,7 +166,7 @@ impl NativeScalarLeafEncoder {
         chunk: &Chunk,
         schema: impl Into<ScalarSchemaOwner>,
         prepaid_scratch_capacity: usize,
-    ) -> Result<Self, NativeScalarLeafError> {
+    ) -> Result<Self, RpcScalarLeafError> {
         Self::try_begin_mode(chunk, schema.into(), prepaid_scratch_capacity, false)
     }
     /// Validate an exactly empty one-column batch under the same original input
@@ -177,7 +177,7 @@ impl NativeScalarLeafEncoder {
         chunk: &Chunk,
         schema: impl Into<ScalarSchemaOwner>,
         prepaid_scratch_capacity: usize,
-    ) -> Result<Self, NativeScalarLeafError> {
+    ) -> Result<Self, RpcScalarLeafError> {
         Self::try_begin_mode(chunk, schema.into(), prepaid_scratch_capacity, true)
     }
     fn try_begin_mode(
@@ -185,7 +185,7 @@ impl NativeScalarLeafEncoder {
         owner: ScalarSchemaOwner,
         prepaid_scratch_capacity: usize,
         empty_validation: bool,
-    ) -> Result<Self, NativeScalarLeafError> {
+    ) -> Result<Self, RpcScalarLeafError> {
         let schema = owner.schema();
         let batch = chunk.record_batch();
         if batch.num_columns() != 1
@@ -193,27 +193,27 @@ impl NativeScalarLeafEncoder {
             || batch.num_rows() > 1
             || chunk.chunk_schema().slots().len() != 1
         {
-            return Err(NativeScalarLeafError::Shape);
+            return Err(RpcScalarLeafError::Shape);
         }
         if empty_validation {
             if batch.num_rows() != 0 {
-                return Err(NativeScalarLeafError::Shape);
+                return Err(RpcScalarLeafError::Shape);
             }
         } else if batch.num_rows() == 0 {
-            return Err(NativeScalarLeafError::EmptyInput);
+            return Err(RpcScalarLeafError::EmptyInput);
         }
         let slot = &chunk.chunk_schema().slots()[0];
         if schema.source_slot() != Some(slot.slot_id().as_u32()) {
-            return Err(NativeScalarLeafError::Slot);
+            return Err(RpcScalarLeafError::Slot);
         }
         reject_container(schema.field())?;
         if slot.field_schema().value_type().child_count() != 0
             || slot.field_schema().logical_type() != expected_logical(&schema.field().value_type)
         {
-            return Err(NativeScalarLeafError::LogicalMetadata);
+            return Err(RpcScalarLeafError::LogicalMetadata);
         }
         if Self::scratch_capacity_bytes() > prepaid_scratch_capacity {
-            return Err(NativeScalarLeafError::ScratchLimit);
+            return Err(RpcScalarLeafError::ScratchLimit);
         }
         validate_field_preflight(schema.field(), slot.field(), !slot.is_typed())?;
         validate_field_preflight(
@@ -229,7 +229,7 @@ impl NativeScalarLeafEncoder {
                 schema.field().nullable,
             )
         {
-            return Err(NativeScalarLeafError::Type);
+            return Err(RpcScalarLeafError::Type);
         }
         // At most 304 fixed coefficient limbs plus constant selected-cell work.
         // Variable lengths are checked without scanning/copying their payload.
@@ -264,9 +264,9 @@ impl NativeScalarLeafEncoder {
     /// Validation advances even with empty output, but never writes output or
     /// completes a row. Its final value-validation turn yields before encoding;
     /// empty validation completes immediately with a zero-length witness.
-    pub fn step(&mut self, output: &mut [u8]) -> Result<RenderTurn, NativeScalarLeafError> {
+    pub fn step(&mut self, output: &mut [u8]) -> Result<RenderTurn, RpcScalarLeafError> {
         if matches!(self.phase, ScalarLeafPhase::Failed) {
-            return Err(NativeScalarLeafError::Failed);
+            return Err(RpcScalarLeafError::Failed);
         }
         let result = match self.phase {
             ScalarLeafPhase::Validating { source, offset } => self.validate_turn(source, offset),
@@ -301,7 +301,7 @@ impl NativeScalarLeafEncoder {
         &mut self,
         mut source: u8,
         mut offset: usize,
-    ) -> Result<RenderTurn, NativeScalarLeafError> {
+    ) -> Result<RenderTurn, RpcScalarLeafError> {
         let mut examined = 0;
         let mut work = 0;
         while source < 3 && work + 8 <= 1024 {
@@ -318,7 +318,7 @@ impl NativeScalarLeafEncoder {
                 }
                 (Some(expected), Some(actual)) if expected.len() == actual.len() => {
                     if offset > expected.len() {
-                        return Err(NativeScalarLeafError::ChangedInput);
+                        return Err(RpcScalarLeafError::ChangedInput);
                     }
                     let count = (expected.len() - offset).min((64 * 1024 - examined) / 2);
                     if count == 0 && offset < expected.len() {
@@ -327,7 +327,7 @@ impl NativeScalarLeafEncoder {
                     let end = offset + count;
                     // Count both borrowed inputs, including the frozen schema.
                     if expected.as_bytes()[offset..end] != actual.as_bytes()[offset..end] {
-                        return Err(NativeScalarLeafError::Type);
+                        return Err(RpcScalarLeafError::Type);
                     }
                     examined += 2 * count;
                     offset = end;
@@ -336,7 +336,7 @@ impl NativeScalarLeafEncoder {
                         offset = 0;
                     }
                 }
-                _ => return Err(NativeScalarLeafError::Type),
+                _ => return Err(RpcScalarLeafError::Type),
             }
         }
         let empty_complete = source == 3 && self.candidate_encoded_len == 0;
@@ -368,19 +368,19 @@ impl NativeScalarLeafEncoder {
         &mut self,
         witness: ValidatedLeaf,
         output: &mut [u8],
-    ) -> Result<RenderTurn, NativeScalarLeafError> {
+    ) -> Result<RenderTurn, RpcScalarLeafError> {
         let cursor = ScalarLeafCursor::try_new(
             self.schema.schema(),
             borrow_validated_leaf(self.schema.schema().field(), self.batch.column(0).as_ref())?,
         )?;
         if cursor.encoded_len() != witness.encoded_len {
-            return Err(NativeScalarLeafError::ChangedInput);
+            return Err(RpcScalarLeafError::ChangedInput);
         }
         let turn = cursor.copy_range(self.offset, output)?;
         self.offset = self
             .offset
             .checked_add(turn.emitted_bytes)
-            .ok_or(NativeScalarLeafError::ChangedInput)?;
+            .ok_or(RpcScalarLeafError::ChangedInput)?;
         if turn.complete {
             self.phase = ScalarLeafPhase::Complete(witness);
         }
@@ -398,12 +398,12 @@ impl NativeScalarLeafEncoder {
     }
 }
 
-fn reject_container(field: &ScalarField) -> Result<(), NativeScalarLeafError> {
+fn reject_container(field: &ScalarField) -> Result<(), RpcScalarLeafError> {
     if matches!(
         field.value_type,
         ScalarValueType::List(_) | ScalarValueType::Map { .. } | ScalarValueType::Struct(_)
     ) {
-        return Err(NativeScalarLeafError::UnsupportedContainer);
+        return Err(RpcScalarLeafError::UnsupportedContainer);
     }
     Ok(())
 }
@@ -423,15 +423,15 @@ fn validate_field_preflight(
     expected: &ScalarField,
     actual: &Field,
     legacy_annotations: bool,
-) -> Result<(), NativeScalarLeafError> {
+) -> Result<(), RpcScalarLeafError> {
     if !carrier_preflight_matches(expected, actual.data_type(), actual.is_nullable()) {
-        return Err(NativeScalarLeafError::Type);
+        return Err(RpcScalarLeafError::Type);
     }
     if !legacy_annotations {
         return if actual.metadata().is_empty() {
             Ok(())
         } else {
-            Err(NativeScalarLeafError::LogicalMetadata)
+            Err(RpcScalarLeafError::LogicalMetadata)
         };
     }
     // Temporary legacy annotation check. Typed input uses its explicit tree.
@@ -443,7 +443,7 @@ fn validate_field_preflight(
         .map(String::as_str);
     if logical != expected_logical(&expected.value_type).and_then(ValueLogicalType::metadata_value)
     {
-        return Err(NativeScalarLeafError::LogicalMetadata);
+        return Err(RpcScalarLeafError::LogicalMetadata);
     }
     Ok(())
 }
@@ -483,16 +483,16 @@ fn carrier_preflight_matches(expected: &ScalarField, actual: &DataType, nullable
         scalar_field_matches_storage(expected, actual, nullable)
     }
 }
-fn exact<T: Array + 'static>(array: &dyn Array) -> Result<&T, NativeScalarLeafError> {
+fn exact<T: Array + 'static>(array: &dyn Array) -> Result<&T, RpcScalarLeafError> {
     let value = array
         .as_any()
         .downcast_ref::<T>()
-        .ok_or(NativeScalarLeafError::Type)?;
+        .ok_or(RpcScalarLeafError::Type)?;
     if std::ptr::from_ref(array).cast::<()>() != std::ptr::from_ref(value).cast::<()>()
         || size_of_val(array) != size_of::<T>()
         || align_of_val(array) != align_of::<T>()
     {
-        return Err(NativeScalarLeafError::Type);
+        return Err(RpcScalarLeafError::Type);
     }
     Ok(value)
 }
@@ -502,10 +502,10 @@ fn exact<T: Array + 'static>(array: &dyn Array) -> Result<&T, NativeScalarLeafEr
 fn validate_empty_carrier(
     expected: &ScalarField,
     array: &dyn Array,
-) -> Result<(), NativeScalarLeafError> {
+) -> Result<(), RpcScalarLeafError> {
     use ScalarValueType as S;
     if !array.is_empty() {
-        return Err(NativeScalarLeafError::Type);
+        return Err(RpcScalarLeafError::Type);
     }
     if dictionary_type(array.data_type()) {
         let dictionary = exact::<DictionaryArray<Int32Type>>(array)?;
@@ -517,7 +517,7 @@ fn validate_empty_carrier(
             DataType::LargeBinary => {
                 exact::<LargeBinaryArray>(dictionary.values().as_ref()).map(|_| ())
             }
-            _ => Err(NativeScalarLeafError::Type),
+            _ => Err(RpcScalarLeafError::Type),
         };
     }
     macro_rules! carrier {
@@ -556,10 +556,8 @@ fn validate_empty_carrier(
         } => {
             carrier!(TimestampNanosecondArray)
         }
-        S::List(_) | S::Map { .. } | S::Struct(_) => {
-            Err(NativeScalarLeafError::UnsupportedContainer)
-        }
-        _ => Err(NativeScalarLeafError::Type),
+        S::List(_) | S::Map { .. } | S::Struct(_) => Err(RpcScalarLeafError::UnsupportedContainer),
+        _ => Err(RpcScalarLeafError::Type),
     }
 }
 
@@ -568,9 +566,9 @@ fn validate_empty_carrier(
 fn borrow_validated_leaf<'a>(
     expected: &ScalarField,
     array: &'a dyn Array,
-) -> Result<BorrowedScalarLeaf<'a>, NativeScalarLeafError> {
+) -> Result<BorrowedScalarLeaf<'a>, RpcScalarLeafError> {
     if array.len() != 1 {
-        return Err(NativeScalarLeafError::Type);
+        return Err(RpcScalarLeafError::Type);
     }
     borrow_leaf_at(expected, array, 0)
 }
@@ -581,11 +579,11 @@ pub(crate) fn borrow_leaf_at<'a>(
     expected: &ScalarField,
     array: &'a dyn Array,
     index: usize,
-) -> Result<BorrowedScalarLeaf<'a>, NativeScalarLeafError> {
+) -> Result<BorrowedScalarLeaf<'a>, RpcScalarLeafError> {
     use BorrowedScalarLeaf as V;
     use ScalarValueType as S;
     if index >= array.len() {
-        return Err(NativeScalarLeafError::Type);
+        return Err(RpcScalarLeafError::Type);
     }
     if dictionary_type(array.data_type()) {
         let dictionary = exact::<DictionaryArray<Int32Type>>(array)?;
@@ -593,10 +591,10 @@ pub(crate) fn borrow_leaf_at<'a>(
             return Ok(V::Null);
         }
         let key = usize::try_from(dictionary.keys().value(index))
-            .map_err(|_| NativeScalarLeafError::Type)?;
+            .map_err(|_| RpcScalarLeafError::Type)?;
         let values = dictionary.values();
         if key >= values.len() {
-            return Err(NativeScalarLeafError::Type);
+            return Err(RpcScalarLeafError::Type);
         }
         return match (&expected.value_type, values.data_type()) {
             (S::String, DataType::Utf8) => {
@@ -616,7 +614,7 @@ pub(crate) fn borrow_leaf_at<'a>(
                 })
             }
             (S::Json, DataType::LargeBinary) => borrow_leaf_at(expected, values.as_ref(), key),
-            _ => Err(NativeScalarLeafError::Type),
+            _ => Err(RpcScalarLeafError::Type),
         };
     }
     macro_rules! selected {
@@ -673,7 +671,7 @@ pub(crate) fn borrow_leaf_at<'a>(
             V::LargeInt(i128::from_le_bytes(
                 a.value(index)
                     .try_into()
-                    .map_err(|_| NativeScalarLeafError::Type)?
+                    .map_err(|_| RpcScalarLeafError::Type)?
             ))
         ),
         S::Float32 => selected!(Float32Array, a, V::Float32(a.value(index).to_bits())),
@@ -715,7 +713,7 @@ pub(crate) fn borrow_leaf_at<'a>(
         S::Json => selected!(LargeBinaryArray, a, {
             let bytes = a.value(index);
             novarocks_functions::json_value::Node::from_root(bytes)
-                .map_err(|_| NativeScalarLeafError::MalformedJson)?;
+                .map_err(|_| RpcScalarLeafError::MalformedJson)?;
             V::Json(bytes)
         }),
         S::Variant => selected!(LargeBinaryArray, a, V::Variant(a.value(index))),
@@ -752,13 +750,13 @@ pub(crate) fn borrow_leaf_at<'a>(
             }
         ),
         S::List(_) | S::Map { .. } | S::Struct(_) => {
-            return Err(NativeScalarLeafError::UnsupportedContainer);
+            return Err(RpcScalarLeafError::UnsupportedContainer);
         }
-        _ => return Err(NativeScalarLeafError::Type),
+        _ => return Err(RpcScalarLeafError::Type),
     })
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for NativeScalarLeafError {
+impl novarocks_execution_contract::failure::FailureProjection for RpcScalarLeafError {
     fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
         use novarocks_execution_contract::failure::*;
         let (class, code) = match self {
@@ -776,7 +774,7 @@ impl novarocks_execution_contract::failure::FailureProjection for NativeScalarLe
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
@@ -786,7 +784,7 @@ mod tests {
     use super::*;
     use arrow::datatypes::i256;
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use novarocks_result_contract::SCALAR_LEAF_HEADER_BYTES;
+    use novarocks_result_types::SCALAR_LEAF_HEADER_BYTES;
     use novarocks_types::SlotId;
 
     fn schema(value_type: ScalarValueType, nullable: bool) -> Arc<ScalarSchema> {
@@ -796,23 +794,23 @@ mod tests {
                 value_type,
             })
             .unwrap()
-            .bind_native_slots(&[7])
+            .bind_slots(&[7])
             .unwrap(),
         )
     }
     #[test]
     fn empty_dictionary_does_not_select_retained_values_and_requires_logical_facts() {
-        let unused = "x".repeat(novarocks_result_contract::ScalarProfileV1::SINGLE_VALUE_BYTES + 1);
+        let unused = "x".repeat(novarocks_result_types::ScalarProfileV1::SINGLE_VALUE_BYTES + 1);
         let values: ArrayRef = Arc::new(StringArray::from(vec![unused]));
         let dictionary: ArrayRef = Arc::new(
             DictionaryArray::<Int32Type>::try_new(Int32Array::from(Vec::<i32>::new()), values)
                 .unwrap(),
         );
         let source = chunk(dictionary, None, None);
-        let mut cursor = NativeScalarLeafEncoder::try_validate_empty(
+        let mut cursor = RpcScalarLeafEncoder::try_validate_empty(
             &source,
             schema(ScalarValueType::String, true),
-            NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            RpcScalarLeafEncoder::scratch_capacity_bytes(),
         )
         .unwrap();
         assert_eq!(cursor.encoded_len(), None);
@@ -825,21 +823,21 @@ mod tests {
         let binary: ArrayRef = Arc::new(LargeBinaryArray::from(Vec::<Option<&[u8]>>::new()));
         let json = chunk(Arc::clone(&binary), Some(ValueLogicalType::Json), None);
         assert!(
-            NativeScalarLeafEncoder::try_validate_empty(
+            RpcScalarLeafEncoder::try_validate_empty(
                 &json,
                 schema(ScalarValueType::Json, true),
-                NativeScalarLeafEncoder::scratch_capacity_bytes(),
+                RpcScalarLeafEncoder::scratch_capacity_bytes(),
             )
             .is_ok()
         );
         let untrusted = chunk(binary, None, None);
         assert!(matches!(
-            NativeScalarLeafEncoder::try_validate_empty(
+            RpcScalarLeafEncoder::try_validate_empty(
                 &untrusted,
                 schema(ScalarValueType::Json, true),
-                NativeScalarLeafEncoder::scratch_capacity_bytes(),
+                RpcScalarLeafEncoder::scratch_capacity_bytes(),
             ),
-            Err(NativeScalarLeafError::LogicalMetadata)
+            Err(RpcScalarLeafError::LogicalMetadata)
         ));
     }
     // Explicit fixture declarations and array backing precede the cursor's
@@ -914,9 +912,7 @@ mod tests {
     ) -> Chunk {
         try_chunk(array, logical, source_annotation).unwrap()
     }
-    fn finish_validation(
-        cursor: &mut NativeScalarLeafEncoder,
-    ) -> Result<(), NativeScalarLeafError> {
+    fn finish_validation(cursor: &mut RpcScalarLeafEncoder) -> Result<(), RpcScalarLeafError> {
         for _ in 0..16 {
             if cursor.encoded_len().is_some() {
                 return Ok(());
@@ -933,20 +929,20 @@ mod tests {
     fn validate_to_completion(
         input: &Chunk,
         expected: &ScalarSchema,
-    ) -> Result<(), NativeScalarLeafError> {
+    ) -> Result<(), RpcScalarLeafError> {
         // Test-only schema copies are outside the cursor allocation contract.
-        let mut cursor = NativeScalarLeafEncoder::try_begin(
+        let mut cursor = RpcScalarLeafEncoder::try_begin(
             input,
             Arc::new(expected.clone()),
-            NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            RpcScalarLeafEncoder::scratch_capacity_bytes(),
         )?;
         finish_validation(&mut cursor)
     }
     fn encode(input: &Chunk, expected: Arc<ScalarSchema>, quantum: usize) -> Vec<u8> {
-        let mut cursor = NativeScalarLeafEncoder::try_begin(
+        let mut cursor = RpcScalarLeafEncoder::try_begin(
             input,
             expected,
-            NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            RpcScalarLeafEncoder::scratch_capacity_bytes(),
         )
         .unwrap();
         let mut bytes = Vec::new();
@@ -976,7 +972,7 @@ mod tests {
         );
         assert_eq!(
             validate_to_completion(&empty, &expected),
-            Err(NativeScalarLeafError::EmptyInput)
+            Err(RpcScalarLeafError::EmptyInput)
         );
         let rows = chunk(
             Arc::new(StringArray::from(vec!["a", "b"])),
@@ -985,7 +981,7 @@ mod tests {
         );
         assert_eq!(
             validate_to_completion(&rows, &expected),
-            Err(NativeScalarLeafError::Shape)
+            Err(RpcScalarLeafError::Shape)
         );
     }
     #[test]
@@ -998,7 +994,7 @@ mod tests {
             );
             assert_eq!(
                 validate_to_completion(&plain, &schema(ScalarValueType::Json, true)),
-                Err(NativeScalarLeafError::LogicalMetadata)
+                Err(RpcScalarLeafError::LogicalMetadata)
             );
             assert!(validate_to_completion(&plain, &schema(ScalarValueType::String, true)).is_ok());
             let json = chunk(
@@ -1010,7 +1006,7 @@ mod tests {
             assert!(validate_to_completion(&json, &schema(ScalarValueType::Json, true)).is_ok());
             assert_eq!(
                 validate_to_completion(&json, &schema(ScalarValueType::String, true)),
-                Err(NativeScalarLeafError::LogicalMetadata)
+                Err(RpcScalarLeafError::LogicalMetadata)
             );
         }
     }
@@ -1021,7 +1017,7 @@ mod tests {
         let plain = chunk(array.clone(), None, None);
         assert_eq!(
             validate_to_completion(&plain, &schema(ScalarValueType::LargeInt, true)),
-            Err(NativeScalarLeafError::LogicalMetadata)
+            Err(RpcScalarLeafError::LogicalMetadata)
         );
         let declared = chunk(array, Some(ValueLogicalType::LargeInt), None);
         assert!(
@@ -1037,10 +1033,10 @@ mod tests {
             None,
         );
         let expected = schema(ScalarValueType::String, true);
-        let mut cursor = NativeScalarLeafEncoder::try_begin(
+        let mut cursor = RpcScalarLeafEncoder::try_begin(
             &input,
             Arc::clone(&expected),
-            NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            RpcScalarLeafEncoder::scratch_capacity_bytes(),
         )
         .unwrap();
         assert_eq!(cursor.encoded_len(), None);
@@ -1090,12 +1086,12 @@ mod tests {
             None,
         );
         assert!(matches!(
-            NativeScalarLeafEncoder::try_begin(
+            RpcScalarLeafEncoder::try_begin(
                 &input,
                 schema(ScalarValueType::String, true),
-                NativeScalarLeafEncoder::scratch_capacity_bytes()
+                RpcScalarLeafEncoder::scratch_capacity_bytes()
             ),
-            Err(NativeScalarLeafError::Leaf(ScalarLeafError::ValueLimit))
+            Err(RpcScalarLeafError::Leaf(ScalarLeafError::ValueLimit))
         ));
     }
     #[test]
@@ -1154,10 +1150,10 @@ mod tests {
         for (array, value_type, payload) in cases {
             let expected = schema(value_type, true);
             let empty = chunk(array.slice(0, 0), None, None);
-            let cursor = NativeScalarLeafEncoder::try_validate_empty(
+            let cursor = RpcScalarLeafEncoder::try_validate_empty(
                 &empty,
                 Arc::clone(&expected),
-                NativeScalarLeafEncoder::scratch_capacity_bytes(),
+                RpcScalarLeafEncoder::scratch_capacity_bytes(),
             )
             .unwrap();
             assert_eq!(cursor.encoded_len(), None);
@@ -1219,7 +1215,7 @@ mod tests {
         );
         assert_eq!(
             validate_to_completion(&input, &wrong_zone),
-            Err(NativeScalarLeafError::Type)
+            Err(RpcScalarLeafError::Type)
         );
     }
     #[test]
@@ -1366,7 +1362,7 @@ mod tests {
         );
         assert_eq!(
             validate_to_completion(&uuid, &schema(ScalarValueType::LargeInt, true)),
-            Err(NativeScalarLeafError::LogicalMetadata)
+            Err(RpcScalarLeafError::LogicalMetadata)
         );
     }
 
@@ -1405,7 +1401,7 @@ mod tests {
         );
         assert_eq!(
             validate_to_completion(&truncated, &expected),
-            Err(NativeScalarLeafError::MalformedJson)
+            Err(RpcScalarLeafError::MalformedJson)
         );
     }
     #[test]
@@ -1414,10 +1410,10 @@ mod tests {
         let weak = Arc::downgrade(&array);
         let input = chunk(array, None, None);
         let expected = schema(ScalarValueType::Binary, true);
-        let mut cursor = NativeScalarLeafEncoder::try_begin(
+        let mut cursor = RpcScalarLeafEncoder::try_begin(
             &input,
             Arc::clone(&expected),
-            NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            RpcScalarLeafEncoder::scratch_capacity_bytes(),
         )
         .unwrap();
         drop(input);
@@ -1477,12 +1473,12 @@ mod tests {
         let input = chunk(Arc::new(StringArray::from(vec!["value"])), None, None);
         let expected = schema(ScalarValueType::String, true);
         assert!(matches!(
-            NativeScalarLeafEncoder::try_begin(
+            RpcScalarLeafEncoder::try_begin(
                 &input,
                 Arc::clone(&expected),
-                NativeScalarLeafEncoder::scratch_capacity_bytes() - 1
+                RpcScalarLeafEncoder::scratch_capacity_bytes() - 1
             ),
-            Err(NativeScalarLeafError::ScratchLimit)
+            Err(RpcScalarLeafError::ScratchLimit)
         ));
         let large = "v".repeat(64 * 1024 + 1);
         let oversized = chunk(
@@ -1492,7 +1488,7 @@ mod tests {
         );
         assert_eq!(
             validate_to_completion(&oversized, &expected),
-            Err(NativeScalarLeafError::Leaf(ScalarLeafError::ValueLimit))
+            Err(RpcScalarLeafError::Leaf(ScalarLeafError::ValueLimit))
         );
     }
     #[test]
@@ -1504,12 +1500,12 @@ mod tests {
                 value_type: ScalarValueType::SignedInteger(32),
             })
             .unwrap()
-            .bind_native_slots(&[8])
+            .bind_slots(&[8])
             .unwrap(),
         );
         assert_eq!(
             validate_to_completion(&input, &wrong),
-            Err(NativeScalarLeafError::Slot)
+            Err(RpcScalarLeafError::Slot)
         );
         let container = schema(
             ScalarValueType::List(Box::new(ScalarField {
@@ -1520,7 +1516,7 @@ mod tests {
         );
         assert_eq!(
             validate_to_completion(&input, &container),
-            Err(NativeScalarLeafError::UnsupportedContainer)
+            Err(RpcScalarLeafError::UnsupportedContainer)
         );
     }
     #[test]
@@ -1538,10 +1534,10 @@ mod tests {
             },
             true,
         );
-        let mut cursor = NativeScalarLeafEncoder::try_begin(
+        let mut cursor = RpcScalarLeafEncoder::try_begin(
             &input,
             expected,
-            NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            RpcScalarLeafEncoder::scratch_capacity_bytes(),
         )
         .unwrap();
         assert_eq!(cursor.encoded_len(), None);
@@ -1579,23 +1575,23 @@ mod tests {
             },
             true,
         );
-        let mut cursor = NativeScalarLeafEncoder::try_begin(
+        let mut cursor = RpcScalarLeafEncoder::try_begin(
             &input,
             expected,
-            NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            RpcScalarLeafEncoder::scratch_capacity_bytes(),
         )
         .unwrap();
         assert_eq!(cursor.encoded_len(), None);
         let mut output = [0xa5; 32];
         assert!(matches!(
             cursor.step(&mut output),
-            Err(NativeScalarLeafError::Type)
+            Err(RpcScalarLeafError::Type)
         ));
         assert_eq!(output, [0xa5; 32]);
         assert_eq!(cursor.encoded_len(), None);
         assert!(matches!(
             cursor.step(&mut output),
-            Err(NativeScalarLeafError::Failed)
+            Err(RpcScalarLeafError::Failed)
         ));
     }
     #[test]
@@ -1654,7 +1650,7 @@ mod tests {
         let distinct = chunk(bad, None, None);
         assert_eq!(
             validate_to_completion(&distinct, &expected),
-            Err(NativeScalarLeafError::Type)
+            Err(RpcScalarLeafError::Type)
         );
         drop(scope);
         assert_eq!(tracker.current(), initial);
@@ -1668,10 +1664,10 @@ mod tests {
             let weak_array = Arc::downgrade(&array);
             let input = chunk(array, None, None);
             let weak_field = Arc::downgrade(input.chunk_schema().slots()[0].field_ref());
-            let mut cursor = NativeScalarLeafEncoder::try_begin(
+            let mut cursor = RpcScalarLeafEncoder::try_begin(
                 &input,
                 schema(ScalarValueType::Binary, true),
-                NativeScalarLeafEncoder::scratch_capacity_bytes(),
+                RpcScalarLeafEncoder::scratch_capacity_bytes(),
             )
             .unwrap();
             drop(input);

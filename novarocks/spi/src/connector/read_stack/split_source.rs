@@ -74,6 +74,8 @@ pub struct SplitPruningLedger {
     /// An ordinary scan can prune ranges from an already partially assigned
     /// file. The whole-file ledger cannot describe those remaining ranges.
     unaccounted_split_remainder: bool,
+    /// Static predicates excluded sources whose file identities were never enumerated.
+    static_file_sources_unenumerated: bool,
 }
 
 impl SplitPruningLedger {
@@ -101,7 +103,9 @@ impl SplitPruningLedger {
     }
 
     pub fn complete_file_inventory(&self) -> bool {
-        !self.unenumerated_unsatisfiable && !self.unaccounted_split_remainder
+        !self.unenumerated_unsatisfiable
+            && !self.unaccounted_split_remainder
+            && !self.static_file_sources_unenumerated
     }
 
     pub fn mark_unenumerated_unsatisfiable(&mut self) {
@@ -110,6 +114,14 @@ impl SplitPruningLedger {
 
     pub fn mark_unaccounted_split_remainder(&mut self) {
         self.unaccounted_split_remainder = true;
+    }
+
+    pub fn mark_static_file_sources_unenumerated(&mut self) {
+        self.static_file_sources_unenumerated = true;
+    }
+
+    pub fn static_file_sources_unenumerated(&self) -> bool {
+        self.static_file_sources_unenumerated
     }
 
     pub fn entries(&self) -> impl Iterator<Item = (SplitPruningBasis, PrunedSplitFiles)> + '_ {

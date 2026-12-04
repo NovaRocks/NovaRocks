@@ -19,7 +19,7 @@
 //!
 //! A completion claims each local partition once, validates its frozen
 //! membership contract, and emits the canonical final-domain contribution.
-//! It deliberately has no native envelope, RPC, or Backend application
+//! It deliberately has no RPC envelope, RPC, or Backend application
 //! dependency; the enclosing participant supplies the execution producer.
 
 use std::collections::BTreeMap;

@@ -46,14 +46,14 @@ Java oracle does not provide Trino interoperability evidence.
 
 ## Trino Iceberg REST/Puffin reader
 
-The native `trino-reference/trino_rest_puffin_show_stats.sql` case runs Trino's
+The `trino-reference/trino_rest_puffin_show_stats.sql` case runs Trino's
 production REST connector in temporary containers on the existing fixture network.
 Trino writes `{1,2}` and publishes parent Theta statistics with `ANALYZE`;
 NovaRocks appends `{2,3}` with collect-on-write; a fresh Trino process reads the
 current Puffin statistics and verifies NDV `3.0`, four physical rows, three distinct
 ids and the range `1..3`.
 
-Run the explicit suite with native `1FE+3BE`:
+Run the explicit suite with `1FE+3BE`:
 
 ```shell
 docker/iceberg-rest/up.sh

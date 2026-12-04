@@ -12,7 +12,7 @@ use super::mv_uea7::{
     require_preconfigured_catalog,
 };
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
-use super::native_sql_controls::SelectedStatement;
+use super::sql_execution_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -95,7 +95,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 #[derive(Default)]
 struct MvExternallyTriggeredRefresh {
     fixture: Mutex<Option<(ManagedMvRestFixture, TwoStagePublicationProxy, S3WriteFault)>>,
-    withdrawal_faults: super::native_sql_controls::SqlIntentOwner,
+    withdrawal_faults: super::sql_execution_controls::SqlIntentOwner,
 }
 
 impl MvExternallyTriggeredRefresh {
@@ -116,11 +116,15 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
-        let mut launch = rest.static_launch_with_s3(
+        let mut launch = rest.static_launch_with_properties(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
             proxy.entry.uri(),
             objects.endpoint(),
+            std::collections::BTreeMap::from([(
+                "iceberg.incremental-refresh-enabled".into(),
+                "true".into(),
+            )]),
         )?;
         disable_aggregate_observation_caches(&mut launch);
         *self
@@ -252,9 +256,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "NoChange admitted new BE tasks: {before_tasks:?} -> {after_tasks:?}"
         );
         fs::write(
-            context
-                .scenario_root()
-                .join("no-change-native-evidence.json"),
+            context.scenario_root().join("no-change-evidence.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "before_tasks": before_tasks,
                 "after_tasks": after_tasks,
@@ -445,7 +447,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 &label,
             )?;
         }
-        conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let public_read_offset = proxy.request_observations()?.len();
         for target in targets {
             assert_rows(
@@ -457,7 +459,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             )?;
         }
         require_read_only_catalog_requests(&proxy, public_read_offset)?;
-        conn.execute("RESET SESSION enable_materialized_view_rewrite")?;
+        conn.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
         let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
         let invalid = conn
             .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.downstream_mv EXECUTE rebuild")
@@ -694,7 +696,7 @@ fn verify_nested_rebuild(
         ["k1", "v2"],
         "downstream-rebuild",
     )?;
-    successor.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    successor.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let public_read_offset = proxy.request_observations()?.len();
     assert_rows(
         context,
@@ -767,7 +769,7 @@ fn verify_repeated_no_change(
     );
     let rows =
         conn.execute("SELECT k1, v2 FROM system_mv_external.ns.endpoint_mv ORDER BY k1, v2")?;
-    conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let source = conn.execute(
         "SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.other_source ORDER BY k1, v2",
     )?;
@@ -846,9 +848,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             objects.endpoint(),
         )?;
         disable_aggregate_observation_caches(&mut launch);
-        launch.native_trust_fixture = launch
-            .native_trust_fixture
-            .with_deployment_id("production")?;
+        launch.rpc_trust_fixture = launch.rpc_trust_fixture.with_deployment_id("production")?;
         *self
             .fixture
             .lock()
@@ -963,8 +963,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                 sql,
             )?;
         }
-        peer_launch.native_trust_fixture = peer_launch
-            .native_trust_fixture
+        peer_launch.rpc_trust_fixture = peer_launch
+            .rpc_trust_fixture
             .with_deployment_id("production")?;
         let mut peer = context.launch_peer_cluster("actor-b", peer_launch)?;
         let result = (|| -> Result<()> {
@@ -1066,7 +1066,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             );
             let target =
                 a.execute("SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2")?;
-            b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            b.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let expected = b.execute(
                 "SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0 ORDER BY k1, v2",
             )?;
@@ -1349,7 +1349,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             }
             restart_frontend(
                 context,
-                "restart actor A with the same production environment and its original Native key",
+                "restart actor A with the same production environment and its original RPC key",
             )?;
             let mut restarted = connect(context)?;
             restarted
@@ -2362,7 +2362,7 @@ struct MvContentEffect {
     owner: MvNameGraceRestart,
     kind: RetainedMvCommit,
     unknown: bool,
-    initial_fault: super::native_sql_controls::SqlIntentOwner,
+    initial_fault: super::sql_execution_controls::SqlIntentOwner,
 }
 
 impl MvContentEffect {
@@ -2478,7 +2478,7 @@ impl Scenario for MvContentEffect {
         }
         let fault = novarocks_failpoint::QueryLifecycleFaultKind::MvContentApplyDropInsert.as_str();
         let mut plan = self.initial_fault.freeze(
-            vec![super::native_sql_controls::StatementSpec {
+            vec![super::sql_execution_controls::StatementSpec {
                 sql: Self::REFRESH.into(),
                 faults: (0..cluster_size).map(|index| (index, fault)).collect(),
                 observations: vec![],
@@ -2535,7 +2535,7 @@ impl Scenario for MvContentEffect {
                 context,
                 &mut conn,
                 "disable rewrite for the independent source bag",
-                "SET SESSION enable_materialized_view_rewrite = false",
+                "SET SESSION novarocks_enable_materialized_view_rewrite = false",
             )?;
             assert_rows(
                 context,
@@ -2695,7 +2695,7 @@ impl Scenario for MvContentEffect {
                 context,
                 &mut conn,
                 "allow ordinary rewrite selection",
-                "SET SESSION enable_materialized_view_rewrite = true",
+                "SET SESSION novarocks_enable_materialized_view_rewrite = true",
             )?;
             assert_rows(
                 context,
@@ -2810,7 +2810,7 @@ fn observe_unknown_content_effect(
         context,
         conn,
         "disable MV rewrite for the independent source bag",
-        "SET SESSION enable_materialized_view_rewrite = false",
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false",
     )?;
     let response_fault = if kind == RetainedMvCommit::Publication {
         PublicationFault::AfterCommitBeforeResponseHideTableLoad
@@ -3253,7 +3253,7 @@ impl Scenario for MvContentPendingRecovery {
                 context,
                 &mut conn,
                 "disable MV rewrite for the full source check",
-                "SET SESSION enable_materialized_view_rewrite = false",
+                "SET SESSION novarocks_enable_materialized_view_rewrite = false",
             )?;
             return assert_rows(
                 context,
@@ -3362,6 +3362,7 @@ impl Scenario for MvContentPendingRecovery {
             Self::CATALOG,
             Self::TARGET,
         )?;
+        conn.execute("SET SESSION system_mv_content_pending.incremental_refresh_enabled = false")?;
         assert_content_refresh_explain(context, &mut conn, "StrictRecovery")?;
         // This interval contains only the explicitly submitted strict replay.
         let before_replay = proxy
@@ -3376,6 +3377,7 @@ impl Scenario for MvContentPendingRecovery {
         };
         let pruning = record_content_recovery_pruning(context, &before_pruning);
         refreshed?;
+        conn.execute("RESET SESSION system_mv_content_pending.incremental_refresh_enabled")?;
         if let Some(((proxy, (before, counts)), (key, value))) =
             proxy.as_ref().zip(before_replay).zip(original_pending)
         {
@@ -3427,7 +3429,7 @@ impl Scenario for MvContentPendingRecovery {
             context,
             &mut conn,
             "disable MV rewrite for the full source check",
-            "SET SESSION enable_materialized_view_rewrite = false",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = false",
         )?;
         assert_rows(
             context,
@@ -3477,7 +3479,7 @@ impl Scenario for MvContentPendingRecovery {
 
 impl MvContentPendingRecovery {
     fn observe_strict_replay(context: &mut ScenarioContext, conn: &mut SqlSession) -> Result<()> {
-        context.action("submit the original strict replay with its finite Native observation");
+        context.action("submit the original strict replay with its finite Execution observation");
         let deadline = context.deadline();
         let selected = SelectedStatement {
             sql: Self::REFRESH.into(),
@@ -3712,7 +3714,7 @@ impl MvContentPendingRecovery {
             context,
             &mut conn,
             "disable MV rewrite for the full source check",
-            "SET SESSION enable_materialized_view_rewrite = false",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = false",
         )?;
         assert_rows(
             context,
@@ -3858,20 +3860,20 @@ fn strict_replay_summary_evidence(
     selected: &SelectedStatement,
     root: novarocks_execution_contract::TaskIdentity,
 ) -> Result<Vec<String>> {
-    use novarocks_result_contract::SummaryKind;
+    use novarocks_result_types::SummaryKind;
 
     let handle = context.handle();
     let action = ObservationAction::ExchangeSnapshot.as_str();
     let mut root_index = None;
     for index in 0..handle.be_count() {
         let Some(binding) =
-            handle.selected_native_observation_binding(index, action, &selected.token, None)?
+            handle.selected_execution_observation_binding(index, action, &selected.token, None)?
         else {
             continue;
         };
         ensure!(
             binding.execution()? == root.query_execution_id(),
-            "writer observation attached a foreign Native execution"
+            "writer observation attached a foreign Execution"
         );
         if binding.process()? == root.backend_process_id() {
             ensure!(
@@ -4195,8 +4197,8 @@ impl MvRewriteBindingBarrier {
                 sql,
             )?;
         }
-        launch.native_trust_fixture = launch
-            .native_trust_fixture
+        launch.rpc_trust_fixture = launch
+            .rpc_trust_fixture
             .with_deployment_id("mv_rewrite_earlier_writer")?;
         let mut peer = context.launch_peer_cluster("rewrite-peer", launch)?;
         let result = (|| -> Result<()> {
@@ -4208,7 +4210,7 @@ impl MvRewriteBindingBarrier {
             let older_source = load_metadata(context, &rest, "ns", "orders")?;
             let storage = CapturedStorage::capture(context, &rest, TARGET)?;
             let read = self.query_sql();
-            conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let earlier_rows: Vec<(i32, i64)> = mv_rows(&conn.execute(read)?)?;
             let (actor, earlier_write) = {
                 let hold =
@@ -4236,8 +4238,10 @@ impl MvRewriteBindingBarrier {
             refresh(context, &mut conn, TARGET)?;
             let fresh = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
             let newer_source = load_metadata(context, &rest, "ns", "orders")?;
-            conn.execute("SET SESSION disable_optimizer_rules = 'PushDownPredicateScan'")?;
-            conn.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+            conn.execute(
+                "SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan'",
+            )?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
             let explain = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
             ensure!(
                 explain
@@ -4245,7 +4249,7 @@ impl MvRewriteBindingBarrier {
                     .any(|(line,)| line.contains("rewritten with mv: orders_projected_mv")),
                 "the original base endpoint did not choose the fresh MV: {explain:?}"
             );
-            conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
             let expected = mv_rows(&conn.execute(read)?)?;
             let barrier = root.join("mv-rewrite-barrier");
             let completed_hold =
@@ -4341,7 +4345,7 @@ impl MvRewriteBindingBarrier {
             )?;
 
             refresh(context, &mut conn, TARGET)?;
-            conn.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
             let selected = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
             ensure!(
                 selected
@@ -4516,7 +4520,7 @@ impl Scenario for MvRewriteBindingBarrier {
             );
         }
         context.action("confirmed query selection uses the M1 MV publication");
-        conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let original_rows = mv_rows(&conn.execute(read)?)?;
 
         let hold = FileTrigger::create(&hold_trigger, "hold\n")?;
@@ -4561,9 +4565,7 @@ impl Scenario for MvRewriteBindingBarrier {
                 context.diagnostics()
             );
         }
-        context.action(
-            "verified native 1FE+3BE query consumed M1 after concurrent S102/M2 publication",
-        );
+        context.action("verified 1FE+3BE query consumed M1 after concurrent S102/M2 publication");
         Ok(())
     }
 
@@ -5086,7 +5088,7 @@ fn wait_window_target_cleanup(
             .checked_add(1)
             .context("target cleanup observation ordinal overflow")?;
         // Poll an actual catalog fact under the original deadline; this does
-        // not declare Native/Source exit, which the original teardown owns.
+        // not declare backend or Source exit, which the original teardown owns.
         thread::sleep(POLL_INTERVAL);
     }
 }
@@ -5749,7 +5751,7 @@ impl Scenario for MvFirstRefreshStaging {
             &[(1, 10), (2, 20)],
             "public V expands to the source after its first refresh fails",
         )?;
-        context.action("validated native first-refresh staging publishes no partial main snapshot");
+        context.action("validated first-refresh staging publishes no partial main snapshot");
         Ok(())
     }
 
@@ -5870,7 +5872,7 @@ impl Scenario for MvBaseIdentityReplacement {
             context,
             &mut conn,
             "use the unrewritten source query as the replacement oracle",
-            "SET SESSION enable_materialized_view_rewrite = false",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = false",
         )?;
         refresh(context, &mut conn, "orders_mv")?;
         for sql in [
@@ -5929,7 +5931,7 @@ impl Scenario for MvBaseIdentityReplacement {
             context,
             &mut conn,
             "enable rewriting before observing the replacement source",
-            "SET SESSION enable_materialized_view_rewrite = true",
+            "SET SESSION novarocks_enable_materialized_view_rewrite = true",
         )?;
         assert_rows(
             context,
@@ -6137,12 +6139,12 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let be_count = context.handle().be_count();
     if be_count != 3 {
         bail!(
-            "{} requires native 1FE+3BE, but runner launched {} BE(s)",
+            "{} requires 1FE+3BE, but runner launched {} BE(s)",
             context.name(),
             be_count
         );
     }
-    context.action("confirmed native 1FE+3BE topology");
+    context.action("confirmed 1FE+3BE topology");
     Ok(())
 }
 

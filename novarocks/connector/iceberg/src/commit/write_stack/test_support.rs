@@ -359,7 +359,7 @@ pub(crate) fn staged_table_metadata() -> std::sync::Arc<crate::iceberg::spec::Ta
     std::sync::Arc::new(metadata)
 }
 
-/// A stable test publication identity, bound by a real native admission.
+/// A stable test publication identity, bound by a real admission.
 fn document_publication_id() -> novarocks_spi::connector::LakePublicationId {
     novarocks_spi::connector::LakePublicationId::try_from_uuid(
         uuid::Uuid::parse_str("019200aa-0000-7000-8000-0000000000ab").expect("publication uuid"),

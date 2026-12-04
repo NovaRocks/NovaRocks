@@ -24,8 +24,8 @@ mod open;
 mod tests;
 mod transaction;
 
-use novarocks_failure_contract::{FailureClass, FailureProjection};
-use novarocks_state_store_api::{
+use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_state_store::{
     StateStoreBlockingExit as Exit, StateStoreBlockingOriginal as Original,
     StateStoreBlockingPhase as Phase, StateStoreBlockingRequest as Request,
     StateStoreBlockingSlot as Slot, StateStoreBlockingSourceVocabulary as Vocabulary,
@@ -360,15 +360,15 @@ impl std::fmt::Display for NotificationPanic {
 impl std::error::Error for NotificationPanic {}
 
 fn failure<
-    E: std::error::Error + novarocks_failure_contract::FailureProjection + Send + Sync + 'static,
+    E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
 >(
     error: E,
 ) -> Failure {
     Failure::from_static_detail(error, "SQLite original operation failed")
 }
-impl novarocks_failure_contract::FailureProjection for NotificationPanic {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for NotificationPanic {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         FailureFact::new(
             FailureClass::Unexpected,
             FailureReason::new(domain::STATE_STORE, std::num::NonZeroU16::new(21).unwrap()),

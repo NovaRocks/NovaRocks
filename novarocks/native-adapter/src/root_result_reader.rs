@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Owned, transport-independent Native root reads. No RPC is installed here.
+//! Owned, transport-independent RPC root reads. No RPC is installed here.
 //!
 //! The consumer retains the returned delivery and metadata owner through
 //! the response body and the last physical DATA alias.
@@ -37,26 +37,26 @@ use novarocks_worker::{
 };
 
 /// Closed-route responses carry domain facts without admitting a new context read.
-pub enum NativeRootReadResponse {
-    Owned(NativeRootResultReply),
+pub enum RpcRootReadResponse {
+    Owned(RpcRootResultReply),
     AwaitTerminalControl { accepted_consumed: u64 },
     Deferred(RootReadDeferred),
     Refused(Box<RootReadRefusal>),
 }
 
 /// The original delivery position and fixed metadata follow the send owner.
-pub struct NativeRootSendOwnership {
-    resources: Option<Arc<NativeRootSendResources>>,
+pub struct RpcRootSendOwnership {
+    resources: Option<Arc<RpcRootSendResources>>,
 }
 
-struct NativeRootSendResources {
+struct RpcRootSendResources {
     // Physical wire backings live in the caller's wrapper, before this owner.
     // Delivery exits before the fixed wrapper metadata reservation.
     _delivery: RootDeliveryOwner,
     _metadata: RootMetadataReservation,
 }
 
-impl Clone for NativeRootSendOwnership {
+impl Clone for RpcRootSendOwnership {
     fn clone(&self) -> Self {
         Self {
             resources: Some(Arc::clone(
@@ -66,7 +66,7 @@ impl Clone for NativeRootSendOwnership {
     }
 }
 
-impl Drop for NativeRootSendOwnership {
+impl Drop for RpcRootSendOwnership {
     fn drop(&mut self) {
         // No Weak, raw Arc, or Deref escapes this strong-only handle. Pinned
         // std Arc::into_inner drops its implicit Weak (freeing the allocation)
@@ -80,19 +80,19 @@ impl Drop for NativeRootSendOwnership {
 /// Declaration order destroys the actual reply/Bytes before its send grant.
 /// Exporting ownership is for the future physical transport wrapper; this
 /// module neither constructs a Tonic response nor allocates encoded bytes.
-pub struct NativeRootResultReply {
+pub struct RpcRootResultReply {
     reply: RootResultReply,
-    ownership: NativeRootSendOwnership,
+    ownership: RpcRootSendOwnership,
 }
 
-impl NativeRootResultReply {
+impl RpcRootResultReply {
     pub fn reply(&self) -> &RootResultReply {
         &self.reply
     }
 
     /// Clones no payload. Keep this owner until every backing using its
     /// pregrant has actually dropped; a response future is not that proof.
-    pub fn ownership(&self) -> NativeRootSendOwnership {
+    pub fn ownership(&self) -> RpcRootSendOwnership {
         self.ownership.clone()
     }
 }
@@ -100,40 +100,40 @@ impl NativeRootResultReply {
 /// Exact local wrapper layout under the workspace's pinned Rust 1.98.1 Arc
 /// representation. No callback, schema tree, or opaque allocator is guessed.
 /// Worker owns and covers its existing delivery issuer scaffolding.
-pub fn native_root_send_metadata_bytes() -> usize {
+pub fn rpc_root_send_metadata_bytes() -> usize {
     #[repr(C, align(2))]
     struct ArcHeader {
         strong: AtomicUsize,
         weak: AtomicUsize,
     }
     let ownership = Layout::new::<ArcHeader>()
-        .extend(Layout::new::<NativeRootSendResources>())
+        .extend(Layout::new::<RpcRootSendResources>())
         .expect("fixed root send Arc layout fits usize")
         .0
         .pad_to_align();
     ownership
         .size()
-        .checked_add(Layout::new::<NativeRootReadResponse>().size())
+        .checked_add(Layout::new::<RpcRootReadResponse>().size())
         .expect("fixed root reply layout fits usize")
 }
 
 pub(crate) fn precredited_root_send_metadata_bytes() -> usize {
-    native_root_send_metadata_bytes()
-        .checked_add(crate::root_result_unary::native_root_unary_metadata_bytes())
-        .expect("original Native Root read and unary metadata fit usize")
+    rpc_root_send_metadata_bytes()
+        .checked_add(crate::root_result_unary::rpc_root_unary_metadata_bytes())
+        .expect("original Root read and unary metadata fit usize")
 }
 
 /// A composition handle over the same original Worker Node. The Context
 /// result holder survives Task retirement without a second registry lookup.
-pub struct NativeRootResultReader {
+pub struct RpcRootResultReader {
     control: WorkerTaskControl,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
-    observation_controls: Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+    observation_controls: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
 }
 
-impl NativeRootResultReader {
+impl RpcRootResultReader {
     pub fn new(control: WorkerTaskControl) -> Self {
         Self {
             control,
@@ -147,7 +147,7 @@ impl NativeRootResultReader {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+        controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     ) -> Self {
         self.test_controls = controls;
         self
@@ -156,7 +156,7 @@ impl NativeRootResultReader {
     #[cfg(novarocks_dev_controls)]
     pub fn with_observation_controls(
         mut self,
-        controls: Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+        controls: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
     ) -> Self {
         self.observation_controls = controls;
         self
@@ -165,7 +165,7 @@ impl NativeRootResultReader {
     /// Observe only first Data and actual EOS settled by the original root owner.
     /// Control-only replies cannot spend this finite stream grant or mint EOS.
     #[cfg(novarocks_dev_controls)]
-    fn observe_read(&self, request: &RootResultRead, response: &NativeRootReadResponse) {
+    fn observe_read(&self, request: &RootResultRead, response: &RpcRootReadResponse) {
         let Some(controls) = &self.observation_controls else {
             return;
         };
@@ -188,10 +188,10 @@ impl NativeRootResultReader {
             return;
         }
         let marker = match response {
-            NativeRootReadResponse::Owned(reply) => root_reply_marker(reply.reply()),
-            NativeRootReadResponse::Refused(_)
-            | NativeRootReadResponse::AwaitTerminalControl { .. }
-            | NativeRootReadResponse::Deferred(_) => None,
+            RpcRootReadResponse::Owned(reply) => root_reply_marker(reply.reply()),
+            RpcRootReadResponse::Refused(_)
+            | RpcRootReadResponse::AwaitTerminalControl { .. }
+            | RpcRootReadResponse::Deferred(_) => None,
         };
         let Some(marker) = marker else {
             return;
@@ -316,7 +316,7 @@ impl NativeRootResultReader {
         }
     }
 
-    pub async fn read(&self, request: &RootResultRead) -> NativeRootReadResponse {
+    pub async fn read(&self, request: &RootResultRead) -> RpcRootReadResponse {
         self.read_with_transport_metadata(request, 0).await
     }
 
@@ -327,7 +327,7 @@ impl NativeRootResultReader {
         &self,
         request: &RootResultRead,
         transport_metadata_bytes: usize,
-    ) -> NativeRootReadResponse {
+    ) -> RpcRootReadResponse {
         let response = self
             .read_owned_with_transport_metadata(request, transport_metadata_bytes)
             .await;
@@ -340,7 +340,7 @@ impl NativeRootResultReader {
         &self,
         request: &RootResultRead,
         transport_metadata_bytes: usize,
-    ) -> NativeRootReadResponse {
+    ) -> RpcRootReadResponse {
         let deadline = self.control.now().saturating_add(request.max_wait());
         let admitted = match self.control.begin_task_root_read(
             novarocks_execution_contract::TaskOperationId::new_v7(),
@@ -350,18 +350,17 @@ impl NativeRootResultReader {
             Ok(read) => read,
             Err(error) => return worker_refusal(request, error, "begin"),
         };
-        tracing::debug!(task = ?request.root_task(), wanted = ?request.wanted(), consumed = request.consumed(), data_wait = ?request.max_wait(), deadline = ?deadline, "Native Root admitted original read");
+        tracing::debug!(task = ?request.root_task(), wanted = ?request.wanted(), consumed = request.consumed(), data_wait = ?request.max_wait(), deadline = ?deadline, "Root admitted original read");
         // Reserve the Root-owned metadata before ACK and reply/Arc projection.
         // Encoding buffers belong to the transport.
-        let metadata_bytes =
-            native_root_send_metadata_bytes().checked_add(transport_metadata_bytes);
+        let metadata_bytes = rpc_root_send_metadata_bytes().checked_add(transport_metadata_bytes);
         let Some(metadata_bytes) = metadata_bytes else {
             return refusal(request, RootChannelError::SendGeometry);
         };
-        let metadata = match admitted.try_reserve_native_send_metadata(metadata_bytes) {
+        let metadata = match admitted.try_reserve_send_metadata(metadata_bytes) {
             Ok(metadata) => metadata,
             Err(RootChannelError::Closed) => {
-                return NativeRootReadResponse::AwaitTerminalControl {
+                return RpcRootReadResponse::AwaitTerminalControl {
                     accepted_consumed: admitted.accepted_consumed(),
                 };
             }
@@ -374,9 +373,9 @@ impl NativeRootResultReader {
             Err(error) => return refusal(request, error),
         };
         if let Err(error) = admitted.apply_consumed() {
-            tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), error = ?error, "Native Root cumulative ACK refused");
+            tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), error = ?error, "Root cumulative ACK refused");
             return if error == RootChannelError::Closed {
-                NativeRootReadResponse::AwaitTerminalControl {
+                RpcRootReadResponse::AwaitTerminalControl {
                     accepted_consumed: admitted.accepted_consumed(),
                 }
             } else {
@@ -385,7 +384,7 @@ impl NativeRootResultReader {
         }
         #[cfg(novarocks_dev_controls)]
         if self.fail_after_visible_prefix(request, &admitted).await {
-            return NativeRootReadResponse::AwaitTerminalControl {
+            return RpcRootReadResponse::AwaitTerminalControl {
                 accepted_consumed: admitted.accepted_consumed(),
             };
         }
@@ -394,22 +393,20 @@ impl NativeRootResultReader {
             Err(error) => return worker_refusal(request, error, "read"),
         };
         let (mut reply, guard, drain) = delivery.into_parts();
-        tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), accepted = reply.accepted_consumed, drain = drain.is_some(), "Native Root read returned original delivery");
+        tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), accepted = reply.accepted_consumed, drain = drain.is_some(), "Root read returned original delivery");
         if let Some(drain) = drain {
             // The original R already owns the channel's accepted End fact.
             // This observer waits for its verdict; cancellation cannot revoke it.
-            tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), "Native Root awaits acknowledged End verdict");
+            tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), "Root awaits acknowledged End verdict");
             let outcome = drain.submit().await;
-            tracing::debug!(task = ?request.root_task(), outcome = ?outcome, "Native Root received original End verdict");
+            tracing::debug!(task = ?request.root_task(), outcome = ?outcome, "Root received original End verdict");
             match outcome {
                 TaskRootDrainOutcome::OwnerFailed { fact } => {
-                    return NativeRootReadResponse::Refused(Box::new(
-                        RootReadRefusal::for_request(
-                            request,
-                            fact,
-                            SafeDetail::truncating("the original Worker Root drain owner failed"),
-                        ),
-                    ));
+                    return RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
+                        request,
+                        fact,
+                        SafeDetail::truncating("the original Worker Root drain owner failed"),
+                    )));
                 }
                 TaskRootDrainOutcome::EndPublished { .. }
                 | TaskRootDrainOutcome::AlreadyTerminal {
@@ -426,16 +423,16 @@ impl NativeRootResultReader {
         let reply = {
             let mut reply = reply;
             match write_root_read_fault(self.test_controls.as_deref(), request, &mut reply) {
-                Ok(Some(failure)) => return NativeRootReadResponse::Refused(Box::new(failure)),
+                Ok(Some(failure)) => return RpcRootReadResponse::Refused(Box::new(failure)),
                 Ok(None) => {}
                 Err(_) => return refusal(request, RootChannelError::Identity),
             }
             reply
         };
-        NativeRootReadResponse::Owned(NativeRootResultReply {
+        RpcRootReadResponse::Owned(RpcRootResultReply {
             reply,
-            ownership: NativeRootSendOwnership {
-                resources: Some(Arc::new(NativeRootSendResources {
+            ownership: RpcRootSendOwnership {
+                resources: Some(Arc::new(RpcRootSendResources {
                     _delivery: guard,
                     _metadata: metadata,
                 })),
@@ -501,10 +498,10 @@ fn root_reply_marker(reply: &RootResultReply) -> Option<String> {
     }
 }
 
-fn refusal(request: &RootResultRead, cause: RootChannelError) -> NativeRootReadResponse {
+fn refusal(request: &RootResultRead, cause: RootChannelError) -> RpcRootReadResponse {
     let fact = cause.failure_fact();
     let detail = SafeDetail::truncating("root read was refused by its owning channel");
-    NativeRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
+    RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
         request, fact, detail,
     )))
 }
@@ -512,9 +509,9 @@ fn worker_refusal(
     request: &RootResultRead,
     cause: WorkerRootReadError,
     phase: &'static str,
-) -> NativeRootReadResponse {
+) -> RpcRootReadResponse {
     if let Some(accepted_consumed) = cause.closed_frontier() {
-        return NativeRootReadResponse::AwaitTerminalControl { accepted_consumed };
+        return RpcRootReadResponse::AwaitTerminalControl { accepted_consumed };
     }
     if let Some(reason) = cause.deferral() {
         return deferred(request, reason);
@@ -531,9 +528,9 @@ fn worker_refusal(
         kind = ?cause.kind(),
         error = %cause,
         failure = ?fact,
-        "Native Root read refused by original Worker owner"
+        "Root read refused by original Worker owner"
     );
-    NativeRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
+    RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
         request,
         fact,
         SafeDetail::truncating(match cause.kind() {
@@ -544,8 +541,8 @@ fn worker_refusal(
         }),
     )))
 }
-fn deferred(request: &RootResultRead, reason: RootReadDeferral) -> NativeRootReadResponse {
-    NativeRootReadResponse::Deferred(RootReadDeferred::for_request(request, reason))
+fn deferred(request: &RootResultRead, reason: RootReadDeferral) -> RpcRootReadResponse {
+    RpcRootReadResponse::Deferred(RootReadDeferred::for_request(request, reason))
 }
 
 /// This finite action withholds the second write reply until the original FE
@@ -553,12 +550,12 @@ fn deferred(request: &RootResultRead, reason: RootReadDeferral) -> NativeRootRea
 /// manufactures an ACK, Task failure, successful End or resource deferral.
 #[cfg(novarocks_dev_controls)]
 fn write_root_read_fault(
-    controls: Option<&crate::test_controls::NativeTestControls>,
+    controls: Option<&crate::test_controls::RpcTestControls>,
     request: &RootResultRead,
     reply: &mut RootResultReply,
 ) -> Result<Option<RootReadRefusal>, String> {
     use novarocks_execution_contract::root_result::RootReadOutcome;
-    use novarocks_result_contract::{InternalResultDomain, RootOutputKind};
+    use novarocks_result_types::{InternalResultDomain, RootOutputKind};
     if request.kind() != RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1)
         || !matches!(request.wanted().map(|sequence| sequence.get()), Some(1 | 2))
     {
@@ -635,7 +632,7 @@ mod write_prefix_tests {
     use novarocks_execution_contract::root_result::{
         RootReadOutcome, RootResultData, RootResultEnd,
     };
-    use novarocks_result_contract::{InternalResultDomain, RootOutputKind, RootProfileId};
+    use novarocks_result_types::{InternalResultDomain, RootOutputKind, RootProfileId};
     use std::{num::NonZeroU64, time::Duration};
 
     fn event_count(fixture: &crate::test_controls::tests::Controlled, event: &str) -> usize {
@@ -834,7 +831,7 @@ mod observation_marker_tests {
         RootReadOutcome, RootResultData, RootResultEnd,
     };
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_result_contract::{RootOutputKind, RootProfileId};
+    use novarocks_result_types::{RootOutputKind, RootProfileId};
     use novarocks_types::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };

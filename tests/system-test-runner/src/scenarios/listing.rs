@@ -704,7 +704,11 @@ impl Scenario for CatalogListingCancellation {
         listing_sql(&mut control, "USE cl_cancel.cl_ns_0000", deadline)?;
         fixture.set_mode(ListingMode::Delayed)?;
         record_listing_phase(context, "listing-deadline", || {
-            listing_sql(&mut control, "SET SESSION query_timeout = 1", deadline)?;
+            listing_sql(
+                &mut control,
+                "SET SESSION query_max_run_time = '1s'",
+                deadline,
+            )?;
             let error = listing_sql(&mut control, "SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' AND table_type='VIEW' ORDER BY table_name", deadline)
                 .and_then(listing_views)
                 .err()
@@ -718,7 +722,7 @@ impl Scenario for CatalogListingCancellation {
             {
                 return Err(error.context("listing failed outside its absolute deadline"));
             }
-            listing_sql(&mut control, "SET SESSION query_timeout = 0", deadline)?;
+            listing_sql(&mut control, "RESET SESSION query_max_run_time", deadline)?;
             let one = listing_sql(&mut control, "SELECT 1", deadline)
                 .and_then(|result| listing_integer(&result).map(Some))?;
             ensure!(
@@ -1087,7 +1091,7 @@ mod error_aggregation_tests {
         }
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         let phase = listing_with_cleanup(
-            joined.context("native SQL phase failed"),
+            joined.context("SQL phase failed"),
             Err(
                 anyhow::anyhow!("observer quiescence original deadline expired")
                     .context("observer quiescence failed"),

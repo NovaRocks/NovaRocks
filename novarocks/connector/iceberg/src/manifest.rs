@@ -34,8 +34,10 @@ use crate::scan_model::{
 };
 
 pub(crate) mod binding;
+pub(crate) mod domain_projection;
 pub(crate) mod partition_pruning;
 pub(crate) mod partition_types;
+pub(crate) mod scan_pruning;
 pub(crate) mod source;
 pub(crate) mod target_query;
 
@@ -466,7 +468,7 @@ pub async fn extract_data_files_with_stats_at(
 }
 
 /// Original statistics and the original typed facts they do not expose.
-/// This value is provider-private and never crosses a generic/native boundary.
+/// This value is provider-private and never crosses a generic/Provider boundary.
 pub(crate) struct FrozenReadFileWithStats {
     pub stats: DataFileWithStats,
     // Retain the original typed facts through the shared rewrite capture's

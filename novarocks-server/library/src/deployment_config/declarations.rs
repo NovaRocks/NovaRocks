@@ -407,7 +407,7 @@ const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
     Server, "discovery.uri", Both, Supported(NonEmptyText), Unavailable,
         "Trino discovery endpoint declared by the deployment";
     Server, "internal-communication.shared-secret", Both, Supported(NonEmptyText), Required,
-        "Role-local Native Trust input", true;
+        "Role-local RPC trust input", true;
     Server, "internal-communication.https.required", Both, Supported(Boolean), Trino("false"),
         "Whether public HTTPS is required for internal communication";
     Server, "internal-communication.https.keystore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
@@ -428,6 +428,12 @@ const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
         "Public catalog names omitted from the static batch";
     Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
         "Idle Trino statement client timeout";
+    Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
+        "Total time of a query after its effective session is fixed";
+    Server, "max-recursion-depth", Fe, Supported(Text), Trino("10"),
+        "Maximum permitted recursive query depth";
+    Server, "enable-dynamic-filtering", Fe, Supported(Boolean), Trino("true"),
+        "Allow placement of dynamic filters in eligible queries";
     Server, "query.max-length", Fe, Supported(Text), Trino("1000000"),
         "Maximum SQL text length in UTF-16 code units";
     Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory), Unavailable,

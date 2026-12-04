@@ -6,6 +6,7 @@ mod catalog_publication;
 mod catalog_state;
 mod connector;
 mod declarations;
+mod direct_execution_controls;
 mod distributed_writer;
 mod exchange_flow;
 mod exchange_normal_close;
@@ -18,6 +19,7 @@ mod frontend_lifecycle;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
 mod iceberg_delete_warm;
+mod iceberg_manifest_pruning;
 #[cfg(unix)]
 mod independent_root_target;
 mod json_membership;
@@ -29,13 +31,6 @@ mod mv_recovery;
 mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
-mod native_create_hold;
-mod native_creation;
-mod native_direct_controls;
-mod native_ingress;
-mod native_rpc;
-mod native_sql_controls;
-mod native_trust;
 mod paimon;
 mod preparation_capacity;
 mod provider_mysql_actors;
@@ -62,13 +57,19 @@ mod role_directories;
 mod role_local_rest_identity;
 mod role_local_rest_mv;
 mod role_startup;
+mod rpc;
+mod rpc_ingress;
+mod rpc_trust;
 mod runtime_filter;
 mod show_metadata_type_signatures;
 mod sql_client;
 mod sql_client_ctas;
+mod sql_execution_controls;
 mod state_family;
 mod static_catalog_placement;
 mod table_maintenance;
+mod task_create_hold;
+mod task_creation;
 mod task_evidence;
 mod trino_interop;
 mod trino_protocol;
@@ -101,11 +102,14 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(uea4_range_reads::scenarios());
     scenarios.extend(uea4_scan_readiness::scenarios());
     scenarios.extend(runtime_filter::scenarios());
-    scenarios.extend(runtime_filter::native_trust_directional_scenarios());
+    scenarios.extend(runtime_filter::rpc_trust_directional_scenarios());
     scenarios.extend(connector::scenarios());
     scenarios.extend(iceberg_delete_warm::scenarios());
     scenarios.push(Box::new(
         iceberg_delete_applicability::IcebergDeleteApplicability::default(),
+    ));
+    scenarios.push(Box::new(
+        iceberg_manifest_pruning::IcebergManifestPruning::default(),
     ));
     scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),
@@ -118,10 +122,10 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(mv_recovery::scenarios());
     scenarios.extend(mv_uea7_documents::scenarios());
     scenarios.push(Box::new(mv_uea7_storage::MvStorageContract::default()));
-    scenarios.extend(native_trust::scenarios());
+    scenarios.extend(rpc_trust::scenarios());
     scenarios.extend(paimon::scenarios());
-    scenarios.extend(native_ingress::scenarios());
-    scenarios.extend(native_creation::scenarios());
+    scenarios.extend(rpc_ingress::scenarios());
+    scenarios.extend(task_creation::scenarios());
     scenarios.extend(exchange_normal_close::scenarios());
     scenarios.extend(exchange_flow::scenarios());
     scenarios.extend(preparation_capacity::scenarios());

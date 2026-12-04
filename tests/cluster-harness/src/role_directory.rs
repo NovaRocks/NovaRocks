@@ -47,8 +47,8 @@ pub(crate) fn write_role_directory(
     }
     let mut config = BTreeMap::new();
     let mut sidecar = BTreeMap::new();
-    let native = table(&rendered, "native_trust")?;
-    let transport = table(native, "transport")?;
+    let trust = table(&rendered, "native_trust")?;
+    let transport = table(trust, "transport")?;
     let server = table(&rendered, "server")?;
     let cluster = table(&rendered, "cluster")?;
     let log = log_path(runtime_dir, role, &rendered, profile)?;
@@ -68,7 +68,7 @@ pub(crate) fn write_role_directory(
     }
     config.insert(
         "internal-communication.shared-secret".to_owned(),
-        scalar(native, "shared_secret")?,
+        scalar(trust, "shared_secret")?,
     );
     if let Some(catalog) = rendered.get("catalog") {
         render_catalog(
@@ -167,6 +167,9 @@ pub(crate) fn write_role_directory(
         for (name, key) in [
             ("trino_client_timeout_ms", "query.client.timeout"),
             ("trino_query_max_length", "query.max-length"),
+            ("trino_query_max_run_time_ms", "query.max-run-time"),
+            ("trino_max_recursion_depth", "max-recursion-depth"),
+            ("trino_enable_dynamic_filtering", "enable-dynamic-filtering"),
         ] {
             if let Some(value) = client.get(name) {
                 let spelling = scalar_value(value)?;
@@ -196,13 +199,19 @@ pub(crate) fn write_role_directory(
             .as_table()
             .context("expected runtime table")?
             .clone();
-        if let Some(memory) = runtime.get_mut("memory").and_then(Value::as_table_mut)
-            && let Some(headroom) = memory.remove("headroom_bytes")
-        {
-            config.insert(
-                "memory.heap-headroom-per-node".to_owned(),
-                format!("{}B", scalar_value(&headroom)?),
-            );
+        if let Some(memory) = runtime.get_mut("memory").and_then(Value::as_table_mut) {
+            if let Some(headroom) = memory.remove("headroom_bytes") {
+                config.insert(
+                    "memory.heap-headroom-per-node".to_owned(),
+                    format!("{}B", scalar_value(&headroom)?),
+                );
+            }
+            if let Some(node_limit) = memory.remove("trino_query_max_memory_per_node") {
+                config.insert(
+                    "query.max-memory-per-node".to_owned(),
+                    scalar_value(&node_limit)?,
+                );
+            }
         }
         insert_properties(&mut sidecar, "novarocks.runtime", &runtime)?;
     }
@@ -214,7 +223,7 @@ pub(crate) fn write_role_directory(
     };
     let data_dir = runtime_dir.join("data").join(&instance);
     fs::create_dir_all(&data_dir)?;
-    let name = scalar(native, "deployment_id")?;
+    let name = scalar(trust, "deployment_id")?;
     let bind = scalar(server, "host")?;
     let advertised = scalar(cluster, "advertise_host")?;
     let node = format!(

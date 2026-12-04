@@ -74,8 +74,8 @@ const EMPTY_ORDERED_COMPACT_V3: [u8; 8] = [1, 3, 3, 0, 0, 0x1e, 0, 0];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IcebergThetaError {
-    UnsupportedInputType(novarocks_failure_contract::BoundedDetail),
-    ArrayTypeMismatch(novarocks_failure_contract::BoundedDetail),
+    UnsupportedInputType(novarocks_failure_types::BoundedDetail),
+    ArrayTypeMismatch(novarocks_failure_types::BoundedDetail),
     MissingInput,
     InvalidBindOptions(&'static str),
     InvalidResolvedSignature,
@@ -130,14 +130,12 @@ impl fmt::Display for IcebergThetaError {
 
 impl std::error::Error for IcebergThetaError {}
 
-pub(crate) fn theta_type_description(
-    value: &DataType,
-) -> novarocks_failure_contract::BoundedDetail {
-    novarocks_failure_contract::BoundedDetail::truncating_display(format_args!("{value:?}"))
+pub(crate) fn theta_type_description(value: &DataType) -> novarocks_failure_types::BoundedDetail {
+    novarocks_failure_types::BoundedDetail::truncating_display(format_args!("{value:?}"))
 }
-impl novarocks_failure_contract::FailureProjection for IcebergThetaError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for IcebergThetaError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         // These are the provider's existing outer operational/refusal channels.
         // No per-row data is promoted through this internal statistics aggregate.
         let (class, code) = match self {
@@ -159,7 +157,7 @@ impl novarocks_failure_contract::FailureProjection for IcebergThetaError {
         )
     }
 }
-impl novarocks_failure_contract::OuterFailureProjection for IcebergThetaError {}
+impl novarocks_failure_types::OuterFailureProjection for IcebergThetaError {}
 
 pub struct IcebergThetaAggregateFamily {
     overloads: Box<[AggregateOverloadDeclaration]>,
@@ -1705,7 +1703,7 @@ mod created_tests;
 #[cfg(test)]
 mod failure_projection_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureClass, FailureProjection};
+    use novarocks_failure_types::{FailureClass, FailureProjection};
     #[test]
     fn actual_type_author_refusal_drops_source_metadata_before_cause() {
         let field = Arc::new(arrow_schema::Field::new("value", DataType::Utf8, true));
@@ -1719,7 +1717,7 @@ mod failure_projection_tests {
         assert_eq!(fact.class(), FailureClass::Invariant);
         assert_eq!(
             fact.reason().domain(),
-            novarocks_failure_contract::domain::CONNECTOR.get()
+            novarocks_failure_types::domain::CONNECTOR.get()
         );
         assert_eq!(fact.reason().code(), 200);
         assert!(error.to_string().contains("input type Struct"));

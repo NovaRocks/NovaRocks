@@ -39,7 +39,7 @@ insert into t0 values ROW(1,1),ROW(2,2),ROW(3,3),ROW(4,4),ROW(5,5);
 -- query 4
 -- @skip_result_check=true
 USE ${case_db};
-SET SESSION pipeline_dop = 1;
+SET SESSION novarocks_pipeline_dop = 1;
 
 -- query 5
 -- @skip_result_check=true

@@ -17,7 +17,7 @@
 
 use std::fmt;
 
-use novarocks_state_store_api::{StateStoreError, StateStoreProviderId};
+use novarocks_state_store::{StateStoreError, StateStoreProviderId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateStoreHostErrorKind {
@@ -39,8 +39,8 @@ pub struct StateStoreHostError {
     message: String,
     primary: Option<StateStoreError>,
     cleanup: Option<StateStoreError>,
-    original: Option<novarocks_state_store_api::StateStoreExecutionFailure>,
-    original_cleanup: Option<novarocks_state_store_api::StateStoreExecutionFailure>,
+    original: Option<novarocks_state_store::StateStoreExecutionFailure>,
+    original_cleanup: Option<novarocks_state_store::StateStoreExecutionFailure>,
 }
 
 impl StateStoreHostError {
@@ -81,28 +81,26 @@ impl StateStoreHostError {
         kind: StateStoreHostErrorKind,
         provider_id: StateStoreProviderId,
         message: &'static str,
-        original: novarocks_state_store_api::StateStoreExecutionFailure,
+        original: novarocks_state_store::StateStoreExecutionFailure,
     ) -> Self {
         let mut error = Self::new(kind, Some(provider_id), message);
         error.original = Some(original);
         error
     }
 
-    pub fn original_failure(
-        &self,
-    ) -> Option<&novarocks_state_store_api::StateStoreExecutionFailure> {
+    pub fn original_failure(&self) -> Option<&novarocks_state_store::StateStoreExecutionFailure> {
         self.original.as_ref()
     }
 
     pub fn original_cleanup_failure(
         &self,
-    ) -> Option<&novarocks_state_store_api::StateStoreExecutionFailure> {
+    ) -> Option<&novarocks_state_store::StateStoreExecutionFailure> {
         self.original_cleanup.as_ref()
     }
 
     pub fn with_original_cleanup(
         mut self,
-        cleanup: novarocks_state_store_api::StateStoreExecutionFailure,
+        cleanup: novarocks_state_store::StateStoreExecutionFailure,
     ) -> Self {
         self.original_cleanup = Some(cleanup);
         self

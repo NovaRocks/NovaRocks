@@ -69,6 +69,39 @@ pub struct DeleteSet {
 }
 
 impl DeleteSet {
+    pub(crate) fn load_view_backing_bytes(&self, statistics_members: usize) -> Option<usize> {
+        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use std::alloc::Layout;
+
+        let positions = match &self.position {
+            PositionSource::Files(views) => views.len(),
+            _ => 0,
+        };
+        let views = Layout::array::<BucketView>(positions.checked_add(self.equality.len())?)
+            .ok()?
+            .size()
+            .checked_add(arc_layout(Layout::new::<DeleteSet>()).ok()?.size())?;
+        let members = self.member_count();
+        if members == 0 || members > statistics_members {
+            return Some(views);
+        }
+        // Stats builds a sparse Vec; the final sparse slice or bitmap can
+        // coexist with that Vec during conversion.
+        let working = Layout::array::<usize>(members.max(4).checked_next_power_of_two()?)
+            .ok()?
+            .size()
+            .checked_mul(2)?;
+        let sparse = arc_layout(Layout::array::<usize>(members).ok()?)
+            .ok()?
+            .size();
+        let bitmap_layout = Layout::array::<u64>(members.div_ceil(64)).ok()?;
+        let bitmap = arc_layout(bitmap_layout)
+            .ok()?
+            .size()
+            .checked_add(bitmap_layout.size())?;
+        views.checked_add(working)?.checked_add(sparse.max(bitmap))
+    }
+
     pub(crate) fn new(
         domain: Arc<ReadDomain>,
         data: Arc<DataFileFact>,
@@ -229,11 +262,13 @@ impl DeleteSet {
         cost.excluded_members = exclusions.len();
         cost.retained_exclusion_bytes = exclusions.retained_bytes();
         LoadView {
-            logical: self.clone(),
+            logical: Arc::new(self.clone()),
             exclusions,
             decision,
             cost,
             excluded_descriptor_variable_bytes,
+            _scan_retention: None,
+            _scan_index_retention: None,
         }
     }
 }
@@ -328,14 +363,24 @@ impl Exclusions {
 /// may later be loaded by siblings, but must not affect the file's row result.
 #[derive(Clone, Debug)]
 pub struct LoadView {
-    logical: DeleteSet,
+    logical: Arc<DeleteSet>,
     exclusions: Exclusions,
     decision: StatisticsDecision,
     cost: StatisticsCost,
     excluded_descriptor_variable_bytes: usize,
+    _scan_retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+    _scan_index_retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
 }
 
 impl LoadView {
+    pub(crate) fn retain_scan_storage(
+        &mut self,
+        retention: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+        index: Option<Arc<crate::read_snapshot::owned_backing::ScanRetention>>,
+    ) {
+        self._scan_retention = retention;
+        self._scan_index_retention = index;
+    }
     pub fn logical(&self) -> &DeleteSet {
         &self.logical
     }

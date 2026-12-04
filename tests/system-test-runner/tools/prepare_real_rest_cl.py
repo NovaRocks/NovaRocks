@@ -18,12 +18,12 @@
 
 """Real stock Iceberg REST metadata producer, Python stdlib only.
 
-No service lifecycle, retries, credentials, native SQL, or synthetic REST facts.
+No service lifecycle, retries, credentials, SQL, or synthetic REST facts.
 CLI: --freeze BOUND.json --phase preflight|bulk|verify-after-drop --output NEW_DIRECTORY
 Bulk additionally requires --preflight-receipt PREFLIGHT_PASS.json.
 Read-only verify-after-drop requires --ready-receipt READY.json. It verifies
 namespace-list absence and independently reloads every surviving object; it does
-not infer an HTTP error type or establish that native SQL executed the DROP.
+not infer an HTTP error type or establish that SQL executed the DROP.
 --self-test exercises local parsers and producer owners with fake HTTP only.
 
 Wire source: apache/iceberg ccb8bc435062171e64bc8b7e5f56e6aed9c5b934.
@@ -1044,7 +1044,7 @@ class Producer:
              "REST configuration differs from prepared READY")
         # The normal catalog's namespace authority is its exact namespace listing.
         # No nonexistent-object GET or guessed 404 error type is accepted as proof.
-        # The separate native receipt must establish which SQL caused this absence.
+        # The separate receipt must establish which SQL caused this absence.
         self.list_exact(namespaces)
         retained = {}
         for namespace in namespaces:
@@ -1092,7 +1092,7 @@ class Producer:
         if self.phase == "verify-after-drop":
             receipt["acceptance_scope"] = (
                 "external REST verification only; namespace-list absence and unchanged surviving metadata; "
-                "no native DROP execution, object HTTP refusal type or provider CL acceptance")
+                "no DROP execution, object HTTP refusal type or provider CL acceptance")
         self.check_deadline()
         atomic_json(self.output / (receipt["state"] + ".json"), receipt, self.deadline)
         return receipt

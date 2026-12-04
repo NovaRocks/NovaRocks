@@ -21,7 +21,7 @@ use novarocks_execution_contract::CatalogManagementMode;
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::catalog as wire;
+use novarocks_proto::catalog as wire;
 use novarocks_spi::connector::{
     CATALOG_VERSION_BYTES, CatalogCredentialBinding, CatalogCredentialMode,
     CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,

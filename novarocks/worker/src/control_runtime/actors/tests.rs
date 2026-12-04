@@ -16,7 +16,7 @@
 // under the License.
 
 //! These tests drive the actual common runtime and synchronous capacity port.
-//! The host records neutral effects; they do not claim Native/Execution wiring.
+//! The host records neutral effects; they do not claim Execution wiring.
 use super::*;
 use crate::control_admission::Dimension;
 use crate::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, StorageNeed};
@@ -42,8 +42,8 @@ use novarocks_execution_contract::{
 use novarocks_types::{
     AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
 };
-use novarocks_worker_protocol::participation::ParticipationCommand;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::participation::ParticipationCommand;
+use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
     lease::LeaseBounds,
     participation::{ParticipationConfig, PhysicalFact, RequestResult},
@@ -79,16 +79,16 @@ pub(in crate::control_runtime) fn operation(n: u8) -> TaskOperationId {
 /// Explicit initial facts for standalone Task/Participation runtime fixtures. The
 /// real Participation bootstrap tests instead consume their actual Materialize ticket.
 pub(in crate::control_runtime) fn initial_establishment()
--> novarocks_worker_protocol::participation::ParticipationEstablishment {
+-> novarocks_worker_decisions::participation::ParticipationEstablishment {
     use novarocks_execution_contract::{
         AdmissionTicketId, ContentFingerprint, CredentialDomainId, CredentialEpoch,
     };
-    novarocks_worker_protocol::participation::ParticipationEstablishment {
+    novarocks_worker_decisions::participation::ParticipationEstablishment {
         operation: operation(1),
         ticket: AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
         payload: PayloadId(1),
         elected_at: MonotonicInstant::ORIGIN,
-        semantics: novarocks_worker_protocol::control::EstablishSemanticFacts {
+        semantics: novarocks_worker_decisions::control::EstablishSemanticFacts {
             requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([1; 16]),
             shared_filter: ContentFingerprint::from_bytes([2; 16]),
@@ -100,10 +100,10 @@ pub(in crate::control_runtime) fn initial_establishment()
     }
 }
 /// Symbolic credential slot supplied by the metadata-only materialization
-/// fixture. Native resource creation and physical exit are separate tests.
+/// fixture. Runtime resource creation and physical exit are separate tests.
 pub(in crate::control_runtime) fn initial_materialized()
--> novarocks_worker_protocol::participation::ParticipationMaterialized {
-    novarocks_worker_protocol::participation::ParticipationMaterialized {
+-> novarocks_worker_decisions::participation::ParticipationMaterialized {
+    novarocks_worker_decisions::participation::ParticipationMaterialized {
         initial_credential_resource: 101,
     }
 }
@@ -791,7 +791,8 @@ impl Fixture {
                     assert!(self.jobs.insert(reservation, (work, capacity)).is_none());
                 }
                 if let WorkerAction::Control {
-                    effect: novarocks_worker_protocol::control::ControlEffect::RetireReservation(id),
+                    effect:
+                        novarocks_worker_decisions::control::ControlEffect::RetireReservation(id),
                     ..
                 } = &ticket.effect
                 {
@@ -1531,7 +1532,7 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
         ParticipationInput::ApplyTaskClose {
             task: identity,
             generation: close,
-            intent: novarocks_worker_protocol::participation::TaskCloseIntent::Abort(
+            intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
                 novarocks_execution_contract::AbortCause::QueryFailed,
             ),
         },
@@ -1556,7 +1557,7 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         AcquireParticipationAdmissionTicket, AdmissionTicketId, ContentFingerprint,
         CredentialDomainId, CredentialEpoch, ParticipationState,
     };
-    use novarocks_worker_protocol::{
+    use novarocks_worker_decisions::{
         admission::AdmissionTicketConfig,
         control::{
             ControlConfig, ControlCore, ControlEffect, ControlInput, EstablishSemanticFacts,
@@ -1773,11 +1774,11 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         &mut f,
         ControlInput::EstablishmentDecided {
             participation: next,
-            decision: novarocks_worker_protocol::participation::ParticipationEstablishmentDecision {
+            decision: novarocks_worker_decisions::participation::ParticipationEstablishmentDecision {
                 state: novarocks_execution_contract::ParticipationState::Active,
                 outcome: Ok(OperationOutcome::Accepted),
                 acknowledgement: Some(
-                    novarocks_worker_protocol::participation::ParticipationAcknowledgement {
+                    novarocks_worker_decisions::participation::ParticipationAcknowledgement {
                         outcome: OperationOutcome::Accepted,
                         receipt: std::sync::Arc::new(
                             novarocks_execution_contract::ParticipationReceipt::new(
@@ -1785,9 +1786,9 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
                                 novarocks_execution_contract::ParticipationState::Active,
                             )
                             .with_lease(
-                                novarocks_worker_protocol::lease::InstalledLease::install_initial(
+                                novarocks_worker_decisions::lease::InstalledLease::install_initial(
                                     semantics.initial_lease_valid_for,
-                                    novarocks_worker_protocol::lease::LeaseBounds::DEFAULT,
+                                    novarocks_worker_decisions::lease::LeaseBounds::DEFAULT,
                                     MonotonicInstant::ORIGIN,
                                 )
                                 .receipt(),
@@ -3202,7 +3203,7 @@ impl CausalHarness {
     fn settlement(
         &mut self,
     ) -> (
-        novarocks_worker_protocol::proposal_summary::CutId,
+        novarocks_worker_decisions::proposal_summary::CutId,
         Box<dyn crate::settlement::RegistrationNotice>,
     ) {
         let work = self.work();
@@ -3301,7 +3302,7 @@ fn lifecycle_event_report_cannot_use_its_prefix_as_its_own_core_receipt() {
     };
     struct BetweenSteps {
         inbox: Arc<Mutex<TaskCausalInbox>>,
-        cut: novarocks_worker_protocol::proposal_summary::CutId,
+        cut: novarocks_worker_decisions::proposal_summary::CutId,
         calls: AtomicUsize,
     }
     impl Clock for BetweenSteps {
@@ -3464,7 +3465,7 @@ fn actual_task_close_handoff_advances_the_next_prefix_generation_in_the_same_fif
         .inbox
         .admit_close(
             next,
-            novarocks_worker_protocol::participation::TaskCloseIntent::Abort(
+            novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
                 AbortCause::PeerTaskFailed,
             ),
             &h.fixture
@@ -3531,7 +3532,7 @@ fn actual_task_close_handoff_advances_the_next_prefix_generation_in_the_same_fif
 #[test]
 fn actual_causal_role_refusal_rolls_back_only_unused_positions_and_unused_holder_waits_for_exit() {
     use crate::control_runtime::causal::CausalError;
-    use novarocks_worker_protocol::proposal_summary::CutError;
+    use novarocks_worker_decisions::proposal_summary::CutError;
     let mut h = CausalHarness::new(1);
     let (cut, sender) = h.settlement();
     assert_eq!(
@@ -3723,7 +3724,7 @@ fn source_core_receipt_names_its_real_prefix_and_retirement_returns_both_reap_wi
     use novarocks_control_runtime::actor_turn::Clock;
     use novarocks_execution::runtime::task::ExecutionFailure;
     use novarocks_execution_contract::{TaskConclusionProposal, TaskFailurePhase};
-    use novarocks_worker_protocol::proposal_summary::SourceId;
+    use novarocks_worker_decisions::proposal_summary::SourceId;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -3762,7 +3763,7 @@ fn source_core_receipt_names_its_real_prefix_and_retirement_returns_both_reap_wi
     }
     struct BetweenSteps {
         inbox: Arc<Mutex<TaskCausalInbox>>,
-        cut: novarocks_worker_protocol::proposal_summary::CutId,
+        cut: novarocks_worker_decisions::proposal_summary::CutId,
         source: SourceId,
         calls: AtomicUsize,
         observed: Mutex<Option<PrefixObservation>>,

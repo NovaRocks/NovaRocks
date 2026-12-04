@@ -49,11 +49,11 @@ pub(super) fn verify(
     let rest = fixture.rest_uri();
     let (left, right, result) = (qualified(LEFT), qualified(RIGHT), qualified(RESULT));
     let refresh = format!("REFRESH MATERIALIZED VIEW {result}");
-    let artifact = context.scenario_root().join("join-empty-native");
+    let artifact = context.scenario_root().join("join-empty");
     fs::create_dir(&artifact)?;
     for statement in [
-        "SET SESSION enable_global_runtime_filter = false".to_owned(),
-        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        "SET SESSION enable_dynamic_filtering = false".to_owned(),
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
             "CREATE TABLE {left} (k BIGINT, operand BIGINT, ballast VARBINARY) WITH (format_version=3)"
         ),
@@ -102,7 +102,7 @@ pub(super) fn verify(
             "SELECT SUM(length(ballast)) FROM {left} FOR VERSION AS OF {}",
             from.left
         ),
-        "prove the native relay can observe every old left data file",
+        "prove the relay can observe every old left data file",
     )?;
     let right_calibration = query(
         context,
@@ -111,7 +111,7 @@ pub(super) fn verify(
             "SELECT SUM(k) FROM {right} FOR VERSION AS OF {}",
             from.right
         ),
-        "prove the native relay can observe the permitted right-context objects",
+        "prove the relay can observe the permitted right-context objects",
     )?;
     ensure!(left_calibration.rows == [vec![TrinoValue::Integer(COLD_ROWS * 64)]]);
     ensure!(right_calibration.rows == [vec![TrinoValue::Integer(5)]]);
@@ -219,12 +219,7 @@ pub(super) fn verify(
     let source_offset = objects.events().len();
     let t_start = proxy.mutation_counts("ns", &state);
     let s_start = proxy.mutation_counts("ns", &storage);
-    let completed = query(
-        context,
-        &mut sql,
-        &refresh,
-        "run the native two-To JOIN repair",
-    );
+    let completed = query(context, &mut sql, &refresh, "run the two-To JOIN repair");
     let actual = objects.events();
     let trace = &actual[source_offset..];
     fs::write(
@@ -248,7 +243,7 @@ pub(super) fn verify(
                 .iter()
                 .filter(|event| event.operation == S3Operation::Get)
                 .all(|event| !left_history.contains(&event.object_path)),
-        "native joined incremental source read escaped the exact left append: {left_reads:?}"
+        "joined incremental source read escaped the exact left append: {left_reads:?}"
     );
     ensure!(
         !right_context_reads.is_empty()
@@ -270,7 +265,7 @@ pub(super) fn verify(
         })
         .collect();
     let [plan] = plans.as_slice() else {
-        bail!("expected one native plan at the frozen S and T");
+        bail!("expected one compiled plan at the frozen S and T");
     };
     ensure!(strict_replay_marker_field(plan, "strategy") == Some(STRATEGY));
     let resolutions: Vec<_> = log
@@ -370,7 +365,7 @@ pub(super) fn verify(
             "left_state_result": publication, "right_uuid": right_uuid, "source_from": from, "source_to": to,
             "plan": plan, "resolution": resolution, "empty_acknowledged_scan_keys": scans,
             "left_cold_files": left_history, "left_appended_files": appended, "right_context_files": right_history,
-            "left_native_reads": left_reads, "right_context_reads": right_context_reads,
+            "left_reads": left_reads, "right_context_reads": right_context_reads,
             "query_id": completed.query_id, "pages": completed.pages, "update_count": completed.update_count,
             "visible_bag": [[1, 0], [2, 0]],
         }))?,

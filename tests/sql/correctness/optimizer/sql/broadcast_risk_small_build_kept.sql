@@ -26,11 +26,11 @@ INSERT INTO build_1000
     SELECT generate_series FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 ANALYZE probe_1m;
 ANALYZE build_1000;
-SET SESSION cbo_broadcast_backend_count = 3;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 268435456;
+SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
 -- @explain_contains=HASH JOIN (BROADCAST
 -- @explain_contains=bcast_verdict=feasible
 SELECT COUNT() AS cnt FROM probe_1m p JOIN build_1000 b ON p.k = b.k;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT() AS cnt FROM probe_1m p JOIN build_1000 b ON p.k = b.k;

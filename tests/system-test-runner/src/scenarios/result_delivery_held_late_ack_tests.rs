@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Pure predicates and typed submitted-request checks, not Native acceptance.
+// Pure predicates and typed submitted-request checks, not Acceptance.
 use super::super::result_delivery_inputs::RetentionShape;
 use super::*;
 use sha2::{Digest, Sha256};
@@ -101,7 +101,7 @@ fn every_required_physical_holder_dimension_and_end_frontier_must_be_positive() 
     assert!(!roots_match(&roots, 1, true, true).unwrap());
 }
 #[test]
-fn native_encoded_holder_survives_seal_without_retained_reservations() {
+fn encoded_holder_survives_seal_without_retained_reservations() {
     // The transport backing preserves the send owner while seal retires the
     // original segments. A copy credit would reintroduce a retained reservation.
     for sealed in [false, true] {

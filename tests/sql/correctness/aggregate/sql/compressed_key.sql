@@ -94,7 +94,7 @@ insert into all_t0 values ROW(-1, -2, -3, null, null, null, null, null, null, nu
 -- query 6
 -- @skip_result_check=true
 USE ${case_db};
-SET SESSION pipeline_dop = 2;
+SET SESSION novarocks_pipeline_dop = 2;
 
 -- query 7
 USE ${case_db};

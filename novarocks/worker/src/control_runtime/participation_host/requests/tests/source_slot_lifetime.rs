@@ -16,7 +16,7 @@
 // under the License.
 
 //! Real Participation/Task/R payments and original source aliases. Neutral Core
-//! facts and effects remain model-world; these tests never start Native work,
+//! facts and effects remain model-world; these tests never start work,
 //! synthesize physical exits or stand in for a failure-publication session.
 
 use super::*;
@@ -30,7 +30,7 @@ use novarocks_execution_contract::{
     TaskConclusionProposal, TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
-use novarocks_worker_protocol::proposal_summary::CutError;
+use novarocks_worker_decisions::proposal_summary::CutError;
 use std::{
     num::NonZeroU16,
     sync::atomic::{AtomicUsize, Ordering},
@@ -63,7 +63,7 @@ fn source_fees(f: &Harness) -> [u64; 2] {
 // The first test already detached the consuming source pair to inspect the
 // actual fee refund. Finish only the remaining original open pair, then the
 // same unstarted preparation, Task lifetime and Participation inventories. This is
-// the existing fixture's genuine unused teardown, not a Native stop report.
+// the existing fixture's genuine unused teardown, not a runtime stop report.
 pub(super) fn finish_after_consuming_pair_detached(
     f: Harness,
     task: TaskIdentity,

@@ -42,7 +42,7 @@ INSERT INTO ${case_db}.topn_compactness_right_src
 -- @result_contains=id ASC
 -- @result_contains=topn_compactness_left_src
 -- @result_contains=topn_compactness_right_src
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id, score
 FROM (
     SELECT id, score
@@ -61,7 +61,7 @@ LIMIT 2;
 -- @result_contains=LOCAL TOP-N (limit=1, offset=0)
 -- @result_contains=sum(score) DESC
 -- @result_not_contains=LOCAL TOP-N (limit=2, offset=0)
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id, SUM(score) AS total_score
 FROM (
     SELECT id, score
@@ -79,7 +79,7 @@ LIMIT 1;
 -- @result_contains=LOCAL TOP-N (limit=1, offset=0)
 -- @result_contains=HASH JOIN (
 -- @result_contains=INNER, eq:
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.score AS rhs_score
 FROM ${case_db}.topn_compactness_left_src l
 INNER JOIN ${case_db}.topn_compactness_right_src r ON l.id = r.id

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native commit-fragment wire authority for connector writes.
+//! RPC commit-fragment wire authority for connector writes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,11 +27,11 @@ use novarocks_execution::exec::node::table_write_relation::{
 use novarocks_execution::exec::node::table_write_relation::{
     TableWriteAggregateBoundary, TableWriteAggregateFaultHook,
 };
+use novarocks_proto::connector_write as dto;
 use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::connector_write::{
     ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
 };
-use novarocks_proto_models::connector_write as dto;
 use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
 use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, WriteTargetOrdinal};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
@@ -44,21 +44,21 @@ use prost::Message;
 
 const WRITE_EVENT_TARGET: &str = "novarocks::connector_write";
 
-/// Native rendering of Worker-observed connector writer lifecycle facts.
+/// RPC rendering of Worker-observed connector writer lifecycle facts.
 ///
 /// The Worker decides when it can open, append to, finish, or abort a writer.
 /// This adapter turns those settled facts into role-local metrics and logs, and
 /// may consume the existing debug hold fault after an append is already live.
 /// It cannot open a writer or change its result.
 #[derive(Debug)]
-pub struct NativeConnectorWriteObservationPort {
+pub struct BackendConnectorWriteObservationPort {
     #[cfg(novarocks_dev_controls)]
     process_id: BackendProcessId,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
 }
 
-impl NativeConnectorWriteObservationPort {
+impl BackendConnectorWriteObservationPort {
     pub fn new(process_id: BackendProcessId) -> Self {
         #[cfg(not(novarocks_dev_controls))]
         let _ = process_id;
@@ -73,7 +73,7 @@ impl NativeConnectorWriteObservationPort {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: Arc<crate::test_controls::NativeTestControls>,
+        controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
         self.test_controls = Some(controls);
         self
@@ -82,7 +82,7 @@ impl NativeConnectorWriteObservationPort {
     fn claim_append_hold(
         &self,
         execution_id: QueryExecutionId,
-    ) -> Result<Option<crate::test_controls::NativeFaultClaim>, ConnectorError> {
+    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, ConnectorError> {
         let Some(controls) = self.test_controls.as_ref() else {
             return Ok(None);
         };
@@ -97,7 +97,7 @@ impl NativeConnectorWriteObservationPort {
     }
 }
 
-impl ConnectorWriteObservationPort for NativeConnectorWriteObservationPort {
+impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
     fn observe(&self, observation: ConnectorWriteObservation) {
         match observation {
             ConnectorWriteObservation::WriterOpened { writer, catalog } => {
@@ -235,7 +235,7 @@ impl ConnectorWriteObservationPort for NativeConnectorWriteObservationPort {
 }
 pub struct RoleBoundCommitFragmentEncoder {
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     encoder: Arc<dyn ConnectorWriteFragmentWireEncoder>,
     execution_id: QueryExecutionId,
     node_id: i32,
@@ -258,7 +258,7 @@ impl RoleBoundCommitFragmentEncoder {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: Arc<crate::test_controls::NativeTestControls>,
+        controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
         self.test_controls = Some(controls);
         self
@@ -303,7 +303,7 @@ impl ConnectorCommitFragmentEncoder for RoleBoundCommitFragmentEncoder {
 // Design: ADR-0133 (docs/adr/ADR-0133-dataflow-connector-writer-and-frontend-commit.md)
 pub struct RootCommitFragmentCarrierValidator {
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     execution_id: QueryExecutionId,
     node_id: i32,
     /// The prepared set this root has accepted so far. It only grows within one
@@ -327,7 +327,7 @@ impl RootCommitFragmentCarrierValidator {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: Arc<crate::test_controls::NativeTestControls>,
+        controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
         self.test_controls = Some(controls);
         self
@@ -394,12 +394,12 @@ impl ConnectorCommitFragmentCarrierValidator for RootCommitFragmentCarrierValida
 }
 
 /// Query-scoped rejection guard installed on both halves of the composite
-/// write aggregate. The backend owns binding a runner token to an exact native
+/// write aggregate. The backend owns binding a runner token to an exact
 /// attempt; Execution sees only a typed boundary and can neither inspect the
 /// token protocol nor fabricate replacement aggregate data.
 #[cfg(novarocks_dev_controls)]
 pub struct QueryScopedTableWriteAggregateFaultHook {
-    controls: Arc<crate::test_controls::NativeTestControls>,
+    controls: Arc<crate::test_controls::RpcTestControls>,
     execution_id: QueryExecutionId,
     node_id: i32,
 }
@@ -409,7 +409,7 @@ impl QueryScopedTableWriteAggregateFaultHook {
     pub fn new(
         execution_id: QueryExecutionId,
         node_id: i32,
-        controls: Arc<crate::test_controls::NativeTestControls>,
+        controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
         Self {
             execution_id,
@@ -460,7 +460,7 @@ fn carrier_error(target: WriteTargetOrdinal, detail: String) -> ConnectorError {
 }
 #[cfg(novarocks_dev_controls)]
 fn writer_failpoint(
-    controls: &crate::test_controls::NativeTestControls,
+    controls: &crate::test_controls::RpcTestControls,
     execution_id: QueryExecutionId,
     node_id: i32,
     target: WriteTargetOrdinal,
@@ -484,7 +484,7 @@ fn writer_failpoint(
 /// Test-only root-aggregation fault. Like the writer fault it only rejects.
 #[cfg(novarocks_dev_controls)]
 fn root_failpoint(
-    controls: &crate::test_controls::NativeTestControls,
+    controls: &crate::test_controls::RpcTestControls,
     execution_id: QueryExecutionId,
     node_id: i32,
     target: WriteTargetOrdinal,
@@ -516,7 +516,7 @@ fn root_failpoint(
 /// failure mode for a fault that is not fully wired.
 #[cfg(novarocks_dev_controls)]
 pub fn claim_write_fault(
-    controls: &crate::test_controls::NativeTestControls,
+    controls: &crate::test_controls::RpcTestControls,
     execution_id: QueryExecutionId,
     kind: novarocks_failpoint::QueryLifecycleFaultKind,
 ) -> Result<Option<String>, ConnectorError> {
@@ -537,7 +537,7 @@ mod tests {
     use novarocks_execution::exec::node::table_write_relation::{
         ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
     };
-    use novarocks_proto_models::connector_write as dto;
+    use novarocks_proto::connector_write as dto;
     use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
     use novarocks_spi::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
     use novarocks_spi::connector::{
@@ -555,7 +555,7 @@ mod tests {
         let fixture = crate::test_controls::tests::controlled("connector-write-append-hold");
         let kind = novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteAppendHold;
         novarocks_failpoint::target_binding::StatementExecutionBinding::new(
-            "native-tests".into(),
+            "rpc-tests".into(),
             fixture.token.clone(),
             0,
             fixture.process,
@@ -569,7 +569,7 @@ mod tests {
             &fixture.token,
         ))
         .unwrap();
-        let replaced = NativeConnectorWriteObservationPort::new(BackendProcessId::new_v7())
+        let replaced = BackendConnectorWriteObservationPort::new(BackendProcessId::new_v7())
             .with_test_controls(Arc::clone(&fixture.controls));
         assert!(
             replaced
@@ -577,7 +577,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let observer = NativeConnectorWriteObservationPort::new(fixture.process)
+        let observer = BackendConnectorWriteObservationPort::new(fixture.process)
             .with_test_controls(Arc::clone(&fixture.controls));
         let next = QueryExecutionId::new(fixture.execution.query_id(), AttemptId::new(2).unwrap())
             .unwrap();
@@ -682,7 +682,7 @@ mod tests {
             );
             let binding = crate::test_controls::tests::bind_fixture(&fixture, kind);
             let observer = Arc::new(
-                NativeConnectorWriteObservationPort::new(fixture.process)
+                BackendConnectorWriteObservationPort::new(fixture.process)
                     .with_test_controls(fixture.controls.clone()),
             );
             let calls = Arc::new(Calls::default());
@@ -721,7 +721,7 @@ mod tests {
             let original_array = Arc::downgrade(&array);
             let batch = RecordBatch::try_new(schema, vec![array]).unwrap();
             let mut append = Box::pin(writer.append(batch));
-            // Poll the actual Native hold through the real Worker wrapper.
+            // Poll the actual RPC hold through the real Worker wrapper.
             if !matches!(release, Release::OriginalDeadline) {
                 let pending =
                     std::future::poll_fn(|cx| Poll::Ready(append.as_mut().poll(cx).is_pending()))

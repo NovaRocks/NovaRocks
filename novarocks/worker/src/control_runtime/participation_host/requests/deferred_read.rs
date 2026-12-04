@@ -22,7 +22,7 @@
 
 use super::*;
 use novarocks_control_runtime_core::completion::Consumption;
-use novarocks_worker_protocol::participation::TaskReadCommand;
+use novarocks_worker_decisions::participation::TaskReadCommand;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 

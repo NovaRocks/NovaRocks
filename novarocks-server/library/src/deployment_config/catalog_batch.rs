@@ -22,21 +22,19 @@ use std::io;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use novarocks_catalog_application::{
+use novarocks_catalog::{
     CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSourceMode,
 };
 use novarocks_config_value::parse_list;
 use novarocks_connector_contract::{
     CatalogHandle, CatalogManagementMode, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
 };
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_execution_contract::membership::CatalogManifest;
+use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment,
     PreparedIcebergRestDeployment,
 };
-use novarocks_connector_paimon::role_binding::{
-    PausedPaimonDeployment, prepare_paused_paimon_deployment,
-};
-use novarocks_execution_contract::membership::CatalogManifest;
+use novarocks_paimon::role_binding::{PausedPaimonDeployment, prepare_paused_paimon_deployment};
 use novarocks_type_contract::CanonicalFactWriter;
 use novarocks_types::ClusterRole;
 use sha2::{Digest, Sha256};
@@ -132,6 +130,7 @@ pub struct PreparedRoleIcebergCatalog {
     pub handle: CatalogHandle,
     pub catalog: RoleIcebergCatalog,
     pub storage: Option<IcebergS3Deployment>,
+    pub parquet_use_column_index: bool,
 }
 
 #[derive(Clone)]
@@ -414,6 +413,7 @@ fn prepare_role_iceberg(
             handle: inputs.handle().clone(),
             catalog,
             storage,
+            parquet_use_column_index: inputs.parquet_use_column_index()?,
         },
     )))
 }

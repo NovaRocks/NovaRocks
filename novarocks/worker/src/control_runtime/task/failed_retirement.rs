@@ -30,7 +30,7 @@ use novarocks_control_runtime_core::{
     completion::Consumption,
     identity::{ConsumerId, ScopeId, WorkId},
 };
-use novarocks_worker_protocol::proposal_summary::{CutError, CutId};
+use novarocks_worker_decisions::proposal_summary::{CutError, CutId};
 use std::mem::ManuallyDrop;
 
 const CLASSES: usize = 9;
@@ -81,7 +81,7 @@ pub(crate) enum FailedTaskNeutral {
         _original: WorkerMessage,
     },
     Loading {
-        _original: [Option<novarocks_worker_protocol::participation::ParticipationInput>; 2],
+        _original: [Option<novarocks_worker_decisions::participation::ParticipationInput>; 2],
     },
 }
 /// Each variant contains an existing unique physical permission. The queue

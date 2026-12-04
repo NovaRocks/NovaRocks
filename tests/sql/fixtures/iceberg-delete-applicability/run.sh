@@ -36,10 +36,10 @@ while [[ $# -gt 0 ]]; do
     --namespace) namespace="$2"; shift 2 ;;
     --prefix) prefix="$2"; shift 2 ;;
     --output) output="$2"; shift 2 ;;
-    *) echo "usage: $0 --output DIR [--mode anomalies|positive|corpus|promotion|lineage|mutation-seed|mutation-check] [--lineage-phase mixed|historical|historical-check] [--lineage-seed-receipt FILE] [--mutation-seed-receipt FILE] [--namespace NAME] [--prefix NAME]" >&2; exit 2 ;;
+    *) echo "usage: $0 --output DIR [--mode anomalies|positive|corpus|promotion|manifest-pruning|lineage|mutation-seed|mutation-check] [--lineage-phase mixed|historical|historical-check] [--lineage-seed-receipt FILE] [--mutation-seed-receipt FILE] [--namespace NAME] [--prefix NAME]" >&2; exit 2 ;;
   esac
 done
-[[ "$mode" == anomalies || "$mode" == positive || "$mode" == corpus || "$mode" == promotion || "$mode" == lineage || "$mode" == mutation-seed || "$mode" == mutation-check ]] || { echo "Invalid mode: $mode" >&2; exit 2; }
+[[ "$mode" == anomalies || "$mode" == positive || "$mode" == corpus || "$mode" == manifest-pruning || "$mode" == promotion || "$mode" == lineage || "$mode" == mutation-seed || "$mode" == mutation-check ]] || { echo "Invalid mode: $mode" >&2; exit 2; }
 if [[ "$mode" == lineage ]]; then
   case "$lineage_phase" in
     mixed|historical|historical-check) ;;
@@ -92,13 +92,13 @@ import sys
 source, destination, namespace, prefix, mode, lineage_phase = sys.argv[1:]
 root = pathlib.Path(source)
 body = (root / "generate.scala").read_text()
-if mode in ("anomalies", "lineage"):
+if mode in ("anomalies", "manifest-pruning", "lineage"):
     body += "\n" + (root / "avro.scala").read_text()
 if mode == "lineage":
     body += "\n" + (root / "row_lineage.scala").read_text()
 elif mode in ("mutation-seed", "mutation-check"):
     body += "\n" + (root / "mutation.scala").read_text()
-elif mode in ("anomalies", "corpus", "promotion"):
+elif mode in ("anomalies", "corpus", "manifest-pruning", "promotion"):
     body += "\n" + (root / (mode + ".scala")).read_text()
 body += "\ntry {\n"
 body += f"  DeleteApplicabilityFixture.initialize(org.apache.spark.sql.SparkSession.active, {json.dumps(namespace)}, {json.dumps(prefix)})\n"
@@ -108,6 +108,8 @@ if mode == "anomalies":
     body += "  DeleteApplicabilityAnomalies.run(seeds)\n"
 elif mode == "corpus":
     body += "  DeleteApplicabilityCorpus.run()\n"
+elif mode == "manifest-pruning":
+    body += "  ManifestPruningFixture.run()\n"
 elif mode == "promotion":
     body += "  DeleteApplicabilityPromotion.run()\n"
 elif mode in ("mutation-seed", "mutation-check"):

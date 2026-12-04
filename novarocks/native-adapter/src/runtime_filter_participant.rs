@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native bridge for one attempt-scoped Worker runtime-filter participant.
+//! RPC bridge for one attempt-scoped Worker runtime-filter participant.
 //!
 //! Fragment sessions resolve only sealed Execution contracts. Backend keeps
 //! route authority, expected instances, reduction state, and subscriptions in
@@ -40,13 +40,13 @@ use crate::{
     BackendDataRuntime,
     runtime_filter_install::DecodedRuntimeFilterContribution,
     runtime_filter_rpc::{
-        BackendNativeContributionRouteIdentity, BackendNativeDeliveryRouteIdentity,
-        BackendNativeProducerInstanceRouteIdentity, BackendNativeRouteIdentity,
-        BackendNativeRuntimeFilterEnvelope, BackendRuntimeFilterEnvelopeIngress,
+        BackendRpcContributionRouteIdentity, BackendRpcDeliveryRouteIdentity,
+        BackendRpcProducerInstanceRouteIdentity, BackendRpcRouteIdentity,
+        BackendRuntimeFilterEnvelope, BackendRuntimeFilterEnvelopeIngress,
         runtime_filter_envelope_encoded_len,
     },
     runtime_filter_transport::{
-        BackendNativeRuntimeFilterTransportEnvelope, BackendRuntimeFilterEnvelopeSink,
+        BackendRpcRuntimeFilterTransportEnvelope, BackendRuntimeFilterEnvelopeSink,
         BackendRuntimeFilterRetryPolicy, BackendRuntimeFilterSinkCompletion,
         BackendRuntimeFilterSinkSubmitOutcome, BackendRuntimeFilterTransportFailureReason,
         GrpcRuntimeFilterEnvelopeSink,
@@ -75,16 +75,16 @@ use novarocks_worker::{
 const QUERY_UNAVAILABLE_REJECTION: &str = "runtime filter ingress rejected [query-unavailable]: runtime filter query is not active or in delivery grace";
 const ACK_UNSUPPORTED_REJECTION: &str = "runtime filter ingress rejected [ack-unsupported]: runtime filter ack ingress is not supported";
 const DELIVERY_REJECTION: &str = "runtime filter ingress rejected [artifact-delivery]: delivery violates the installed artifact contract";
-/// Native construction bridge injected by the Backend attempt owner.
+/// RPC construction bridge injected by the Backend attempt owner.
 ///
-/// This factory materializes only the Worker participant's sealed Native
+/// This factory materializes only the Worker participant's sealed RPC
 /// envelope/transport bridge. It owns neither the attempt registry nor the
 /// exact-context lookup used to decide which participant may receive a frame.
-pub struct NativeRuntimeFilterParticipantFactory {
+pub struct BackendRuntimeFilterParticipantFactory {
     runtime: BackendDataRuntime,
 }
 
-impl NativeRuntimeFilterParticipantFactory {
+impl BackendRuntimeFilterParticipantFactory {
     pub fn new(runtime: BackendDataRuntime) -> Self {
         Self { runtime }
     }
@@ -181,7 +181,7 @@ pub struct RuntimeFilterParticipant {
 struct AcceptedContributionRetryRendezvous {
     state: Mutex<AcceptedContributionRetryRendezvousState>,
     changed: Condvar,
-    claim: Mutex<Option<crate::test_controls::NativeFaultClaim>>,
+    claim: Mutex<Option<crate::test_controls::RpcFaultClaim>>,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -190,7 +190,7 @@ enum AcceptedContributionRetryRendezvousState {
     Idle,
     Armed {
         channel_id: RuntimeFilterChannelId,
-        route: BackendNativeContributionRouteIdentity,
+        route: BackendRpcContributionRouteIdentity,
     },
     DuplicateObserved,
 }
@@ -208,8 +208,8 @@ impl AcceptedContributionRetryRendezvous {
     fn arm(
         &self,
         channel_id: RuntimeFilterChannelId,
-        route: BackendNativeContributionRouteIdentity,
-        claim: crate::test_controls::NativeFaultClaim,
+        route: BackendRpcContributionRouteIdentity,
+        claim: crate::test_controls::RpcFaultClaim,
     ) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         *self.claim.lock().unwrap_or_else(|error| error.into_inner()) = Some(claim);
@@ -220,7 +220,7 @@ impl AcceptedContributionRetryRendezvous {
         &self,
         kind: BackendEnvelopeKind,
         channel_id: RuntimeFilterChannelId,
-        route: BackendNativeRouteIdentity,
+        route: BackendRpcRouteIdentity,
     ) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let AcceptedContributionRetryRendezvousState::Armed {
@@ -232,7 +232,7 @@ impl AcceptedContributionRetryRendezvous {
         };
         if kind == BackendEnvelopeKind::Contribution
             && channel_id == armed_channel_id
-            && route == BackendNativeRouteIdentity::Contribution(armed_route)
+            && route == BackendRpcRouteIdentity::Contribution(armed_route)
         {
             *state = AcceptedContributionRetryRendezvousState::DuplicateObserved;
             self.changed.notify_all();
@@ -385,7 +385,7 @@ impl RuntimeFilterParticipant {
 
     pub fn dispatch_envelope(
         &self,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let closed = self
             .dispatch_closed
@@ -412,7 +412,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_admitted_envelope(
         &self,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let kind = envelope.kind();
         let channel_id = envelope.channel_id();
@@ -445,8 +445,8 @@ impl RuntimeFilterParticipant {
     pub fn arm_accepted_contribution_retry_rendezvous(
         &self,
         channel_id: RuntimeFilterChannelId,
-        route: BackendNativeContributionRouteIdentity,
-        claim: crate::test_controls::NativeFaultClaim,
+        route: BackendRpcContributionRouteIdentity,
+        claim: crate::test_controls::RpcFaultClaim,
     ) {
         self.accepted_contribution_retry_rendezvous
             .arm(channel_id, route, claim);
@@ -462,7 +462,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_delivery_envelope(
         &self,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let Some(identity) = envelope.route_identity().as_delivery() else {
             return rejected(DELIVERY_REJECTION);
@@ -483,7 +483,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_producer_envelope(
         &self,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let Some(identity) = envelope.route_identity().as_contribution() else {
             return rejected(
@@ -520,7 +520,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_producer_failure(
         &self,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let Some(identity) = envelope.route_identity().as_producer_instance() else {
             return rejected(
@@ -602,7 +602,7 @@ impl RuntimeFilterParticipant {
 }
 
 impl BackendRuntimeFilterEnvelopeIngress for RuntimeFilterParticipant {
-    fn accept(&self, envelope: BackendNativeRuntimeFilterEnvelope) -> BackendIngressResult {
+    fn accept(&self, envelope: BackendRuntimeFilterEnvelope) -> BackendIngressResult {
         self.dispatch_envelope(envelope)
     }
 }
@@ -614,9 +614,8 @@ struct BackendParticipantOutbound {
     next_delivery_sequence: AtomicU64,
     observation: Arc<RuntimeFilterObservationEmitter>,
     memory_delivery: Option<RuntimeFilterWorkDelivery>,
-    pending_transport: Mutex<
-        BTreeMap<BackendNativeRouteIdentity, VecDeque<(BackendTransportEventIdentity, usize)>>,
-    >,
+    pending_transport:
+        Mutex<BTreeMap<BackendRpcRouteIdentity, VecDeque<(BackendTransportEventIdentity, usize)>>>,
 }
 
 impl BackendParticipantOutbound {
@@ -648,11 +647,11 @@ impl BackendParticipantOutbound {
         local_partition_count: u32,
         contribution: novarocks_execution::runtime_filter::RuntimeFilterContribution,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let envelope = BackendNativeRuntimeFilterEnvelope::new(
+        let envelope = BackendRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Contribution,
             self.install.participant(),
             channel_id,
-            BackendNativeRouteIdentity::contribution(BackendNativeContributionRouteIdentity::new(
+            BackendRpcRouteIdentity::contribution(BackendRpcContributionRouteIdentity::new(
                 binding_id,
                 task_key,
                 partition,
@@ -688,11 +687,11 @@ impl BackendParticipantOutbound {
         sequence: novarocks_execution::runtime_filter::ProducerSequence,
         local_partition_count: u32,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let envelope = BackendNativeRuntimeFilterEnvelope::new(
+        let envelope = BackendRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::ProducerClosed,
             self.install.participant(),
             channel_id,
-            BackendNativeRouteIdentity::contribution(BackendNativeContributionRouteIdentity::new(
+            BackendRpcRouteIdentity::contribution(BackendRpcContributionRouteIdentity::new(
                 binding_id,
                 task_key,
                 partition,
@@ -726,12 +725,12 @@ impl BackendParticipantOutbound {
         task_key: UniqueId,
         reason: novarocks_execution::runtime_filter::RuntimeFilterProducerFailure,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let envelope = BackendNativeRuntimeFilterEnvelope::new(
+        let envelope = BackendRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::ProducerUnavailable,
             self.install.participant(),
             channel_id,
-            BackendNativeRouteIdentity::producer_instance(
-                BackendNativeProducerInstanceRouteIdentity::new(binding_id, task_key),
+            BackendRpcRouteIdentity::producer_instance(
+                BackendRpcProducerInstanceRouteIdentity::new(binding_id, task_key),
             ),
             None,
             None,
@@ -752,7 +751,7 @@ impl BackendParticipantOutbound {
         channel_id: novarocks_execution::runtime_filter::RuntimeFilterChannelId,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
         kind: BackendEnvelopeKind,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
     ) -> Result<(), RuntimeFilterContractViolation> {
         let decision = match self
             .install
@@ -797,12 +796,12 @@ impl BackendParticipantOutbound {
         delivery: &BackendMaterializedDelivery,
         route_edge_id: novarocks_worker::runtime_filter::domain::BackendRouteEdgeId,
         sequence: novarocks_worker::runtime_filter::domain::BackendTransportSequence,
-    ) -> Result<BackendNativeRuntimeFilterEnvelope, RuntimeFilterContractViolation> {
-        BackendNativeRuntimeFilterEnvelope::new(
+    ) -> Result<BackendRuntimeFilterEnvelope, RuntimeFilterContractViolation> {
+        BackendRuntimeFilterEnvelope::new(
             delivery.kind(),
             self.install.participant(),
             delivery.channel_id(),
-            BackendNativeRouteIdentity::delivery(BackendNativeDeliveryRouteIdentity::new(
+            BackendRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
                 route_edge_id,
                 sequence,
             )),
@@ -825,7 +824,7 @@ impl BackendParticipantOutbound {
     fn dispatch_remote_envelope_decision(
         &self,
         decision: &BackendRouteDecision,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
     ) -> Result<(), RuntimeFilterContractViolation> {
         for route in decision.remote_routes() {
@@ -837,7 +836,7 @@ impl BackendParticipantOutbound {
     fn submit_remote(
         &self,
         route: novarocks_worker::runtime_filter::domain::BackendRemoteRoute,
-        envelope: BackendNativeRuntimeFilterEnvelope,
+        envelope: BackendRuntimeFilterEnvelope,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
     ) -> Result<(), RuntimeFilterContractViolation> {
         self.drain_transport_completions();
@@ -853,10 +852,7 @@ impl BackendParticipantOutbound {
             .map_err(|error| outbound_violation(error.to_string()))?;
         let route_identity = *envelope.route_identity();
         let prepare = || {
-            BackendNativeRuntimeFilterTransportEnvelope::new(
-                Arc::new(envelope),
-                self.transport_policy,
-            )
+            BackendRpcRuntimeFilterTransportEnvelope::new(Arc::new(envelope), self.transport_policy)
         };
         let envelope = match &self.memory_delivery {
             Some(delivery) => delivery.prepare(prepare).map_err(|cause| {
@@ -1160,7 +1156,7 @@ mod tests {
         fn try_send(
             &self,
             _route: BackendRemoteRoute,
-            envelope: BackendNativeRuntimeFilterTransportEnvelope,
+            envelope: BackendRpcRuntimeFilterTransportEnvelope,
         ) -> BackendRuntimeFilterSinkSubmitOutcome {
             let (envelope, _) = envelope.into_parts();
             let result = self.target.dispatch_envelope((*envelope).clone());
@@ -1199,7 +1195,7 @@ mod tests {
         fn try_send(
             &self,
             _route: BackendRemoteRoute,
-            _envelope: BackendNativeRuntimeFilterTransportEnvelope,
+            _envelope: BackendRpcRuntimeFilterTransportEnvelope,
         ) -> BackendRuntimeFilterSinkSubmitOutcome {
             BackendRuntimeFilterSinkSubmitOutcome::Submitted
         }
@@ -1976,10 +1972,7 @@ mod tests {
 
     fn inbound_contribution_participant(
         observer: Option<Arc<dyn BackendRuntimeFilterEventObserver>>,
-    ) -> (
-        Arc<RuntimeFilterParticipant>,
-        BackendNativeRuntimeFilterEnvelope,
-    ) {
+    ) -> (Arc<RuntimeFilterParticipant>, BackendRuntimeFilterEnvelope) {
         let fixture = BackendRuntimeFilterFixture::membership();
         let identity = fixture.identity();
         let producer = fixture.producer_contract();
@@ -2068,18 +2061,16 @@ mod tests {
         .expect("aggregator participant");
         let contribution = fixture.membership_contribution();
         let envelope = {
-            BackendNativeRuntimeFilterEnvelope::new(
+            BackendRuntimeFilterEnvelope::new(
                 BackendEnvelopeKind::Contribution,
                 identity,
                 producer.channel_id(),
-                BackendNativeRouteIdentity::contribution(
-                    BackendNativeContributionRouteIdentity::new(
-                        producer.binding_id(),
-                        source_instance,
-                        novarocks_execution::runtime_filter::PartitionId::new(0),
-                        novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(0),
-                    ),
-                ),
+                BackendRpcRouteIdentity::contribution(BackendRpcContributionRouteIdentity::new(
+                    producer.binding_id(),
+                    source_instance,
+                    novarocks_execution::runtime_filter::PartitionId::new(0),
+                    novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(0),
+                )),
                 Some(BackendProducerOpenMetadata::try_new(1).expect("producer open")),
                 None,
                 contribution.contract_digest(),
@@ -2305,11 +2296,11 @@ mod tests {
             4096,
         )
         .expect("unavailable artifact frame");
-        let envelope = BackendNativeRuntimeFilterEnvelope::new(
+        let envelope = BackendRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Unavailable,
             identity,
             producer.channel_id(),
-            BackendNativeRouteIdentity::delivery(BackendNativeDeliveryRouteIdentity::new(
+            BackendRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
                 edge_id,
                 novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(1),
             )),
@@ -2342,7 +2333,7 @@ mod session_rendezvous_tests {
         let mut fixture = controlled("runtime-filter-contribution-ack-drop-rendezvous");
         let kind=novarocks_failpoint::QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous;
         novarocks_failpoint::target_binding::StatementExecutionBinding::new(
-            "native-tests".into(),
+            "rpc-tests".into(),
             fixture.token.clone(),
             0,
             fixture.process,
@@ -2362,7 +2353,7 @@ mod session_rendezvous_tests {
             .unwrap()
             .unwrap();
         let rendezvous = Arc::new(AcceptedContributionRetryRendezvous::new());
-        let route = BackendNativeContributionRouteIdentity::new(
+        let route = BackendRpcContributionRouteIdentity::new(
             novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(1),
             UniqueId::new(3, 5),
             novarocks_execution::runtime_filter::PartitionId::new(0),

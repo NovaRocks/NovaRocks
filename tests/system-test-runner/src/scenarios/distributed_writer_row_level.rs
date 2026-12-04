@@ -181,7 +181,7 @@ pub(super) fn run(
         context.action(format!(
             "check logical row-level write contracts with requested DOP {dop}"
         ));
-        control.execute(format!("SET SESSION pipeline_dop = {dop}"))?;
+        control.execute(format!("SET SESSION novarocks_pipeline_dop = {dop}"))?;
         mixed_actions(
             context,
             control,
@@ -796,7 +796,7 @@ fn partition_replacement_after_spec_evolution(
         ))?;
     // Singleton applies only to this tiny fixture's seeding. Actual file
     // observations prove its shape; the tested mutation restores DOP below.
-    control.execute("SET SESSION pipeline_dop = 1")?;
+    control.execute("SET SESSION novarocks_pipeline_dop = 1")?;
     let seed_result = control.execute(format!(
         "INSERT INTO {table} SELECT sequential_number,sequential_number,0 \
              FROM TABLE(sequence(1,3)) ORDER BY sequential_number"
@@ -857,7 +857,7 @@ fn partition_replacement_after_spec_evolution(
         current_spec != old_spec,
         "merge-on-read: fixture did not establish different old/current partition specs: {evolved_files:?}"
     );
-    control.execute(format!("SET SESSION pipeline_dop={dop}"))?;
+    control.execute(format!("SET SESSION novarocks_pipeline_dop={dop}"))?;
     // Iceberg bucket[8] for BIGINT 11 and 21 is respectively 7 and 1.
     // Both moved rows come from the same observed old file, while row 3
     // remains an untouched peer in that file and row 4 is outside it.

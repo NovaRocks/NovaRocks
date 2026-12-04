@@ -47,7 +47,7 @@ use crate::scenario::{
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::iceberg_delete_applicability::{CATALOG, delete_launch_config};
 use super::mv_uea7::require_preconfigured_catalog;
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use super::writer_statement_actor::{WriterActor, combine};
 
 const RETRIES: usize = 3;
@@ -117,11 +117,11 @@ impl Scenario for ManagedOutputStorage {
         let mut declaration =
             super::declarations::for_module("managed_output_storage", self.name(), true);
         declaration.basis = Some(
-            "Fresh native 1FE+3BE, a private REST catalog and an exclusive scratch range on the ready shared MinIO publication. Input and cleanup belong to this invocation.",
+            "Fresh 1FE+3BE, a private REST catalog and an exclusive scratch range on the ready shared MinIO publication. Input and cleanup belong to this invocation.",
         );
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
-            detail: "requires a ready shared MinIO publication, isolated REST scratch, and native 1FE+3BE",
+            detail: "requires a ready shared MinIO publication, isolated REST scratch, and 1FE+3BE",
         });
         declaration
     }
@@ -213,8 +213,8 @@ impl Scenario for ManagedOutputStorage {
             .build()?;
         context.action("probe conditional single and multipart creation on real MinIO");
         runtime.block_on(probe_storage(fixture))?;
-        context.action("exercise native INSERT, CTAS and DV materialization on the same store");
-        native_writes(fixture, context, &self.observations, &runtime)
+        context.action("exercise INSERT, CTAS and DV materialization on the same store");
+        writes(fixture, context, &self.observations, &runtime)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -674,7 +674,7 @@ fn cancel_ctas(context: &mut ScenarioContext, observations: &SqlIntentOwner) -> 
     let outcome = actor.settle(context, terminal)?;
     ensure!(
         matches!(outcome, Err(StatementFailure::Trino(_))),
-        "native canceled CTAS did not reach a public SQL terminal"
+        "canceled CTAS did not reach a public SQL terminal"
     );
     Ok(())
 }
@@ -734,12 +734,10 @@ async fn alter_fixture_object(
     let op = access.operator();
     let relative = access.paths()[0].operator_relative_path();
     let metadata = op.stat(relative).await?;
-    let original_marker = metadata
-        .user_metadata()
-        .context("native create marker absent")?;
+    let original_marker = metadata.user_metadata().context("create marker absent")?;
     ensure!(
         original_marker.contains_key(MARKER_ID) && original_marker.contains_key(MARKER_IDENTITY),
-        "native write did not use an exact create marker"
+        "write did not use an exact create marker"
     );
     match fault {
         ReadbackFault::ForeignSameBytes => {
@@ -759,7 +757,7 @@ async fn alter_fixture_object(
                 );
             }
             let mut data = op.read(relative).await?.to_vec();
-            *data.first_mut().context("native staged parquet is empty")? ^= 1;
+            *data.first_mut().context("staged parquet is empty")? ^= 1;
             op.write_with(relative, data)
                 .user_metadata(original_marker.clone())
                 .await?;
@@ -814,7 +812,7 @@ fn run_readback_fault(
     let outcome = actor.settle(context, terminal)?;
     ensure!(
         matches!(outcome, Err(StatementFailure::Trino(_))),
-        "native managed create with {fault:?} did not fail through the SQL owner"
+        "managed create with {fault:?} did not fail through the SQL owner"
     );
     path.context("readback fault did not observe the exact object path")
 }
@@ -839,7 +837,7 @@ fn check_readback_exit(
             .any(|event| event.operation == S3Operation::Head
                 && event.status == Some(200)
                 && event.upstream_response_complete),
-        "native write did not observe the actual readback status for {fault:?}: {events:?}"
+        "write did not observe the actual readback status for {fault:?}: {events:?}"
     );
     let cleanup = events
         .iter()
@@ -850,7 +848,7 @@ fn check_readback_exit(
         ReadbackFault::ForeignSameBytes => {
             ensure!(
                 cleanup.is_empty() && fixture.rest.object_exists(&uri)?,
-                "native cleanup deleted or tried to own the foreign object"
+                "cleanup deleted or tried to own the foreign object"
             );
             runtime.block_on(async {
                 let cfg = config(fixture, &fixture.rest.endpoints().minio_endpoint);
@@ -863,12 +861,12 @@ fn check_readback_exit(
                     metadata
                         .user_metadata()
                         .is_none_or(|map| !map.contains_key(MARKER_ID)),
-                    "foreign replacement unexpectedly regained the native ownership marker"
+                    "foreign replacement unexpectedly regained the ownership marker"
                 );
                 let actual = op.read(path).await?.to_bytes();
                 ensure!(
                     original_hash == Some(sha256(&actual).as_str()),
-                    "native failure path changed the foreign object's bytes"
+                    "failure path changed the foreign object's bytes"
                 );
                 Ok::<_, anyhow::Error>(())
             })?;
@@ -883,7 +881,7 @@ fn check_readback_exit(
                     .iter()
                     .any(|event| event.status == Some(204) && event.upstream_response_complete)
                 && !fixture.rest.object_exists(&uri)?,
-            "native owner failed to read back and retire its known-owned mismatching output",
+            "owner failed to read back and retire its known-owned mismatching output",
         ),
         ReadbackFault::OwnedReadRejected => {
             let head = events
@@ -894,7 +892,7 @@ fn check_readback_exit(
                         && event.upstream_response_complete
                         && event.status == Some(200)
                 })
-                .context("native readback refusal did not pause the original successful HEAD")?;
+                .context("readback refusal did not pause the original successful HEAD")?;
             let rejected = events[head + 1..]
                 .iter()
                 .position(|event| {
@@ -911,14 +909,14 @@ fn check_readback_exit(
                         && event.status == Some(204)
                         && event.upstream_response_complete
                 }) && !fixture.rest.object_exists(&uri)?,
-                "native owner did not retire its known-owned output after GET refusal"
+                "owner did not retire its known-owned output after GET refusal"
             );
         }
     }
     Ok(json!({"fault":format!("{fault:?}"),"http":events}))
 }
 
-fn native_writes(
+fn writes(
     fixture: &Fixture,
     context: &mut ScenarioContext,
     observations: &SqlIntentOwner,
@@ -928,7 +926,7 @@ fn native_writes(
     let mut sql = SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
     require_preconfigured_catalog(&mut sql, CATALOG, context.deadline())?;
     sql.execute(format!("CREATE SCHEMA {CATALOG}.managed_objects"))?;
-    sql.execute("SET SESSION pipeline_dop = 1")?;
+    sql.execute("SET SESSION novarocks_pipeline_dop = 1")?;
     let table = format!("{CATALOG}.{SOURCE}");
     sql.execute(format!("CREATE TABLE {table} (id BIGINT) WITH (format_version = 3, extra_properties = MAP(ARRAY['write.row-lineage', 'novarocks.update.mode'], ARRAY['true', 'merge-on-read']))"))?;
     sql::expect_update_count(
@@ -937,11 +935,11 @@ fn native_writes(
     )?;
     let seed = live_paths(&mut sql, &table)?;
     let [first] = seed.as_slice() else {
-        anyhow::bail!("native seed did not write exactly one file")
+        anyhow::bail!("seed did not write exactly one file")
     };
     let (dir, _) = first
         .rsplit_once('/')
-        .context("native seed file has no directory")?;
+        .context("seed file has no directory")?;
     let prefix = format!("{}/", dir.replacen("s3://", "/", 1));
     let start = fixture.proxy.events().len();
     fixture
@@ -957,7 +955,7 @@ fn native_writes(
         .filter(|event| event.downstream_response_dropped)
         .collect::<Vec<_>>();
     let [dropped] = dropped.as_slice() else {
-        anyhow::bail!("expected one actual lost native INSERT ACK")
+        anyhow::bail!("expected one actual lost INSERT ACK")
     };
     let path = &dropped.object_path;
     let insert_events = events[start..]
@@ -970,7 +968,7 @@ fn native_writes(
     let marker = dropped
         .create_marker
         .as_ref()
-        .context("native PUT omitted its creation marker")?;
+        .context("PUT omitted its creation marker")?;
     let digest = runtime.block_on(async {
         let cfg = config(fixture, &fixture.rest.endpoints().minio_endpoint);
         let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
@@ -978,18 +976,16 @@ fn native_writes(
         let op = access.operator();
         let relative = access.paths()[0].operator_relative_path();
         let metadata = op.stat(relative).await?;
-        let observed = metadata
-            .user_metadata()
-            .context("native object marker absent")?;
+        let observed = metadata.user_metadata().context("object marker absent")?;
         ensure!(
             observed.get(MARKER_ID) == Some(&marker.id)
                 && observed.get(MARKER_IDENTITY) == Some(&marker.identity),
-            "independent MinIO marker differs from the original native PUT"
+            "independent MinIO marker differs from the original PUT"
         );
         let bytes = op.read(relative).await?.to_bytes();
         ensure!(
             bytes.len() as u64 == metadata.content_length(),
-            "independent native content length differs"
+            "independent content length differs"
         );
         Ok::<_, anyhow::Error>(sha256(&bytes))
     })?;
@@ -1000,31 +996,31 @@ fn native_writes(
                 && event.status == Some(200)
                 && event.upstream_response_complete
         })
-        .context("native lost-ACK INSERT has no successful ownership HEAD")?;
+        .context("lost-ACK INSERT has no successful ownership HEAD")?;
     ensure!(
         insert_events[head + 1..].iter().any(|event| {
             event.operation == S3Operation::Get
                 && event.upstream_response_complete
                 && event.readback_sha256.as_deref() == Some(digest.as_str())
         }),
-        "native lost-ACK INSERT did not read back its independently verified content"
+        "lost-ACK INSERT did not read back its independently verified content"
     );
     ensure!(
         live_paths(&mut sql, &table)?.contains(&location)
             && fixture.rest.object_exists(&location)?,
-        "lost-ACK native INSERT object is absent from publication or storage"
+        "lost-ACK INSERT object is absent from publication or storage"
     );
     ensure!(
         sql::integer_column(&sql.execute(format!("SELECT id FROM {table} ORDER BY id"))?)?
             == [1, 2, 3, 4],
-        "native lost-ACK INSERT changed the committed row bag"
+        "lost-ACK INSERT changed the committed row bag"
     );
     let landed = sql.execute(format!(
         "SELECT _file FROM {table} WHERE id BETWEEN 2 AND 4 GROUP BY _file"
     ))?;
     ensure!(
         landed.rows == [vec![sql::TrinoValue::Text(location)]],
-        "the selected native INSERT rows must share the one original lost-ACK file"
+        "the selected INSERT rows must share the one original lost-ACK file"
     );
 
     let mut readback_faults = Vec::new();
@@ -1073,7 +1069,7 @@ fn native_writes(
     let outcome = actor.settle(context, terminal)?;
     ensure!(
         matches!(outcome, Err(StatementFailure::Trino(_))),
-        "native faulted CTAS did not fail through the SQL owner"
+        "faulted CTAS did not fail through the SQL owner"
     );
     let fault_hit =
         (0..context.handle().be_count()).try_fold(false, |hit, index| -> Result<bool> {
@@ -1121,7 +1117,7 @@ fn native_writes(
     ensure!(
         sql::integer_column(&sql.execute(format!("SELECT id FROM {table} ORDER BY id"))?)?
             == [1, 4],
-        "native DV replacement changed the committed row bag"
+        "DV replacement changed the committed row bag"
     );
     let vectors = sql::integer_column(&sql.execute(format!(
         "SELECT record_count FROM {metadata} WHERE content=1 AND file_format='PUFFIN'",
@@ -1129,7 +1125,7 @@ fn native_writes(
     ))?)?;
     ensure!(
         vectors == [2],
-        "native DV did not publish exactly one current vector with both positions: {vectors:?}"
+        "DV did not publish exactly one current vector with both positions: {vectors:?}"
     );
     let events = fixture.proxy.events();
     let dv_puts = events[before_dv..]
@@ -1155,9 +1151,9 @@ fn native_writes(
     ensure!(
         sql::integer_column(&sql.execute(format!("SELECT id FROM {table} ORDER BY id"))?)?
             == [1, 4, 5],
-        "native follow-up INSERT did not preserve prior committed rows"
+        "follow-up INSERT did not preserve prior committed rows"
     );
-    await_resource_convergence(context, &baseline, "managed output native writes")?;
+    await_resource_convergence(context, &baseline, "managed output writes")?;
     for (uri, expected) in &unconfirmed_writer_output {
         ensure!(
             object_digest(fixture, runtime, uri)? == *expected,
@@ -1166,7 +1162,7 @@ fn native_writes(
     }
 
     std::fs::write(
-        fixture.root.join("managed-output-native.json"),
+        fixture.root.join("managed-output.json"),
         serde_json::to_vec_pretty(
             &json!({"insert_lost_ack":{"sha256":digest,"http":insert_events},"ctas_sealed_objects":unconfirmed_writer_output,"canceled_ctas_cleaned_objects":canceled_staged,"dv_conditional_puts":dv_puts,"final_rows":[1,4,5]}),
         )?,

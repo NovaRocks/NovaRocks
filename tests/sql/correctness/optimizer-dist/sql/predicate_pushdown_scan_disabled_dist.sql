@@ -26,22 +26,22 @@ INSERT INTO ${case_db}.predicate_pushdown_scan_disabled_dist_t VALUES
     ROW(20, 200),
     ROW(30, 300);
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- @skip_result_check=true
 -- @result_not_contains=:FILTER
 -- @result_contains=predicates:
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT payload
 FROM ${case_db}.predicate_pushdown_scan_disabled_dist_t
 WHERE k > 10;
 
-SET SESSION disable_optimizer_rules = 'PushDownPredicateScan';
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan';
 
 -- @skip_result_check=true
 -- @result_contains=:FILTER
 -- @result_contains=predicate:
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT payload
 FROM ${case_db}.predicate_pushdown_scan_disabled_dist_t
 WHERE k > 10;
@@ -51,4 +51,4 @@ FROM ${case_db}.predicate_pushdown_scan_disabled_dist_t
 WHERE k > 10
 ORDER BY payload;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

@@ -18,7 +18,7 @@
 //! Shared-client session effects and exact pre-GET statement observation.
 //! Literal DML counts come from this finite input, independently of the wire.
 
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::{
     actors::sql,
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -81,7 +81,7 @@ impl Scenario for SharedSqlClient {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "shared SQL client requires native 1FE+3BE"
+            "shared SQL client requires 1FE+3BE"
         );
         let path = context.scenario_root().join("shared-client-warehouse");
         let registration = resource_registration::register(
@@ -110,7 +110,7 @@ impl Scenario for SharedSqlClient {
                 "CREATE CATALOG has no count or columns"
             );
             client.execute("CREATE SCHEMA trc3_client.ns")?;
-            client.execute("SET SESSION query_timeout = 30")?;
+            client.execute("SET SESSION query_max_run_time = '30s'")?;
             client.execute("USE trc3_client.ns")?;
             ensure!(
                 client.session().catalog.as_deref() == Some("trc3_client")
@@ -118,9 +118,9 @@ impl Scenario for SharedSqlClient {
                     && client
                         .session()
                         .properties
-                        .get("query_timeout")
+                        .get("query_max_run_time")
                         .map(String::as_str)
-                        == Some("30"),
+                        == Some("30s"),
                 "successful session effects were not applied: {:?}",
                 client.session()
             );
@@ -298,7 +298,7 @@ fn refused_arm_cancels_unstarted(
         }
     };
     ensure!(
-        format!("{refusal:#}").contains("SQL differs from its frozen Native submission"),
+        format!("{refusal:#}").contains("SQL differs from its frozen Submission"),
         "unexpected arm refusal: {refusal:#}"
     );
     let oracle = crate::actors::trino_protocol::TrinoClient::new(

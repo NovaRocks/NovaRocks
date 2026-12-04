@@ -36,9 +36,9 @@ INSERT INTO ${case_db}.g3_ro_left  VALUES ROW(1, 10), ROW(2, 20);
 INSERT INTO ${case_db}.date_dim VALUES ROW(1, 100), ROW(3, 300);
 ANALYZE ${case_db}.g3_ro_left;
 ANALYZE ${case_db}.date_dim;
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, b.w, ROW_NUMBER() OVER (PARTITION BY a.k ORDER BY a.v NULLS FIRST) AS rn
 FROM ${case_db}.g3_ro_left a
 RIGHT OUTER JOIN ${case_db}.date_dim b ON a.k = b.k;
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

@@ -48,8 +48,8 @@ impl fmt::Display for ConnectorTableFormatVersionUnsupported {
 
 impl std::error::Error for ConnectorTableFormatVersionUnsupported {}
 
-impl novarocks_failure_contract::FailureProjection for ConnectorTableFormatVersionUnsupported {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for ConnectorTableFormatVersionUnsupported {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         ConnectorErrorKind::Unsupported.failure_fact()
     }
 }
@@ -72,7 +72,7 @@ pub enum ConnectorTableObjectBindingFailure {
 enum ConnectorErrorCause {
     Domain {
         kind: ConnectorErrorKind,
-        source: novarocks_failure_contract::SharedFailureCause,
+        source: novarocks_failure_types::SharedFailureCause,
     },
     Kind(ConnectorErrorKind),
     ObservedCancellation,
@@ -86,7 +86,7 @@ pub struct ConnectorError {
     message: String,
     retryable_before_progress: bool,
     cleanup_context: Option<String>,
-    public_failure_detail: Option<novarocks_failure_contract::BoundedDetail>,
+    public_failure_detail: Option<novarocks_failure_types::BoundedDetail>,
 }
 
 impl ConnectorError {
@@ -118,13 +118,9 @@ impl ConnectorError {
     /// descriptive; neutral classification and quantities come from that cause.
     pub fn from_domain<E>(kind: ConnectorErrorKind, cause: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_contract::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
-        let source = novarocks_failure_contract::SharedFailureCause::new(cause);
+        let source = novarocks_failure_types::SharedFailureCause::new(cause);
         Self {
             message: source.detail().to_owned(),
             cause: ConnectorErrorCause::Domain { kind, source },
@@ -139,14 +135,9 @@ impl ConnectorError {
     /// this construction, not the arbitrary formatting path in from_domain.
     pub fn from_domain_static<E>(kind: ConnectorErrorKind, cause: E, detail: &'static str) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_contract::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
-        let source =
-            novarocks_failure_contract::SharedFailureCause::from_static_detail(cause, detail);
+        let source = novarocks_failure_types::SharedFailureCause::from_static_detail(cause, detail);
         Self {
             message: source.detail().to_owned(),
             cause: ConnectorErrorCause::Domain { kind, source },
@@ -164,9 +155,8 @@ impl ConnectorError {
         detail: &'static str,
     ) -> Result<usize, novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
         use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
-        let record =
-            arc_layout(novarocks_failure_contract::SharedFailureCause::record_layout::<E>())?;
-        let text = novarocks_failure_contract::BoundedDetail::truncating_backing_len(detail);
+        let record = arc_layout(novarocks_failure_types::SharedFailureCause::record_layout::<E>())?;
+        let text = novarocks_failure_types::BoundedDetail::truncating_backing_len(detail);
         text.checked_mul(2)
             .and_then(|bytes| record.size().checked_add(bytes))
             .ok_or(LayoutResourceError::Arithmetic)
@@ -223,7 +213,7 @@ impl ConnectorError {
     /// Only an author that knows the message is public may opt in. Kind,
     /// length, and a foreign error's Display are never evidence of that fact.
     pub fn with_public_failure_detail(mut self) -> Self {
-        self.public_failure_detail = Some(novarocks_failure_contract::BoundedDetail::truncating(
+        self.public_failure_detail = Some(novarocks_failure_types::BoundedDetail::truncating(
             &self.message,
         ));
         self
@@ -234,7 +224,7 @@ impl ConnectorError {
     pub fn public_failure_detail(&self) -> Option<&str> {
         self.public_failure_detail
             .as_ref()
-            .map(novarocks_failure_contract::BoundedDetail::as_str)
+            .map(novarocks_failure_types::BoundedDetail::as_str)
     }
 
     /// Extend a diagnostic without rebuilding its classification, retry or
@@ -373,11 +363,9 @@ mod tests {
 }
 
 /// Connector facts stay separate from SQL login and SQL authorization facts.
-impl novarocks_failure_contract::FailureProjection for ConnectorError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{
-            FailureClass as Class, FailureFact, FailureReason, domain,
-        };
+impl novarocks_failure_types::FailureProjection for ConnectorError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass as Class, FailureFact, FailureReason, domain};
         if let ConnectorErrorCause::Domain { source, .. } = &self.cause {
             return source.failure_fact();
         }
@@ -413,11 +401,9 @@ impl novarocks_failure_contract::FailureProjection for ConnectorError {
 }
 
 /// A closed kind's fact does not require allocating a diagnostic carrier.
-impl novarocks_failure_contract::FailureProjection for ConnectorErrorKind {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{
-            FailureClass as Class, FailureFact, FailureReason, domain,
-        };
+impl novarocks_failure_types::FailureProjection for ConnectorErrorKind {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass as Class, FailureFact, FailureReason, domain};
         let (class, code) = match self {
             ConnectorErrorKind::InvalidRequest => (Class::Data, 1),
             ConnectorErrorKind::NotFound => (Class::Dependency, 2),
@@ -446,10 +432,10 @@ impl novarocks_failure_contract::FailureProjection for ConnectorErrorKind {
 #[cfg(test)]
 mod failure_projection_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureClass, FailureProjection};
+    use novarocks_failure_types::{FailureClass, FailureProjection};
     #[test]
     fn caller_stop_observations_preserve_the_original_connector_fact_and_detail() {
-        use novarocks_failure_contract::{FailureEvidence, SharedFailureCause};
+        use novarocks_failure_types::{FailureEvidence, SharedFailureCause};
         for error in [
             ConnectorError::observed_cancellation("caller stop"),
             ConnectorError::observed_deadline("caller deadline"),
@@ -490,7 +476,7 @@ mod failure_projection_tests {
         assert_eq!(wrapper.failure_fact(), fact);
         let preserved = std::error::Error::source(&wrapper)
             .unwrap()
-            .downcast_ref::<novarocks_failure_contract::SharedFailureCause>()
+            .downcast_ref::<novarocks_failure_types::SharedFailureCause>()
             .unwrap();
         assert_eq!(preserved.downcast_ref::<ConnectorError>(), Some(&source));
     }
@@ -513,7 +499,7 @@ mod failure_projection_tests {
 #[cfg(test)]
 mod identity_source_tests {
     use super::*;
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
     #[test]
     fn diagnostic_context_keeps_identity_reason_source_and_permanent_rejection() {
         let source = ConnectorIdentityError::InvalidWriteTargetOrdinal;
@@ -537,7 +523,7 @@ mod identity_source_tests {
 #[cfg(test)]
 mod domain_source_tests {
     use super::*;
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureClass, FailureFact, FailureProjection, FailureReason, domain,
     };
     use std::error::Error;
@@ -663,18 +649,18 @@ mod domain_source_tests {
         assert_eq!(error.public_failure_detail(), None);
         let fact = error.failure_fact();
         let public = error.with_public_failure_detail();
-        let expected = novarocks_failure_contract::BoundedDetail::truncating(public.message());
+        let expected = novarocks_failure_types::BoundedDetail::truncating(public.message());
         assert_eq!(public.public_failure_detail(), Some(expected.as_str()));
         assert!(
             public.public_failure_detail().unwrap().len()
-                <= novarocks_failure_contract::DIAGNOSTIC_MAX_BYTES
+                <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES
         );
         assert_eq!(public.failure_fact(), fact);
     }
 
     #[test]
     fn fixed_domain_quote_covers_actual_record_and_both_owned_diagnostics() {
-        use novarocks_failure_contract::{BoundedDetail, SharedFailureCause};
+        use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
         use novarocks_type_contract::owned_resources::layout::arc_layout;
         const DETAIL: &str = "fixed caller-safe diagnostic";
         let error = ConnectorError::from_domain_static(

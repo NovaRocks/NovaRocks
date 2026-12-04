@@ -415,7 +415,7 @@ impl FinalizationWork for HadoopHintFinalization {
     }
 }
 
-fn supports_native_install(access: &novarocks_fs::FsAccessHandle) -> bool {
+fn supports_install(access: &novarocks_fs::FsAccessHandle) -> bool {
     access
         .operator()
         .info()
@@ -424,7 +424,7 @@ fn supports_native_install(access: &novarocks_fs::FsAccessHandle) -> bool {
 }
 
 impl HadoopFileSystemCatalog {
-    pub(crate) fn supports_native_update_install(
+    pub(crate) fn supports_update_install(
         &self,
         metadata_location: &str,
         request: &ConnectorRequestContext,
@@ -433,7 +433,7 @@ impl HadoopFileSystemCatalog {
         let access = original_binding(self, request)?
             .resolve_access(metadata_location)
             .map_err(connector_error)?;
-        Ok(supports_native_install(&access))
+        Ok(supports_install(&access))
     }
 
     pub(crate) fn prepare_namespace_publication(
@@ -530,7 +530,7 @@ impl HadoopFileSystemCatalog {
         let access = original
             .resolve_access(&install.location)
             .map_err(connector_error)?;
-        if !supports_native_install(&access) {
+        if !supports_install(&access) {
             return Err(Error::new(
                 ErrorKind::FeatureUnsupported,
                 "Hadoop storage lacks native conditional install",

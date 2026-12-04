@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
-use novarocks_query_application::cpu::{
+use novarocks_query::cpu::{
     QueryBlockingExecutorConfig, QueryBlockingExecutorOwner, QueryBlockingOriginal,
     QueryBlockingOriginalExecutor, QueryBlockingPreparedJob, QueryBlockingReceipt,
     QueryBlockingReservation,
 };
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptOutcome, CommitOutcome, Key, Precondition, StateStore, StateStoreBlockingOrigin,
     StateStoreExecutionPort, StateStoreOpenRequest, StateStoreOriginalOpen,
     StateStoreProviderFactory, StateStoreProviderInstance, Value,
@@ -618,7 +618,7 @@ async fn original_commit_retains_same_physical_panic_while_actual_evidence_keeps
         .expect("original physical panic");
     assert!(
         first
-            .downcast_ref::<novarocks_query_application::cpu::QueryBlockingFailure>()
+            .downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
             .is_some()
     );
     assert_eq!(first, transaction.original_failure().unwrap());
@@ -639,7 +639,7 @@ async fn original_commit_retains_same_physical_panic_while_actual_evidence_keeps
     assert_eq!(lock(&cell.health).as_ref().unwrap(), &first);
     assert_eq!(
         first.failure_fact().class(),
-        novarocks_failure_contract::FailureClass::Unexpected
+        novarocks_failure_types::FailureClass::Unexpected
     );
     drop(cell);
     let mut read = rig
@@ -710,12 +710,12 @@ async fn withdrawn_cancel_cannot_hide_later_close_or_evidence_physical_panic() {
             .expect("settlement raw health is mandatory");
         assert!(
             health
-                .downcast_ref::<novarocks_query_application::cpu::QueryBlockingFailure>()
+                .downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
                 .is_some()
         );
         assert_eq!(
             health.failure_fact().class(),
-            novarocks_failure_contract::FailureClass::Unexpected
+            novarocks_failure_types::FailureClass::Unexpected
         );
         assert_ne!(health, ordinary);
         assert_eq!(transaction.original_failure().unwrap(), ordinary);
@@ -866,8 +866,8 @@ impl std::fmt::Display for HeaderDropProbe {
     }
 }
 impl std::error::Error for HeaderDropProbe {}
-impl novarocks_failure_contract::FailureProjection for HeaderDropProbe {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for HeaderDropProbe {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         StateStoreError::new(StateStoreErrorKind::Internal, "probe").failure_fact()
     }
 }
@@ -944,7 +944,7 @@ async fn instance_close_fixture() -> (
     // Explicit legacy setup only; every close phase below uses the same QB.
     let store = store(path.clone()).await;
     let lifetime = Arc::downgrade(&store.lifetime);
-    let descriptor = novarocks_state_store_api::StateStoreProviderDescriptor::new(
+    let descriptor = novarocks_state_store::StateStoreProviderDescriptor::new(
         crate::SQLITE_STATE_STORE_PROVIDER_ID,
         crate::SQLITE_STATE_STORE_CAPACITY,
     );
@@ -958,7 +958,7 @@ async fn instance_close_fixture() -> (
 
 #[tokio::test]
 async fn instance_close_drops_store_evidence_and_file_in_three_actual_close_phases() {
-    use novarocks_state_store_api::StateStoreProviderLifecycle;
+    use novarocks_state_store::StateStoreProviderLifecycle;
     let (_temp, path, mut instance, lifetime) = instance_close_fixture().await;
     let scope = instance.blocking_instance_scope().unwrap();
     let rig = Rig::new(StateStoreBlockingOrigin::Instance(scope));
@@ -1034,14 +1034,14 @@ async fn instance_close_drops_store_evidence_and_file_in_three_actual_close_phas
 
 #[tokio::test]
 async fn external_observation_cannot_drop_evidence_connection_outside_close_worker() {
-    use novarocks_state_store_api::StateStoreProviderLifecycle;
+    use novarocks_state_store::StateStoreProviderLifecycle;
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("observation-close.sqlite");
     let value_store = store(path.clone()).await;
     let lifetime = Arc::downgrade(&value_store.lifetime);
     let connection_exit = value_store.evidence.connection_exit_thread();
     let weak_evidence = Arc::downgrade(&value_store.evidence);
-    let descriptor = novarocks_state_store_api::StateStoreProviderDescriptor::new(
+    let descriptor = novarocks_state_store::StateStoreProviderDescriptor::new(
         crate::SQLITE_STATE_STORE_PROVIDER_ID,
         crate::SQLITE_STATE_STORE_CAPACITY,
     );
@@ -1139,7 +1139,7 @@ async fn external_observation_cannot_drop_evidence_connection_outside_close_work
 
 #[tokio::test]
 async fn unpublished_instance_close_and_dropped_handle_keep_the_same_source_for_actual_close() {
-    use novarocks_state_store_api::StateStoreProviderLifecycle;
+    use novarocks_state_store::StateStoreProviderLifecycle;
     let (_temp, path, mut instance, _) = instance_close_fixture().await;
     let scope = instance.blocking_instance_scope().unwrap();
     let rig = Rig::new(StateStoreBlockingOrigin::Instance(scope));
@@ -1199,7 +1199,7 @@ async fn unpublished_instance_close_and_dropped_handle_keep_the_same_source_for_
 
 #[tokio::test]
 async fn instance_close_physical_panic_keeps_raw_health_and_cannot_report_stopped() {
-    use novarocks_state_store_api::StateStoreProviderLifecycle;
+    use novarocks_state_store::StateStoreProviderLifecycle;
     let (_temp, path, mut instance, _) = instance_close_fixture().await;
     let rig = Rig::new(StateStoreBlockingOrigin::Instance(
         instance.blocking_instance_scope().unwrap(),
@@ -1217,7 +1217,7 @@ async fn instance_close_physical_panic_keeps_raw_health_and_cannot_report_stoppe
     let original = cell.original.local_failure().unwrap();
     assert!(
         original
-            .downcast_ref::<novarocks_query_application::cpu::QueryBlockingFailure>()
+            .downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
             .is_some()
     );
     let Poll::Ready(Err(error)) = closing
@@ -1298,7 +1298,7 @@ async fn cancelled_legacy_evidence_workers_keep_actual_connection_and_file_until
         let value_store = store(path.clone()).await;
         let evidence = value_store.evidence.clone();
         let lifetime = Arc::downgrade(&value_store.lifetime);
-        let descriptor = novarocks_state_store_api::StateStoreProviderDescriptor::new(
+        let descriptor = novarocks_state_store::StateStoreProviderDescriptor::new(
             crate::SQLITE_STATE_STORE_PROVIDER_ID,
             crate::SQLITE_STATE_STORE_CAPACITY,
         );
@@ -1339,7 +1339,7 @@ async fn cancelled_legacy_evidence_workers_keep_actual_connection_and_file_until
         let (entered, release) = evidence.pause_next_legacy_worker();
         let mut resolving: std::pin::Pin<Box<dyn Future<Output = ()> + '_>> = if release_evidence {
             Box::pin(async {
-                let _ = novarocks_state_store_api::InDoubtAdjudicator::release_evidence(
+                let _ = novarocks_state_store::InDoubtAdjudicator::release_evidence(
                     evidence.as_ref(),
                     id,
                 )
@@ -1418,7 +1418,7 @@ async fn cancelled_legacy_evidence_workers_keep_actual_connection_and_file_until
         ));
         assert_eq!(
             instance.lifecycle(),
-            novarocks_state_store_api::StateStoreProviderLifecycle::Stopped
+            novarocks_state_store::StateStoreProviderLifecycle::Stopped
         );
         assert!(lifetime.upgrade().is_none());
         assert!(crate::acquire_owner_lock(&path).is_ok());

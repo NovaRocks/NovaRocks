@@ -13,7 +13,7 @@ use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioHeavyReason, ScenarioLaunchConfig,
 };
 use anyhow::{Context, Result, anyhow, ensure};
-use novarocks_cluster_harness::NativeTrustFixture;
+use novarocks_cluster_harness::RpcTrustFixture;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
@@ -48,8 +48,8 @@ impl Scenario for RoleLocalRestMv {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = super::declarations::for_module("connector", self.name(), true);
         declaration.impact.paths.extend([
-            "novarocks/catalog-application/**".into(),
-            "novarocks/mv-application/**".into(),
+            "novarocks/catalog/service/**".into(),
+            "novarocks/maintenance/mv/**".into(),
             "novarocks-server/library/src/deployment_config/catalog*".into(),
             "tests/cluster-harness/src/isolated_iceberg_rest.rs".into(),
             "tests/cluster-harness/src/preconfigured_catalog.rs".into(),
@@ -64,7 +64,7 @@ impl Scenario for RoleLocalRestMv {
         );
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
-            detail: "requires private rest-mv, MinIO, and native 1FE+3BE",
+            detail: "requires private rest-mv, MinIO, and 1FE+3BE",
         });
         declaration
     }
@@ -99,7 +99,7 @@ impl Scenario for RoleLocalRestMv {
             "true".into(),
         )]));
         let mut launch = ScenarioLaunchConfig {
-            native_trust_fixture: NativeTrustFixture::pem_ip(),
+            rpc_trust_fixture: RpcTrustFixture::pem_ip(),
             ..Default::default()
         };
         let identity = rest.static_s3_identity();
@@ -234,7 +234,7 @@ impl Scenario for RoleLocalRestMv {
             "refresh changed the original storage UUID"
         );
 
-        session.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+        session.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
         let actual = connector_control_plan::query(
             context,
             &self.controls.take(0)?,
@@ -271,7 +271,7 @@ impl Scenario for RoleLocalRestMv {
             "a role was replaced during role-local catalog verification"
         );
 
-        session.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        session.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
         let oracle = session.execute(format!("SELECT region, count(*) AS entries, sum(amount) AS total FROM {SOURCE} FOR VERSION AS OF {endpoint} GROUP BY region ORDER BY region"))?;
         let expected = [("east", 2, 30), ("west", 2, 17)];
         let expected_rows: Vec<_> = expected

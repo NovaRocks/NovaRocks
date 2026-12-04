@@ -23,7 +23,7 @@
 DROP TABLE IF EXISTS ${case_db}.strict_eq_a;
 DROP TABLE IF EXISTS ${case_db}.strict_eq_b;
 DROP TABLE IF EXISTS ${case_db}.strict_eq_c;
-SET SESSION cbo_max_reorder_node_use_exhaustive = 2;
+SET SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 2;
 CREATE TABLE ${case_db}.strict_eq_a (a1 BIGINT, a2 BIGINT, payload BIGINT);
 CREATE TABLE ${case_db}.strict_eq_b (b BIGINT, payload BIGINT);
 CREATE TABLE ${case_db}.strict_eq_c (c BIGINT, payload BIGINT);
@@ -36,7 +36,7 @@ ANALYZE ${case_db}.strict_eq_a;
 ANALYZE ${case_db}.strict_eq_b;
 ANALYZE ${case_db}.strict_eq_c;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.payload, b.payload, c.payload
 FROM (
     SELECT *
@@ -46,9 +46,9 @@ FROM (
 JOIN ${case_db}.strict_eq_b b ON a.a1 = b.b
 JOIN ${case_db}.strict_eq_c c ON a.a2 = c.c;
 
-SET SESSION cbo_max_reorder_node_use_exhaustive = 4;
+SET SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 4;
 
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.payload, b.payload, c.payload
 FROM (
     SELECT *

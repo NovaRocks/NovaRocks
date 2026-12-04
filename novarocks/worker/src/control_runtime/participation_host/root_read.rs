@@ -44,7 +44,7 @@ use novarocks_execution_contract::{
     TaskIdentity, TaskOperationId, TaskStatusVersion,
     root_result::{RootResultRead, RootResultReply},
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     lease::MonotonicInstant,
     participation::{ParticipationReplyBody, RequestResult, RootDrainVerdict},
 };
@@ -548,13 +548,13 @@ pub(crate) struct NodeRootDelivery {
     _holder: RootReadDataGuard,
 }
 impl NodeRootRead {
-    // These forward the same admitted read. Native can reserve metadata before
+    // These forward the same admitted read. The RPC adapter can reserve metadata before
     // applying the actual caller ACK, then read the original payload.
-    pub(crate) fn try_reserve_native_send_metadata(
+    pub(crate) fn try_reserve_send_metadata(
         &self,
         bytes: usize,
     ) -> Result<crate::root_result_channel::RootMetadataReservation, RootChannelError> {
-        self.read.try_reserve_native_send_metadata(bytes)
+        self.read.try_reserve_send_metadata(bytes)
     }
     pub(crate) fn apply_consumed(&self) -> Result<u64, RootChannelError> {
         self.read.apply_consumed()
@@ -590,7 +590,7 @@ impl NodeRootDelivery {
     pub(crate) fn take_drain_permit(&mut self) -> Option<TaskRootDrainPermit> {
         self.drain.take()
     }
-    /// Move the same delivery position into Native's actual send owner. Its
+    /// Move the same delivery position into runtime's actual send owner. Its
     /// attachment retains this R's data holder through every backing alias.
     pub(crate) fn into_parts(
         self,

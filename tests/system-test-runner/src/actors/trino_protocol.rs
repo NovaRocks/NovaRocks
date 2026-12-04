@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Raw Trino response actor for the native System protocol scenarios.
+//! Raw Trino response actor for the System protocol scenarios.
 //!
 //! The oracle consumes original HTTP status, repeated headers and body bytes.
 //! It does not reuse adapter parsing, row framing or presentation helpers.
@@ -762,22 +762,25 @@ mod tests {
         )
         .unwrap()
         .with_session(&[
-            ("x-trino-session", "pipeline_dop=2,query_timeout=90"),
+            (
+                "x-trino-session",
+                "novarocks_pipeline_dop=2,query_max_run_time=90s",
+            ),
             ("x-trino-catalog", "old"),
             ("x-trino-schema", "old"),
         ]);
         let mut headers = HeaderMap::new();
         headers.append(
             "x-trino-set-session",
-            HeaderValue::from_static("pipeline_dop=4"),
+            HeaderValue::from_static("novarocks_pipeline_dop=4"),
         );
         headers.append(
             "x-trino-set-session",
-            HeaderValue::from_static("sql_mode=A%2CB"),
+            HeaderValue::from_static("novarocks_sql_mode=A%2CB"),
         );
         headers.insert(
             "x-trino-clear-session",
-            HeaderValue::from_static("query_timeout"),
+            HeaderValue::from_static("query_max_run_time"),
         );
         headers.insert("x-trino-set-catalog", HeaderValue::from_static("new"));
         headers.insert("x-trino-set-schema", HeaderValue::from_static("ns"));
@@ -793,7 +796,7 @@ mod tests {
             vec![
                 (
                     "x-trino-session".into(),
-                    "pipeline_dop=4,sql_mode=A%2CB".into()
+                    "novarocks_pipeline_dop=4,novarocks_sql_mode=A%2CB".into()
                 ),
                 ("x-trino-catalog".into(), "new".into()),
                 ("x-trino-schema".into(), "ns".into())

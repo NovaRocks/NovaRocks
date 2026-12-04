@@ -59,7 +59,7 @@ use novarocks_execution_contract::task_execution::task_convergence::{
     TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion,
 };
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
-use novarocks_proto_models::{catalog, novarocks};
+use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 
 use crate::creation::decode_task_assignment;
@@ -79,16 +79,15 @@ pub const ESTABLISH_FILTER_DOMAIN_TAG: &[u8] =
 pub const ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG: &[u8] =
     b"novarocks.task_execution.establish.query_options.v1";
 
-pub use novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES;
+pub use novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 
-/// Largest root-result payload the current Native gRPC envelope can carry.
+/// Largest root-result payload the current GRPC envelope can carry.
 ///
-/// Both Native client and server configure a 64 MiB decoded-message ceiling.
+/// Both RPC client and server configure a 64 MiB decoded-message ceiling.
 /// The payload stays below it by a fixed envelope reserve so protobuf tags,
 /// lengths, sequence and status fields cannot turn a legal payload into an
 /// oversized decoded message.
-pub const MAX_NATIVE_ROOT_RESULT_PAYLOAD_BYTES: u64 =
-    (NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES - 1024) as u64;
+pub const MAX_ROOT_RESULT_PAYLOAD_BYTES: u64 = (RPC_GRPC_DECODED_MESSAGE_MAX_BYTES - 1024) as u64;
 use crate::identity::{
     decode_admission_ticket_id, decode_participation_ref, decode_task_identity,
     decode_task_operation_id, encode_admission_ticket_id, encode_participation_ref,
@@ -207,6 +206,7 @@ pub struct DecodedEstablishParticipation {
     query_options: Arc<WireContent<novarocks::QueryOptions>>,
     initial_credential: DecodedParticipationDomain,
     initial_lease_valid_for: LeaseValidFor,
+    query_deadline: Option<std::time::Instant>,
 }
 
 impl DecodedEstablishParticipation {
@@ -295,7 +295,8 @@ impl DecodedUpdateParticipation {
                         update.clone(),
                         request.initial_lease_valid_for(),
                     )
-                    .with_required_task_catalogs(true),
+                    .with_required_task_catalogs(true)
+                    .with_query_deadline(request.query_deadline),
                 ))
             }
             Self::AdvanceDomain {
@@ -761,6 +762,30 @@ fn decode_update_participation(
                     "establish requires query options",
                 )
             })?;
+            let query_deadline = match (
+                query_options.query_max_run_time_ms,
+                establish.query_deadline_remaining_ms,
+            ) {
+                (None, None) => None,
+                // An Internal computation can inherit its Root deadline while
+                // its synthetic execution options omit session run time.
+                (limit, Some(remaining)) if limit.is_none_or(|limit| remaining <= limit) => Some(
+                    std::time::Instant::now()
+                        .checked_add(std::time::Duration::from_millis(remaining))
+                        .ok_or_else(|| {
+                            invalid(
+                                establish_path.clone().field("query_deadline_remaining_ms"),
+                                "query deadline exceeds the local monotonic clock range",
+                            )
+                        })?,
+                ),
+                _ => {
+                    return Err(invalid(
+                        establish_path.clone().field("query_deadline_remaining_ms"),
+                        "a frozen query run time requires a deadline budget within its limit",
+                    ));
+                }
+            };
             let query_options = Arc::new(WireContent::new(
                 ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
                 query_options,
@@ -819,6 +844,7 @@ fn decode_update_participation(
                     query_options,
                     initial_credential,
                     initial_lease_valid_for,
+                    query_deadline,
                 },
             ))
         }
@@ -1041,8 +1067,8 @@ fn is_small_control(operation: &DecodedOperation) -> bool {
         DecodedOperation::QuiesceParticipation(_) => (S::QuiesceParticipation, false),
         DecodedOperation::ReleaseParticipation(_) => (S::ReleaseParticipation, false),
     };
-    novarocks_proto_codec::native_rpc::operation_method(shape, only_close)
-        == novarocks_proto_codec::native_rpc::NativeRpcMethod::ApplyTaskControlOperations
+    novarocks_proto_codec::rpc::operation_method(shape, only_close)
+        == novarocks_proto_codec::rpc::RpcMethod::ApplyTaskControlOperations
 }
 
 /// Decodes the closed small-control method via the one authoritative typed
@@ -1969,6 +1995,13 @@ pub fn encode_establish_participation(
                         admission_ticket_id: Some(encode_admission_ticket_id(
                             request.admission_ticket_id(),
                         )),
+                        query_deadline_remaining_ms: request.query_deadline().map(|deadline| {
+                            deadline
+                                .saturating_duration_since(std::time::Instant::now())
+                                .as_millis()
+                                .try_into()
+                                .expect("remaining duration fits the original query run time")
+                        }),
                     },
                 )),
             },

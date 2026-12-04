@@ -16,7 +16,7 @@
 // under the License.
 
 //! The real Participation cell and directory retain one bootstrap inventory. These
-//! checks neither create a host instance nor infer Native/WorkerNodeHost progress.
+//! checks neither create a host instance nor infer WorkerNodeHost progress.
 
 use super::*;
 use std::{

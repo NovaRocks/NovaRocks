@@ -1,7 +1,7 @@
-//! NovaRocks-native protobuf wire codecs.
+//! NovaRocks protobuf wire codecs.
 //!
 //! Generated DTOs, schema-ledger metadata, and the descriptor set belong to
-//! `novarocks-proto-models`. This crate owns the codec and validation layer
+//! `novarocks-proto`. This crate owns the codec and validation layer
 //! derived from those artifacts. Transport, role-local state machines, and
 //! FE/BE execution conversion remain outside this package.
 // Design: ADR-0106 (docs/adr/ADR-0106-native-wire-layering-and-terminal-content-identity.md)
@@ -18,20 +18,20 @@ pub mod connector_common;
 /// Structural validation and canonical encoding for the typed connector read wire.
 pub mod connector_read;
 
-/// Shared projection of the exact SQL temporal type on the native wire.
+/// Shared projection of the exact SQL temporal type on the RPC wire.
 pub mod temporal_type;
 
 /// Structural validation and canonical encoding for the connector write
 /// carriers.
 pub mod connector_write;
 
-/// Validated neutral values used by the native query lifecycle.
+/// Validated neutral values used by the query lifecycle.
 pub mod lifecycle;
 
 /// Validated membership and backend process wire values.
 pub mod membership;
 
-pub mod native_rpc;
+pub mod rpc;
 
 pub mod root_result;
 

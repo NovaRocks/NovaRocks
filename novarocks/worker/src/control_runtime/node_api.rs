@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public application port over the one original Worker node. Native owns
+//! Public application port over the one original Worker node. The RPC adapter owns
 //! wire projection; this port retains the actual R delivery and Root holders.
 //! Deadlines use the same process-clock origin as the node's actual pollers.
 
@@ -36,10 +36,10 @@ use novarocks_execution_contract::{
     RenewParticipationLease, TaskCreationInput, TaskOperationId,
     root_result::{RootResultRead, RootResultReply},
 };
-use novarocks_worker_protocol::{control::ControlInput, participation::ParticipationCommand};
+use novarocks_worker_decisions::{control::ControlInput, participation::ParticipationCommand};
 use std::{fmt, mem::ManuallyDrop, sync::Arc};
 
-pub use novarocks_worker_protocol::{
+pub use novarocks_worker_decisions::{
     control::ControlReplyBody as WorkerControlReplyBody,
     lease::MonotonicInstant as WorkerMonotonicInstant,
     participation::{
@@ -55,7 +55,7 @@ pub use novarocks_worker_protocol::{
 pub trait WorkerIngressBacking: Send + Sync + 'static {}
 
 /// One validated batch item's responsibility for its original ingress owner.
-/// Sharing the underlying owner grants neither another Native permit nor
+/// Sharing the underlying owner grants neither another runtime permit nor
 /// another item; only the bounded ingress projection constructs these values.
 /// The wrapper is deliberately not Clone and has no empty/default form.
 pub struct WorkerIngressResponsibility {
@@ -264,7 +264,7 @@ pub enum WorkerCancelOutcome {
     Participation(WorkerParticipationDelivery),
     Refused {
         operation: TaskOperationId,
-        reason: novarocks_worker_protocol::participation::TaskControlRefusal,
+        reason: novarocks_worker_decisions::participation::TaskControlRefusal,
     },
 }
 
@@ -544,7 +544,7 @@ impl WorkerTaskControl {
         )
         .await
     }
-    /// A declared Native experimental action selects the same real Renew R.
+    /// A declared runtime experimental action selects the same real Renew R.
     /// There is no extra fault request, input, Work or protocol command.
     #[cfg(novarocks_dev_controls)]
     pub async fn renew_with_participation_owner_panic(
@@ -753,11 +753,11 @@ pub struct WorkerRootRead {
     original: NodeRootRead,
 }
 impl WorkerRootRead {
-    pub fn try_reserve_native_send_metadata(
+    pub fn try_reserve_send_metadata(
         &self,
         bytes: usize,
     ) -> Result<RootMetadataReservation, RootChannelError> {
-        self.original.try_reserve_native_send_metadata(bytes)
+        self.original.try_reserve_send_metadata(bytes)
     }
     pub fn apply_consumed(&self) -> Result<u64, RootChannelError> {
         self.original.apply_consumed()
@@ -828,7 +828,7 @@ impl WorkerObservationError {
     }
     pub fn source_refusal(
         &self,
-    ) -> Option<&novarocks_worker_protocol::observation::CoveredSubscriptionError> {
+    ) -> Option<&novarocks_worker_decisions::observation::CoveredSubscriptionError> {
         use super::{
             participation_host::observation::ParticipationObservationError as S,
             participation_host::requests::observation::ParticipationObservationStreamError as E,
@@ -859,13 +859,13 @@ pub struct WorkerObservationFrameDelivery {
     original: super::participation_host::requests::observation::ObservationFrameDelivery,
 }
 impl WorkerObservationFrameDelivery {
-    pub fn selected(&self) -> &novarocks_worker_protocol::observation::SelectedCoveredObservation {
+    pub fn selected(&self) -> &novarocks_worker_decisions::observation::SelectedCoveredObservation {
         self.original.selected()
     }
     pub fn delivered(
         self,
     ) -> Result<
-        novarocks_worker_protocol::observation::CoveredObservationBookmark,
+        novarocks_worker_decisions::observation::CoveredObservationBookmark,
         (WorkerObservationError, Self),
     > {
         match self.original.delivered() {
@@ -896,7 +896,7 @@ impl WorkerObservationStream {
     pub fn bookmark(
         &self,
     ) -> Result<
-        novarocks_worker_protocol::observation::CoveredObservationBookmark,
+        novarocks_worker_decisions::observation::CoveredObservationBookmark,
         WorkerObservationError,
     > {
         self.original
@@ -911,7 +911,7 @@ impl WorkerTaskControl {
         operation: TaskOperationId,
         deadline: WorkerMonotonicInstant,
         generation: u64,
-        position: novarocks_worker_protocol::observation::CoveredSubscriptionRequest,
+        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
     ) -> Result<WorkerObservationStream, WorkerRequestError> {
         let original = self.node.begin_status_subscription(
             participation,

@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use rusqlite::{Connection, InterruptHandle, OptionalExtension, ffi, params};
 
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, CommitReceipt, InDoubtAdjudicator, Key, Precondition,
     RangePage, RangeRequest, ReadTransaction, StateRecord, StateStoreError, StateStoreErrorKind,
     StateStoreLimits, StoreRevision, Value, VersionToken, WriteAttempt, WriteTransaction,
@@ -598,7 +598,7 @@ impl SqliteWriteTransaction {
     /// The order is the contract: the proof is published first, so a later
     /// reader reads a recorded verdict rather than re-deriving one from a row
     /// on its way out. Releasing here, rather than leaving it to
-    /// [`novarocks_state_store_api::AttemptSupervisor::drain_abandoned_attempts`],
+    /// [`novarocks_state_store::AttemptSupervisor::drain_abandoned_attempts`],
     /// is what keeps this provider's evidence bounded: abandonment is the
     /// exception, and a provider that only cleans up on abandonment grows one
     /// row per commit for the life of the instance.
@@ -1702,7 +1702,7 @@ mod tests {
 
     use super::super::SqliteStateStore;
     use super::*;
-    use novarocks_state_store_api::{
+    use novarocks_state_store::{
         CommitObservation, CommitOutcome, CommitReceipt, Direction, Key, KeyRange, Precondition,
         RangeRequest, StateRecord, StateStoreErrorKind, StateStoreOpenRequest, Value, VersionToken,
     };

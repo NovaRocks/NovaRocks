@@ -81,12 +81,12 @@ use novarocks_type_contract::{
     CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
 };
 use novarocks_types::{StageId, TaskId, UniqueId};
-use novarocks_worker_protocol::participation::{ParticipationCommand, ParticipationReplyBody};
+use novarocks_worker_decisions::participation::{ParticipationCommand, ParticipationReplyBody};
 use std::{any::Any, collections::BTreeMap, num::NonZeroU64, sync::Weak};
 
 type Failure = Box<dyn Any + Send>;
 
-// This component owns one real ingress position. Native permit geometry is
+// This component owns one real ingress position. Runtime permit geometry is
 // verified separately at the actual adapter boundary.
 struct ComponentIngressBacking {
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -272,10 +272,10 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
         .unwrap(),
     )
 }
-fn root_contract() -> novarocks_result_contract::RootOutputContract {
-    novarocks_result_contract::RootOutputContract::new(
-        novarocks_result_contract::RootProfileId::V1,
-        novarocks_result_contract::FrozenRootOutput::CountOnly,
+fn root_contract() -> novarocks_result_types::RootOutputContract {
+    novarocks_result_types::RootOutputContract::new(
+        novarocks_result_types::RootProfileId::V1,
+        novarocks_result_types::FrozenRootOutput::CountOnly,
     )
 }
 use crate::root_result_channel::{RootProducerExit, RootResultChannel};
@@ -898,7 +898,7 @@ impl TaskExecutionHost for CompiledTaskHost {
         // Register the same physical child before opening output. Construction
         // unwind cannot turn a lost, already-born Root into NoOutputCreated.
         preparation.register_child(child.clone()).unwrap();
-        let instance = TaskInstanceSpec::new_native(
+        let instance = TaskInstanceSpec::new(
             FragmentContractVersion::CURRENT,
             descriptor.identity().query_execution_id().query_id(),
             TaskKey::new(descriptor.task_key()),
@@ -1098,22 +1098,22 @@ pub(super) struct TaskResources {
     abort_regression: Option<std::thread::JoinHandle<()>>,
 }
 fn observation_projection() -> crate::ObservationProjection {
-    use novarocks_task_codec::operation::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES;
+    use novarocks_task_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
     crate::ObservationProjection {
         fact_bytes: observation_fact_bytes,
-        max_frame_bytes: NonZeroUsize::new(NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES).unwrap(),
-        // The component uses the same explicit catch-up profile as Native.
+        max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES).unwrap(),
+        // The component uses the same explicit catch-up profile as the RPC path.
         max_initial_bytes: NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
     }
 }
 fn observation_fact_bytes(
-    fact: &novarocks_worker_protocol::observation::CoveredObservationFact,
+    fact: &novarocks_worker_decisions::observation::CoveredObservationFact,
 ) -> Result<usize, crate::ObservationProjectionError> {
     use novarocks_task_codec::operation::{
         CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact,
         covered_quiesce_fact_size_bound, encode_covered_status_event,
     };
-    use novarocks_worker_protocol::observation::CoveredObservationFact as Fact;
+    use novarocks_worker_decisions::observation::CoveredObservationFact as Fact;
     use prost::Message;
     let value = match fact {
         Fact::Status(value) => WireFact::Status(value.clone()),
@@ -1219,8 +1219,7 @@ fn start_tasks_with_lifecycle_gate(
         .build()
         .unwrap();
     let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone(), 1);
-    let geometry =
-        novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1;
+    let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
     let result_bytes = usize::try_from(
         geometry.root_fixed_schema_cursor_driver_capacity_bytes
             + geometry.root_original_input_backing_capacity_bytes,
@@ -1323,7 +1322,7 @@ type PreparingReadHeldHook = Box<
         ParticipationRef,
         &mut TaskResources,
         TaskIdentity,
-        novarocks_worker_protocol::creation::RequestReplyTag,
+        novarocks_worker_decisions::creation::RequestReplyTag,
     ) -> Result<(), Failure>,
 >;
 fn compiled_root_task(participation: ParticipationRef) -> TaskIdentity {
@@ -1390,7 +1389,7 @@ fn submit_compiled_root_create(
     };
     if !matches!(
         delivery.body(),
-        novarocks_worker_protocol::participation::ParticipationReplyBody::Create {
+        novarocks_worker_decisions::participation::ParticipationReplyBody::Create {
             outcome: OperationOutcome::Accepted, receipt,
         } if receipt.identity() == task
     ) {
@@ -1506,7 +1505,7 @@ fn exercise_root_with_preparing_read_hook(
                 || !matches!(
                     delivery.body(),
                     ParticipationReplyBody::Verdict(
-                        novarocks_worker_protocol::participation::RequestResult::Outcome(
+                        novarocks_worker_decisions::participation::RequestResult::Outcome(
                             OperationOutcome::Idempotent
                         )
                     )
@@ -1584,7 +1583,7 @@ fn exercise_root_with_preparing_read_hook(
                 assert_eq!(held_task, task);
                 assert_eq!(
                     intent,
-                    novarocks_worker_protocol::participation::TaskCloseIntent::Abort(
+                    novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
                         AbortCause::QueryFailed
                     )
                 );
@@ -1753,7 +1752,7 @@ fn exercise_root_with_preparing_read_hook(
                 matches!(
                     final_delivery.body(),
                     ParticipationReplyBody::Verdict(
-                        novarocks_worker_protocol::participation::RequestResult::Outcome(
+                        novarocks_worker_decisions::participation::RequestResult::Outcome(
                             OperationOutcome::InvalidStateOrRequest
                         )
                     )
@@ -2026,8 +2025,8 @@ fn exercise_root_with_preparing_read_hook(
     // first original R reads consumed=0 and must not carry a drain permit.
     let offered = novarocks_execution_contract::root_result::RootResultRead::try_new(
         task,
-        novarocks_result_contract::RootProfileId::V1,
-        novarocks_result_contract::RootOutputKind::CountOnly,
+        novarocks_result_types::RootProfileId::V1,
+        novarocks_result_types::RootOutputKind::CountOnly,
         NonZeroU64::new(1),
         0,
         Duration::from_secs(1),
@@ -2075,8 +2074,8 @@ fn exercise_root_with_preparing_read_hook(
     // Only that actual channel-locked acknowledgement may mint RootDrained.
     let acknowledged = novarocks_execution_contract::root_result::RootResultRead::try_new(
         task,
-        novarocks_result_contract::RootProfileId::V1,
-        novarocks_result_contract::RootOutputKind::CountOnly,
+        novarocks_result_types::RootProfileId::V1,
+        novarocks_result_types::RootOutputKind::CountOnly,
         None,
         end.sequence.get(),
         Duration::from_secs(1),
@@ -2128,7 +2127,7 @@ fn exercise_root_with_preparing_read_hook(
             )));
         }
     };
-    // Native successful Participation handoff already completed this Task before
+    // Runtime successful Participation handoff already completed this Task before
     // the ACK. RootDrained adjudicates AlreadyTerminal(Finished), rather than
     // inventing another status publication or reversing the terminal state.
     if !matches!(
@@ -2339,7 +2338,7 @@ fn exercise_retired_task_update(
                     && matches!(
                         delivery.body(),
                         ParticipationReplyBody::Verdict(
-                            novarocks_worker_protocol::participation::RequestResult::Outcome(
+                            novarocks_worker_decisions::participation::RequestResult::Outcome(
                                 OperationOutcome::TerminalRejected
                             )
                         )

@@ -716,7 +716,7 @@ impl ValueTypeRef {
             })
     }
 
-    /// JSON has semantic equality independent of its native encoding.
+    /// JSON has semantic equality independent of its encoding.
     pub fn contains_json_leaf(&self) -> bool {
         matches!(self.kind(), ValueKind::Nominal(ValueLogicalType::Json))
             || (0..self.child_count()).any(|index| {

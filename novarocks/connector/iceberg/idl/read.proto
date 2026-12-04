@@ -296,6 +296,7 @@ message IcebergReadExecution {
   reserved 3;
   reserved "layout";
   optional bool preserve_top_level_dictionary = 4;
+  optional bool parquet_use_column_index = 5;
 }
 
 enum IcebergFileFormat {

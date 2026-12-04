@@ -17,7 +17,7 @@
 
 //! Actual original Host/Work/read authority with pure Context lifecycle facts.
 //! The fixture's physical protocol inputs are symbolic; these tests prove
-//! neither Native runtime exit nor failure-owner S8 cleanup.
+//! neither runtime exit nor failure-owner S8 cleanup.
 
 use super::*;
 

@@ -25,10 +25,11 @@ use novarocks_secret::SecretValue;
 
 use super::read_stack::ConnectorSourceOperations;
 use super::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorStopView,
-    ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
-    CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId, StorageCredentialScopePrefix,
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorStopOwner,
+    ConnectorStopView, ConnectorVendedCredentialLeaseCollectionPort,
+    ConnectorVendedCredentialLeaseSink, CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES,
+    StorageAccessDomainId, StorageCredentialScopePrefix,
 };
 
 /// A clonable operation owner may expose liveness to provider I/O without
@@ -37,20 +38,106 @@ pub trait ConnectorOperationControl: Send + Sync {
     fn check_active(&self) -> Result<(), ConnectorError>;
 }
 
+/// The host-owned, monotonic deadline for query work in one process.
+#[derive(Clone, Debug)]
+pub struct ConnectorDeadline(Arc<Mutex<DeadlineState>>);
+
+#[derive(Debug)]
+struct DeadlineState {
+    at: Instant,
+    changed: Option<ConnectorStopOwner>,
+}
+
+impl ConnectorDeadline {
+    pub fn new(deadline: Instant) -> Self {
+        Self(Arc::new(Mutex::new(DeadlineState {
+            at: deadline,
+            changed: None,
+        })))
+    }
+
+    pub fn current(&self) -> Instant {
+        self.0.lock().expect("connector deadline lock").at
+    }
+
+    pub fn shorten(&self, candidate: Instant) -> bool {
+        let changed = {
+            let mut state = self.0.lock().expect("connector deadline lock");
+            if candidate >= state.at {
+                return false;
+            }
+            state.at = candidate;
+            state.changed.take()
+        };
+        if let Some(changed) = changed {
+            changed.request_stop();
+        }
+        true
+    }
+
+    async fn shortened_since(&self, observed: Instant) {
+        loop {
+            let change = {
+                let mut state = self.0.lock().expect("connector deadline lock");
+                if state.at < observed {
+                    return;
+                }
+                state
+                    .changed
+                    .get_or_insert_with(ConnectorStopOwner::new)
+                    .view()
+            };
+            change.stopped().await;
+        }
+    }
+}
+
+impl PartialEq for ConnectorDeadline {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct OperationDeadline {
+    cap: Instant,
+    query: Option<ConnectorDeadline>,
+}
+
+impl OperationDeadline {
+    fn fixed(cap: Instant) -> Self {
+        Self { cap, query: None }
+    }
+
+    fn current(&self) -> Instant {
+        self.query
+            .as_ref()
+            .map_or(self.cap, |query| self.cap.min(query.current()))
+    }
+}
+
 /// A read-only, allocation-free clone of an existing operation's control.
-/// It shares the original stop view and copies the original absolute deadline.
+/// It shares the original stop view and absolute deadline.
 /// It carries no storage/credential projection, capacity, or activity lease.
 #[derive(Clone)]
 pub struct ConnectorOperationControlView {
-    deadline: Instant,
+    deadline: OperationDeadline,
     stop: ConnectorStopView,
 }
 const OPERATION_CANCELLED_DETAIL: &str = "connector operation was cancelled";
 const OPERATION_DEADLINE_DETAIL: &str = "connector operation deadline elapsed";
 
 impl ConnectorOperationControlView {
-    pub const fn deadline(&self) -> Instant {
-        self.deadline
+    pub fn deadline(&self) -> Instant {
+        self.deadline.current()
+    }
+
+    /// The caller owns its timer and re-arms it when this original deadline shortens.
+    pub async fn deadline_shortened_since(&self, observed: Instant) {
+        match &self.deadline.query {
+            Some(query) => query.shortened_since(observed).await,
+            None => std::future::pending().await,
+        }
     }
     /// One failed check creates one String from one of these closed literals.
     /// This excludes the inline ConnectorError and grants no capacity.
@@ -64,7 +151,7 @@ impl ConnectorOperationControlView {
 }
 impl ConnectorOperationControl for ConnectorOperationControlView {
     fn check_active(&self) -> Result<(), ConnectorError> {
-        check_operation_control(self.deadline, &self.stop)
+        check_operation_control(self.deadline(), &self.stop)
     }
 }
 
@@ -281,7 +368,7 @@ impl StorageAccessRequest {
 
 /// Process-local, query-attempt-bound storage access authority.
 ///
-/// The native wire never contains this trait object. A request context receives
+/// The RPC wire never contains this trait object. A request context receives
 /// it only after the BE has admitted the exact query attempt and captured its
 /// lifecycle lease state.
 pub trait ConnectorStorageResolver: Send + Sync {
@@ -471,7 +558,7 @@ pub enum ConnectorRequestInitiation {
 pub struct ConnectorRequestContext {
     // Design: ADR-0156. Operation control and authorized access do not imply
     // task memory admission; the BE factory receives that separately.
-    deadline: Instant,
+    deadline: OperationDeadline,
     // A restriction inherited from an already-positive necessary finalization.
     // It grants no dispatch, source or capacity. Independent cleanup retains
     // this restriction for later publications without shortening its own phase.
@@ -573,7 +660,7 @@ impl ConnectorRequestContext {
             ));
         }
         Ok(Self {
-            deadline,
+            deadline: OperationDeadline::fixed(deadline),
             necessary_finalization_deadline_cap: None,
             stop,
             max_handle_payload_bytes,
@@ -591,6 +678,22 @@ impl ConnectorRequestContext {
             fresh_catalog_observation_required: false,
             initiation: ConnectorRequestInitiation::Statement,
         })
+    }
+
+    pub fn try_new_with_query_deadline(
+        original: &ConnectorDeadline,
+        stop: ConnectorStopView,
+        max_handle_payload_bytes: usize,
+        max_total_payload_bytes: usize,
+    ) -> Result<Self, ConnectorError> {
+        let mut request = Self::try_new(
+            original.current(),
+            stop,
+            max_handle_payload_bytes,
+            max_total_payload_bytes,
+        )?;
+        request.deadline.query = Some(original.clone());
+        Ok(request)
     }
 
     /// The statement will consume the same observed table in two serial read
@@ -650,7 +753,7 @@ impl ConnectorRequestContext {
     /// stop/deadline. This method itself grants no dispatch or capacity.
     pub fn for_existing_obligation(&self, deadline: Instant, stop: ConnectorStopView) -> Self {
         let mut context = self.clone();
-        context.deadline = deadline;
+        context.deadline = OperationDeadline::fixed(deadline);
         context.stop = stop;
         context
     }
@@ -674,7 +777,7 @@ impl ConnectorRequestContext {
     /// A nested preparation budget may only shorten the admitted deadline.
     /// All stop, authority, request-scope and execution capabilities are retained.
     pub fn with_earlier_deadline(mut self, deadline: Instant) -> Self {
-        self.deadline = self.deadline.min(deadline);
+        self.deadline.cap = self.deadline.cap.min(deadline);
         self
     }
 
@@ -824,13 +927,13 @@ impl ConnectorRequestContext {
     /// Project only the existing control; do not clone credential properties.
     pub fn original_operation_control(&self) -> ConnectorOperationControlView {
         ConnectorOperationControlView {
-            deadline: self.deadline,
+            deadline: self.deadline.clone(),
             stop: self.stop.clone(),
         }
     }
 
-    pub const fn deadline(&self) -> Instant {
-        self.deadline
+    pub fn deadline(&self) -> Instant {
+        self.deadline.current()
     }
 
     pub fn stop(&self) -> &ConnectorStopView {
@@ -882,7 +985,7 @@ impl ConnectorRequestContext {
 
 impl ConnectorOperationControl for ConnectorRequestContext {
     fn check_active(&self) -> Result<(), ConnectorError> {
-        check_operation_control(self.deadline, &self.stop)
+        check_operation_control(self.deadline(), &self.stop)
     }
 }
 
@@ -900,9 +1003,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        ConnectorOperationControl, ConnectorPlanningContext, ConnectorRangeScope,
-        ConnectorRequestContext, ConnectorRequestInitiation, ConnectorStorageResolver,
-        ResolvedVendedS3Access, StorageAccessRequest, VendedS3SeedMaterial,
+        ConnectorDeadline, ConnectorOperationControl, ConnectorPlanningContext,
+        ConnectorRangeScope, ConnectorRequestContext, ConnectorRequestInitiation,
+        ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest,
+        VendedS3SeedMaterial,
     };
     use crate::connector::{
         CatalogHandle, CatalogProperties, CatalogVersion, ConnectorError, ConnectorErrorKind,
@@ -914,6 +1018,41 @@ mod tests {
     use novarocks_secret::SecretValue;
 
     use crate::connector::read_stack::ConnectorSourceOperations;
+
+    #[tokio::test]
+    async fn participation_deadline_shortens_an_existing_operation_and_its_waiter() {
+        let now = Instant::now();
+        let stop = ConnectorStopOwner::new();
+        let original = ConnectorDeadline::new(now + Duration::from_secs(60));
+        let request = ConnectorRequestContext::try_new_with_query_deadline(
+            &original,
+            stop.view(),
+            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        )
+        .unwrap()
+        .with_earlier_deadline(now + Duration::from_secs(30));
+        let control = request.original_operation_control();
+        assert_eq!(control.deadline(), now + Duration::from_secs(30));
+        let cleanup = request.for_existing_obligation(now + Duration::from_secs(90), stop.view());
+        let waiting = control.deadline_shortened_since(control.deadline());
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("original operation has not reached its deadline"),
+            _ = std::future::ready(()) => {}
+        }
+
+        assert!(original.shorten(now));
+        assert!(!original.shorten(now + Duration::from_secs(60)));
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("already-registered waiter observes the shorter deadline");
+        assert_eq!(request.deadline(), now);
+        assert!(control.check_active().is_err());
+        assert_eq!(cleanup.deadline(), now + Duration::from_secs(90));
+        assert!(cleanup.check_active().is_ok());
+    }
 
     #[test]
     fn shortening_preparation_keeps_original_scope_capabilities_and_stop() {
@@ -1282,7 +1421,7 @@ mod tests {
 #[cfg(test)]
 mod control_failure_geometry_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureEvidence, FailureProjection};
+    use novarocks_failure_types::{FailureEvidence, FailureProjection};
     #[test]
     fn original_control_failure_strings_fit_their_actual_author_quote() {
         let stopped = super::super::ConnectorStopOwner::new();

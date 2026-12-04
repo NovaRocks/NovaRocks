@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Temporary preparation ownership through the authenticated native listener.
+//! Temporary preparation ownership through the authenticated RPC listener.
 
 use std::fs;
 
@@ -26,17 +26,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 
-use super::native_creation::{
+use super::direct_execution_controls::{
+    DirectIntent, DirectIntentOwner, close_hold, read_marker, release_hold,
+};
+use super::rpc::raw_apply_task_operations_until;
+use super::task_creation::{
     RawBackendSession, RawCreate, await_installed, ensure_accepted,
     observe_all_canceled_and_stopped, outcome, quiesce_session, raw_create_identity,
     receipt_verdict,
 };
-use super::native_direct_controls::{
-    DirectIntent, DirectIntentOwner, close_hold, read_marker, release_hold,
-};
-use super::native_rpc::raw_apply_task_operations_until;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -75,15 +75,15 @@ impl Scenario for PreparationCapacity {
         declaration
             .impact
             .paths
-            .push("tests/system-test-runner/src/scenarios/native_rpc.rs".into());
+            .push("tests/system-test-runner/src/scenarios/rpc.rs".into());
         declaration
     }
 
     fn name(&self) -> &'static str {
         if self.bytes {
-            "native-creation/preparation-byte-capacity"
+            "task-creation/preparation-byte-capacity"
         } else {
-            "native-creation/preparation-fifo-capacity"
+            "task-creation/preparation-fifo-capacity"
         }
     }
 
@@ -138,12 +138,12 @@ impl Scenario for PreparationCapacity {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "preparation evidence requires native 1FE+3BE"
+            "preparation evidence requires 1FE+3BE"
         );
         let intent = self.intent.get()?;
         ensure!(
             context.deadline() == intent.deadline,
-            "Native preparation deadline changed after freeze"
+            "Preparation deadline changed after freeze"
         );
         let mut gate = PreparationRendezvous::bind(intent.token(0)?)?;
         if self.bytes {
@@ -170,9 +170,9 @@ impl Scenario for PreparationInterleaving {
 
     fn name(&self) -> &'static str {
         if self.same_batch {
-            "native-creation/preparation-same-batch-fast-slow"
+            "task-creation/preparation-same-batch-fast-slow"
         } else {
-            "native-creation/preparation-cross-backend-nonparking"
+            "task-creation/preparation-cross-backend-nonparking"
         }
     }
 
@@ -213,12 +213,12 @@ impl Scenario for PreparationInterleaving {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "preparation evidence requires native 1FE+3BE"
+            "preparation evidence requires 1FE+3BE"
         );
         let intent = self.intent.get()?;
         ensure!(
             context.deadline() == intent.deadline,
-            "Native preparation deadline changed after freeze"
+            "Preparation deadline changed after freeze"
         );
         let mut first = PreparationRendezvous::bind(intent.token(0)?)?;
         if self.same_batch {
@@ -239,7 +239,7 @@ fn establish_declared(
     let query = intent
         .queries
         .get(query_index)
-        .context("query outside frozen Native preparation set")?;
+        .context("query outside frozen Preparation set")?;
     let session = RawBackendSession::establish_declared(
         context,
         backend_index,
@@ -339,7 +339,7 @@ fn same_batch(
     )?;
     ensure!(
         response.grpc_status == 0,
-        "same ApplyBatch failed at the Native boundary: {:?} {:?}",
+        "same ApplyBatch failed at the Boundary: {:?} {:?}",
         response.grpc_status,
         response.grpc_message
     );
@@ -746,8 +746,8 @@ struct PreparationRendezvous {
 }
 impl PreparationRendezvous {
     fn bind(token: &str) -> Result<Self> {
-        let path = novarocks_failpoint::native_registry_hold_socket_path(token)
-            .map_err(anyhow::Error::msg)?;
+        let path =
+            novarocks_failpoint::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -804,7 +804,7 @@ impl PreparationRendezvous {
     fn ensure_no_pending(&self) -> Result<()> {
         match self.listener.accept() {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
-            Ok(_) => bail!("a canceled queued preparation entered the Native host"),
+            Ok(_) => bail!("a canceled queued preparation entered the backend host"),
             Err(error) => Err(error.into()),
         }
     }

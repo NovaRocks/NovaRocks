@@ -82,7 +82,7 @@ pub const UNSUPPORTED_TABLE_PROPERTY_NAMES: &[&str] = &[
 /// Defaults bind this provider's current no-override configuration. In
 /// particular max_commit_retry has no catalog-level override; NULL here is
 /// that property default, not the retry reader's separate numeric default.
-/// Native maintenance/statistics NULL defaults explicitly restore an absent
+/// maintenance/statistics NULL defaults explicitly restore an absent
 /// raw key. The application keeps DEFAULT distinct from an explicit SQL NULL.
 pub fn table_property_declarations()
 -> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {

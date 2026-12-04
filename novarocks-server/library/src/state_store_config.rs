@@ -20,7 +20,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use novarocks_state_store_api::StateStoreProviderId;
+use novarocks_state_store::StateStoreProviderId;
 
 use crate::state_store_limits::{StateStoreLimitOverrides, resolve_state_store_limits};
 

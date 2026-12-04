@@ -539,7 +539,7 @@ mod source_stop_tests {
             else {
                 panic!("stop callback panic is cleanup plus unresolved health");
             };
-            use novarocks_failure_contract::FailureProjection;
+            use novarocks_failure_types::FailureProjection;
             assert_eq!(
                 actual.failure_fact(),
                 ConnectorSourceFailure::StopCallbackPanicked.failure_fact()

@@ -119,7 +119,7 @@ impl ParticipationWorkTestOwner {
                 scan_upper: None,
                 scan_after: None,
                 query_memory: None,
-                query_observation: None,
+                query_binding: None,
                 delivery_failure: None,
                 delivery_failure_reported: false,
             }),
@@ -218,7 +218,7 @@ impl ParticipationWorkTestOwner {
             .ledger
             .remove_scope(self.registry.0.scope.id())?;
         self.registry.retire_memory_after_scope_exit(
-            novarocks_worker_protocol::lease::MonotonicInstant::from_origin(Duration::ZERO),
+            novarocks_worker_decisions::lease::MonotonicInstant::from_origin(Duration::ZERO),
         );
         assert!(!self.registry.has_unsettled_query_memory());
         self.finished = true;
@@ -778,5 +778,151 @@ mod evidence {
         assert_eq!(custody.phase(), ExitCustodyPhase::Exited);
         owner.finish().await;
         assert_eq!(custody.phase(), ExitCustodyPhase::Retired);
+    }
+}
+
+#[tokio::test]
+async fn replacement_participation_binds_the_original_node_query_without_replacing_work() {
+    for (retained, requested) in [(60, 60), (70, 50)] {
+        for release_first in [false, true] {
+            run_replacement_with_backing(retained, requested, release_first).await;
+        }
+    }
+}
+
+#[cfg(test)]
+async fn run_replacement_with_backing(retained: u64, requested: u64, release_first: bool) {
+    use novarocks_memory::{WorkPublicationError, attribution::AttributingAllocator};
+    use std::{alloc::System, num::NonZeroU64};
+    const MIB: u64 = 1024 * 1024;
+    let retained = retained * MIB;
+    let requested = requested * MIB;
+    let allocator = AttributingAllocator::new(System);
+    let authority = Arc::new(
+        MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
+            400 * MIB,
+            400 * MIB,
+            0,
+        ))
+        .unwrap(),
+    );
+    let query = QueryId::new(18, 19);
+    let frontend = FrontendProcessId::new_v7();
+    let backend = BackendProcessId::new_v7();
+    let owner = |attempt| {
+        ParticipationWorkTestOwner::new_for(ParticipationRef::new(
+            QueryExecutionId::new(query, AttemptId::new(attempt).unwrap()).unwrap(),
+            frontend,
+            backend,
+        ))
+    };
+    let original = owner(1);
+    let (mut old_exit, old) = original.instance().into_parts();
+    old_exit.start().unwrap();
+    let limit = NodeQueryMemoryLimit::new(100 * MIB, None);
+    let work_limit = NonZeroU64::new(200 * MIB).unwrap();
+    let scope = old
+        .open_node_query_memory_binding(&authority, work_limit, limit)
+        .unwrap();
+    let backing = AttributedBacking::allocate(scope.account(), &allocator, retained).unwrap();
+    let replay = old
+        .open_node_query_memory_binding(&authority, work_limit, limit)
+        .unwrap();
+    assert_eq!(scope.account().id(), replay.account().id());
+    let old_work = scope.account().id();
+    assert_eq!(scope.account().work_committed_bytes(), Some(retained));
+    drop(replay);
+    drop(scope);
+    old_exit.exited().unwrap();
+    original.finish().await;
+    drop(old);
+    assert_eq!(allocator.snapshot().live_bytes, retained);
+
+    let replacement = owner(2);
+    let (mut next_exit, next) = replacement.instance().into_parts();
+    next_exit.start().unwrap();
+    assert!(matches!(
+        next.open_node_query_memory_binding(
+            &authority,
+            work_limit,
+            NodeQueryMemoryLimit::new(100 * MIB, Some(100 * MIB)),
+        ),
+        Err(CapacityError::Invalid { .. })
+    ));
+    let scope = next
+        .open_node_query_memory_binding(&authority, work_limit, limit)
+        .unwrap();
+    assert_ne!(scope.account().id(), old_work);
+    if !release_first {
+        let refusal = AttributedBacking::allocate(scope.account(), &allocator, requested);
+        assert!(matches!(
+            refusal,
+            Err(WorkPublicationError::Capacity(CapacityError::NodeQueryLimit(facts)))
+                if facts.account == scope.account().id()
+                    && facts.committed == retained
+                    && facts.requested == requested
+                    && facts.required_growth == requested
+                    && facts.limit == 100 * MIB
+        ));
+        assert_eq!(scope.account().work_committed_bytes(), Some(0));
+        assert!(scope.account().work_terminal_failure().is_none());
+        assert_eq!(allocator.snapshot().live_bytes, retained);
+    }
+    drop(backing);
+    assert_eq!(allocator.snapshot().live_bytes, 0);
+    let replacement_backing =
+        AttributedBacking::allocate(scope.account(), &allocator, requested).unwrap();
+    assert_eq!(scope.account().work_committed_bytes(), Some(requested));
+    assert_eq!(allocator.snapshot().live_bytes, requested);
+    drop(replacement_backing);
+    assert_eq!(scope.account().work_committed_bytes(), Some(0));
+    drop(scope);
+    next_exit.exited().unwrap();
+    replacement.finish().await;
+}
+
+#[cfg(test)]
+struct AttributedBacking<'a> {
+    allocator: &'a novarocks_memory::attribution::AttributingAllocator<std::alloc::System>,
+    ptr: std::ptr::NonNull<u8>,
+    layout: std::alloc::Layout,
+}
+
+#[cfg(test)]
+impl<'a> AttributedBacking<'a> {
+    fn allocate(
+        work: &Account,
+        allocator: &'a novarocks_memory::attribution::AttributingAllocator<std::alloc::System>,
+        charged_bytes: u64,
+    ) -> Result<Self, novarocks_memory::WorkPublicationError> {
+        use novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES;
+        use std::alloc::{GlobalAlloc, Layout};
+
+        let payload = usize::try_from(charged_bytes).unwrap() - ATTRIBUTION_TOKEN_BYTES;
+        let layout = Layout::from_size_align(payload, 8).unwrap();
+        let mut backing = None;
+        work.run_work_scope(|| {
+            work.run_prepaid_allocation(layout, || {
+                // SAFETY: this nonzero layout was just admitted. The backing
+                // owns the pointer and returns it with that same layout.
+                let ptr = unsafe { allocator.alloc(layout) };
+                backing = std::ptr::NonNull::new(ptr).map(|ptr| Self {
+                    allocator,
+                    ptr,
+                    layout,
+                });
+                backing.is_some()
+            })
+        })??;
+        Ok(backing.expect("the test allocation must succeed"))
+    }
+}
+
+#[cfg(test)]
+impl Drop for AttributedBacking<'_> {
+    fn drop(&mut self) {
+        use std::alloc::GlobalAlloc;
+        // SAFETY: the backing exclusively owns the allocation and original layout.
+        unsafe { self.allocator.dealloc(self.ptr.as_ptr(), self.layout) };
     }
 }

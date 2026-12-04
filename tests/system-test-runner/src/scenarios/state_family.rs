@@ -209,7 +209,7 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let count = context.handle().be_count();
     ensure!(
         count == REQUIRED_BACKENDS,
-        "{} requires native 1FE+3BE, received 1FE+{count}BE",
+        "{} requires 1FE+3BE, received 1FE+{count}BE",
         context.name()
     );
     Ok(())

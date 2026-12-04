@@ -38,27 +38,27 @@ ANALYZE ${case_db}.oq12_stats_set_r;
 -- @explain_contains=UNION ALL
 -- @explain_contains=oq12_stats_set_l
 -- @explain_contains=oq12_stats_set_r
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
 UNION ALL
 SELECT k FROM ${case_db}.oq12_stats_set_r;
 
 -- @explain_contains=UNION
 -- @explain_contains=oq12_stats_set_l
 -- @explain_contains=oq12_stats_set_r
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
 UNION
 SELECT k FROM ${case_db}.oq12_stats_set_r;
 
 -- @explain_contains=INTERSECT
 -- @explain_contains=oq12_stats_set_l
 -- @explain_contains=oq12_stats_set_r
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
 INTERSECT
 SELECT k FROM ${case_db}.oq12_stats_set_r;
 
 -- @explain_contains=EXCEPT
 -- @explain_contains=oq12_stats_set_l
 -- @explain_contains=oq12_stats_set_r
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT k FROM ${case_db}.oq12_stats_set_l
 EXCEPT
 SELECT k FROM ${case_db}.oq12_stats_set_r;

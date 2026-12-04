@@ -37,15 +37,15 @@ CROSS JOIN (VALUES
     ('b', BIGINT '3', 'g')
 ) AS seed(side, k, label);
 
-SET SESSION pipeline_dop = 4;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
+SET SESSION novarocks_pipeline_dop = 4;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast
 -- @result_contains=kind=cte-multicast delivery=retained
 -- @result_contains=kind=cte-multicast delivery=coupled
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared_a AS (
     SELECT p, k, label FROM ${case_db}.retained_reverse_join_source WHERE side = 'a'
 ), shared_b AS (

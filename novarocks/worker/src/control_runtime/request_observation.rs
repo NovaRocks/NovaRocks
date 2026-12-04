@@ -165,9 +165,9 @@ impl Drop for RequestObservationJob {
 
 pub(super) fn establish_event(
     operation: novarocks_execution_contract::TaskOperationId,
-    body: &novarocks_worker_protocol::control::ControlReplyBody,
+    body: &novarocks_worker_decisions::control::ControlReplyBody,
 ) -> Option<TaskProtocolEvent> {
-    let novarocks_worker_protocol::control::ControlReplyBody::Participation(ack) = body else {
+    let novarocks_worker_decisions::control::ControlReplyBody::Participation(ack) = body else {
         return None;
     };
     let receipt = crate::ParticipationOutcome::acknowledged(
@@ -181,11 +181,11 @@ pub(super) fn establish_event(
 pub(super) fn participation_event(
     operation: novarocks_execution_contract::TaskOperationId,
     kind: ParticipationObservationKind,
-    body: &novarocks_worker_protocol::participation::ParticipationReplyBody,
-    result: novarocks_worker_protocol::participation::RequestResult,
+    body: &novarocks_worker_decisions::participation::ParticipationReplyBody,
+    result: novarocks_worker_decisions::participation::RequestResult,
     release_observation: Option<crate::RuntimeFilterReleaseObservation>,
 ) -> Option<TaskProtocolEvent> {
-    use novarocks_worker_protocol::participation::ParticipationReplyBody;
+    use novarocks_worker_decisions::participation::ParticipationReplyBody;
     match body {
         ParticipationReplyBody::Create { outcome, receipt } => {
             let original = crate::CreateTaskOutcome::acknowledged(
@@ -221,7 +221,7 @@ pub(super) fn participation_event(
             state,
             termination_cause,
         } => {
-            let novarocks_worker_protocol::participation::RequestResult::Outcome(outcome) = result
+            let novarocks_worker_decisions::participation::RequestResult::Outcome(outcome) = result
             else {
                 return None;
             };

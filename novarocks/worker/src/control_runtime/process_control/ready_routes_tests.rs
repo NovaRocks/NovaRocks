@@ -17,7 +17,7 @@
 
 //! Readiness FIFO metadata only. These tests use actual ParticipationRef keys
 //! and the real pure queue; popping a unit marker proves no Work/RPC/Source
-//! exit, physical Native execution or process-owner lifecycle transition.
+//! exit, physical execution or process-owner lifecycle transition.
 
 use super::*;
 use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};

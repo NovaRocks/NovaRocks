@@ -2313,7 +2313,7 @@ mod keyed_preparation_tests {
     #[tokio::test]
     async fn full_refresh_checks_frozen_marker_keys_before_staging_data() {
         use crate::commit::staging::StagingEngine;
-        use novarocks_failure_contract::{FailureProjection, connector_reason};
+        use novarocks_failure_types::{FailureProjection, connector_reason};
         let fixture = Fixture::new();
         let owner = "novarocks.mv";
         let pending = marker(owner, "pending", "old");

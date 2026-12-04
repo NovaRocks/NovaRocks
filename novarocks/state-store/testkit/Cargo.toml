@@ -13,7 +13,7 @@ doctest = false
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
-novarocks-state-store-api.workspace = true
+novarocks-state-store.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 uuid = { workspace = true, features = ["serde", "v7"] }
 

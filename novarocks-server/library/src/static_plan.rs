@@ -48,13 +48,13 @@ impl ServerStaticPlan {
         self.compiled.backend_interpreter()
     }
 
-    pub fn frontend_carrier(&self) -> novarocks_frontend_application::CompiledPackageCarrier {
+    pub fn frontend_carrier(&self) -> novarocks_frontend::CompiledPackageCarrier {
         self.compiled.frontend_carrier()
     }
 
     pub fn frontend_required_constant_interpreter(
         &self,
-    ) -> novarocks_frontend_application::RequiredConstantInterpreter {
+    ) -> novarocks_frontend::RequiredConstantInterpreter {
         self.compiled.frontend_required_constant_interpreter()
     }
 }

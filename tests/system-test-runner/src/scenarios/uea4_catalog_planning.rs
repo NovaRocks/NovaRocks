@@ -352,7 +352,7 @@ fn sha256_file(path: &Path) -> Result<String> {
 }
 
 /// Hold a real Iceberg object request while KILL QUERY remains responsive.
-/// The SDK manifest and native file reader are exercised separately because
+/// The SDK manifest reader and the data file reader are exercised separately because
 /// they have different cancellation wiring and may run on different roles.
 struct IcebergHeldReadCancellation {
     setup: FunctionalPlanningSetup,
@@ -478,8 +478,7 @@ impl Scenario for CatalogPlanningResponsibility {
             Some(&paimon_snapshot_path),
             true,
         )?;
-        context
-            .action("hold Iceberg native data read and verify cancellation at its next checkpoint");
+        context.action("hold Iceberg data read and verify cancellation at its next checkpoint");
         run_held_provider_read(
             context,
             &fixtures.iceberg_slow,
@@ -487,7 +486,7 @@ impl Scenario for CatalogPlanningResponsibility {
             &paimon_followup,
             fixtures.paimon.facts.row_count,
             "Iceberg",
-            "native-data",
+            "rpc-data",
             Some(".parquet"),
             false,
         )?;
@@ -542,7 +541,7 @@ impl Scenario for CatalogPlanningResponsibility {
             "paimon_fixture_sha256": fixtures.paimon.manifest_sha256,
             "native_topology": "1FE+3BE",
             "covered": ["Iceberg SDK and FS held reads", "Paimon snapshot/LATEST metadata read held", "KILL QUERY while read held", "Iceberg held SDK statement deadline without KILL", "independent query before old read is released", "held deadline read fully forwarded after release", "both providers EXPLAIN", "independent CREATE EXTERNAL CATALOG"],
-            "uncovered": ["DML or maintenance owner in this scenario", "direct native observation of ReadAccessSink late deposit", "native file-layer DeadlineExceeded type (covered by separate FS and SDK unit tests)"],
+            "uncovered": ["DML or maintenance owner in this scenario", "direct execution observation of ReadAccessSink late deposit", "file-layer DeadlineExceeded type (covered by separate FS and SDK unit tests)"],
         });
         fs::write(
             context
@@ -615,7 +614,7 @@ impl Scenario for CatalogPlanningNoFeQuota {
                 .with_context(|| format!("read {} through admitted execution", fixture.provider))?;
             ensure!(
                 count == Some(fixture.facts.row_count),
-                "{} native row count differs from its published fixture",
+                "{} row count differs from its published fixture",
                 fixture.provider
             );
             context.action(format!(
@@ -627,7 +626,7 @@ impl Scenario for CatalogPlanningNoFeQuota {
         let paimon_table = fixtures.paimon.table_name(false);
         let budget_error = connection
             .execute(format!(
-                "WITH SESSION query_mem_limit = 1 SELECT * FROM {paimon_table}"
+                "WITH SESSION query_max_memory_per_node = '1B' SELECT * FROM {paimon_table}"
             ))
             .expect_err("one-byte query memory budget must reject the admitted Paimon read");
         if !(matches!(&budget_error, StatementFailure::Trino(_))
@@ -742,7 +741,7 @@ impl Scenario for IcebergHeldReadCancellation {
         let followup_count = fixtures.paimon.facts.row_count;
         drop(control);
 
-        for (owner, suffix) in [("sdk-manifest", ".avro"), ("native-data", ".parquet")] {
+        for (owner, suffix) in [("sdk-manifest", ".avro"), ("rpc-data", ".parquet")] {
             context.action(format!(
                 "hold real Iceberg {owner} GET/HEAD, cancel its query, then release the read"
             ));
@@ -858,7 +857,7 @@ fn run_iceberg_held_deadline(
         "iceberg-deadline-q1",
         move |connection, statements| {
             statements
-                .run(connection, "SET SESSION query_timeout = 1")?
+                .run(connection, "SET SESSION query_max_run_time = '1s'")?
                 .context("set one-second statement deadline")?;
             Ok(statements.run(connection, query)?.and_then(unsigned_rows))
         },
@@ -1283,7 +1282,7 @@ impl Scenario for CatalogPlanningSmoke {
 }
 
 /// The producer inserts 32 consecutive IDs per commit and stores the commit
-/// ordinal as value. This formula is independent of either native query result.
+/// ordinal as value. This formula is independent of either query result.
 fn verify_provider_rows(
     connection: &mut SqlSession,
     table: &str,

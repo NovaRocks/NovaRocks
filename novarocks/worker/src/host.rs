@@ -114,7 +114,7 @@ impl TaskPreparationView {
 }
 
 /// One actual preparation body owns one original, finite set of Task capabilities.
-/// Metadata gets only a weak stop view. Moving this context into the Native
+/// Metadata gets only a weak stop view. Moving this context into the runtime
 /// host cannot copy the finisher or sign another settlement registration.
 pub struct TaskPreparationContext<'a> {
     owner: Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
@@ -226,7 +226,7 @@ impl<'a> TaskPreparationContext<'a> {
     ) {
         (self.admission.clone(), self.task_key)
     }
-    /// Move the complete original capture once, before the Native builder
+    /// Move the complete original capture once, before the builder
     /// attaches any kernel or completion callback. An error returns no partial
     /// set, and metadata views expose no capability factory.
     pub fn take_capture(&mut self) -> Result<TaskPreparationCapture, TaskPreparationCaptureTaken> {
@@ -245,7 +245,7 @@ pub struct TaskScanSourceIssuer {
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
     memory_delivery: Option<novarocks_memory::Account>,
 }
-fn connector_work_failure(
+pub(crate) fn connector_work_failure(
     cause: novarocks_memory::WorkPublicationError,
 ) -> novarocks_spi::connector::ConnectorError {
     use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
@@ -299,17 +299,24 @@ impl TaskScanSourceIssuer {
             operations = operations.with_work_observer(move |step| owner.run(step));
         }
         if let Some(account) = self.memory_delivery.clone() {
-            operations = operations.with_work_delivery(move |step| {
-                if account
-                    .run_work_scope(step)
-                    .map_err(connector_work_failure)?
-                {
-                    account
-                        .check_work_publication()
-                        .map_err(|cause| connector_work_failure(cause.into()))?;
-                }
-                Ok(())
-            });
+            let allocation = account.clone();
+            operations = operations
+                .with_work_delivery(move |step| {
+                    if account
+                        .run_work_scope(step)
+                        .map_err(connector_work_failure)?
+                    {
+                        account
+                            .check_work_publication()
+                            .map_err(|cause| connector_work_failure(cause.into()))?;
+                    }
+                    Ok(())
+                })
+                .with_work_allocation(move |layout, allocate| {
+                    allocation
+                        .run_prepaid_allocation(layout, allocate)
+                        .map_err(connector_work_failure)
+                });
         }
         Ok((range, operations))
     }
@@ -509,6 +516,7 @@ pub struct SharedFactsRequest<'a> {
     initial_runtime_filter: &'a Arc<dyn CodecOwnedContent>,
     query_options: &'a Arc<dyn CodecOwnedContent>,
     initial_credential: &'a CredentialUpdate,
+    query_deadline: Option<std::time::Instant>,
 }
 
 impl<'a> SharedFactsRequest<'a> {
@@ -525,6 +533,7 @@ impl<'a> SharedFactsRequest<'a> {
             initial_runtime_filter,
             query_options,
             initial_credential,
+            query_deadline: None,
         }
     }
 
@@ -546,6 +555,15 @@ impl<'a> SharedFactsRequest<'a> {
 
     pub const fn initial_credential(&self) -> &'a CredentialUpdate {
         self.initial_credential
+    }
+
+    pub const fn with_query_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
+        self.query_deadline = deadline;
+        self
+    }
+
+    pub const fn query_deadline(&self) -> Option<std::time::Instant> {
+        self.query_deadline
     }
 }
 

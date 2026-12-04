@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Ordinary Trino results preserve exact rows across Native segments/pages.
+//! Ordinary Trino results preserve exact rows across result segments and pages.
 //! Logical value hashes use independent fixed-width input framing, never an
 //! adapter encoder or historical MySQL packet bytes.
 use super::result_delivery_support::await_idle;
@@ -148,13 +148,13 @@ impl Scenario for Rows {
     fn name(&self) -> &'static str {
         match self.0 {
             Shape::Many => "result-delivery/many-small-rows-cross-segment",
-            Shape::Large => "result-delivery/large-row-cross-native-segment",
+            Shape::Large => "result-delivery/large-row-cross-segment",
         }
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "Trino row correctness requires native 1FE+3BE"
+            "Trino row correctness requires 1FE+3BE"
         );
         let epoch = Instant::now();
         await_idle(context, "trino-rows", "before", epoch)?;
@@ -298,13 +298,13 @@ impl Scenario for Rows {
         for (before, after) in before.iter().zip(&after) {
             ensure!(
                 before.is_finite() && after.is_finite() && after >= before,
-                "native task counter is invalid"
+                "task counter is invalid"
             );
             created += (after - before) as u64;
         }
         ensure!(
             created > 0,
-            "ordinary Trino rows never executed a native backend Task"
+            "ordinary Trino rows never executed a backend Task"
         );
         std::fs::write(
             context.scenario_root().join("trino-row-observation.json"),
@@ -320,7 +320,7 @@ impl Scenario for Rows {
             1,
             1,
             1,
-            "public-trino-native-root",
+            "public-trino-root",
             1,
             "passed",
             BTreeMap::from([
@@ -329,7 +329,7 @@ impl Scenario for Rows {
                 ("native_tasks_created", created),
             ]),
         )?;
-        context.action("verified exact Trino declarations, original independent values/order, Native segment and page spans, terminal acknowledgement and actual owner convergence");
+        context.action("verified exact Trino declarations, original independent values/order, result segment and page spans, terminal acknowledgement and actual owner convergence");
         Ok(())
     }
 }

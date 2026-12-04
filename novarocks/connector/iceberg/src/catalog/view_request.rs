@@ -440,7 +440,7 @@ pub(crate) fn column_comment(
         .iter_mut()
         .filter(|field| field.name.eq_ignore_ascii_case(column));
     let target = matching.next().ok_or_else(|| {
-        use novarocks_failure_contract::connector_reason::CatalogDdlFailure;
+        use novarocks_failure_types::connector_reason::CatalogDdlFailure;
         ConnectorMutationFailure::from_connector(
             ConnectorError::from_domain(
                 ConnectorErrorKind::InvalidRequest,

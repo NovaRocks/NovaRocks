@@ -12,7 +12,7 @@ doctest = false
 
 [dependencies]
 novarocks-connector-contract.workspace = true
-novarocks-failure-contract.workspace = true
+novarocks-failure-types.workspace = true
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true

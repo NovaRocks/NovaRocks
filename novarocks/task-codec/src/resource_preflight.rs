@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Small, allocation-free resource checks before prost builds Native task objects.
+//! Small, allocation-free resource checks before prost builds task objects.
 //!
 //! This scanner recognizes only fields needed to bound repeated object expansion
 //! and task metadata. It does not decide protobuf encoding legality or
@@ -30,7 +30,7 @@ mod operation_reply;
 pub use operation_reply::check_operation_reply;
 
 use novarocks_execution_contract::{
-    CatalogHandle, native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+    CatalogHandle, result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
 
 use crate::TransportBudget;
@@ -97,7 +97,7 @@ pub fn check_status_subscription(raw: &[u8]) -> Result<(), ResourcePreflightErro
 
 /// Bounds a root read before prost builds its fixed identity and kind.
 pub fn check_root_result_read(raw: &[u8]) -> Result<(), ResourcePreflightError> {
-    if raw.len() > novarocks_result_contract::RootProfileV1::ENVELOPE_BYTES {
+    if raw.len() > novarocks_result_types::RootProfileV1::ENVELOPE_BYTES {
         return Err(ResourcePreflightError("root read exceeds fixed envelope"));
     }
     Ok(())
@@ -105,7 +105,7 @@ pub fn check_root_result_read(raw: &[u8]) -> Result<(), ResourcePreflightError> 
 /// Flat body and fixed metadata are separate bounds. Count every occurrence,
 /// including repeated singular messages that prost merges.
 pub fn check_root_result_reply(raw: &[u8]) -> Result<(), ResourcePreflightError> {
-    use novarocks_result_contract::RootProfileV1;
+    use novarocks_result_types::RootProfileV1;
     if raw.len() > RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BYTES {
         return Err(ResourcePreflightError(
             "root reply exceeds segment and envelope",
@@ -174,14 +174,14 @@ impl RenderSchemaScan {
             scalar_initialized: false,
             scalar_nodes: 0,
             expansion: RenderExpansion {
-                backing: size_of::<novarocks_proto_models::result::ClientRenderSchema>(),
+                backing: size_of::<novarocks_proto::result::ClientRenderSchema>(),
                 growth_old: 0,
             },
         }
     }
     fn scan(&mut self, raw: &[u8]) -> ScanResult {
-        use novarocks_proto_models::result as wire;
-        use novarocks_result_contract::RootProfileV1;
+        use novarocks_proto::result as wire;
+        use novarocks_result_types::RootProfileV1;
         // The complete schema includes both family alternatives (fields 3/4).
         // Their inline bool facts allocate no separate backing; raw bytes still
         // participate in the wire and simultaneous decode-overlap allowances.
@@ -238,8 +238,8 @@ impl RenderSchemaScan {
         })
     }
     fn scan_scalar(&mut self, raw: &[u8]) -> ScanResult {
-        use novarocks_proto_models::result as wire;
-        use novarocks_result_contract::RootProfileV1;
+        use novarocks_proto::result as wire;
+        use novarocks_result_types::RootProfileV1;
         self.wire_bytes = self
             .wire_bytes
             .checked_add(raw.len())
@@ -277,7 +277,7 @@ impl RenderSchemaScan {
     }
     #[cfg(test)]
     fn scan_root(&mut self, raw: &[u8]) -> ScanResult {
-        use novarocks_result_contract::RootProfileV1;
+        use novarocks_result_types::RootProfileV1;
         self.root_wire_bytes = self
             .root_wire_bytes
             .checked_add(raw.len())
@@ -352,9 +352,7 @@ impl RenderExpansion {
         if self
             .backing
             .checked_add(self.growth_old)
-            .is_none_or(|peak| {
-                peak > novarocks_result_contract::RootProfileV1::SCHEMA_BACKING_BYTES
-            })
+            .is_none_or(|peak| peak > novarocks_result_types::RootProfileV1::SCHEMA_BACKING_BYTES)
         {
             return Err(limit("render schema exceeds decoded backing profile"));
         }
@@ -362,8 +360,8 @@ impl RenderExpansion {
     }
 }
 fn scan_render_field(raw: &[u8], expansion: &mut RenderExpansion) -> ScanResult {
-    use novarocks_proto_models::result as wire;
-    use novarocks_result_contract::RootProfileV1;
+    use novarocks_proto::result as wire;
+    use novarocks_result_types::RootProfileV1;
     let mut children = 0usize;
     for_fields(raw, |field, value| {
         if let (2, Value::Bytes(ty)) = (field, value) {
@@ -408,8 +406,8 @@ pub fn check_scalar_schema(raw: &[u8]) -> Result<(), ResourcePreflightError> {
     finish(RenderSchemaScan::new().scan_scalar(raw))
 }
 fn scan_scalar_field(raw: &[u8], expansion: &mut RenderExpansion) -> ScanResult {
-    use novarocks_proto_models::result as wire;
-    use novarocks_result_contract::RootProfileV1;
+    use novarocks_proto::result as wire;
+    use novarocks_result_types::RootProfileV1;
     let mut children = 0usize;
     // All occurrences of singular nested messages merge into the same Vec;
     // never reset its count at a duplicate value_type declaration.
@@ -674,7 +672,7 @@ fn scan_catalog_assignment(raw: &[u8], decoded: &mut usize) -> ScanResult {
 }
 
 fn scan_development_catalog_definition(raw: &[u8], decoded: &mut usize) -> ScanResult {
-    use novarocks_proto_models::catalog::{CatalogProperty, DevelopmentCatalogDefinition};
+    use novarocks_proto::catalog::{CatalogProperty, DevelopmentCatalogDefinition};
 
     charge_catalog_decode(
         decoded,
@@ -765,7 +763,7 @@ fn scan_descriptor(raw: &[u8], counts: &mut MetadataCounts) -> ScanResult {
 }
 
 fn scan_catalog_handles(raw: &[u8], decoded: &mut usize) -> ScanResult {
-    use novarocks_proto_models::catalog::CatalogHandle as WireHandle;
+    use novarocks_proto::catalog::CatalogHandle as WireHandle;
 
     for_fields(raw, |field, value| {
         if field == 1
@@ -787,8 +785,8 @@ fn scan_catalog_handles(raw: &[u8], decoded: &mut usize) -> ScanResult {
 
 fn charge_catalog_decode(decoded: &mut usize, bytes: usize, structures: usize) -> ScanResult {
     *decoded = decoded.saturating_add(bytes).saturating_add(structures);
-    if *decoded > NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES {
-        return Err(limit("catalog metadata exceeds native decode capacity"));
+    if *decoded > RPC_GRPC_DECODED_MESSAGE_MAX_BYTES {
+        return Err(limit("catalog metadata exceeds decode capacity"));
     }
     Ok(())
 }
@@ -1005,7 +1003,7 @@ fn for_fields(raw: &[u8], mut visit: impl FnMut(u32, Value<'_>) -> ScanResult) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
     use prost::Message;
 
     #[test]
@@ -1101,10 +1099,10 @@ mod tests {
         let mut empty_handle = Vec::new();
         write_bytes_field(&mut empty_handle, 1, &[]);
         let per_object = 2
-            * (std::mem::size_of::<novarocks_proto_models::catalog::CatalogHandle>()
+            * (std::mem::size_of::<novarocks_proto::catalog::CatalogHandle>()
                 + std::mem::size_of::<CatalogHandle>())
             + 2 * std::mem::size_of::<usize>();
-        let count = NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES / per_object / 2 + 1;
+        let count = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES / per_object / 2 + 1;
         let mut handles = Vec::new();
         for _ in 0..count {
             handles.extend_from_slice(&empty_handle);
@@ -1117,17 +1115,15 @@ mod tests {
         write_bytes_field(&mut metadata, 2, &descriptor);
         assert_eq!(
             check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "catalog metadata exceeds native decode capacity"
+            "catalog metadata exceeds decode capacity"
         );
     }
 
     #[test]
     fn managed_catalog_domains_share_the_decode_budget_across_batch_items() {
         let mut development = Vec::new();
-        let count = NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES
-            / (4 * std::mem::size_of::<
-                novarocks_proto_models::catalog::DevelopmentCatalogDefinition,
-            >())
+        let count = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+            / (4 * std::mem::size_of::<novarocks_proto::catalog::DevelopmentCatalogDefinition>())
             / 2
             + 1;
         for _ in 0..count {
@@ -1149,7 +1145,7 @@ mod tests {
         let batch = [establish, advance].concat();
         assert_eq!(
             check_operation_batch(&batch).unwrap_err().to_string(),
-            "catalog metadata exceeds native decode capacity"
+            "catalog metadata exceeds decode capacity"
         );
     }
 
@@ -1366,8 +1362,8 @@ mod tests {
 #[cfg(test)]
 mod root_preflight_tests {
     use super::*;
-    use novarocks_proto_models::{novarocks, result};
-    use novarocks_result_contract::RootProfileV1;
+    use novarocks_proto::{novarocks, result};
+    use novarocks_result_types::RootProfileV1;
     use prost::Message;
     fn bytes_field(out: &mut Vec<u8>, field: u8, body: &[u8]) {
         out.push(field << 3 | 2);
@@ -1449,8 +1445,8 @@ mod root_preflight_tests {
     }
     #[test]
     fn widest_short_primitive_schema_passes_raw_prost_and_neutral_decode() {
-        use novarocks_result_contract::{
-            ClientRenderSchema, NativeRenderType, RenderColumn, RenderField, RenderPresentation,
+        use novarocks_result_types::{
+            ClientRenderSchema, RenderColumn, RenderField, RenderPresentation, RenderType,
         };
         let columns = (0..RootProfileV1::MAX_COLUMNS)
             .map(|index| RenderColumn {
@@ -1459,14 +1455,14 @@ mod root_preflight_tests {
                 name: "x".into(),
                 field: RenderField {
                     nullable: true,
-                    native_type: NativeRenderType::String,
+                    render_type: RenderType::String,
                     presentation: RenderPresentation::TrinoValue,
                 },
             })
             .collect();
         let schema = ClientRenderSchema::try_new(
-            novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                novarocks_result_contract::TrinoJsonFacts {
+            novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
@@ -1482,7 +1478,7 @@ mod root_preflight_tests {
             novarocks_proto_codec::root_result::encode_client_schema(&schema).encode_to_vec();
         check_client_render_schema(&encoded).unwrap();
         let decoded =
-            novarocks_proto_models::result::ClientRenderSchema::decode(encoded.as_slice()).unwrap();
+            novarocks_proto::result::ClientRenderSchema::decode(encoded.as_slice()).unwrap();
         assert_eq!(
             novarocks_proto_codec::root_result::decode_client_schema(
                 &decoded,

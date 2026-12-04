@@ -31,6 +31,6 @@ INSERT INTO ${case_db}.t_dnn_r
 ANALYZE ${case_db}.t_dnn_l;
 ANALYZE ${case_db}.t_dnn_r;
 -- @explain_contains=IS NOT NULL
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT l.v, r.v
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.v, r.v
 FROM ${case_db}.t_dnn_l l
 INNER JOIN ${case_db}.t_dnn_r r ON l.k = r.k;

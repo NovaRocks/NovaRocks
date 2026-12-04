@@ -17,8 +17,8 @@
 use novarocks_functions::ConstantValidation;
 
 /// Parse one owned query from a statement fixture before compiling it.
-pub fn parse_query(sql: &str) -> Box<novarocks_parser::ast::Query> {
-    use novarocks_parser::parser::{frame_statements, parse_query};
+pub fn parse_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {
+    use novarocks_sql_parser::parser::{frame_statements, parse_query};
 
     let frames = frame_statements(sql).expect("frame test query");
     let [frame] = frames.as_slice() else {

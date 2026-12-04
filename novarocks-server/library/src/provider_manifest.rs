@@ -25,18 +25,22 @@ use anyhow::Context;
 use novarocks_connector_contract::{
     PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
 };
-use novarocks_connector_iceberg::commit::write_stack::{
+use novarocks_iceberg::commit::write_stack::{
     IcebergWriteLayoutRecipeCompiler, IcebergWriteRecipeCompiler,
 };
-use novarocks_connector_iceberg::resources::IcebergMetadataResources;
-use novarocks_connector_iceberg::role_binding::IcebergControlCatalogDeployment;
-use novarocks_connector_iceberg::typed_read::codec::IcebergReadRecipeCompiler;
-use novarocks_connector_iceberg::{
+use novarocks_iceberg::resources::IcebergMetadataResources;
+use novarocks_iceberg::role_binding::IcebergControlCatalogDeployment;
+use novarocks_iceberg::typed_read::codec::IcebergReadRecipeCompiler;
+use novarocks_iceberg::{
     IcebergControlRoleBindingFactory, IcebergExecutionRestAuthority,
     IcebergExecutionRoleBindingFactory,
 };
-use novarocks_connector_paimon::role_binding::{
+use novarocks_paimon::role_binding::{
     PaimonControlRoleBindingFactory, PaimonExecutionRoleBindingFactory,
+};
+use novarocks_query::sql::session::registry::{
+    CatalogPropertyDeclarationFactory, EmptyCatalogPropertyDeclarationFactory,
+    SessionPropertyBaseline, SessionPropertyRegistry,
 };
 use novarocks_spi::connector::provider::{ProviderContractDefinition, SealedProviderRegistry};
 use novarocks_spi::connector::{
@@ -109,17 +113,19 @@ struct SealedProviderBuilder {
 // Design: ADR-0139 (docs/adr/ADR-0139-sealed-active-provider-manifest.md)
 const PROVIDER_BUILDERS: &[ProviderBuilderDefinition] = &[
     ProviderBuilderDefinition {
-        contract: novarocks_connector_iceberg::iceberg_contract_definition,
+        contract: novarocks_iceberg::iceberg_contract_definition,
         control: Some(build_iceberg_control_factory),
         execution: Some(build_iceberg_execution_factory),
         pure: Some(iceberg_pure_program),
-        metadata_io_geometry: Some(novarocks_connector_iceberg::metadata_maintenance_io_geometry),
-        write_io_geometry: Some(novarocks_connector_iceberg::write_control_io_geometry),
-        read_io_geometry: Some(novarocks_connector_iceberg::read_io_geometry),
-        staged_create_source_bytes: Some(novarocks_connector_iceberg::catalog_control::staged_create::staged_create_async_source_bytes),
+        metadata_io_geometry: Some(novarocks_iceberg::metadata_maintenance_io_geometry),
+        write_io_geometry: Some(novarocks_iceberg::write_control_io_geometry),
+        read_io_geometry: Some(novarocks_iceberg::read_io_geometry),
+        staged_create_source_bytes: Some(
+            novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes,
+        ),
     },
     ProviderBuilderDefinition {
-        contract: novarocks_connector_paimon::definition::paimon_contract_definition,
+        contract: novarocks_paimon::definition::paimon_contract_definition,
         control: Some(build_paimon_control_factory),
         execution: Some(build_paimon_execution_factory),
         pure: None,
@@ -310,16 +316,19 @@ impl ServerProviderManifest {
 
     /// Compose the FE registry from sealed provider factories and application owners.
     /// Instance defaults come from the exact admitted provider configuration.
-    pub fn compose_session_property_registry(
+    pub fn compose_configured_session_property_registry(
         &self,
-    ) -> anyhow::Result<novarocks_query_application::sql::session::registry::SessionPropertyRegistry>
-    {
-        use novarocks_query_application::sql::session::registry::{
-            CatalogPropertyDeclarationFactory, EmptyCatalogPropertyDeclarationFactory,
-            SessionPropertyRegistry,
-        };
-        let factories = self
-            .builders
+        baseline: SessionPropertyBaseline,
+    ) -> anyhow::Result<SessionPropertyRegistry> {
+        SessionPropertyRegistry::with_configured_baseline(
+            self.session_property_factories(),
+            baseline,
+        )
+        .context("compose sealed provider session property declarations")
+    }
+
+    fn session_property_factories(&self) -> Vec<Arc<dyn CatalogPropertyDeclarationFactory>> {
+        self.builders
             .iter()
             .map(|builder| {
                 let factory: Arc<dyn CatalogPropertyDeclarationFactory> =
@@ -332,22 +341,7 @@ impl ServerProviderManifest {
                     };
                 factory
             })
-            .collect();
-        let mut registry = SessionPropertyRegistry::with_catalog_factories(factories)
-            .context("compose sealed provider session property declarations")?;
-        if let Some(iceberg) = self
-            .builders
-            .iter()
-            .find(|builder| builder.provider_id.as_str() == "iceberg")
-        {
-            let declaration =
-                novarocks_mv_application::session_properties::incremental_refresh_enabled_declaration()
-                    .context("declare the MV refresh session property")?;
-            registry = registry
-                .with_catalog_application_declarations([(iceberg.provider_id.clone(), declaration)])
-                .context("compose MV session property declarations for Iceberg")?;
-        }
-        Ok(registry)
+            .collect()
     }
 
     /// Composes the installed pure provider program catalogue.
@@ -374,7 +368,7 @@ impl ServerProviderManifest {
                     true,
                     contract.write().is_some(),
                 );
-                if contract.provider_id().as_str() == novarocks_connector_iceberg::PROVIDER_ID {
+                if contract.provider_id().as_str() == novarocks_iceberg::PROVIDER_ID {
                     entry.with_write_layout()
                 } else {
                     entry
@@ -446,7 +440,7 @@ fn build_iceberg_control_factory(
     let config = input.config;
     let runtime = input.runtime.clone();
     let metadata_binding =
-        novarocks_connector_iceberg::access_binding::IcebergReadBinding::for_role_resources(
+        novarocks_iceberg::access_binding::IcebergReadBinding::for_role_resources(
             input.filesystem.clone(),
             ClusterRole::Fe,
             matches!(
@@ -509,7 +503,7 @@ fn build_iceberg_execution_factory(
     let options = iceberg_execution_reader_options(input.config);
     let mut factory = IcebergExecutionRoleBindingFactory::new(resources, options);
     if let Some(PreparedCatalogDeployment::Static(catalogs)) = &input.config.prepared_catalogs {
-        let mut storage = BTreeMap::new();
+        let mut local = BTreeMap::new();
         let mut rest = Vec::new();
         for entry in catalogs.values() {
             let PreparedRoleCatalog::Iceberg(entry) = entry else {
@@ -521,10 +515,16 @@ fn build_iceberg_execution_factory(
             {
                 rest.push(authority);
             }
-            storage.insert(entry.handle.clone(), entry.storage.clone());
+            local.insert(
+                entry.handle.clone(),
+                novarocks_iceberg::role_binding::IcebergExecutionCatalogDeployment {
+                    storage: entry.storage.clone(),
+                    parquet_use_column_index: entry.parquet_use_column_index,
+                },
+            );
         }
         factory = factory
-            .with_static_storage(storage)
+            .with_static_catalogs(local)
             .with_rest_deployment_authorities(rest)?;
     }
     Ok(Arc::new(factory))
@@ -532,9 +532,8 @@ fn build_iceberg_execution_factory(
 
 fn iceberg_execution_reader_options(
     config: &NovaRocksConfig,
-) -> novarocks_connector_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions
-{
-    let mut options = novarocks_connector_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions::default();
+) -> novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions {
+    let mut options = novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions::default();
     options.reader_options.coalesce_reads = config.runtime.io_coalesce_read_enable;
     options.reader_options.coalesce_max_bytes = config.runtime.io_coalesce_read_max_buffer_size;
     options.reader_options.coalesce_max_gap = config.runtime.io_coalesce_read_max_distance_size;
@@ -577,7 +576,7 @@ fn paused_paimon_catalogs(
 ) -> Option<
     BTreeMap<
         novarocks_connector_contract::CatalogHandle,
-        novarocks_connector_paimon::role_binding::PausedPaimonDeployment,
+        novarocks_paimon::role_binding::PausedPaimonDeployment,
     >,
 > {
     let Some(PreparedCatalogDeployment::Static(catalogs)) = &config.prepared_catalogs else {
@@ -616,8 +615,8 @@ mod tests {
 
     #[test]
     fn sealed_fe_catalog_registry_installs_the_mv_property_only_for_iceberg() {
-        use novarocks_mv_application::session_properties::INCREMENTAL_REFRESH_ENABLED;
-        use novarocks_query_application::sql::session::registry::{
+        use novarocks_mv::session_properties::INCREMENTAL_REFRESH_ENABLED;
+        use novarocks_query::sql::session::registry::{
             CatalogPropertyIdentity, SessionPropertyError, SessionPropertyType,
             SessionPropertyValue,
         };
@@ -628,7 +627,14 @@ mod tests {
 
         let registry = ServerProviderManifest::seal()
             .unwrap()
-            .compose_session_property_registry()
+            .compose_configured_session_property_registry(
+                SessionPropertyBaseline::new(
+                    novarocks_config_value::parse_duration("100d").unwrap(),
+                    10,
+                    true,
+                )
+                .unwrap(),
+            )
             .unwrap();
         let identity = |catalog, provider| {
             let instance_id = ConnectorInstanceId::parse(catalog).unwrap();
@@ -644,23 +650,52 @@ mod tests {
                 generation: 1,
             }
         };
+        let defaults = iceberg_session_properties_tests::catalog_defaults(false);
         let iceberg = registry
-            .bind_catalog("lake", identity("lake", "iceberg"), &[])
+            .bind_catalog_with_defaults("lake", identity("lake", "iceberg"), &defaults)
             .unwrap();
+        let observation: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/trino-config-inventory/trino_484_session_reference.json"
+        )))
+        .unwrap();
+        let expected = observation["profiles"]["iceberg"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    row["sql_type"].as_str().unwrap(),
+                    row["hidden"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let actual = iceberg
+            .declarations()
+            .map(|declaration| {
+                (
+                    declaration.name(),
+                    declaration.value_type().sql_name(),
+                    declaration.hidden(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
         let property = iceberg.lookup(INCREMENTAL_REFRESH_ENABLED).unwrap();
         assert_eq!(property.value_type(), SessionPropertyType::Boolean);
         assert_eq!(
             property.default_value(),
-            Some(&SessionPropertyValue::Boolean(true))
+            Some(&SessionPropertyValue::Boolean(false))
         );
         assert!(!property.hidden());
         let header = iceberg
-            .prepare_header("lake", INCREMENTAL_REFRESH_ENABLED, "false")
+            .prepare_header("lake", INCREMENTAL_REFRESH_ENABLED, "true")
             .unwrap();
-        assert_eq!(header.value(), &SessionPropertyValue::Boolean(false));
+        assert_eq!(header.value(), &SessionPropertyValue::Boolean(true));
 
         let paimon = registry
-            .bind_catalog("other", identity("other", "paimon"), &[])
+            .bind_catalog_with_defaults("other", identity("other", "paimon"), &Default::default())
             .unwrap();
         assert!(matches!(
             paimon.lookup(INCREMENTAL_REFRESH_ENABLED),
@@ -760,7 +795,7 @@ mod tests {
         let manifest = ServerProviderManifest::seal().unwrap();
         assert_eq!(
             manifest.metadata_maintenance_io_geometry().unwrap(),
-            novarocks_connector_iceberg::metadata_maintenance_io_geometry().unwrap()
+            novarocks_iceberg::metadata_maintenance_io_geometry().unwrap()
         );
     }
 
@@ -768,7 +803,11 @@ mod tests {
     fn staged_create_backing_comes_from_the_same_provider_without_a_role_session() {
         let manifest = ServerProviderManifest::seal().unwrap();
         let actual = manifest.staged_create_source_bytes().unwrap();
-        assert_eq!(actual, novarocks_connector_iceberg::catalog_control::staged_create::staged_create_async_source_bytes().unwrap());
+        assert_eq!(
+            actual,
+            novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes()
+                .unwrap()
+        );
         assert!(actual > 0);
     }
 
@@ -776,9 +815,9 @@ mod tests {
     fn statement_geometry_uses_the_same_provider_authored_components() {
         let manifest = ServerProviderManifest::seal().unwrap();
         let actual = manifest.statement_io_geometry().unwrap();
-        let write = novarocks_connector_iceberg::write_control_io_geometry().unwrap();
-        let maintenance = novarocks_connector_iceberg::metadata_maintenance_io_geometry().unwrap();
-        let iceberg_read = novarocks_connector_iceberg::read_io_geometry().unwrap();
+        let write = novarocks_iceberg::write_control_io_geometry().unwrap();
+        let maintenance = novarocks_iceberg::metadata_maintenance_io_geometry().unwrap();
+        let iceberg_read = novarocks_iceberg::read_io_geometry().unwrap();
         assert_eq!(
             actual.max_concurrent_io(),
             write
@@ -1122,130 +1161,230 @@ mod tests {
 // supplies the property name and parses its catalog default.
 struct IcebergSessionProperties(novarocks_spi::connector::ConnectorProviderId);
 
-impl novarocks_query_application::sql::session::registry::CatalogPropertyDeclarationFactory
+impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
     for IcebergSessionProperties
 {
     fn provider_id(&self) -> &novarocks_spi::connector::ConnectorProviderId {
         &self.0
     }
 
-    fn declarations(
+    fn declarations_from_defaults(
         &self,
-        _identity: &novarocks_query_application::sql::session::registry::CatalogPropertyIdentity,
-        configuration: &[(String, String)],
+        _identity: &novarocks_query::sql::session::registry::CatalogPropertyIdentity,
+        defaults: &novarocks_spi::connector::ConnectorSessionDefaults,
     ) -> Result<
-        Vec<novarocks_query_application::sql::session::registry::PropertyDeclaration>,
-        novarocks_query_application::sql::session::registry::SessionPropertyError,
+        Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
+        novarocks_query::sql::session::registry::SessionPropertyError,
     > {
-        use novarocks_connector_iceberg::catalog_config::{
-            EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY, IcebergCatalogMaintenanceConfig,
-            IcebergCatalogReadConfig, IcebergCatalogWriteConfig,
-            MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
+        use novarocks_iceberg::catalog_config::{
+            EXPIRE_SNAPSHOTS_MIN_RETENTION, EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+            INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY,
+            MAX_PARTITIONS_PER_WRITER, MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
+            PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE,
             PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
-            PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY,
+            PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY, PARQUET_USE_COLUMN_INDEX,
+            PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY, REMOVE_ORPHAN_FILES_MIN_RETENTION,
             REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY, parse_parquet_read_block_size,
             validate_parquet_read_block_rows,
         };
-        use novarocks_query_application::sql::session::registry::{
-            PropertyDeclaration, SessionPropertyError, SessionPropertyType, SessionPropertyValue,
+        use novarocks_query::sql::session::registry::{
+            PropertyDeclaration, SessionPropertyDefaultSource as Source,
+            SessionPropertyDefaultVisibility as Visibility, SessionPropertyError,
+            SessionPropertyType as T, SessionPropertyValue as V,
         };
-        let limit = IcebergCatalogWriteConfig::max_partitions_from_properties(configuration)
-            .map_err(|_| SessionPropertyError::InvalidDeclaration {
-                detail: "Admitted Iceberg catalog has an invalid open partition limit",
-            })?;
-        use novarocks_spi::connector::ConnectorMaintenanceDuration;
-        let maintenance =
-            IcebergCatalogMaintenanceConfig::from_properties(configuration).map_err(|_| {
-                SessionPropertyError::InvalidDeclaration {
-                    detail: "Admitted Iceberg catalog has an invalid maintenance duration",
-                }
-            })?;
-        let duration_property = |name, value: ConnectorMaintenanceDuration, description| {
-            PropertyDeclaration::catalog(
+        use novarocks_spi::connector::{
+            ConnectorMaintenanceDuration, ConnectorSessionDefault as D,
+            ConnectorSessionDefaultValue as Value,
+        };
+
+        let invalid = || SessionPropertyError::InvalidDeclaration {
+            detail: "Admitted Iceberg catalog has missing or mistyped session defaults",
+        };
+        let read_value = |property| match defaults.get(property) {
+            Some(D::Public(value)) => Ok((*value, Visibility::Public)),
+            Some(D::Private(value)) => Ok((*value, Visibility::Private)),
+            _ => Err(invalid()),
+        };
+        let public_value = |value, visibility| (visibility == Visibility::Public).then_some(value);
+
+        let (Value::Integer(limit), limit_visibility) =
+            read_value(MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY)?
+        else {
+            return Err(invalid());
+        };
+        let (Value::Integer(rows), rows_visibility) =
+            read_value(PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY)?
+        else {
+            return Err(invalid());
+        };
+        let (Value::DataSize(bytes), bytes_visibility) =
+            read_value(PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY)?
+        else {
+            return Err(invalid());
+        };
+        let (Value::Boolean(refresh), refresh_visibility) =
+            read_value(INCREMENTAL_REFRESH_SESSION_PROPERTY)?
+        else {
+            return Err(invalid());
+        };
+        if !matches!(
+            defaults.get(PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY),
+            Some(D::ExecutionNode)
+        ) {
+            return Err(invalid());
+        }
+        let duration_property = |name, key, description| {
+            let (Value::Duration(duration), visibility) = read_value(name)? else {
+                return Err(invalid());
+            };
+            Ok(PropertyDeclaration::catalog(
                 name,
-                SessionPropertyType::Varchar,
-                Some(SessionPropertyValue::Varchar(value.to_string())),
+                T::Varchar,
+                public_value(V::Varchar(duration.to_string()), visibility),
                 description,
                 false,
                 |value| match value {
-                    SessionPropertyValue::Varchar(text)
-                        if ConnectorMaintenanceDuration::parse(text).is_some() =>
-                    {
+                    V::Varchar(text) if ConnectorMaintenanceDuration::parse(text).is_some() => {
                         Ok(())
                     }
-                    _ => Err("Value must be a valid duration".to_owned()),
+                    _ => Err("Expected a valid duration".into()),
                 },
-            )
+            )?
+            .with_default_source(Source::Deployment(key))
+            .with_default_visibility(visibility))
         };
-        let (read_rows, read_size) = IcebergCatalogReadConfig::session_defaults(configuration)
-            .map_err(|_| SessionPropertyError::InvalidDeclaration {
-                detail: "Admitted Iceberg catalog has invalid Parquet read sizing",
-            })?;
-        let write_partitions = PropertyDeclaration::catalog(
-            MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
-            SessionPropertyType::Integer,
-            Some(SessionPropertyValue::Integer(limit)),
-            "Maximum open Iceberg partition writers per driver",
-            false,
-            move |value| match value {
-                SessionPropertyValue::Integer(value) if (1..=limit).contains(value) => Ok(()),
-                _ => Err(format!("Value must be between 1 and {limit}")),
-            },
-        )?;
-        let parquet_rows = PropertyDeclaration::catalog(
-            PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
-            SessionPropertyType::Integer,
-            Some(SessionPropertyValue::Integer(read_rows)),
-            "Parquet: Maximum number of rows read in a batch",
-            false,
-            |value| match value {
-                SessionPropertyValue::Integer(rows) => {
-                    validate_parquet_read_block_rows(*rows).map(|_| ())
-                }
-                _ => Err("Expected INTEGER".to_owned()),
-            },
-        )?;
-        let parquet_bytes = PropertyDeclaration::catalog(
-            PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY,
-            SessionPropertyType::Varchar,
-            Some(SessionPropertyValue::Varchar(read_size)),
-            "Parquet: Maximum size of a block to read",
-            false,
-            |value| match value {
-                SessionPropertyValue::Varchar(size) => {
-                    parse_parquet_read_block_size(size).map(|_| ())
-                }
-                _ => Err("Expected VARCHAR".to_owned()),
-            },
-        )?;
         Ok(vec![
-            write_partitions,
-            parquet_rows,
-            parquet_bytes,
+            PropertyDeclaration::catalog(
+                MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
+                T::Integer,
+                public_value(V::Integer(limit), limit_visibility),
+                "Maximum open Iceberg partition writers per driver",
+                false,
+                move |value| match value {
+                    V::Integer(count) if (1..=limit).contains(count) => Ok(()),
+                    _ if limit_visibility == Visibility::Public => {
+                        Err(format!("Value must be between 1 and {limit}"))
+                    }
+                    _ => Err("Value must be between 1 and the configured catalog limit".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment(MAX_PARTITIONS_PER_WRITER))
+            .with_default_visibility(limit_visibility),
+            PropertyDeclaration::catalog(
+                PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
+                T::Integer,
+                public_value(V::Integer(rows), rows_visibility),
+                "Parquet: Maximum number of rows read in a batch",
+                false,
+                |value| match value {
+                    V::Integer(rows) => validate_parquet_read_block_rows(*rows).map(|_| ()),
+                    _ => Err("Expected INTEGER".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment(PARQUET_MAX_READ_BLOCK_ROW_COUNT))
+            .with_default_visibility(rows_visibility),
+            PropertyDeclaration::catalog(
+                PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY,
+                T::Varchar,
+                public_value(V::Varchar(catalog_data_size(bytes)), bytes_visibility),
+                "Parquet: Maximum size of a block to read",
+                false,
+                |value| match value {
+                    V::Varchar(bytes) => parse_parquet_read_block_size(bytes).map(|_| ()),
+                    _ => Err("Expected a valid data size".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment(PARQUET_MAX_READ_BLOCK_SIZE))
+            .with_default_visibility(bytes_visibility),
+            PropertyDeclaration::catalog(
+                PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY,
+                T::Boolean,
+                None,
+                "Use Parquet column index",
+                false,
+                |_| Ok(()),
+            )?
+            .with_default_source(Source::ExecutionNode(PARQUET_USE_COLUMN_INDEX))
+            .with_default_visibility(Visibility::ExecutionNode),
+            PropertyDeclaration::catalog(
+                INCREMENTAL_REFRESH_SESSION_PROPERTY,
+                T::Boolean,
+                public_value(V::Boolean(refresh), refresh_visibility),
+                "Enable incremental refresh for materialized views when possible",
+                false,
+                |_| Ok(()),
+            )?
+            .with_default_source(Source::Deployment(INCREMENTAL_REFRESH_ENABLED))
+            .with_default_visibility(refresh_visibility),
             duration_property(
                 EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
-                maintenance.expire_snapshots_min_retention,
+                EXPIRE_SNAPSHOTS_MIN_RETENTION,
                 "Minimum retention for expiring Iceberg snapshots",
             )?,
             duration_property(
                 REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
-                maintenance.remove_orphan_files_min_retention,
+                REMOVE_ORPHAN_FILES_MIN_RETENTION,
                 "Minimum retention for removing Iceberg orphan files",
             )?,
         ])
     }
 }
 
+fn catalog_data_size(bytes: u64) -> String {
+    for (factor, unit) in [
+        (1 << 60, "EB"),
+        (1 << 50, "PB"),
+        (1 << 40, "TB"),
+        (1 << 30, "GB"),
+        (1 << 20, "MB"),
+        (1 << 10, "kB"),
+    ] {
+        if bytes >= factor && bytes.is_multiple_of(factor) {
+            return format!("{}{unit}", bytes / factor);
+        }
+    }
+    format!("{bytes}B")
+}
+
 #[cfg(test)]
 mod iceberg_session_properties_tests {
     use super::*;
-    use novarocks_query_application::sql::session::registry::{
+    use novarocks_query::sql::session::registry::{
         CatalogPropertyIdentity, SessionPropertyRegistry, SessionPropertyValue,
     };
     use novarocks_spi::connector::{
-        ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ConnectorProviderId, ProviderBindingEpoch,
+        ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorMaintenanceDuration,
+        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorSessionDefault as D,
+        ConnectorSessionDefaultValue as V, ConnectorSessionDefaults, ProviderBindingEpoch,
     };
+
+    pub(super) fn catalog_defaults(incremental_refresh: bool) -> ConnectorSessionDefaults {
+        [
+            ("max_partitions_per_writer", D::Public(V::Integer(30))),
+            (
+                "parquet_max_read_block_row_count",
+                D::Public(V::Integer(512)),
+            ),
+            ("parquet_max_read_block_size", D::Public(V::DataSize(0))),
+            ("parquet_use_column_index", D::ExecutionNode),
+            (
+                "incremental_refresh_enabled",
+                D::Public(V::Boolean(incremental_refresh)),
+            ),
+            (
+                "expire_snapshots_min_retention",
+                D::Public(V::Duration(
+                    ConnectorMaintenanceDuration::parse("168h").unwrap(),
+                )),
+            ),
+            (
+                "remove_orphan_files_min_retention",
+                D::Public(V::Duration(ConnectorMaintenanceDuration::SEVEN_DAYS)),
+            ),
+        ]
+        .into_iter()
+        .collect()
+    }
 
     #[test]
     fn open_partition_override_can_only_lower_the_catalog_limit() {
@@ -1255,7 +1394,7 @@ mod iceberg_session_properties_tests {
         )])
         .unwrap();
         let metadata = registry
-            .bind_catalog(
+            .bind_catalog_with_defaults(
                 "lake",
                 CatalogPropertyIdentity {
                     attachment_id: Default::default(),
@@ -1268,15 +1407,7 @@ mod iceberg_session_properties_tests {
                     provider_id: provider,
                     generation: 1,
                 },
-                &[
-                    ("iceberg.max-partitions-per-writer".into(), "30".into()),
-                    (
-                        "iceberg.expire-snapshots.min-retention".into(),
-                        "168h".into(),
-                    ),
-                    ("parquet.max-read-block-row-count".into(), "512".into()),
-                    ("parquet.max-read-block-size".into(), "0B".into()),
-                ],
+                &catalog_defaults(true),
             )
             .unwrap();
         let property = "max_partitions_per_writer";
@@ -1323,5 +1454,80 @@ mod iceberg_session_properties_tests {
         );
         assert!(metadata.prepare_header("lake", rows, "127").is_err());
         assert!(metadata.prepare_header("lake", bytes, "16MB").is_ok());
+    }
+
+    #[test]
+    fn typed_catalog_defaults_preserve_private_limits_and_node_local_page_index() {
+        use novarocks_query::sql::session::registry::SessionPropertyInputs;
+
+        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+        let registry = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
+            IcebergSessionProperties(provider.clone()),
+        )])
+        .unwrap();
+        let instance_id = ConnectorInstanceId::parse("lake").unwrap();
+        let binding_key = ConnectorProviderBindingKey {
+            instance_id: instance_id.clone(),
+            incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+        };
+        let mut defaults = catalog_defaults(true);
+        defaults.insert("max_partitions_per_writer", D::Private(V::Integer(31)));
+        defaults.insert(
+            "parquet_max_read_block_size",
+            D::Private(V::DataSize(19 << 20)),
+        );
+        let metadata = Arc::new(
+            registry
+                .bind_catalog_with_defaults(
+                    "lake",
+                    CatalogPropertyIdentity {
+                        attachment_id: Default::default(),
+                        control_runtime_id: ConnectorControlRuntimeId::new(),
+                        instance_id,
+                        binding_key,
+                        provider_id: provider,
+                        generation: 1,
+                    },
+                    &defaults,
+                )
+                .unwrap(),
+        );
+        let rows = registry
+            .visible_metadata(&SessionPropertyInputs::default(), &[Arc::clone(&metadata)])
+            .unwrap();
+        for property in [
+            "max_partitions_per_writer",
+            "parquet_max_read_block_size",
+            "parquet_use_column_index",
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row.name == format!("lake.{property}"))
+                .unwrap();
+            assert_eq!(row.default, None, "{property}");
+            assert_eq!(row.value, None, "{property}");
+        }
+        let error = metadata
+            .prepare_header("lake", "max_partitions_per_writer", "32")
+            .unwrap_err();
+        assert!(error.to_string().contains("configured catalog limit"));
+        assert!(!error.to_string().contains("31"));
+        let writer = metadata
+            .prepare_header("lake", "max_partitions_per_writer", "31")
+            .unwrap();
+        let index = metadata
+            .prepare_header("lake", "parquet_use_column_index", "FALSE")
+            .unwrap();
+        let mut inputs = SessionPropertyInputs::default();
+        inputs.insert(writer);
+        inputs.insert(index);
+        let rows = registry.visible_metadata(&inputs, &[metadata]).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.name == "lake.parquet_use_column_index")
+            .unwrap();
+        assert_eq!(row.default, None);
+        assert_eq!(row.value.as_deref(), Some("FALSE"));
+        assert!(row.description.contains("execution node"));
     }
 }

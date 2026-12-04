@@ -435,7 +435,7 @@ impl ScanMembershipKey {
         use novarocks_expression::{
             EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
         };
-        use novarocks_expression_contract::{
+        use novarocks_expression_types::{
             BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
         };
         use novarocks_physical_plan::{ConstantPools, PlanLimits};
@@ -603,7 +603,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         )
     );
     runtime
-        .install_connector_resource_tracker(MemTracker::new_root("admitted-fragment"))
+        .install_connector_resource_binding(MemTracker::new_root("admitted-fragment"), None)
         .expect("admission installs the fragment tracker");
     source
         .bind(BoundScanRanges::None)
@@ -826,7 +826,7 @@ pub(crate) fn system_scan_producer_package() -> (Vec<u8>, u32) {
 }
 
 fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32) {
-    use novarocks_expression_contract::{ExprKind, RootScope};
+    use novarocks_expression_types::{ExprKind, RootScope};
     use novarocks_physical_plan::*;
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
 

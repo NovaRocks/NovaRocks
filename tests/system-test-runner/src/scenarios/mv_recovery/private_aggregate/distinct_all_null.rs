@@ -40,8 +40,8 @@ pub(super) fn verify(
 ) -> Result<()> {
     let rest = fixture.rest_uri();
     for command in [
-        "SET SESSION enable_global_runtime_filter = false".to_owned(),
-        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        "SET SESSION enable_dynamic_filtering = false".to_owned(),
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
             "CREATE TABLE {FULL_SOURCE} (k BIGINT, operand BIGINT, ballast VARBINARY) WITH (format_version=3)"
         ),
@@ -71,7 +71,7 @@ pub(super) fn verify(
         context,
         &mut sql,
         &format!("SELECT SUM(length(ballast)) FROM {FULL_SOURCE} FOR VERSION AS OF {from}"),
-        "calibrate reads of every actual history file through the native S3 relay",
+        "calibrate reads of every actual history file through the scenario S3 relay",
     )?;
     ensure!(calibrated.rows == [vec![TrinoValue::Integer(64 * COLD_ROWS)]]);
     let actual_history = objects.events();
@@ -157,7 +157,7 @@ pub(super) fn verify(
         context,
         &mut sql,
         &refresh,
-        "run native scoped DISTINCT under ordinary cost selection and optional RF off",
+        "run scoped DISTINCT under ordinary cost selection and optional RF off",
     )?;
     let actual_files = objects.events();
     let observed_reads =
@@ -221,7 +221,7 @@ pub(super) fn verify(
             && closures
                 .iter()
                 .all(|line| strict_replay_marker_field(line, "present") == Some("false")),
-        "the required native scope did not close cleanly as empty on every observed receiver: {closures:?}"
+        "the required scope did not close cleanly as empty on every observed receiver: {closures:?}"
     );
 
     require_content_commit_count(t_start, proxy.mutation_counts("ns", &state), 1)?;
@@ -273,9 +273,7 @@ pub(super) fn verify(
     };
     independent_manifests(context, fixture, &proof, &historical, &appended)?;
     fs::write(
-        context
-            .scenario_root()
-            .join("distinct-all-null-native.json"),
+        context.scenario_root().join("distinct-all-null.json"),
         serde_json::to_vec_pretty(&json!({
             "physical_endpoints": proof, "explain": explained, "actual_plan": plans, "required_empty": closures,
             "source_historical_files": historical, "source_appended_files": appended, "source_actual_reads": observed_reads,
@@ -323,7 +321,7 @@ fn independent_manifests(
                 .collect();
             ensure!(
                 witnesses.len() == 1 && &spark_history == historical && &spark_appended == appended,
-                "Spark did not independently prove complete NULL coverage and the exact native files"
+                "Spark did not independently prove complete NULL coverage and the exact files"
             );
             Ok((
                 (),

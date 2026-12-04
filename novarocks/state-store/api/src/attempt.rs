@@ -1847,11 +1847,11 @@ mod tests {
         }
     }
     impl std::error::Error for ForeignTransient {}
-    impl novarocks_failure_contract::FailureProjection for ForeignTransient {
-        fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+    impl novarocks_failure_types::FailureProjection for ForeignTransient {
+        fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
             // Deliberately the same fact and diagnostic as the API-owned
             // Transient. Neither permits inferring the foreign retry policy.
-            novarocks_failure_contract::FailureProjection::failure_fact(&StateStoreError::new(
+            novarocks_failure_types::FailureProjection::failure_fact(&StateStoreError::new(
                 StateStoreErrorKind::Transient,
                 "release not ready",
             ))
@@ -1860,7 +1860,7 @@ mod tests {
 
     #[tokio::test]
     async fn original_evidence_preserves_cause_and_only_own_transient_is_deferred() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         let (_port, execution) = original_context();
         let evidence = GatedEvidence::new();
         let original = OriginalEvidenceFixture::new(&execution, evidence.clone());

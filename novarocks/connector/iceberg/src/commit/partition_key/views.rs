@@ -24,7 +24,7 @@ use arrow::array::{Array, ArrayRef, StructArray, UInt64Array, new_null_array};
 use arrow::compute::take_record_batch;
 use arrow::datatypes::{DataType, Field, FieldRef, Fields, Schema as ArrowSchema};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorExecutionResources};
 use novarocks_value_arrays::{
     ByteLayout, ValueError,
     build::{ValueBuilder, WriteFailure},
@@ -333,6 +333,7 @@ impl PartitionValues {
 pub(in crate::commit) struct PartitionRows {
     projection: PartitionValues,
     grouping: RecordBatchPartitionSplitter,
+    resources: Option<ConnectorExecutionResources>,
 }
 
 impl PartitionRows {
@@ -346,7 +347,12 @@ impl PartitionRows {
         Ok(Self {
             projection,
             grouping,
+            resources: None,
         })
+    }
+
+    pub(in crate::commit) fn install_resources(&mut self, resources: ConnectorExecutionResources) {
+        self.resources = Some(resources);
     }
 
     pub(in crate::commit) fn split(
@@ -363,8 +369,25 @@ impl PartitionRows {
                     false,
                 ),
             ];
-            let indices =
-                UInt64Array::from_iter_values((0..original.num_rows()).map(|row| row as u64));
+            let count = original.num_rows();
+            let layout = std::alloc::Layout::array::<u64>(count).map_err(|_| {
+                ConnectorError::new(
+                    ConnectorErrorKind::ResourceExhausted,
+                    "Iceberg partition row-index layout exceeds address space",
+                )
+            })?;
+            let mut indices = Vec::new();
+            let mut allocate = || {
+                indices.try_reserve_exact(count).map_err(|error| {
+                    ConnectorError::new(ConnectorErrorKind::ResourceExhausted, error.to_string())
+                })
+            };
+            match &self.resources {
+                Some(resources) => resources.allocate_exact(layout, allocate)?,
+                None => allocate()?,
+            }
+            indices.extend((0..count).map(|row| row as u64));
+            let indices = UInt64Array::from(indices);
             let grouping_input = RecordBatch::try_new(
                 Arc::new(ArrowSchema::new(fields.to_vec())),
                 vec![Arc::new(indices), partition],

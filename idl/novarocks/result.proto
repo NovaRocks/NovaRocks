@@ -46,7 +46,7 @@ enum RenderTypeKind {
   VARCHAR = 21;
   TEMPORAL = 22;
   UUID = 23;
-  NATIVE_JSON = 24;
+  JSON_VALUE = 24;
   NUMBER = 25;
 }
 enum RenderTimeUnit {
@@ -75,14 +75,14 @@ message RenderField {
   reserved 4;
   reserved "variant_json_timezone_offset_seconds";
   bool nullable = 1;
-  NativeRenderType native_type = 2;
+  RenderType render_type = 2;
   RenderPresentation presentation = 3;
 }
 message NamedRenderField {
   string name = 1;
   uint32 field_node_id = 2; // One-based index into the schema node table.
 }
-message NativeRenderType {
+message RenderType {
   RenderTypeKind kind = 1;
   uint32 bits = 2;
   uint32 precision = 3;
@@ -158,7 +158,7 @@ enum ScalarTypeKind {
   SCALAR_LIST = 16;
   SCALAR_MAP = 17;
   SCALAR_STRUCT = 18;
-  SCALAR_NATIVE_JSON = 19;
+  SCALAR_JSON_VALUE = 19;
 }
 enum ScalarTimestampUnit {
   SCALAR_TIMESTAMP_UNIT_UNSPECIFIED = 0;
@@ -185,7 +185,7 @@ message ScalarField {
   ScalarValueType value_type = 2;
 }
 message ScalarSchema {
-  // A native root must bind exactly one source slot, at ordinal zero.
+  // A task root must bind exactly one source slot, at ordinal zero.
   optional uint32 source_slot = 1;
   uint32 root_field_node_id = 2;
   repeated ScalarField field_nodes = 3;

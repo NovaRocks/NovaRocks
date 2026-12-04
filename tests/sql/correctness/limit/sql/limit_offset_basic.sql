@@ -175,7 +175,7 @@ SELECT count(*) FROM (SELECT * FROM L UNION ALL SELECT * FROM R) AS U;
 -- query 22
 -- push-down=false: EXPLAIN executes without error; both branches share the conservative max limit
 -- @skip_result_check=true
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  WITH C AS (SELECT region, sum(income) AS total FROM ${case_db}.t0 GROUP BY 1),
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  WITH C AS (SELECT region, sum(income) AS total FROM ${case_db}.t0 GROUP BY 1),
      L AS (SELECT total FROM C LIMIT 3),
      R AS (SELECT total FROM C LIMIT 4)
 SELECT  count(*) FROM (SELECT * FROM L UNION ALL SELECT * FROM R) AS U;
@@ -194,7 +194,7 @@ SELECT count(*) FROM (SELECT * FROM L UNION ALL SELECT * FROM R) AS U;
 -- query 25
 -- push-down=true: EXPLAIN executes without error; the L branch gets its own tighter limit (3)
 -- @skip_result_check=true
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  WITH C AS (SELECT region, sum(income) AS total FROM ${case_db}.t0 GROUP BY 1),
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  WITH C AS (SELECT region, sum(income) AS total FROM ${case_db}.t0 GROUP BY 1),
      L AS (SELECT total FROM C LIMIT 3),
      R AS (SELECT total FROM C LIMIT 4)
 SELECT  count(*) FROM (SELECT * FROM L UNION ALL SELECT * FROM R) AS U;

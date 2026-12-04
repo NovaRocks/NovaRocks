@@ -1605,6 +1605,18 @@ impl ProviderReadRuntime for IcebergTypedBoundary {
         table: &Self::Table,
     ) -> Result<Option<Self::Execution>, ConnectorError> {
         self.check_request_active()?;
+        let configuration = self.runtime.control_state().configuration();
+        for property in [
+            crate::catalog_config::PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
+            crate::catalog_config::PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY,
+        ] {
+            if session.property(property).is_none() && configuration.session.is_private(property) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    format!("Iceberg catalog read requires a distributable value for {property}"),
+                ));
+            }
+        }
         let mut execution =
             Self::Execution::from_catalog_session(self.runtime.parquet_read_defaults(), session)?;
         execution.preserve_top_level_dictionary = self.preserve_top_level_dictionary(table);
@@ -2004,10 +2016,11 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
                         .prepare_manifest_list(&physical.table, snapshot_id, context)
                         .await?
                 } else {
-                    PreparedReadManifestList::prepare(
+                    PreparedReadManifestList::prepare_original(
                         &physical.table,
                         snapshot_id,
                         self.request_context.as_ref(),
+                        request.purpose() == novarocks_spi::connector::read_stack::ConnectorReadRelationPurpose::OrdinaryBaseTableScan,
                     )
                     .await?
                 };
@@ -2063,7 +2076,9 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
         >,
         ConnectorError,
     > {
-        use novarocks_spi::connector::read_stack::ConnectorReadRelationPreparationKind as K;
+        use novarocks_spi::connector::read_stack::{
+            ConnectorReadRelationPreparationKind as K, ConnectorReadRelationPurpose,
+        };
         self.check_request_active()?;
         let IcebergPreparedRelation {
             request,
@@ -2111,6 +2126,17 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
                     pinned_table_handle_with_schema(name, metadata, Some(*id), schema, None)?
                 } else {
                     table_handle_for_version(name, metadata, *version, reference.as_deref())?
+                };
+                let handle = if request.purpose()
+                    == ConnectorReadRelationPurpose::OrdinaryBaseTableScan
+                    && is_original
+                    && reference.is_none()
+                    && origin.is_none()
+                    && handle.aggregate_state_owner().is_none()
+                {
+                    handle.with_static_manifest_pruning()
+                } else {
+                    handle
                 };
                 Some(crate::typed_read::IcebergRuntimeRelation::Table(
                     handle.with_prepared_manifest_list(prepared_manifest_list, origin)?,
@@ -2986,6 +3012,7 @@ impl IcebergTypedBoundary {
                     files,
                     &request.constraint,
                     &request.dynamic_filter_columns,
+                    None,
                 )?
             }
             _ => return Err(invalid("prepared source has an unsupported relation kind")),
@@ -3073,12 +3100,12 @@ impl IcebergTypedBoundary {
     ) -> Result<PlannedReadFileSet, ConnectorError> {
         // Keep the original schema validation before predicate pruning and I/O.
         let schema = handle.parse_table_schema()?;
-
-        if !enumeration_coverage
-            && handle.pinned_data_files().is_none()
-            && handle
-                .split_pruning_predicate(constraint.summary(), Some(&schema))?
-                .is_none()
+        let predicate = (!enumeration_coverage && handle.pinned_data_files().is_none())
+            .then(|| handle.split_pruning_predicate(constraint.summary(), Some(&schema)))
+            .transpose()?;
+        if predicate
+            .as_ref()
+            .is_some_and(|predicate| predicate.is_none())
         {
             let mut planned = PlannedReadFileSet::default();
             planned.pruning.mark_unenumerated_unsatisfiable();
@@ -3088,28 +3115,51 @@ impl IcebergTypedBoundary {
             .load_pinned_relation_async(handle.schema_table_name())
             .await?;
         self.check_request_active()?;
-        let table = physical.table.clone();
-        let control = self.request_context.clone();
+        let table = &physical.table;
+        let control = self.request_context.as_ref();
         let domain = handle
             .read_domain()
             .cloned()
             .ok_or_else(|| corrupt("snapshot handle has no read domain"))?;
-        let result = plan_pinned_snapshot(
-            table,
-            domain,
-            control.as_ref(),
-            handle.prepared_manifest_list(),
-        )
-        .await;
+        let result = if let Some(predicate) = predicate.as_ref()
+            && !predicate.is_all()
+            && handle.allows_static_manifest_pruning()
+            && handle.exact_source_slice().is_none()
+            && !handle.has_mv_partition_selection()
+        {
+            crate::read_snapshot::scan_candidates(
+                table,
+                domain,
+                control,
+                handle.prepared_manifest_list(),
+                predicate,
+            )
+            .await
+            .map(|result| (result.files, result.skipped_data_manifest))
+        } else {
+            plan_pinned_snapshot(
+                table.clone(),
+                domain,
+                control,
+                handle.prepared_manifest_list(),
+            )
+            .await
+            .map(|result| (result.files, false))
+        };
         self.check_request_active()?;
-        let read_snapshot = result?;
-        self.planned_files_from_observation(
+        let (files, skipped_data_manifest) = result?;
+        let mut planned = self.planned_files_from_observation(
             handle,
             snapshot_id,
-            read_snapshot.files,
+            files,
             constraint,
             dynamic_filter_columns,
-        )
+            predicate.as_ref(),
+        )?;
+        if skipped_data_manifest {
+            planned.pruning.mark_static_file_sources_unenumerated();
+        }
+        Ok(planned)
     }
 
     fn planned_files_from_observation(
@@ -3119,6 +3169,7 @@ impl IcebergTypedBoundary {
         read_files: Vec<IcebergReadFile>,
         constraint: &Constraint<IcebergColumnHandle>,
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
+        frozen_predicate: Option<&TupleDomain<IcebergColumnHandle>>,
     ) -> Result<PlannedReadFileSet, ConnectorError> {
         use crate::typed_read::split_source::record_pruned_data_file;
         let mut pruning = SplitPruningLedger::default();
@@ -3127,7 +3178,15 @@ impl IcebergTypedBoundary {
         let predicates = if pinned.is_some() {
             Vec::new()
         } else {
-            let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
+            let computed_predicate;
+            let predicate = match frozen_predicate {
+                Some(predicate) => predicate,
+                None => {
+                    computed_predicate =
+                        handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
+                    &computed_predicate
+                }
+            };
             if predicate.is_none() {
                 for read_file in &read_files {
                     self.check_request_active()?;
@@ -3142,7 +3201,7 @@ impl IcebergTypedBoundary {
                     pruning,
                 });
             }
-            physical_predicates(&predicate, &schema)
+            physical_predicates(predicate, &schema)
         };
         let mut planned = Vec::with_capacity(read_files.len());
         let mut pinned_seen = 0_usize;
@@ -5102,6 +5161,7 @@ mod mv_target_selection_tests {
                 snapshot.files.clone(),
                 &Constraint::of_summary(TupleDomain::all()),
                 &BTreeSet::new(),
+                None,
             )
             .unwrap();
         assert_eq!(planned.files.len(), 1);
@@ -5145,6 +5205,7 @@ mod mv_target_selection_tests {
                 snapshot.files.clone(),
                 &Constraint::of_summary(TupleDomain::all()),
                 &BTreeSet::new(),
+                None,
             )
             .unwrap();
         assert_eq!(planned.files.len(), 1);
@@ -5163,6 +5224,7 @@ mod mv_target_selection_tests {
                 snapshot.files,
                 &Constraint::of_summary(TupleDomain::none()),
                 &BTreeSet::new(),
+                None,
             )
             .unwrap();
         assert!(planned.files.is_empty());
@@ -6974,7 +7036,7 @@ mod prepared_source_relation_tests {
         use novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata;
         use novarocks_spi::connector::read_stack::{
             ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind as K,
-            ConnectorReadRelationPreparationRequest as R,
+            ConnectorReadRelationPreparationRequest as R, ConnectorReadRelationPurpose,
         };
         let mut metadata = serde_json::to_value(metadata()).unwrap();
         let mut renamed = metadata["schemas"][0].clone();
@@ -7008,13 +7070,14 @@ mod prepared_source_relation_tests {
                     reference: None,
                 },
             )
+            .with_purpose(ConnectorReadRelationPurpose::OrdinaryBaseTableScan)
             .with_original_table(ConnectorReadOriginalTableObservation {
                 table: observed.table.clone(),
                 source: observed.source_read_facts().unwrap().clone(),
             })
         };
         // There is no named Catalog table in this fixture to reopen.
-        let original = read();
+        let original = Arc::new(read());
         let prepared = executor
             .block_on(original.prepare_relation(&session, &request(42)))
             .unwrap()
@@ -7028,6 +7091,7 @@ mod prepared_source_relation_tests {
             panic!("statement snapshot must prepare a table");
         };
         assert_eq!(table.snapshot_id(), Some(42));
+        assert!(table.allows_static_manifest_pruning());
         assert!(
             table
                 .parse_table_schema()
@@ -7043,6 +7107,18 @@ mod prepared_source_relation_tests {
                 .metadata(),
             source.access.metadata(),
         );
+        let adapter = Arc::clone(&original).read_runtime_adapter();
+        let request_control = iceberg_request_control(Arc::clone(&boundary), original);
+        let negotiated = table.apply_limit(3).unwrap().into_handle();
+        let frozen =
+            adapter.wrap_table(crate::typed_read::IcebergRuntimeRelation::Table(negotiated));
+        let access = request_control.seal_attempt_access(&frozen).unwrap();
+        let crate::typed_read::IcebergRuntimeRelation::Table(retained) =
+            adapter.table(access.frozen()).unwrap()
+        else {
+            panic!("original attempt access must retain the negotiated table");
+        };
+        assert!(retained.allows_static_manifest_pruning());
         assert!(
             executor
                 .block_on(read().prepare_relation(&session, &request(41)))
@@ -7058,7 +7134,7 @@ mod prepared_source_relation_tests {
         use novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata;
         use novarocks_spi::connector::read_stack::{
             ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind as K,
-            ConnectorReadRelationPreparationRequest as R,
+            ConnectorReadRelationPreparationRequest as R, ConnectorReadRelationPurpose,
         };
 
         let schema = Schema::builder()
@@ -7146,6 +7222,7 @@ mod prepared_source_relation_tests {
                     reference: None,
                 },
             )
+            .with_purpose(ConnectorReadRelationPurpose::OrdinaryBaseTableScan)
             .with_original_table(ConnectorReadOriginalTableObservation {
                 table: observed.table.clone(),
                 source: observed.source_read_facts().unwrap().clone(),
@@ -7170,6 +7247,7 @@ mod prepared_source_relation_tests {
             };
             assert_eq!(table.snapshot_id(), Some(42));
             assert_eq!(table.aggregate_state_owner(), Some(owner));
+            assert!(!table.allows_static_manifest_pruning());
             assert_eq!(
                 read.load_pinned_relation(name).unwrap().table.metadata(),
                 source.access.metadata(),
@@ -7671,6 +7749,102 @@ mod prepared_source_relation_tests {
         assert_eq!(schema.as_ref(), metadata.current_schema().as_ref());
         assert!(crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_snapshot_schema(&metadata, 42, i32::MAX).is_err());
         assert!(crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_snapshot_schema(&metadata, 999, metadata.current_schema_id()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod manifest_scan_pruning_tests {
+    use super::*;
+    use crate::read_snapshot::manifest_scan_pruning_tests::{
+        pruning_predicate, scan_pruning_table,
+    };
+    use novarocks_spi::connector::read_stack::adapter::{
+        ProviderReadSplitManager, ProviderReadSplitOpenRequest,
+    };
+    use novarocks_spi::connector::read_stack::{DynamicFilterSnapshot, SplitEnumeration};
+
+    #[test]
+    fn natural_end_after_all_data_sources_were_skipped_cannot_prove_file_coverage() {
+        let (executor, _warehouse, template, _) =
+            super::prepared_source_relation_tests::inventory_fixture();
+        let physical = executor.block_on(scan_pruning_table(3));
+        let metadata = physical.metadata();
+        let name = SchemaTableName::try_new("db", "t").unwrap();
+        let handle = pinned_table_handle_with_schema(
+            &name,
+            metadata,
+            Some(77),
+            metadata.current_schema().clone(),
+            None,
+        )
+        .unwrap()
+        .with_static_manifest_pruning();
+        let predicate = pruning_predicate(&physical);
+        let context = template.prepared_source_request_context().unwrap();
+        let boundary = Arc::new(template.for_request(context));
+        boundary
+            .request_pinned_physical_tables
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .insert(name, IcebergPhysicalTable::new(physical.clone()));
+        let session =
+            ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        let open = |enumeration_coverage, predicate: TupleDomain<IcebergColumnHandle>| {
+            let mut owner = None;
+            let future = Arc::clone(&boundary)
+                .begin_get_splits(
+                    ProviderReadSplitOpenRequest {
+                        session: session.clone(),
+                        table: Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
+                            handle.clone(),
+                        )),
+                        columns: Vec::new(),
+                        dynamic_filter_columns: BTreeSet::new(),
+                        constraint: Constraint::of_summary(predicate),
+                        preparation: None,
+                        enumeration_coverage,
+                    },
+                    &mut owner,
+                )
+                .unwrap();
+            assert!(owner.is_none());
+            executor.block_on(future)
+        };
+
+        let mut ordinary = open(false, predicate.clone()).unwrap();
+        let batch = ordinary
+            .next_batch(64, &DynamicFilterSnapshot::all_complete())
+            .unwrap();
+        let (splits, SplitEnumeration::NaturalEnd(receipt)) = batch.into_parts() else {
+            panic!("ordinary pruning should finish its candidate range naturally");
+        };
+        assert!(splits.is_empty());
+        assert!(receipt.static_file_sources_unenumerated());
+        assert!(!receipt.complete_file_inventory());
+        assert_eq!(receipt.entries().count(), 0);
+        ordinary.close().unwrap();
+
+        let mut coverage = open(true, TupleDomain::all()).unwrap();
+        let batch = coverage
+            .next_batch(64, &DynamicFilterSnapshot::all_complete())
+            .unwrap();
+        let (splits, SplitEnumeration::NaturalEnd(receipt)) = batch.into_parts() else {
+            panic!("complete enumeration should finish naturally");
+        };
+        assert_eq!(splits.len(), 3);
+        assert!(receipt.complete_file_inventory());
+        coverage.close().unwrap();
+
+        executor
+            .block_on(physical.file_io().delete("memory:///manifest-0.avro"))
+            .unwrap();
+        let error = open(true, predicate.clone()).err().unwrap();
+        assert!(error.message().contains("load manifest"));
+        let mut ordinary = open(false, predicate).unwrap();
+        ordinary.close().unwrap();
     }
 }
 

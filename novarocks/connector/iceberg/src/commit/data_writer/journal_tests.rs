@@ -220,7 +220,7 @@ async fn equality_delete_unknown_close_keeps_its_actual_generated_path() {
     )
     .unwrap();
     let failure = crate::commit::equality_delete_writer::write_equality_delete_file_journaled(
-        &io, &root, 0, target, batch, &journal,
+        &io, &root, 0, target, batch, &journal, None,
     )
     .await;
     assert!(failure.is_err());

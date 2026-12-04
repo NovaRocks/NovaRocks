@@ -22,7 +22,7 @@ use arrow::record_batch::RecordBatch;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
-use novarocks_expression_contract::ExprKind;
+use novarocks_expression_types::ExprKind;
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection,

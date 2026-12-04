@@ -21,7 +21,7 @@
 CREATE TABLE ${case_db}.t_variant_relational_keys (id INTEGER, g INTEGER)
 WITH (format_version = 3, partitioning = ARRAY['id']);
 INSERT INTO ${case_db}.t_variant_relational_keys VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1);
-SET SESSION pipeline_dop = 3;
+SET SESSION novarocks_pipeline_dop = 3;
 
 -- query 2
 WITH source AS (
@@ -123,7 +123,7 @@ SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP 
 -- @normalize_explain_timing=true
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH EXCHANGE
--- @result_contains=algorithm=novarocks.native-variant-grouping.v1
+-- @result_contains=algorithm=novarocks.variant-grouping.v1
 EXPLAIN ANALYZE VERBOSE WITH occurrence_keys AS (
   SELECT CASE WHEN n > 0 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT) ELSE CAST(id AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
@@ -146,5 +146,5 @@ SELECT count(DISTINCT v) AS scalar_distinct_count FROM source;
 
 -- query 11
 -- @skip_result_check=true
-RESET SESSION pipeline_dop;
+RESET SESSION novarocks_pipeline_dop;
 DROP TABLE ${case_db}.t_variant_relational_keys;

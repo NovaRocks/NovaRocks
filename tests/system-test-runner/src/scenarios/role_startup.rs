@@ -170,7 +170,7 @@ fn exercise_role(
     let root = context.scenario_root().join(format!("{label}-{ordering}"));
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
-    let (http, native, secondary, absent_fe) = (
+    let (http, rpc, secondary, absent_fe) = (
         ReservedTcpPort::new()?,
         ReservedTcpPort::new()?,
         ReservedTcpPort::new()?,
@@ -251,7 +251,7 @@ internal-communication.shared-secret={}
         format!(
             "novarocks.native.port={}
 {sidecar}",
-            native.port()
+            rpc.port()
         ),
     )?;
     let mut command = build_novarocks_command(context.primary_binary(), label, &etc);
@@ -260,7 +260,7 @@ internal-communication.shared-secret={}
         .arg(&declaration_path)
         .current_dir(&root);
     http.release();
-    native.release();
+    rpc.release();
     secondary.release();
     let mut process = ManagedProcess::spawn(
         format!("{label}-{ordering}"),

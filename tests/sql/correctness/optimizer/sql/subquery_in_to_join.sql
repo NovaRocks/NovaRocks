@@ -63,7 +63,7 @@ WHERE t1.v NOT IN (
 ORDER BY k;
 -- query 12
 
-SET SESSION disable_optimizer_rules = 'QuantifiedApplyToJoin';
+SET SESSION novarocks_disable_optimizer_rules = 'QuantifiedApplyToJoin';
 -- query 13
 
 -- Disabling QuantifiedApplyToJoin should make the Apply backstop reject the
@@ -78,5 +78,5 @@ WHERE t1.k IN (
 ORDER BY k;
 -- query 14
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- query 15

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Worker-owned typed read-attempt inputs after Native decoding.
+//! Worker-owned typed read-attempt inputs after runtime decoding.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -26,7 +26,7 @@ use novarocks_spi::connector::read_stack::ConnectorReadSplit;
 
 /// A decoded split accepted for one worker attempt.
 ///
-/// Native ingress extracts the protocol sequence and plan-node fields before
+/// RPC ingress extracts the protocol sequence and plan-node fields before
 /// constructing this value, so Worker owns no generated transport DTO.
 #[derive(Clone, Debug)]
 pub struct ReceivedReadSplit {

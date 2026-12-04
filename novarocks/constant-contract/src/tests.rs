@@ -455,11 +455,11 @@ fn scalar_factories_do_not_guess_json_or_decimal_precision() {
         &Control::good(),
     )
     .unwrap_err();
-    use novarocks_failure_contract::{FailureClass, FailureProjection};
+    use novarocks_failure_types::{FailureClass, FailureProjection};
     assert_eq!(error.failure_fact().class(), FailureClass::Data);
     assert_eq!(
         error.failure_fact().reason().domain(),
-        novarocks_failure_contract::domain::CONSTANT.get()
+        novarocks_failure_types::domain::CONSTANT.get()
     );
     assert_eq!(error.failure_fact().reason().code(), 5);
     let mut source: &(dyn std::error::Error + 'static) = &error;

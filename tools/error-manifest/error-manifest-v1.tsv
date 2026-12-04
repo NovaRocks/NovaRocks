@@ -10,12 +10,14 @@ query.execution.deadline_exceeded	Execution
 query.execution.dependency	Execution
 query.execution.division_by_zero	Execution
 query.execution.exceeded_function_memory_limit	Execution
+query.execution.exceeded_local_memory_limit	Execution
 query.execution.invalid_cast_argument	Execution
 query.execution.invalid_data	Execution
 query.execution.invalid_function_argument	Execution
 query.execution.invariant	Execution
 query.execution.merge_target_row_multiple_matches	Execution
 query.execution.numeric_out_of_range	Execution
+query.execution.recursion_depth_exceeded	Execution
 query.execution.representation	Execution
 query.execution.resource_exhausted	Execution
 query.execution.unexpected	Execution
@@ -69,6 +71,7 @@ sql.admit.show_table_not_found	Admit
 sql.admit.table_already_exists	Admit
 sql.admit.table_procedure_not_found	Admit
 sql.admit.unknown_type	Admit
+sql.admit.unsupported_session_property	Admit
 sql.admit.unsupported_statement	Admit
 sql.admit.update_unsupported_form	Admit
 sql.analyze.ambiguous_function_call	Analyze

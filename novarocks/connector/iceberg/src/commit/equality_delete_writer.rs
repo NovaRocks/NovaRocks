@@ -31,6 +31,7 @@ use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{DataContentType, DataFileFormat, Struct};
 use arrow::datatypes::SchemaRef as ArrowSchemaRef;
 use arrow::record_batch::RecordBatch;
+use novarocks_spi::connector::ConnectorExecutionResources;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
@@ -57,6 +58,7 @@ pub(crate) async fn write_equality_delete_file(
         target,
         batch,
         None,
+        None,
     )
     .await
     .map_err(|error| error.to_string())
@@ -69,6 +71,7 @@ pub(crate) async fn write_equality_delete_file_journaled(
     target: EqualityDeleteFileTarget,
     batch: RecordBatch,
     journal: &StagedPathJournal,
+    resources: Option<&ConnectorExecutionResources>,
 ) -> Result<Option<WrittenFile>, WriteAdaptationError> {
     write_equality_delete_file_with_journal(
         file_io,
@@ -77,6 +80,7 @@ pub(crate) async fn write_equality_delete_file_journaled(
         target,
         batch,
         Some(journal),
+        resources,
     )
     .await
 }
@@ -88,6 +92,7 @@ async fn write_equality_delete_file_with_journal(
     target: EqualityDeleteFileTarget,
     batch: RecordBatch,
     journal: Option<&StagedPathJournal>,
+    resources: Option<&ConnectorExecutionResources>,
 ) -> Result<Option<WrittenFile>, WriteAdaptationError> {
     if batch.num_rows() == 0 {
         return Ok(None);
@@ -122,7 +127,7 @@ async fn write_equality_delete_file_with_journal(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let batch = adapt_temporal_batch(&batch, &schema, &target.temporals)?;
+    let batch = adapt_temporal_batch(&batch, &schema, &target.temporals, resources)?;
     let path = format!(
         "{staging_dir}/equality-delete-{:08x}-{}.parquet",
         0,

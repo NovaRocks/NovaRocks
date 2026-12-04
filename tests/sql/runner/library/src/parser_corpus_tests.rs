@@ -8,7 +8,7 @@ use crate::shell::is_shell_step;
 use crate::types::RunnerConfig;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
-use novarocks_parser::{ParserError, ast::TrinoStatement, parser::parse_statement};
+use novarocks_sql_parser::{ParserError, ast::TrinoStatement, parser::parse_statement};
 use regex::Regex;
 use std::path::Path;
 use std::{collections::BTreeMap, fs, sync::Arc};
@@ -39,7 +39,7 @@ fn repository_corpus_uses_the_runner_step_and_statement_boundaries() -> Result<(
                     file.display()
                 );
                 previous = step.source_range.end;
-                if is_shell_step(&step.native_sql) {
+                if is_shell_step(&step.sql) {
                     shell_steps += 1;
                     ensure!(
                         step.meta.expect_trino_error.is_none(),
@@ -51,19 +51,18 @@ fn repository_corpus_uses_the_runner_step_and_statement_boundaries() -> Result<(
                 }
                 // Such SQL is framed again by execution after the original
                 // fixture/RunVars owner supplies real parameter values.
-                if step.native_sql.is_empty() {
+                if step.sql.is_empty() {
                     empty_steps += 1;
                     continue;
                 }
-                if step.native_sql.contains("${") {
+                if step.sql.contains("${") {
                     templated_sql += 1;
                     continue;
                 }
                 complete_sql += 1;
                 asserted_error_steps += usize::from(step.meta.expect_trino_error.is_some());
-                let frames =
-                    split_trino_step_sql(&step.native_sql, step.meta.expect_trino_error.as_ref())
-                        .with_context(|| {
+                let frames = split_trino_step_sql(&step.sql, step.meta.expect_trino_error.as_ref())
+                    .with_context(|| {
                         format!("frame step {} in {}", step.query_number, file.display())
                     })?;
                 statements += frames.len();
@@ -126,7 +125,7 @@ fn bound_complex_type_corpus_preserves_original_step_and_error_ordinals() -> Res
         let raw = extract_case_source_definition(&source, &meta, &markers)?;
         let bound = load_sql_case_from_file(path, &meta, &markers, &vars)?
             .with_context(|| format!("missing bound case {}", path.display()))?;
-        let authored = raw.steps.iter().filter(|step| !step.native_sql.is_empty());
+        let authored = raw.steps.iter().filter(|step| !step.sql.is_empty());
         assert!(
             bound
                 .steps

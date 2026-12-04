@@ -191,7 +191,7 @@ async fn scope_cancellation_wakes_waiters_and_hit_is_only_an_observation() {
 }
 
 #[test]
-fn one_launch_binds_existing_native_identity_and_end_joins_both_helpers() {
+fn one_launch_binds_existing_identity_and_end_joins_both_helpers() {
     let root = PrivateRoot::new();
     let declaration = root.declaration(2000);
     let path = root.0.join("declaration.json");

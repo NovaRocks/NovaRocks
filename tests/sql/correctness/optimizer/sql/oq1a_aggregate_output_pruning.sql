@@ -31,7 +31,7 @@ INSERT INTO ${case_db}.oq1a_t VALUES
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=sum
 -- @explain_not_contains=count(b)
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT sum(s) AS s
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT sum(s) AS s
 FROM (
     SELECT k, sum(a) AS s, count(b) AS unused_count
     FROM ${case_db}.oq1a_t
@@ -48,7 +48,7 @@ FROM (
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=count
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT count(*) AS c
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT count(*) AS c
 FROM ${case_db}.oq1a_t;
 
 SELECT count(*) AS c
@@ -57,7 +57,7 @@ FROM ${case_db}.oq1a_t;
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=sum
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT sum_a
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT sum_a
 FROM (
     SELECT k, sum(a) AS sum_a
     FROM ${case_db}.oq1a_t

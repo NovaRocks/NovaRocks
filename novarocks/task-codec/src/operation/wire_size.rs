@@ -135,7 +135,7 @@ pub fn open_exchange_edges(
     message(3, add(uint(1, version.get() as u64), packed(2, values)?)?)
 }
 pub fn split_assignment(value: &novarocks_execution_contract::SplitAssignmentIntent) -> SizeResult {
-    let original = stored_message::<novarocks_proto_models::connector_read::SplitAssignment>(
+    let original = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
         value.payload().as_ref(),
     )
     .ok_or(WireSizeError::NotCodecProduced)?;
@@ -160,10 +160,9 @@ pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
     match value {
         TaskDomainUpdate::SplitAssignment(value) => split_assignment(value),
         TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-            let original = stored_message::<novarocks_proto_models::filter::RuntimeFilterEnvelope>(
-                payload.as_ref(),
-            )
-            .ok_or(WireSizeError::NotCodecProduced)?;
+            let original =
+                stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(payload.as_ref())
+                    .ok_or(WireSizeError::NotCodecProduced)?;
             message(
                 2,
                 add(uint(1, version.get()), message(2, original.encoded_len())?)?,
@@ -321,6 +320,13 @@ pub fn establish(value: &EstablishParticipation) -> SizeResult {
         message(5, lease)?,
         message(6, options.encoded_len())?,
         message(8, message(1, 16)?)?,
+        // Presence is fixed before quoting. fixed64 keeps the same space
+        // when a later send projects a smaller remaining budget.
+        if value.query_deadline().is_some() {
+            9
+        } else {
+            0
+        },
     ])?;
     operation(value.envelope(), 4, message(1, body)?)
 }

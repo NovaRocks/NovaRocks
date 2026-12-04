@@ -16,9 +16,7 @@
 // under the License.
 
 use super::codec::{ATTEMPT_TAG_BYTES, REVISION_BYTES};
-use novarocks_state_store_api::{
-    Precondition, StateStoreError, StateStoreErrorKind, StateStoreLimits,
-};
+use novarocks_state_store::{Precondition, StateStoreError, StateStoreErrorKind, StateStoreLimits};
 
 const RECORD_TAG_BYTES: usize = 1;
 const RECORD_ENVELOPE_BYTES: usize = 1 + ATTEMPT_TAG_BYTES;
@@ -198,7 +196,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use novarocks_state_store_api::VersionToken;
+    use novarocks_state_store::VersionToken;
 
     fn limits(bytes: usize, operations: usize) -> StateStoreLimits {
         StateStoreLimits {

@@ -24,8 +24,8 @@ use novarocks_cluster_harness::vended_rest_catalog::{
     VendedS3Credential, VendedTableCommitResponseBehavior,
 };
 use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, CrossProcessConfigOverlay, NativeTrustFixture,
-    QueryExecutionResourceSnapshot, TestClusterOwner,
+    CrossProcessChildEnvironment, CrossProcessConfigOverlay, QueryExecutionResourceSnapshot,
+    RpcTrustFixture, TestClusterOwner,
 };
 use novarocks_secret::SecretValue;
 use serde::Serialize;
@@ -153,6 +153,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(StaticCredentialGeneration::default()),
         Box::new(AccessDomainCacheIsolation::default()),
         Box::new(PredicatePageIndexPruning),
+        Box::new(StaticPageIndexDefaults::default()),
         Box::new(TypedReadData::default()),
         Box::new(Uea5dMultiSplitDop::default()),
     ]
@@ -232,7 +233,7 @@ impl Scenario for Uea5dMultiSplitDop {
             let mut observations = Vec::new();
             for (index, dop) in [1, 4].into_iter().enumerate() {
                 control
-                    .execute(format!("SET SESSION pipeline_dop = {dop}"))
+                    .execute(format!("SET SESSION novarocks_pipeline_dop = {dop}"))
                     .map(|_| ())
                     .with_context(|| format!("select requested read DOP {dop}"))?;
                 let before = backend_log_snapshots(context)?;
@@ -382,11 +383,11 @@ impl Scenario for TypedReadData {
             // scenario explicitly opts its control session into both cache reads
             // and population before asserting the warm/cached profiles below.
             control
-                .execute("SET SESSION enable_scan_datacache = true")
+                .execute("SET SESSION novarocks_enable_scan_datacache = true")
                 .map(|_| ())
                 .context("enable cache reads for typed connector data")?;
             control
-                .execute("SET SESSION enable_populate_datacache = true")
+                .execute("SET SESSION novarocks_enable_populate_datacache = true")
                 .map(|_| ())
                 .context("enable cache population for typed connector data")?;
 
@@ -726,7 +727,7 @@ impl Scenario for DistributedReaderKillConnection {
                     context.remaining("await KILL CONNECTION target query termination")?,
                 )?;
                 // The old socket non-reentry property retires with MySQL in P08.
-                // DELETE proves cancellation; original Native reader exit and
+                // DELETE proves cancellation; original reader exit and
                 // resource convergence below remain independent obligations.
 
                 Ok(())
@@ -909,7 +910,7 @@ impl Scenario for CatalogReadyLifecycle {
                 // withholds the interrupt until the statement generation is released,
                 // so that the probe below can reuse this connection
                 // (`cancellation_requires_statement_fence` in
-                // `novarocks/frontend-application/src/query.rs`). By this line the abort has
+                // `novarocks/server/frontend/src/query.rs`). By this line the abort has
                 // already reached every installing Backend, so anything other than a
                 // prompt USER_CANCELED is the frontend failing to report an interrupt it owes,
                 // never the expectation being wrong.
@@ -1190,7 +1191,7 @@ impl Scenario for CatalogReadyLifecycle {
                     .iter()
                     .any(|backend| !backend.process_running)
             {
-                bail!("catalog ready lifecycle lost a native process: {final_resources:?}");
+                bail!("catalog ready lifecycle lost a process: {final_resources:?}");
             }
             Ok(())
         })()
@@ -1446,7 +1447,7 @@ impl Scenario for VendedRestReadWritePem {
         let mut config = connector_control_plan::launch_config();
         configure_connector_vended_callers(&mut config);
         // Keep this scenario on its independent PEM transport profile.
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -1482,7 +1483,7 @@ impl Scenario for VendedRestReadWritePem {
             const CTAS: &str = "vended_rest_ctas";
             require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
             context.action("observe the preconfigured vended REST catalog");
-            context.action("write three vended REST data files through the native 1FE+3BE path");
+            context.action("write three vended REST data files through the 1FE+3BE path");
             // Three committed files give the three-backend read enough independent
             // work to prove that every Backend uses the vended data-plane lease.
             for range in ["1, 1000", "1001, 2000", "2001, 3000"] {
@@ -1666,7 +1667,7 @@ impl Scenario for VendedRestWriteOutcomePem {
 
         let mut config = connector_control_plan::launch_config();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -1962,7 +1963,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
 
         let mut config = connector_launch_config();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -2295,7 +2296,7 @@ impl Scenario for VendedRestRefreshPem {
         // Preserve normal credentials/config while removing inherited marker activation.
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
@@ -2824,7 +2825,7 @@ impl Scenario for VendedCredentialFaultPem {
         // Preserve normal credentials/config while removing inherited marker activation.
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_connector_vended_callers(&mut config);
-        config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &catalogs)?;
         Ok(config)
     }
@@ -3402,7 +3403,7 @@ impl Scenario for CatalogFeRestartCache {
                 )?;
                 // P08 retires the old same-socket reentry assertion. A fresh
                 // HTTP POST can reach the restored FE and is not that socket.
-                // Original in-flight failure, real FE exit and all Native/data
+                // Original in-flight failure, real FE exit and all RPC data
                 // restoration oracles remain independently checked.
 
                 release_connector_read(target)?;
@@ -3472,7 +3473,7 @@ struct StaticCredentialGeneration {
     controls: connector_control_plan::Owner,
 }
 
-/// Exercises the cache key boundary on the same native topology as static
+/// Exercises the cache key boundary on the same topology as static
 /// credentials, but is independently selectable by the M1 acceptance gate.
 #[derive(Default)]
 struct AccessDomainCacheIsolation {
@@ -3605,11 +3606,11 @@ impl Scenario for AccessDomainCacheIsolation {
             // cache service configured by this scenario is intentionally inert
             // until the client opts this session into both reads and population.
             control
-                .execute("SET SESSION enable_scan_datacache = true")
+                .execute("SET SESSION novarocks_enable_scan_datacache = true")
                 .map(|_| ())
                 .context("enable cache reads for access-domain isolation")?;
             control
-                .execute("SET SESSION enable_populate_datacache = true")
+                .execute("SET SESSION novarocks_enable_populate_datacache = true")
                 .map(|_| ())
                 .context("enable cache population for access-domain isolation")?;
 
@@ -4075,6 +4076,269 @@ fn rewrite_fixed_width_paths(
 
 struct PredicatePageIndexPruning;
 
+#[derive(Default)]
+struct StaticPageIndexDefaults {
+    controls: connector_control_plan::Owner,
+}
+
+const PAGE_INDEX_CATALOG: &str = "cfg3e_page_index";
+const PAGE_INDEX_ENV: &str = "CFG3E_PAGE_INDEX";
+const PAGE_INDEX_TABLE: &str = "cfg3e_page_index.ns.dense";
+const PAGE_INDEX_SESSION: &str = "cfg3e_page_index.parquet_use_column_index";
+
+impl StaticPageIndexDefaults {
+    fn selection(with_predicate: bool) -> String {
+        let predicate = if with_predicate {
+            " WHERE v >= 199000"
+        } else {
+            ""
+        };
+        format!("SELECT count(*), sum(v) FROM {PAGE_INDEX_TABLE}{predicate}")
+    }
+}
+
+impl Scenario for StaticPageIndexDefaults {
+    fn name(&self) -> &'static str {
+        "connector/static-page-index-defaults"
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenarios::declarations::for_module("connector", self.name(), true)
+    }
+
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
+
+        let mut catalog =
+            super::static_catalog_placement::new_catalog(root, PAGE_INDEX_CATALOG, "warehouse")?;
+        catalog.properties.insert(
+            "parquet.use-column-index".into(),
+            format!("${{ENV:{PAGE_INDEX_ENV}}}"),
+        );
+        let shared =
+            PreparedRoleCatalogDirectory::prepare(&root.join("shared-page-index"), &[catalog])?;
+        let empty = PreparedRoleCatalogDirectory::prepare(&root.join("empty-be-catalogs"), &[])?;
+        let mut launch = connector_control_plan::launch_config();
+        launch.config_overlay.fe = Some(shared.overlay()?);
+        launch.config_overlay.fe_catalog_root = Some(shared.root().to_owned());
+        launch
+            .config_overlay
+            .be
+            .get_or_insert_with(String::new)
+            .push_str(&empty.overlay()?);
+        launch.config_overlay.be_catalog_root = Some(empty.root().to_owned());
+        launch
+            .child_environment
+            .fe
+            .insert(PAGE_INDEX_ENV.into(), "false".into());
+        for (index, enabled) in ["true", "false"].into_iter().enumerate() {
+            launch
+                .config_overlay
+                .be_by_index
+                .insert(index, shared.overlay()?);
+            launch
+                .config_overlay
+                .be_catalog_roots
+                .insert(index, shared.root().to_owned());
+            launch
+                .child_environment
+                .be_by_index
+                .entry(index)
+                .or_default()
+                .insert(PAGE_INDEX_ENV.into(), enabled.into());
+        }
+        Ok(launch)
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        let specs = [true, true, true, true, false]
+            .into_iter()
+            .map(|predicate| {
+                connector_control_plan::Spec::observed(
+                    Self::selection(predicate),
+                    &[connector_control_plan::READER],
+                )
+            })
+            .collect();
+        Ok(Some(self.controls.freeze(
+            specs,
+            false,
+            &[],
+            cluster_size,
+            deadline,
+        )?))
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        let baseline = resource_baseline(context)?;
+        let (user, port) = sql_endpoint(context);
+        let mut actor = SqlSession::new(&user, port, context.deadline())?;
+        create_static_catalog_table_and_data(
+            &mut actor,
+            PAGE_INDEX_CATALOG,
+            "ns",
+            "dense",
+            ["1, 200000"; 3],
+        )?;
+        let mut reader_failures = Vec::new();
+        for (index, (label, command, predicate, expected)) in [
+            ("default", None, true, [true, false]),
+            (
+                "off",
+                Some(format!("SET SESSION {PAGE_INDEX_SESSION} = false")),
+                true,
+                [false, false],
+            ),
+            (
+                "on",
+                Some(format!("SET SESSION {PAGE_INDEX_SESSION} = true")),
+                true,
+                [true, true],
+            ),
+            (
+                "reset",
+                Some(format!("RESET SESSION {PAGE_INDEX_SESSION}")),
+                true,
+                [true, false],
+            ),
+            (
+                "unfiltered",
+                Some(format!("SET SESSION {PAGE_INDEX_SESSION} = true")),
+                false,
+                [false, false],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(command) = command {
+                actor.execute(command)?;
+            }
+            let before = backend_log_snapshots(context)?;
+            let sql = Self::selection(predicate);
+            let result = connector_control_plan::query(
+                context,
+                &self.controls.take(index)?,
+                &mut actor,
+                &sql,
+            )?;
+            let logs = backend_log_snapshots(context)?;
+            let closed: Vec<Vec<&str>> = appended_since(&logs, &before, label)?
+                .into_iter()
+                .map(|suffix| {
+                    suffix
+                        .lines()
+                        .filter(|line| {
+                            line.contains(CONNECTOR_READER_CLOSE)
+                                && line
+                                    .split_whitespace()
+                                    .any(|part| part == "instance=cfg3e_page_index")
+                        })
+                        .collect()
+                })
+                .collect();
+            let receipt = serde_json::json!({
+                "client_query_id": result.query_id,
+                "backends": context.process_ids().backends.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "expect_pruning": [expected[0], expected[1], false],
+                "reader_close_markers": closed,
+            });
+            std::fs::write(
+                context
+                    .scenario_root()
+                    .join(format!("page-index-{label}.json")),
+                serde_json::to_vec_pretty(&receipt)?,
+            )?;
+            let expected_rows = if predicate {
+                [3_003, 599_098_500]
+            } else {
+                [600_000, 60_000_300_000]
+            };
+            ensure!(
+                result.rows == [expected_rows.map(TrinoValue::Integer).to_vec()],
+                "{label} returned wrong count or sum: {:?}",
+                result.rows
+            );
+            if let Err(error) = check_static_page_index_readers(&closed, expected, label) {
+                reader_failures.push(error.to_string());
+            }
+        }
+        await_resource_convergence(context, &baseline, "static page-index defaults")?;
+        ensure!(reader_failures.is_empty(), "{}", reader_failures.join("\n"));
+        Ok(())
+    }
+}
+
+fn check_static_page_index_readers(
+    closed: &[Vec<&str>],
+    expected: [bool; 2],
+    label: &str,
+) -> Result<()> {
+    ensure!(
+        closed.len() == 3 && closed[2].is_empty(),
+        "{label} reader placement changed: {closed:?}"
+    );
+    let mut versions = BTreeSet::new();
+    for (index, (lines, pruning)) in closed[..2].iter().zip(expected).enumerate() {
+        ensure!(
+            !lines.is_empty(),
+            "{label} BE[{index}] did not complete an original reader"
+        );
+        let mut totals = [0u64; 3];
+        for line in lines {
+            versions.insert(
+                reader_catalog_version(line).context("reader close omitted its catalog version")?,
+            );
+            for (key, total) in [
+                "rows_decoded",
+                "page_index_attempts",
+                "page_index_rows_pruned",
+            ]
+            .into_iter()
+            .zip(&mut totals)
+            {
+                let value = line
+                    .split_whitespace()
+                    .find_map(|part| {
+                        part.split_once('=')
+                            .and_then(|(name, value)| (name == key).then_some(value))
+                    })
+                    .with_context(|| format!("reader close omitted {key} in {line}"))?;
+                *total += value.parse::<u64>()?;
+            }
+        }
+        let [decoded, attempts, pruned] = totals;
+        ensure!(
+            decoded > 0,
+            "{label} BE[{index}] reader did not decode rows"
+        );
+        ensure!(
+            if pruning {
+                attempts > 0 && pruned > 0
+            } else {
+                attempts == 0 && pruned == 0
+            },
+            "{label} BE[{index}] page-index attempts={attempts}, pruned rows={pruned}, expected pruning={pruning}"
+        );
+    }
+    ensure!(
+        versions.len() == 1,
+        "{label} readers used different catalog binding versions: {versions:?}"
+    );
+    Ok(())
+}
+
 impl Scenario for PredicatePageIndexPruning {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
@@ -4116,7 +4380,9 @@ impl Scenario for PredicatePageIndexPruning {
                 format!("SELECT count(*) FROM {CATALOG}.{DATABASE}.{TABLE} WHERE {PREDICATE}");
             context.action("run the static predicate with page-index reader disabled");
             control
-                .execute("SET SESSION enable_parquet_reader_page_index = false")
+                .execute(format!(
+                    "SET SESSION {CATALOG}.parquet_use_column_index = false"
+                ))
                 .map(|_| ())
                 .context("disable predicate-driven page-index pruning")?;
             let disabled: Vec<i64> = control
@@ -4126,7 +4392,9 @@ impl Scenario for PredicatePageIndexPruning {
 
             context.action("run the same static predicate with page-index reader enabled");
             control
-                .execute("SET SESSION enable_parquet_reader_page_index = true")
+                .execute(format!(
+                    "SET SESSION {CATALOG}.parquet_use_column_index = true"
+                ))
                 .map(|_| ())
                 .context("enable predicate-driven page-index pruning")?;
             let enabled: Vec<i64> = control
@@ -4217,7 +4485,7 @@ impl Scenario for CatalogVersionDrain {
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
             control
-                .execute("SET SESSION pipeline_dop = 1")
+                .execute("SET SESSION novarocks_pipeline_dop = 1")
                 .map(|_| ())
                 .context("bound catalog version drain control driver parallelism")?;
 
@@ -4639,7 +4907,7 @@ pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()
     let count = context.handle().be_count();
     if count != 3 {
         bail!(
-            "{} requires the native acceptance topology 1FE+3BE, received 1FE+{count}BE",
+            "{} requires the acceptance topology 1FE+3BE, received 1FE+{count}BE",
             context.name()
         );
     }

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native runtime-filter envelope ingress composition.
+//! RPC runtime-filter envelope ingress composition.
 //!
 //! One owner installs runtime-filter participants on this backend process:
 //! the query-context host installs the participant named by an
@@ -42,7 +42,7 @@ use tracing::{error, warn};
 
 use crate::runtime_filter_participant::RuntimeFilterParticipant;
 use crate::runtime_filter_rpc::{
-    BackendNativeContributionRouteIdentity, BackendNativeRuntimeFilterEnvelope,
+    BackendRpcContributionRouteIdentity, BackendRuntimeFilterEnvelope,
     BackendRuntimeFilterEnvelopeIngress,
 };
 #[cfg(novarocks_dev_controls)]
@@ -78,14 +78,14 @@ pub trait BackendRuntimeFilterParticipantAuthority: Send + Sync + 'static {
 pub struct CompositeRuntimeFilterEnvelopeIngress {
     authorities: Vec<Arc<dyn BackendRuntimeFilterParticipantAuthority>>,
     #[cfg(novarocks_dev_controls)]
-    controls: std::sync::OnceLock<Arc<crate::test_controls::NativeTestControls>>,
+    controls: std::sync::OnceLock<Arc<crate::test_controls::RpcTestControls>>,
 }
 
 impl CompositeRuntimeFilterEnvelopeIngress {
     #[cfg(novarocks_dev_controls)]
     pub fn install_test_controls(
         &self,
-        controls: Arc<crate::test_controls::NativeTestControls>,
+        controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Result<(), String> {
         self.controls
             .set(controls)
@@ -102,10 +102,10 @@ impl CompositeRuntimeFilterEnvelopeIngress {
 
 impl BackendRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngress {
     #[cfg(novarocks_dev_controls)]
-    fn test_controls(&self) -> Option<Arc<crate::test_controls::NativeTestControls>> {
+    fn test_controls(&self) -> Option<Arc<crate::test_controls::RpcTestControls>> {
         self.controls.get().cloned()
     }
-    fn accept(&self, envelope: BackendNativeRuntimeFilterEnvelope) -> BackendIngressResult {
+    fn accept(&self, envelope: BackendRuntimeFilterEnvelope) -> BackendIngressResult {
         let identity = envelope.participant();
         let mut claimants: Vec<(&'static str, Arc<RuntimeFilterParticipant>)> = Vec::new();
         for authority in &self.authorities {
@@ -165,8 +165,8 @@ impl BackendRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngre
         &self,
         identity: BackendParticipantIdentity,
         channel_id: RuntimeFilterChannelId,
-        route: BackendNativeContributionRouteIdentity,
-        claim: crate::test_controls::NativeFaultClaim,
+        route: BackendRpcContributionRouteIdentity,
+        claim: crate::test_controls::RpcFaultClaim,
     ) -> Result<(), String> {
         let mut claimants: Vec<(&'static str, Arc<RuntimeFilterParticipant>)> = Vec::new();
         for authority in &self.authorities {
@@ -204,7 +204,7 @@ fn rejected(reason: &'static str) -> BackendIngressResult {
 /// The owner wired here answers only for the attempts it installed; an
 /// envelope naming anything else is refused rather than routed somewhere as a
 /// fallback.
-pub fn native_runtime_filter_envelope_ingress(
+pub fn rpc_runtime_filter_envelope_ingress(
     authority: Arc<dyn BackendRuntimeFilterParticipantAuthority>,
 ) -> Arc<CompositeRuntimeFilterEnvelopeIngress> {
     CompositeRuntimeFilterEnvelopeIngress::new(vec![authority])
@@ -257,7 +257,7 @@ mod tests {
         }
     }
 
-    fn envelope() -> BackendNativeRuntimeFilterEnvelope {
+    fn envelope() -> BackendRuntimeFilterEnvelope {
         crate::runtime_filter_test_support::delivery_envelope_for_test(
             BackendEnvelopeKind::CompletedWithoutArtifact,
         )

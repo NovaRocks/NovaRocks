@@ -43,7 +43,7 @@ INSERT INTO ${case_db}.rf_co_r VALUES
     ROW(20),
     ROW(40);
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (
 -- @explain_contains=LEFT SEMI
 -- @explain_contains=producer binding
@@ -53,10 +53,10 @@ FROM ${case_db}.rf_co_l l
 WHERE l.k IN (SELECT k FROM ${case_db}.rf_co_r)
 ORDER BY l.id;
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT l.id, l.k
 FROM ${case_db}.rf_co_l l
 WHERE l.k IN (SELECT k FROM ${case_db}.rf_co_r)
 ORDER BY l.id;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

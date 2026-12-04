@@ -6,12 +6,16 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import io.trino.jdbc.TrinoConnection;
+import io.trino.jdbc.TrinoStatement;
 
 public final class JdbcProbe {
     public static void main(String[] args) throws Exception {
@@ -19,6 +23,14 @@ public final class JdbcProbe {
         properties.setProperty("user", args[1]);
         properties.setProperty("validateConnection", "true");
         String authority = args[0].replaceFirst("^http://", "");
+        if (args[2].equals("--queued-timeout")) {
+            properties.setProperty("explicitPrepare", args[3]);
+            try (Connection connection = DriverManager.getConnection("jdbc:trino://" + authority,
+                    timeoutProperties(properties))) {
+                queuedTimeout(connection, args[3]);
+            }
+            return;
+        }
         try (Connection connection = DriverManager.getConnection("jdbc:trino://" + authority, properties)) {
             if (!connection.isValid(5)) {
                 throw new AssertionError("JDBC isValid did not confirm HEAD /v1/statement");
@@ -39,12 +51,91 @@ public final class JdbcProbe {
                 preparedWrite(connection, args[2], explicit ? 51 : 52);
                 System.out.println("JDBC_PREPARED_OK explicitPrepare=" + explicit);
             }
+            try (Connection connection = DriverManager.getConnection("jdbc:trino://" + authority, timeoutProperties(properties))) {
+                statementTimeouts(connection);
+                System.out.println("JDBC_SESSION_TIMEOUT_OK explicitPrepare=" + explicit
+                        + " configured=2s override=1s reset=2s fresh=2s prepared=true");
+            }
         }
         try (Connection connection = DriverManager.getConnection("jdbc:trino://" + authority, properties);
                 var statement = connection.createStatement();
                 var rows = statement.executeQuery("SELECT id FROM " + args[2] + " ORDER BY id")) {
             check(rows.next() && rows.getLong(1) == 51, "explicit prepared INSERT readback");
             check(rows.next() && rows.getLong(1) == 52 && !rows.next(), "immediate prepared INSERT readback");
+        }
+    }
+
+    private static Properties timeoutProperties(Properties properties) {
+        Properties session = new Properties();
+        session.putAll(properties);
+        session.setProperty("sessionProperties", "query_max_run_time:2s;max_recursion_depth:2");
+        return session;
+    }
+
+    private static void queuedTimeout(Connection connection, String explicit) throws Exception {
+        AtomicReference<String> queryId = new AtomicReference<>();
+        try (Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(1);
+            statement.unwrap(TrinoStatement.class).setProgressMonitor(stats -> {
+                String original = queryId.compareAndExchange(null, stats.getQueryId());
+                check(original == null || original.equals(stats.getQueryId()), "JDBC query ID changed");
+            });
+            try (ResultSet rows = statement.executeQuery(
+                    "SELECT SLEEP(0) AS cfg3e_queued_jdbc FROM TABLE(sequence(1, 1))")) {
+                check(!rows.next(), "queued JDBC query returned a row");
+                throw new AssertionError("queued JDBC query completed without the server error");
+            }
+            catch (SQLException error) {
+                String id = queryId.get();
+                if (id == null || error.getErrorCode() != 131075
+                        || !error.getMessage().startsWith("Query failed (#" + id + "):")) {
+                    throw error;
+                }
+                System.out.println("JDBC_QUEUED_TIMEOUT_OK explicitPrepare=" + explicit
+                        + " query_id=" + id + " error_code=" + error.getErrorCode());
+            }
+        }
+    }
+
+    private static void statementTimeouts(Connection connection) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            checkSessionValue(statement, "max_recursion_depth", "2");
+            checkSessionValue(statement, "query_max_run_time", "2s");
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(1);
+            checkSessionValue(statement, "query_max_run_time", "1s");
+            statement.setQueryTimeout(0);
+            checkSessionValue(statement, "query_max_run_time", "2s");
+        }
+        try (Statement statement = connection.createStatement()) {
+            checkSessionValue(statement, "query_max_run_time", "2s");
+        }
+        try (PreparedStatement statement = connection.prepareStatement("""
+                WITH RECURSIVE numbers(n) AS (
+                    SELECT CAST(? AS integer)
+                    UNION ALL
+                    SELECT n + 1 FROM numbers WHERE n < 3
+                )
+                SELECT n FROM numbers ORDER BY n
+                """)) {
+            statement.setInt(1, 1);
+            try (ResultSet rows = statement.executeQuery()) {
+                for (int n : new int[] {1, 2, 3}) {
+                    check(rows.next() && rows.getInt(1) == n, "prepared recursive result " + n);
+                }
+                check(!rows.next(), "prepared recursive terminal page");
+            }
+        }
+    }
+
+    private static void checkSessionValue(Statement statement, String name, String expected) throws Exception {
+        try (ResultSet rows = statement.executeQuery("SHOW SESSION LIKE '" + name + "'")) {
+            check(rows.getMetaData().getColumnCount() == 5, "SHOW SESSION field count");
+            check(rows.next() && name.equals(rows.getString(1)), "SHOW SESSION row " + name);
+            String value = rows.getString(2);
+            check(expected.equals(value), "SHOW SESSION " + name + " expected " + expected + ", got " + value);
+            check(!rows.next(), "unexpected extra SHOW SESSION row for " + name);
         }
     }
 
@@ -70,6 +161,8 @@ public final class JdbcProbe {
                 check(!rows.next(), "empty catalog filter");
             }
             try (var rows = statement.executeQuery("SHOW TABLES FROM system.information_schema")) {
+                // SHOW TABLES projects information_schema.tables.table_name,
+                // whose unbounded VARCHAR signature carries MAX_VALUE in JDBC.
                 checkShowText(rows.getMetaData(), "Table", Integer.MAX_VALUE);
                 for (String table : new String[] {"columns", "schemata", "tables", "views"}) {
                     check(rows.next() && rows.getString(1).equals(table), "SHOW TABLES row " + table);
@@ -92,7 +185,8 @@ public final class JdbcProbe {
         check(metadata.getColumnCount() == 1, "SHOW column count");
         check(metadata.getColumnLabel(1).equals(label), "SHOW column label " + label);
         check(metadata.getColumnType(1) == Types.VARCHAR, "SHOW VARCHAR JDBC type " + label);
-        check(metadata.getPrecision(1) == width, "SHOW VARCHAR width " + label);
+        int actualWidth = metadata.getPrecision(1);
+        check(actualWidth == width, "SHOW VARCHAR width " + label + " expected " + width + ", got " + actualWidth);
     }
 
     private static void jsonResults(Connection connection) throws Exception {

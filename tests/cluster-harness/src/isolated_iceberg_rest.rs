@@ -1399,7 +1399,7 @@ impl IsolatedIcebergRestFixture {
             };
             let policy_name = budget.identity().resource_name(purpose)?;
             // These canonical names may already belong to the outer caller.
-            // Claim only absent native identities; never rotate or revoke a
+            // Claim only absent MinIO identities; never rotate or revoke a
             // parent's existing user/policy merely because the run is shared.
             let storage = self
                 .run_storage
@@ -1693,8 +1693,8 @@ impl IsolatedIcebergRestFixture {
     }
 }
 
-/// A private, unauthenticated REST catalog whose FileIO and the native
-/// test roles use the same absolute local warehouse.
+/// A private, unauthenticated REST catalog whose FileIO and the test roles use
+/// the same absolute local warehouse.
 pub struct LocalWarehouseRestFixture {
     repository: PathBuf,
     warehouse: PathBuf,

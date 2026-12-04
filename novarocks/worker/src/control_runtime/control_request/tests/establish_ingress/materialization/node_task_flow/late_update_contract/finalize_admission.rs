@@ -147,7 +147,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                                 || !matches!(
                                     delivery.body(),
                                     ParticipationReplyBody::Verdict(
-                                        novarocks_worker_protocol::participation::RequestResult::Outcome(
+                                        novarocks_worker_decisions::participation::RequestResult::Outcome(
                                             OperationOutcome::TerminalRejected
                                         )
                                     )

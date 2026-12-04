@@ -42,7 +42,7 @@ WHERE content = 0;
 -- @result_contains=HASH AGGREGATE (GLOBAL,
 -- @result_contains=HASH EXCHANGE
 -- @result_contains=SCAN ${case_db}.filter_two_phase
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT g, count(*) AS n, sum(x) FILTER (WHERE keep_row) AS kept,
        sum(x) FILTER (WHERE NOT keep_row) AS discarded
 FROM ${case_db}.filter_two_phase GROUP BY g;
@@ -56,7 +56,7 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- query 5
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
-WITH SESSION disable_optimizer_rules = 'SplitAggregateRule'
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule'
 SELECT g, count(*) AS n, sum(x) FILTER (WHERE keep_row) AS kept,
        sum(x) FILTER (WHERE NOT keep_row) AS discarded
 FROM ${case_db}.filter_two_phase GROUP BY g;
@@ -73,7 +73,7 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- @result_contains=HASH AGGREGATE (GLOBAL,
 -- @result_contains=HASH EXCHANGE
 -- @result_contains=SCAN ${case_db}.filter_two_phase
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
@@ -91,7 +91,7 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- query 9
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
-WITH SESSION disable_optimizer_rules = 'SplitAggregateRule', pipeline_dop = 1
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
 SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
@@ -165,7 +165,7 @@ FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 -- query 17
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
-WITH SESSION disable_optimizer_rules = 'SplitAggregateRule', pipeline_dop = 1
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
 SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(IF(x <= 251, x)) AS sparse_default,
        approx_distinct(IF(x <= 252, x)) AS crossing_default,

@@ -26,12 +26,12 @@ INSERT INTO ${case_db}.multicast_source
 SELECT sequential_number, sequential_number % 17, sequential_number % 12
 FROM TABLE(sequence(1, 13056));
 
-SET SESSION pipeline_dop = 4;
-SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION novarocks_pipeline_dop = 4;
+SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast
-EXPLAIN WITH SESSION explain_detail = 'CONTRACT'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared AS (
     SELECT k FROM ${case_db}.multicast_source
 )

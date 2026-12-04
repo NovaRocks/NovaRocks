@@ -38,7 +38,7 @@ ANALYZE ${case_db}.oq12_stats_mj_r;
 -- recorded plan-tree shape flaky under parallel workers. Commutativity is also
 -- pinned for good measure; the objective here is the multi-key cardinality
 -- estimate, not the join order.
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @explain_contains=HASH JOIN
 -- @explain_contains=eq: [
@@ -46,10 +46,10 @@ SET SESSION disable_optimizer_rules = 'JoinCommutativity';
 -- @explain_contains=k2
 -- @explain_contains=oq12_stats_mj_l
 -- @explain_contains=oq12_stats_mj_r
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT l.k1, l.k2, COUNT(*) AS match_count
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.k1, l.k2, COUNT(*) AS match_count
 FROM ${case_db}.oq12_stats_mj_l l
 INNER JOIN ${case_db}.oq12_stats_mj_r r
     ON l.k1 = r.k1 AND l.k2 = r.k2
 GROUP BY l.k1, l.k2;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

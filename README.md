@@ -19,12 +19,12 @@ under the License.
 
 # NovaRocks
 
-NovaRocks is a Rust-native analytical query engine. Its production runtime is
-the native NovaRocks FE/BE role model; one binary starts a `fe`, `be`, or
-`all-in-one` role through the `standalone` command.
+NovaRocks is a Rust analytical query engine. Its production runtime is
+the FE/BE role model. The `standalone` command starts a `fe` or `be` role,
+or supervises both through `all-in-one` for local development.
 
 - `fe` owns the Trino HTTP SQL entrypoint, planning, and distributed coordination.
-- `be` owns local fragment execution and the native gRPC boundary.
+- `be` owns local fragment execution and the gRPC boundary.
 - `all-in-one` is a test and local-development convenience. It keeps the FE/BE
   application boundary rather than adding a direct-call shortcut.
 
@@ -48,9 +48,9 @@ running local SQL experiments on macOS/Linux.
 
 Implemented or actively exercised areas include:
 
-- Native distributed runtime entrypoints:
-  - native FE SQL/coordinator services
-  - native BE gRPC fragment and exchange services
+- Distributed runtime entrypoints:
+  - FE SQL and coordinator services
+  - BE gRPC fragment and exchange services
 - Rust execution stack:
   - thrift-plan lowering
   - Arrow `RecordBatch` / `Chunk` processing
@@ -85,7 +85,7 @@ Application ownership, dependency direction, logical-execution lifecycle and
 the separation between responsibility, output, and resource release are
 described in the [application domains guide](docs/guides/architecture/application-domains.md).
 
-### Native FE/BE Roles
+### FE/BE Roles
 
 ```text
 SQL client / Trino CLI
@@ -95,7 +95,7 @@ SQL client / Trino CLI
        v
   frontend coordinator + SQL compiler
        v
-  native gRPC fragment submission
+  gRPC fragment submission
        v
   NovaRocks role=be
        v
@@ -104,15 +104,15 @@ SQL client / Trino CLI
 
 ## Design Principles
 
-- **Native role boundaries are explicit.** FE owns SQL admission and global
+- **Role boundaries are explicit.** FE owns SQL admission and global
   coordination; BE owns local execution. `all-in-one` preserves those owners.
 - **Arrow-first execution.** NovaRocks uses Arrow `RecordBatch` wrapped as
   `Chunk` as the in-memory batch format.
-- **Protocol and execution stay separated.** Native gRPC is the FE/BE process
+- **Protocol and execution stay separated.** gRPC is the FE/BE process
   boundary; execution semantics remain in Rust application owners.
 - **Fail fast on unsupported semantics.** Ambiguous or unsupported plan/SQL
   behavior should return explicit errors instead of silently falling back.
-- **Connector-backed storage semantics.** Native DDL/DML routes through
+- **Connector-backed storage semantics.** DDL/DML routes through
   external catalog/provider and Iceberg write contracts instead of hard-coding storage
   behavior into the SQL server.
 
@@ -145,20 +145,20 @@ as starting points. Each role reads `config.properties`, `node.properties`,
 and the optional NovaRocks settings in `novarocks.properties` from its own
 directory. Install static Iceberg catalogs under each role's `catalog/` and
 supply each process with its own credentials. Catalog versions and verified
-Native membership determine where the FE can place fragments.
+BE membership determine where the FE can place fragments.
 
 The FE uses SQLite for local application state. Its default path is
 `novarocks/frontend-state.sqlite` under the role's `node.data-dir`. The
 application policy and physical SQLite transaction limits have separate keys
 under `novarocks.application.state-store-policy.*` and
-`novarocks.state-store.limits.*`. Configure Native trust with the same
+`novarocks.state-store.limits.*`. Configure RPC trust with the same
 `node.environment` and a securely provisioned
 `internal-communication.shared-secret` for all roles in a deployment.
-[Catalog deployment](docs/guides/deployment/catalogs.md) · [Native trust](docs/guides/deployment/native-trust.md)
+[Catalog deployment](docs/guides/deployment/catalogs.md) · [RPC trust](docs/guides/deployment/internal-communication.md)
 
 ## Run
 
-### Native Roles
+### FE/BE roles
 
 The only server command is `standalone`:
 
@@ -263,9 +263,9 @@ Common suites include `ssb`, `tpc-h`, `tpc-ds`, `cte`, `join`, `filter`,
 
 ## Development Workflow
 
-### Native development
+### Development
 
-The root workspace builds the native FE/BE runtime, the Iceberg Connector, and
+The root workspace builds the FE/BE runtime, the Iceberg Connector, and
 the suspended Paimon Connector contract and binding crate without a StarRocks
 server toolchain. The retired
 StarRocks connector crate is not part of the Server provider manifest.
@@ -281,7 +281,7 @@ cargo test --workspace
 ["novarocks-server"]`, so without it these commands cover only the server
 package and every other member's tests are skipped.
 
-Use targeted package tests while iterating on a native crate:
+Use targeted package tests while iterating on a workspace crate:
 
 ```bash
 cargo test -p novarocks

@@ -530,7 +530,7 @@ mod tests {
         wrong.attempt_id = 0;
         assert!(wrong.validate().is_err());
         wrong = binding.clone();
-        wrong.backend_process_id = "not-a-native-process".into();
+        wrong.backend_process_id = "not-a-process".into();
         assert!(wrong.validate().is_err());
         wrong = binding.clone();
         wrong.statement_run_token = "../../another".into();

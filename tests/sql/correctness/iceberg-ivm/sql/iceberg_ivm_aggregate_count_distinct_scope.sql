@@ -23,8 +23,8 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
+SET SESSION enable_dynamic_filtering = false;
 CREATE TABLE orders (rid BIGINT NOT NULL, region VARCHAR, amount BIGINT)
 WITH (format_version = 3);
 INSERT INTO orders

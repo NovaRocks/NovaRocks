@@ -247,10 +247,10 @@ impl Scenario for RoleDirectories {
             stock["started"] == true && stock["image_id"] == *image,
             "stock cluster receipt is incomplete"
         );
-        let native_mounts = verify_instances(prepared, context, &stock)?;
+        let role_mounts = verify_instances(prepared, context, &stock)?;
         let versions = observed_versions(context)?;
         verify_primary_from_container(prepared, &stock, &versions)?;
-        context.action("Verified role-local Native readiness and primary HTTP policies from the stock container network");
+        context.action("Verified role-local RPC readiness and primary HTTP policies from the stock container network");
 
         let deadline = context.deadline();
         let mut nova = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
@@ -452,7 +452,7 @@ impl Scenario for RoleDirectories {
         verify_files(&prepared.nova_role_mount, &prepared.original_files)?;
         context.action("Verified byte-identical inputs and the stock Trino worker's physical scan for the exact statement");
         ensure!(
-            native_mounts,
+            role_mounts,
             "NovaRocks also requires an actual read-only role directory mount"
         );
         Ok(())

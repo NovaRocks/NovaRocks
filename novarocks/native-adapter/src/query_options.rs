@@ -15,25 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native wire reconstruction of execution query options.
+//! RPC wire reconstruction of execution query options.
 
 use novarocks_execution::runtime::query_options::{QueryCacheOptions, QueryOptions};
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
     QueryOptions {
-        query_timeout: (src.query_timeout > 0).then_some(src.query_timeout),
+        query_max_run_time_ms: src.query_max_run_time_ms,
+        query_deadline: None,
         query_delivery_timeout: (src.query_delivery_timeout > 0)
             .then_some(src.query_delivery_timeout),
         enable_profile: src.enable_profile,
         runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
             .then_some(src.runtime_profile_report_interval),
         pipeline_dop: (src.pipeline_dop > 0).then_some(src.pipeline_dop),
-        exec_mem_limit: (src.query_mem_limit > 0).then_some(src.query_mem_limit),
+        exec_mem_limit: src.work_memory_limit_bytes,
+        node_query_memory_limit_bytes: src.node_query_memory_limit_bytes,
         orc_use_column_names: src.orc_use_column_names,
         enable_file_metacache: src.enable_file_metacache,
         enable_file_pagecache: src.enable_file_pagecache,
-        enable_parquet_reader_page_index: src.enable_parquet_reader_page_index,
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 
@@ -59,7 +60,7 @@ pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
 #[cfg(test)]
 mod tests {
     use super::decode_query_options;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
 
     #[test]
     fn preserves_explicit_zero_and_absent_bitset() {

@@ -14,11 +14,11 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Native Exchange Unit wire projection and Worker-owned route settlement.
+//! RPC Exchange Unit wire projection and Worker-owned route settlement.
 
 use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
 use novarocks_execution_contract::ExchangeStreamIdentity;
-use novarocks_proto_models as proto;
+use novarocks_proto as proto;
 use novarocks_worker::{InboundFrameClaim, NormalClosedInbound, TaskInboundCapabilities};
 use std::sync::{Arc, OnceLock};
 
@@ -28,12 +28,12 @@ pub(crate) struct ExchangeRouteQuery {
     pub sender_count: u32,
 }
 
-/// Native exchange ingress composition.
+/// RPC exchange ingress composition.
 ///
 /// This owns only wire-facing ports. Each route authority and the receiver it
 /// delegates to remain owned by their respective runtime domains.
 #[derive(Clone)]
-pub struct NativeExchangeDataPlane {
+pub struct RpcExchangeDataPlane {
     receiver_port: Arc<dyn ExchangeReceiverPort>,
     unit_capabilities: Arc<TaskInboundCapabilities>,
     unit_backend: novarocks_types::BackendProcessId,
@@ -48,7 +48,7 @@ pub struct NativeExchangeDataPlane {
     >,
 }
 
-impl NativeExchangeDataPlane {
+impl RpcExchangeDataPlane {
     pub fn new(
         receiver_port: Arc<dyn ExchangeReceiverPort>,
         capabilities: Arc<TaskInboundCapabilities>,
@@ -237,7 +237,7 @@ impl NativeExchangeDataPlane {
         &self,
         raw: proto::novarocks::SubscribeExchangeGrantsRequest,
         caller: novarocks_types::BackendProcessId,
-        ownership: Option<Arc<crate::native_ingress::NativeIngressOwnership>>,
+        ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<crate::exchange_grant_subscription::ExchangeGrantStream, tonic::Status> {
         use novarocks_task_codec::exchange_unit_codec as codec;
         let subscription = codec::decode_grant_subscription(
@@ -277,10 +277,10 @@ pub(crate) fn authenticated_unit_sender<T>(
 ) -> Result<novarocks_types::BackendProcessId, tonic::Status> {
     match request
         .extensions()
-        .get::<novarocks_native_trust::AuthenticatedNativeCaller>()
+        .get::<novarocks_rpc_trust::AuthenticatedRpcCaller>()
         .and_then(|caller| caller.process_identity())
     {
-        Some(novarocks_native_trust::NativeProcessIdentity::Backend(sender)) => Ok(sender),
+        Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(sender)) => Ok(sender),
         _ => Err(tonic::Status::unauthenticated(
             "exchange requires an authenticated backend process identity",
         )),
@@ -374,8 +374,8 @@ mod tests {
             next_demand: None,
         }
     }
-    fn plane(frame: &codec::DecodedExchangeUnitFrame) -> NativeExchangeDataPlane {
-        NativeExchangeDataPlane::new(
+    fn plane(frame: &codec::DecodedExchangeUnitFrame) -> RpcExchangeDataPlane {
+        RpcExchangeDataPlane::new(
             Arc::new(UnavailableExchangeReceiverPort),
             TaskInboundCapabilities::new(),
             frame.stream.destination().backend_process_id(),
@@ -505,7 +505,7 @@ mod tests {
                 .code(),
             tonic::Code::PermissionDenied
         );
-        let wrong = NativeExchangeDataPlane::new(
+        let wrong = RpcExchangeDataPlane::new(
             Arc::new(UnavailableExchangeReceiverPort),
             TaskInboundCapabilities::new(),
             novarocks_types::BackendProcessId::new_v7(),

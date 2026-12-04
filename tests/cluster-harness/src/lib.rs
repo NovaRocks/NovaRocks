@@ -29,8 +29,6 @@ pub mod fixture_run;
 pub mod isolated_iceberg_rest;
 pub mod listing_rest;
 pub mod loopback_s3;
-pub mod native_fault_proxy;
-pub mod native_root_reply_fault;
 pub mod preconfigured_catalog;
 pub mod process_resources;
 pub mod publication;
@@ -39,32 +37,34 @@ pub mod publication_service;
 pub mod recording_rest_catalog;
 pub mod reference_inputs;
 pub mod resource_registration;
+pub mod rpc_fault_proxy;
+pub mod rpc_root_reply_fault;
 pub mod s3_write_fault;
 pub mod vended_rest_catalog;
 
 use anyhow::{Context, Result, bail, ensure};
-use native_fault_proxy::{NativeFaultProxy, NativeFaultProxyControl};
-use native_root_reply_fault::{RootReplyFaultBounds, RootReplyFaultControl, RootReplyFaultProxy};
 use novarocks_failpoint::{
     QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
     mv_known_committed_before_projector_cas_marker_path,
     mv_known_committed_before_projector_cas_trigger_path, parse_cleanup_fault_directive,
     parse_runner_rfo_kind,
 };
-use novarocks_native_trust::{
-    AutomaticTlsMaterial, DeploymentId, NativeCallerSubject, NativeEndpointConnector,
-    NativeProcessIdentity, NativeTlsMaterial, NativeTransportMode, NativeTrust,
-    PemTransportMaterial, ValidatedSharedSecret,
+use novarocks_rpc_trust::{
+    AutomaticTlsMaterial, DeploymentId, PemTransportMaterial, RpcCallerSubject,
+    RpcEndpointConnector, RpcProcessIdentity, RpcTlsMaterial, RpcTransportMode, RpcTrust,
+    ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
 use novarocks_test_support::ManagedCommand;
 pub use novarocks_test_support::ManagedProcessLogSource;
 use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
-use novarocks_types::NativeEndpoint;
+use novarocks_types::RpcEndpoint;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
     PKCS_ED25519,
 };
+use rpc_fault_proxy::{RpcFaultProxy, RpcFaultProxyControl};
+use rpc_root_reply_fault::{RootReplyFaultBounds, RootReplyFaultControl, RootReplyFaultProxy};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -83,7 +83,7 @@ pub type PrelaunchConfigCheck<'a> = &'a dyn Fn(&EffectiveLaunchConfigEvidence) -
 pub type ProcessLogOwnerCheck<'a> = &'a dyn Fn(&str, &ManagedProcessLogSource) -> Result<()>;
 
 const LIFECYCLE_CONVERGENCE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
-const SYSTEM_NATIVE_TRUST_SECRET_ENV: &str = "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET";
+const SYSTEM_RPC_TRUST_SECRET_ENV: &str = "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET";
 const MAX_FAILURE_LOG_REDACTION_VALUE_BYTES: usize = 64 * 1024;
 const PREPARATION_DIAGNOSTIC_SECRET_ENV: &str = "NOVAROCKS_PREPARATION_DIAGNOSTIC_SECRET";
 
@@ -125,7 +125,7 @@ struct StatementRootStatusWire {
 }
 
 /// Observation copied from the FE's exact Task status author. This grants no
-/// Native access, cancellation, admission or result ownership.
+/// RPC access, cancellation, admission or result ownership.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InstalledStatementRoot {
     pub root: novarocks_execution_contract::TaskIdentity,
@@ -592,25 +592,25 @@ pub struct FrontendManagementResponse {
     pub body: String,
 }
 
-/// Native transport profile owned by the system-test harness.
+/// RPC transport profile owned by the system-test harness.
 ///
 /// The profile selects the server configuration and the companion raw probe
 /// connector. It is intentionally not a product configuration type: the
 /// harness still renders a normal role directory and starts
 /// the same independent FE/BE processes as every other system scenario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeTrustFixtureMode {
+pub enum RpcTrustFixtureMode {
     Plaintext,
     Automatic,
     Pem,
 }
 
-impl NativeTrustFixtureMode {
-    fn transport_mode(self) -> NativeTransportMode {
+impl RpcTrustFixtureMode {
+    fn transport_mode(self) -> RpcTransportMode {
         match self {
-            Self::Plaintext => NativeTransportMode::Disabled,
-            Self::Automatic => NativeTransportMode::Automatic,
-            Self::Pem => NativeTransportMode::Pem,
+            Self::Plaintext => RpcTransportMode::Disabled,
+            Self::Automatic => RpcTransportMode::Automatic,
+            Self::Pem => RpcTransportMode::Pem,
         }
     }
 
@@ -623,31 +623,31 @@ impl NativeTrustFixtureMode {
     }
 }
 
-/// Per-cluster Native trust input with no secret-bearing public field.
+/// Per-cluster RPC trust input with no secret-bearing public field.
 ///
 /// Generated configs retain only an exact `${ENV:...}` reference. The harness
 /// supplies its per-run test secret directly to child processes, never
 /// to the generated properties or test action log.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeTrustFixture {
+pub struct RpcTrustFixture {
     deployment_id: String,
-    mode: NativeTrustFixtureMode,
+    mode: RpcTrustFixtureMode,
     advertise_host: String,
 }
 
-impl Default for NativeTrustFixture {
+impl Default for RpcTrustFixture {
     fn default() -> Self {
         Self::plaintext_ip()
     }
 }
 
-impl NativeTrustFixture {
+impl RpcTrustFixture {
     /// Select the raw node environment for a fixture that needs a specific
     /// public deployment name. Each independent launch generates its secret.
     pub fn with_deployment_id(mut self, id: &str) -> Result<Self> {
         DeploymentId::from_node_environment(id)
             .map_err(anyhow::Error::msg)
-            .context("configure explicit Native trust environment")?;
+            .context("configure explicit RPC trust environment")?;
         self.deployment_id = id.to_owned();
         Ok(self)
     }
@@ -655,7 +655,7 @@ impl NativeTrustFixture {
     pub fn plaintext_ip() -> Self {
         Self {
             deployment_id: fixture_environment(),
-            mode: NativeTrustFixtureMode::Plaintext,
+            mode: RpcTrustFixtureMode::Plaintext,
             advertise_host: "127.0.0.1".to_string(),
         }
     }
@@ -663,7 +663,7 @@ impl NativeTrustFixture {
     pub fn automatic_dns() -> Self {
         Self {
             deployment_id: fixture_environment(),
-            mode: NativeTrustFixtureMode::Automatic,
+            mode: RpcTrustFixtureMode::Automatic,
             advertise_host: "localhost".to_string(),
         }
     }
@@ -678,7 +678,7 @@ impl NativeTrustFixture {
     pub fn pem_ip() -> Self {
         Self {
             deployment_id: fixture_environment(),
-            mode: NativeTrustFixtureMode::Pem,
+            mode: RpcTrustFixtureMode::Pem,
             advertise_host: "127.0.0.1".to_string(),
         }
     }
@@ -690,7 +690,7 @@ impl NativeTrustFixture {
         }
     }
 
-    pub const fn mode(&self) -> NativeTrustFixtureMode {
+    pub const fn mode(&self) -> RpcTrustFixtureMode {
         self.mode
     }
 
@@ -698,25 +698,21 @@ impl NativeTrustFixture {
         &self.advertise_host
     }
 
-    fn probe_trust(
-        &self,
-        shared_secret: &str,
-        identity: NativeProcessIdentity,
-    ) -> Result<NativeTrust> {
+    fn probe_trust(&self, shared_secret: &str, identity: RpcProcessIdentity) -> Result<RpcTrust> {
         let deployment_id = DeploymentId::from_node_environment(&self.deployment_id)
             .map_err(anyhow::Error::msg)
-            .context("construct system Native trust probe deployment id")?;
+            .context("construct system RPC trust probe deployment id")?;
         let secret = ValidatedSharedSecret::new(SecretValue::new(shared_secret))
             .map_err(anyhow::Error::msg)
-            .context("construct system Native trust probe secret")?;
-        let subject = NativeCallerSubject::parse("system-test-probe@native")
+            .context("construct system RPC trust probe secret")?;
+        let subject = RpcCallerSubject::parse("system-test-probe@native")
             .map_err(anyhow::Error::msg)
-            .context("construct system Native trust probe subject")?;
-        let trust = NativeTrust::new(deployment_id, secret, subject, self.mode.transport_mode());
+            .context("construct system RPC trust probe subject")?;
+        let trust = RpcTrust::new(deployment_id, secret, subject, self.mode.transport_mode());
         trust
             .bind_process_identity(identity)
             .map_err(anyhow::Error::msg)
-            .context("bind system Native probe process identity")?;
+            .context("bind system RPC probe process identity")?;
         Ok(trust)
     }
 }
@@ -729,32 +725,31 @@ fn fixture_environment() -> String {
 }
 
 #[derive(Debug, Clone)]
-struct NativeTrustPemPaths {
+struct RpcTrustPemPaths {
     certificate_chain: PathBuf,
     private_key: PathBuf,
     trust_roots: PathBuf,
 }
 
 #[derive(Clone)]
-struct PreparedNativeTrustFixture {
-    fixture: NativeTrustFixture,
+struct PreparedRpcTrustFixture {
+    fixture: RpcTrustFixture,
     shared_secret: String,
     probe_frontend: novarocks_types::FrontendProcessId,
     probe_backend: novarocks_types::BackendProcessId,
-    pem_paths: NativeTrustPemPaths,
+    pem_paths: RpcTrustPemPaths,
 }
 
-impl PreparedNativeTrustFixture {
-    fn prepare(fixture: NativeTrustFixture, runtime_dir: &Path) -> Result<Self> {
-        let native_trust_dir = runtime_dir.join("native-trust-material");
-        fs::create_dir_all(&native_trust_dir).with_context(|| {
+impl PreparedRpcTrustFixture {
+    fn prepare(fixture: RpcTrustFixture, runtime_dir: &Path) -> Result<Self> {
+        let rpc_trust_dir = runtime_dir.join("rpc-trust-material");
+        fs::create_dir_all(&rpc_trust_dir).with_context(|| {
             format!(
-                "create system Native trust fixture directory {}",
-                native_trust_dir.display()
+                "create system RPC trust fixture directory {}",
+                rpc_trust_dir.display()
             )
         })?;
-        let pem_paths =
-            write_native_trust_pem_fixture(&native_trust_dir, fixture.advertise_host())?;
+        let pem_paths = write_rpc_trust_pem_fixture(&rpc_trust_dir, fixture.advertise_host())?;
         let mut random = [0u8; 32];
         fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
         let shared_secret = random.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -775,14 +770,14 @@ impl PreparedNativeTrustFixture {
         );
         native_trust.insert(
             "shared_secret".to_string(),
-            Value::String(format!("${{ENV:{SYSTEM_NATIVE_TRUST_SECRET_ENV}}}")),
+            Value::String(format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}")),
         );
         let transport = table_mut(native_trust, "transport");
         transport.insert(
             "mode".to_string(),
             Value::String(self.fixture.mode.config_mode().to_string()),
         );
-        if self.fixture.mode == NativeTrustFixtureMode::Pem {
+        if self.fixture.mode == RpcTrustFixtureMode::Pem {
             transport.insert(
                 "certificate_chain_path".to_string(),
                 Value::String(
@@ -809,63 +804,63 @@ impl PreparedNativeTrustFixture {
 
     fn probe_connector(
         &self,
-        endpoint: NativeEndpoint,
-        mode: NativeTrustFixtureMode,
-    ) -> Result<NativeEndpointConnector> {
+        endpoint: RpcEndpoint,
+        mode: RpcTrustFixtureMode,
+    ) -> Result<RpcEndpointConnector> {
         match mode {
-            NativeTrustFixtureMode::Plaintext => Ok(NativeEndpointConnector::plaintext(endpoint)),
-            NativeTrustFixtureMode::Automatic => {
+            RpcTrustFixtureMode::Plaintext => Ok(RpcEndpointConnector::plaintext(endpoint)),
+            RpcTrustFixtureMode::Automatic => {
                 let material =
                     AutomaticTlsMaterial::for_endpoint(self.probe_trust()?, endpoint.clone())
                         .map_err(anyhow::Error::msg)
-                        .context("construct automatic Native trust probe material")?;
-                NativeEndpointConnector::automatic(endpoint, &material)
+                        .context("construct automatic RPC trust probe material")?;
+                RpcEndpointConnector::automatic(endpoint, &material)
                     .map_err(anyhow::Error::msg)
-                    .context("construct automatic Native trust probe connector")
+                    .context("construct automatic RPC trust probe connector")
             }
-            NativeTrustFixtureMode::Pem => {
+            RpcTrustFixtureMode::Pem => {
                 let material = self.probe_pem_material()?;
-                Ok(NativeEndpointConnector::pem(endpoint, &material))
+                Ok(RpcEndpointConnector::pem(endpoint, &material))
             }
         }
     }
 
-    fn probe_pem_material(&self) -> Result<NativeTlsMaterial> {
+    fn probe_pem_material(&self) -> Result<RpcTlsMaterial> {
         let certificate_chain = fs::read(&self.pem_paths.certificate_chain).with_context(|| {
             format!(
-                "read system Native trust probe certificate {}",
+                "read system RPC trust probe certificate {}",
                 self.pem_paths.certificate_chain.display()
             )
         })?;
         let private_key = fs::read(&self.pem_paths.private_key).with_context(|| {
             format!(
-                "read system Native trust probe private key {}",
+                "read system RPC trust probe private key {}",
                 self.pem_paths.private_key.display()
             )
         })?;
         let trust_roots = fs::read(&self.pem_paths.trust_roots).with_context(|| {
             format!(
-                "read system Native trust probe roots {}",
+                "read system RPC trust probe roots {}",
                 self.pem_paths.trust_roots.display()
             )
         })?;
         PemTransportMaterial::new(certificate_chain, private_key, trust_roots)
             .and_then(|material| material.tls_material())
             .map_err(anyhow::Error::msg)
-            .context("parse system Native trust probe PEM material")
+            .context("parse system RPC trust probe PEM material")
     }
 
-    fn probe_trust(&self) -> Result<NativeTrust> {
+    fn probe_trust(&self) -> Result<RpcTrust> {
         self.fixture.probe_trust(
             &self.shared_secret,
-            NativeProcessIdentity::Frontend(self.probe_frontend),
+            RpcProcessIdentity::Frontend(self.probe_frontend),
         )
     }
 
-    fn backend_probe_trust(&self) -> Result<NativeTrust> {
+    fn backend_probe_trust(&self) -> Result<RpcTrust> {
         self.fixture.probe_trust(
             &self.shared_secret,
-            NativeProcessIdentity::Backend(self.probe_backend),
+            RpcProcessIdentity::Backend(self.probe_backend),
         )
     }
 
@@ -876,14 +871,11 @@ impl PreparedNativeTrustFixture {
     }
 }
 
-fn write_native_trust_pem_fixture(
-    directory: &Path,
-    advertise_host: &str,
-) -> Result<NativeTrustPemPaths> {
-    let ca_key = KeyPair::generate_for(&PKCS_ED25519)
-        .context("generate system Native trust fixture CA key")?;
+fn write_rpc_trust_pem_fixture(directory: &Path, advertise_host: &str) -> Result<RpcTrustPemPaths> {
+    let ca_key =
+        KeyPair::generate_for(&PKCS_ED25519).context("generate system RPC trust fixture CA key")?;
     let mut ca_parameters = CertificateParams::new(Vec::<String>::new())
-        .context("construct system Native trust fixture CA parameters")?;
+        .context("construct system RPC trust fixture CA parameters")?;
     ca_parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_parameters.key_usages = vec![
         KeyUsagePurpose::KeyCertSign,
@@ -891,40 +883,40 @@ fn write_native_trust_pem_fixture(
     ];
     let ca = ca_parameters
         .self_signed(&ca_key)
-        .context("self-sign system Native trust fixture CA")?;
+        .context("self-sign system RPC trust fixture CA")?;
 
     let leaf_key = KeyPair::generate_for(&PKCS_ED25519)
-        .context("generate system Native trust fixture leaf key")?;
+        .context("generate system RPC trust fixture leaf key")?;
     let mut leaf_parameters = CertificateParams::new(vec![advertise_host.to_string()])
-        .context("construct system Native trust fixture leaf parameters")?;
+        .context("construct system RPC trust fixture leaf parameters")?;
     leaf_parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     leaf_parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let leaf = leaf_parameters
         .signed_by(&leaf_key, &ca, &ca_key)
-        .context("sign system Native trust fixture leaf")?;
+        .context("sign system RPC trust fixture leaf")?;
 
     let certificate_chain = directory.join("leaf.pem");
     let private_key = directory.join("leaf-key.pem");
     let trust_roots = directory.join("roots.pem");
     fs::write(&certificate_chain, leaf.pem()).with_context(|| {
         format!(
-            "write system Native trust fixture certificate {}",
+            "write system RPC trust fixture certificate {}",
             certificate_chain.display()
         )
     })?;
     fs::write(&private_key, leaf_key.serialize_pem()).with_context(|| {
         format!(
-            "write system Native trust fixture private key {}",
+            "write system RPC trust fixture private key {}",
             private_key.display()
         )
     })?;
     fs::write(&trust_roots, ca.pem()).with_context(|| {
         format!(
-            "write system Native trust fixture roots {}",
+            "write system RPC trust fixture roots {}",
             trust_roots.display()
         )
     })?;
-    Ok(NativeTrustPemPaths {
+    Ok(RpcTrustPemPaths {
         certificate_chain,
         private_key,
         trust_roots,
@@ -1028,15 +1020,15 @@ pub struct CrossProcessClusterOptions {
     pub startup_timeout: Duration,
     pub child_environment: CrossProcessChildEnvironment,
     pub config_overlay: CrossProcessConfigOverlay,
-    /// Harness-owned Native trust profile. `Default` is authenticated h2c on
+    /// Harness-owned RPC trust profile. `Default` is authenticated h2c on
     /// the loopback IP reference, never an unauthenticated transport.
-    pub native_trust_fixture: NativeTrustFixture,
+    pub rpc_trust_fixture: RpcTrustFixture,
 }
 
-/// Opt-in Native TCP proxies. An empty map leaves every BE endpoint unchanged.
+/// Opt-in TCP fault proxies. An empty map leaves every BE endpoint unchanged.
 /// Each value bounds the combined forwarding buffers retained by that BE's Data and Control proxies.
 #[derive(Debug, Clone, Default)]
-pub struct CrossProcessNativeFaultProxyConfig {
+pub struct CrossProcessRpcFaultProxyConfig {
     pub backend_retained_byte_limits: BTreeMap<usize, u64>,
 }
 
@@ -1049,19 +1041,19 @@ pub struct CrossProcessRootReplyFaultConfig {
 }
 
 #[derive(Default)]
-struct BackendNativeFaultProxies {
-    proxies: BTreeMap<usize, NativeFaultProxy>,
-    control_proxies: BTreeMap<usize, NativeFaultProxy>,
+struct BackendRpcFaultProxies {
+    proxies: BTreeMap<usize, RpcFaultProxy>,
+    control_proxies: BTreeMap<usize, RpcFaultProxy>,
     root_reply_proxies: BTreeMap<usize, RootReplyFaultProxy>,
     root_reply_joined: bool,
 }
 
-impl BackendNativeFaultProxies {
+impl BackendRpcFaultProxies {
     fn start(
         runtime: &CrossProcessRuntime,
-        config: CrossProcessNativeFaultProxyConfig,
+        config: CrossProcessRpcFaultProxyConfig,
         root_reply_fault: Option<&CrossProcessRootReplyFaultConfig>,
-        trust: &PreparedNativeTrustFixture,
+        trust: &PreparedRpcTrustFixture,
     ) -> Result<Self> {
         if let Some(root) = root_reply_fault {
             root.bounds.validate()?;
@@ -1076,7 +1068,7 @@ impl BackendNativeFaultProxies {
                 "root reply actor requires an explicitly configured BE Data/Control proxy pair"
             );
             ensure!(
-                trust.fixture.mode() == NativeTrustFixtureMode::Plaintext
+                trust.fixture.mode() == RpcTrustFixtureMode::Plaintext
                     && trust.fixture.advertise_host() == "127.0.0.1",
                 "root reply actor supports authenticated plaintext loopback IP only"
             );
@@ -1084,11 +1076,11 @@ impl BackendNativeFaultProxies {
         for (&index, &limit) in &config.backend_retained_byte_limits {
             ensure!(
                 index < runtime.be.len(),
-                "native fault proxy BE index {index} is out of bounds"
+                "fault proxy BE index {index} is out of bounds"
             );
             ensure!(
                 limit > 0,
-                "native fault proxy BE[{index}] retained-byte limit must be positive"
+                "fault proxy BE[{index}] retained-byte limit must be positive"
             );
         }
         let mut result = Self::default();
@@ -1098,7 +1090,7 @@ impl BackendNativeFaultProxies {
             if let Some(root) =
                 root_reply_fault.filter(|root| root.backend_indices.contains(&index))
             {
-                let subject = NativeCallerSubject::parse("fe").map_err(anyhow::Error::msg)?;
+                let subject = RpcCallerSubject::parse("fe").map_err(anyhow::Error::msg)?;
                 // This verifier uses the existing deployment trust. It never
                 // replaces the original caller's token on the upstream RPC.
                 let verifier = trust.probe_trust()?.server_admission();
@@ -1110,14 +1102,14 @@ impl BackendNativeFaultProxies {
                     verifier,
                     subject,
                 )?;
-                let control = NativeFaultProxy::start(control_upstream, limit)?;
+                let control = RpcFaultProxy::start(control_upstream, limit)?;
                 result.root_reply_proxies.insert(index, actor);
                 result.control_proxies.insert(index, control);
                 continue;
             }
             let (proxy, control_proxy) =
-                NativeFaultProxy::start_pair(upstream, control_upstream, limit).with_context(
-                    || format!("start Native Data and Control fault proxies for BE[{index}]"),
+                RpcFaultProxy::start_pair(upstream, control_upstream, limit).with_context(
+                    || format!("start RPC data and control fault proxies for BE[{index}]"),
                 )?;
             result.proxies.insert(index, proxy);
             result.control_proxies.insert(index, control_proxy);
@@ -1227,7 +1219,7 @@ impl BackendNativeFaultProxies {
                 .proxies
                 .values()
                 .chain(self.control_proxies.values())
-                .all(NativeFaultProxy::writer_exit_observed)
+                .all(RpcFaultProxy::writer_exit_observed)
     }
 
     fn stop(&mut self) {
@@ -1305,7 +1297,7 @@ fn decode_observed_failure_fact(
                 bytes.len() <= 512,
                 "observed failure fact exceeds its finite vocabulary bound"
             );
-            let fact = novarocks_proto_models::novarocks::FailureFact::decode(bytes)?;
+            let fact = novarocks_proto::novarocks::FailureFact::decode(bytes)?;
             novarocks_task_codec::status::decode_failure_fact(
                 &fact,
                 novarocks_proto_codec::FieldPath::root("observed_failure_fact"),
@@ -1316,8 +1308,8 @@ fn decode_observed_failure_fact(
 }
 fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecycleFailureSite> {
     use novarocks_execution_contract::TaskFailurePhase;
+    use novarocks_proto::novarocks as pb;
     use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_models::novarocks as pb;
     use novarocks_task_codec::identity::{decode_participation_ref, decode_task_identity};
     use prost::Message;
     let path = FieldPath::root("observed_failure_site");
@@ -1428,7 +1420,7 @@ pub struct QueryLifecycleStatementObservation {
 }
 
 /// One observer-only nomination, reserved before the original role launches.
-/// Runtime SQL binds its actual POST; this owner grants no Native fault action.
+/// Runtime SQL binds its actual POST; this owner grants no Fault action.
 #[must_use = "Consume the original finite observer for its one actual submission"]
 pub struct StatementObservationOnly {
     run_token: String,
@@ -3041,7 +3033,7 @@ pub trait TestClusterOwner: Send {
         _kind: &'static str,
         _run_token: &str,
     ) -> Result<()> {
-        bail!("selected Native fault is unsupported by this server mode")
+        bail!("selected Fault is unsupported by this server mode")
     }
     fn end_selected_query_lifecycle_fault(
         &mut self,
@@ -3049,7 +3041,7 @@ pub trait TestClusterOwner: Send {
         _kind: &'static str,
         _run_token: &str,
     ) -> Result<()> {
-        bail!("selected Native fault end is unsupported by this server mode")
+        bail!("selected Fault end is unsupported by this server mode")
     }
     fn activate_selected_deferred_query_lifecycle_fault(
         &mut self,
@@ -3057,7 +3049,7 @@ pub trait TestClusterOwner: Send {
         _kind: &'static str,
         _run_token: &str,
     ) -> Result<()> {
-        bail!("this harness has no deferred Native fault activation")
+        bail!("this harness has no deferred Fault activation")
     }
     fn selected_query_lifecycle_fault_hit(
         &self,
@@ -3065,7 +3057,7 @@ pub trait TestClusterOwner: Send {
         _kind: &'static str,
         _run_token: &str,
     ) -> Result<bool> {
-        bail!("selected Native action observation is unsupported by this server mode")
+        bail!("selected Action observation is unsupported by this server mode")
     }
     fn selected_query_lifecycle_fault_task(
         &self,
@@ -3073,16 +3065,16 @@ pub trait TestClusterOwner: Send {
         _kind: &'static str,
         _run_token: &str,
     ) -> Result<Option<novarocks_failpoint::target_binding::StatementTaskBinding>> {
-        bail!("selected Native Task observation is unsupported by this server mode")
+        bail!("selected Task observation is unsupported by this server mode")
     }
-    fn selected_native_observation_binding(
+    fn selected_execution_observation_binding(
         &self,
         _index: usize,
         _action: &str,
         _run_token: &str,
         _attempt: Option<u64>,
     ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
-        bail!("selected Native binding observation is unsupported by this server mode")
+        bail!("selected Binding observation is unsupported by this server mode")
     }
     fn await_query_lifecycle_statement_observation(
         &mut self,
@@ -3463,7 +3455,7 @@ struct CrossProcessLaunchConfig<'a> {
     query_lifecycle_faults_enabled: bool,
     cleanup_faults_enabled: bool,
     overlays: Vec<&'a str>,
-    native_trust_fixture: &'a PreparedNativeTrustFixture,
+    rpc_trust_fixture: &'a PreparedRpcTrustFixture,
 }
 
 fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> Result<String> {
@@ -3478,11 +3470,11 @@ fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> R
         query_lifecycle_faults_enabled,
         cleanup_faults_enabled,
         overlays,
-        native_trust_fixture,
+        rpc_trust_fixture,
     } = config;
     ensure!(
         be_advertised_grpc_port.is_some() == be_advertised_control_grpc_port.is_some(),
-        "Native fault proxies require both Data and Control advertised endpoints"
+        "Fault proxies require both Data and Control advertised endpoints"
     );
     let rendered = render_cross_process_config(base_config, role, be_index, runtime)?;
     let mut value = rendered
@@ -3498,16 +3490,16 @@ fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> R
         role == ClusterProcessRole::Fe || !root.contains_key("catalog_source"),
         "cross-process BE config cannot select a catalog source"
     );
-    native_trust_fixture.apply_config(root);
+    rpc_trust_fixture.apply_config(root);
     let cluster = table_mut(root, "cluster");
     cluster.insert(
         "advertise_host".to_string(),
-        Value::String(native_trust_fixture.fixture.advertise_host().to_string()),
+        Value::String(rpc_trust_fixture.fixture.advertise_host().to_string()),
     );
     if let Some(port) = be_advertised_grpc_port {
         ensure!(
             role == ClusterProcessRole::Be && port != 0,
-            "a Native proxy advertised port requires a BE and a nonzero port"
+            "an advertised RPC proxy port requires a BE and a nonzero port"
         );
         cluster.insert(
             "advertise_port".to_string(),
@@ -3517,7 +3509,7 @@ fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> R
     if let Some(port) = be_advertised_control_grpc_port {
         ensure!(
             role == ClusterProcessRole::Be && port != 0,
-            "a Native Control proxy advertised port requires a BE and a nonzero port"
+            "an advertised Control RPC proxy port requires a BE and a nonzero port"
         );
         cluster.insert(
             "advertise_control_port".to_string(),
@@ -3525,18 +3517,18 @@ fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> R
         );
     }
     if role == ClusterProcessRole::Be {
-        let frontend_endpoint = NativeEndpoint::from_host_port(
-            native_trust_fixture.fixture.advertise_host(),
+        let frontend_endpoint = RpcEndpoint::from_host_port(
+            rpc_trust_fixture.fixture.advertise_host(),
             runtime.fe_grpc_port,
         )
         .map_err(anyhow::Error::msg)
-        .context("render frontend endpoint with the exact native trust reference")?;
+        .context("render frontend endpoint with the exact RPC trust reference")?;
         cluster.insert(
             "frontend_endpoint".to_string(),
             Value::String(frontend_endpoint.to_string()),
         );
     }
-    // Every ephemeral FE owns isolated local persistent state. Native backend
+    // Every ephemeral FE owns isolated local persistent state. Backend
     // membership remains the live, rebuildable projection of authenticated roles.
     if role == ClusterProcessRole::Fe {
         let state_store = root
@@ -3761,7 +3753,7 @@ pub struct CrossProcessCluster {
     // FE-visible endpoints; runtime.be retains the real process listen ports.
     be_grpc_ports: Vec<u16>,
     be_control_grpc_ports: Vec<u16>,
-    native_fault_proxies: BackendNativeFaultProxies,
+    fault_proxies: BackendRpcFaultProxies,
     fragment_failure_trigger_paths: Vec<PathBuf>,
     fragment_failure_tokens: Vec<Option<String>>,
     query_lifecycle_fault_files: QueryLifecycleFaultFiles,
@@ -3771,7 +3763,7 @@ pub struct CrossProcessCluster {
     runtime_dir: PathBuf,
     runtime: CrossProcessRuntime,
     effective_launch_config_evidence: EffectiveLaunchConfigEvidence,
-    native_trust_fixture: PreparedNativeTrustFixture,
+    rpc_trust_fixture: PreparedRpcTrustFixture,
     binary: PathBuf,
     fe_launch_identity: process_resources::ProcessLaunchIdentity,
     be_launch_identities: Vec<process_resources::ProcessLaunchIdentity>,
@@ -3903,7 +3895,7 @@ impl Drop for RuntimeDirGuard {
         if let Some(runtime_dir) = self.runtime_dir.take() {
             if self.retain_on_failure {
                 // Retained launch evidence excludes generated private TLS material.
-                let _ = fs::remove_dir_all(runtime_dir.join("native-trust-material"));
+                let _ = fs::remove_dir_all(runtime_dir.join("rpc-trust-material"));
                 eprintln!(
                     "retained failed launch artifacts at {}",
                     runtime_dir.display()
@@ -3969,29 +3961,26 @@ impl CrossProcessCluster {
 
     /// Launch one normal ephemeral cross-process cluster from resolved inputs.
     pub fn launch(options: CrossProcessClusterOptions) -> Result<Self> {
-        Self::launch_with_native_fault_proxies(
-            options,
-            CrossProcessNativeFaultProxyConfig::default(),
-        )
+        Self::launch_with_rpc_fault_proxies(options, CrossProcessRpcFaultProxyConfig::default())
     }
 
     /// Launch the same normal cluster with explicitly selected BE TCP proxies.
     /// Proxies are listening before any BE announces its advertised endpoint.
-    pub fn launch_with_native_fault_proxies(
+    pub fn launch_with_rpc_fault_proxies(
         options: CrossProcessClusterOptions,
-        proxy_config: CrossProcessNativeFaultProxyConfig,
+        proxy_config: CrossProcessRpcFaultProxyConfig,
     ) -> Result<Self> {
-        Self::launch_with_native_fault_options(options, proxy_config, None, None, None, None, None)
+        Self::launch_with_rpc_fault_options(options, proxy_config, None, None, None, None, None)
     }
 
     /// Harness-only one-shot RootReply fault route. Existing launch/config
     /// literals and the default TCP Data/Control path remain source-compatible.
-    pub fn launch_with_native_root_reply_fault(
+    pub fn launch_with_rpc_root_reply_fault(
         options: CrossProcessClusterOptions,
-        proxy_config: CrossProcessNativeFaultProxyConfig,
+        proxy_config: CrossProcessRpcFaultProxyConfig,
         root_reply_fault: CrossProcessRootReplyFaultConfig,
     ) -> Result<Self> {
-        Self::launch_with_native_fault_options(
+        Self::launch_with_rpc_fault_options(
             options,
             proxy_config,
             Some(root_reply_fault),
@@ -4007,9 +3996,9 @@ impl CrossProcessCluster {
         options: CrossProcessClusterOptions,
         plan: ClusterTestSessionPlan,
     ) -> Result<Self> {
-        Self::launch_with_native_fault_options(
+        Self::launch_with_rpc_fault_options(
             options,
-            CrossProcessNativeFaultProxyConfig::default(),
+            CrossProcessRpcFaultProxyConfig::default(),
             None,
             None,
             None,
@@ -4022,12 +4011,12 @@ impl CrossProcessCluster {
     pub fn launch_with_test_sessions_and_checks(
         options: CrossProcessClusterOptions,
         plan: ClusterTestSessionPlan,
-        proxy_config: CrossProcessNativeFaultProxyConfig,
+        proxy_config: CrossProcessRpcFaultProxyConfig,
         root_reply_fault: Option<CrossProcessRootReplyFaultConfig>,
         prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
         log_owner_check: Option<ProcessLogOwnerCheck<'_>>,
     ) -> Result<Self> {
-        Self::launch_with_native_fault_options(
+        Self::launch_with_rpc_fault_options(
             options,
             proxy_config,
             root_reply_fault,
@@ -4042,13 +4031,13 @@ impl CrossProcessCluster {
     pub fn launch_with_fixture_budget(
         options: CrossProcessClusterOptions,
         test_sessions: Option<ClusterTestSessionPlan>,
-        proxy_config: CrossProcessNativeFaultProxyConfig,
+        proxy_config: CrossProcessRpcFaultProxyConfig,
         root_reply_fault: Option<CrossProcessRootReplyFaultConfig>,
         prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
         log_owner_check: Option<ProcessLogOwnerCheck<'_>>,
         budget: fixture_run::RunBudget,
     ) -> Result<Self> {
-        Self::launch_with_native_fault_options(
+        Self::launch_with_rpc_fault_options(
             options,
             proxy_config,
             root_reply_fault,
@@ -4059,9 +4048,9 @@ impl CrossProcessCluster {
         )
     }
 
-    fn launch_with_native_fault_options(
+    fn launch_with_rpc_fault_options(
         options: CrossProcessClusterOptions,
-        proxy_config: CrossProcessNativeFaultProxyConfig,
+        proxy_config: CrossProcessRpcFaultProxyConfig,
         root_reply_fault_config: Option<CrossProcessRootReplyFaultConfig>,
         prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
         log_owner_check: Option<ProcessLogOwnerCheck<'_>>,
@@ -4083,7 +4072,7 @@ impl CrossProcessCluster {
             startup_timeout,
             child_environment,
             config_overlay,
-            native_trust_fixture,
+            rpc_trust_fixture,
         } = options;
         if let Some(plan) = &mut test_sessions {
             plan.validate_and_freeze(cluster_size)?;
@@ -4098,8 +4087,8 @@ impl CrossProcessCluster {
         )?;
         let mut runtime_dir = RuntimeDirGuard::new(create_runtime_dir(&runtime_root)?);
         runtime_dir.retain_on_failure = true;
-        let mut native_trust_fixture =
-            PreparedNativeTrustFixture::prepare(native_trust_fixture, runtime_dir.path())?;
+        let mut rpc_trust_fixture =
+            PreparedRpcTrustFixture::prepare(rpc_trust_fixture, runtime_dir.path())?;
         let published = config_overlay.published_roles.as_ref();
         let role_working_directory = published.map(|roles| roles.working_directory.clone());
         if let Some(roles) = published {
@@ -4116,48 +4105,48 @@ impl CrossProcessCluster {
                     && config_overlay.be_catalog_roots.is_empty()
                     && proxy_config.backend_retained_byte_limits.is_empty()
                     && root_reply_fault_config.is_none(),
-                "published role directories cannot be combined with overlays or Native proxies"
+                "published role directories cannot be combined with overlays or RPC proxies"
             );
             ensure!(
                 roles.working_directory.is_dir(),
                 "published role working directory must exist"
             );
             ensure!(
-                native_trust_fixture.fixture.mode() == NativeTrustFixtureMode::Plaintext,
+                rpc_trust_fixture.fixture.mode() == RpcTrustFixtureMode::Plaintext,
                 "published fixture is authored for H2C"
             );
-            native_trust_fixture.fixture = native_trust_fixture
+            rpc_trust_fixture.fixture = rpc_trust_fixture
                 .fixture
                 .with_deployment_id(&roles.environment)?;
-            NativeEndpoint::from_host_port(&roles.advertise_host, roles.runtime.fe_grpc_port)
+            RpcEndpoint::from_host_port(&roles.advertise_host, roles.runtime.fe_grpc_port)
                 .map_err(anyhow::Error::msg)
-                .context("published fixture Native reference")?;
-            native_trust_fixture.fixture.advertise_host = roles.advertise_host.clone();
+                .context("published fixture RPC reference")?;
+            rpc_trust_fixture.fixture.advertise_host = roles.advertise_host.clone();
             const PUBLISHED_SECRET: &str = "NOVAROCKS_NATIVE_SHARED_SECRET";
-            native_trust_fixture.shared_secret = fe_environment
+            rpc_trust_fixture.shared_secret = fe_environment
                 .get(PUBLISHED_SECRET)
                 .cloned()
                 .or_else(|| std::env::var(PUBLISHED_SECRET).ok())
                 .context("published roles require NOVAROCKS_NATIVE_SHARED_SECRET")?;
             fe_environment.insert(
                 PUBLISHED_SECRET.to_owned(),
-                native_trust_fixture.shared_secret.clone(),
+                rpc_trust_fixture.shared_secret.clone(),
             );
             for environment in &mut be_environments {
                 environment.insert(
                     PUBLISHED_SECRET.to_owned(),
-                    native_trust_fixture.shared_secret.clone(),
+                    rpc_trust_fixture.shared_secret.clone(),
                 );
             }
         }
         fe_environment.insert(
-            SYSTEM_NATIVE_TRUST_SECRET_ENV.to_string(),
-            native_trust_fixture.shared_secret.clone(),
+            SYSTEM_RPC_TRUST_SECRET_ENV.to_string(),
+            rpc_trust_fixture.shared_secret.clone(),
         );
         for environment in &mut be_environments {
             environment.insert(
-                SYSTEM_NATIVE_TRUST_SECRET_ENV.to_string(),
-                native_trust_fixture.shared_secret.clone(),
+                SYSTEM_RPC_TRUST_SECRET_ENV.to_string(),
+                rpc_trust_fixture.shared_secret.clone(),
             );
         }
         let failure_log_redactions =
@@ -4189,15 +4178,15 @@ impl CrossProcessCluster {
             (None, Some(roles)) => roles.runtime.clone(),
             _ => unreachable!("one role directory input is selected"),
         };
-        let native_proxy_config = proxy_config.clone();
-        let mut native_fault_proxies = BackendNativeFaultProxies::start(
+        let rpc_proxy_config = proxy_config.clone();
+        let mut fault_proxies = BackendRpcFaultProxies::start(
             &runtime,
             proxy_config,
             root_reply_fault_config.as_ref(),
-            &native_trust_fixture,
+            &rpc_trust_fixture,
         )?;
-        let be_grpc_ports = native_fault_proxies.advertised_ports(&runtime);
-        let be_control_grpc_ports = native_fault_proxies.advertised_control_ports(&runtime);
+        let be_grpc_ports = fault_proxies.advertised_ports(&runtime);
+        let be_control_grpc_ports = fault_proxies.advertised_control_ports(&runtime);
 
         validate_be_config_overrides(&config_overlay.be_by_index, cluster_size)?;
         validate_be_config_overrides(&config_overlay.be_catalog_roots, cluster_size)?;
@@ -4241,10 +4230,10 @@ impl CrossProcessCluster {
                     be_index,
                     runtime: &runtime,
                     be_advertised_grpc_port: (role == ClusterProcessRole::Be)
-                        .then(|| native_fault_proxies.advertised_port(be_index))
+                        .then(|| fault_proxies.advertised_port(be_index))
                         .flatten(),
                     be_advertised_control_grpc_port: (role == ClusterProcessRole::Be)
-                        .then(|| native_fault_proxies.advertised_control_port(be_index))
+                        .then(|| fault_proxies.advertised_control_port(be_index))
                         .flatten(),
                     runtime_dir: runtime_dir.path(),
                     query_lifecycle_faults_enabled,
@@ -4265,7 +4254,7 @@ impl CrossProcessCluster {
                             )
                             .collect(),
                     },
-                    native_trust_fixture: &native_trust_fixture,
+                    rpc_trust_fixture: &rpc_trust_fixture,
                 })
             };
 
@@ -4319,13 +4308,13 @@ impl CrossProcessCluster {
                         cluster_size,
                         runtime: &runtime,
                         runtime_dir: runtime_dir.path(),
-                        advertise_host: native_trust_fixture.fixture.advertise_host(),
+                        advertise_host: rpc_trust_fixture.fixture.advertise_host(),
                         frontend_config: &rendered_fe_config,
                         backend_configs: &rendered_be_configs,
                         frontend_environment: &fe_environment,
                         backend_environments: &be_environments,
-                        native_proxy_config: &native_proxy_config,
-                        native_root_reply_fault: root_reply_fault_config.as_ref(),
+                        rpc_proxy_config: &rpc_proxy_config,
+                        rpc_root_reply_fault: root_reply_fault_config.as_ref(),
                         advertised_backend_grpc_ports: &be_grpc_ports,
                         advertised_backend_control_grpc_ports: &be_control_grpc_ports,
                     },
@@ -4542,11 +4531,11 @@ impl CrossProcessCluster {
                         failures.push(format!("reap partial startup BE[{index}]: {error:#}"));
                     }
                 }
-                if let Err(error) = native_fault_proxies.stop_root_reply_actors() {
+                if let Err(error) = fault_proxies.stop_root_reply_actors() {
                     failures.push(format!("join partial startup actors: {error:#}"));
                 }
-                native_fault_proxies.stop();
-                native_trust_fixture.cleanup_sensitive_material();
+                fault_proxies.stop();
+                rpc_trust_fixture.cleanup_sensitive_material();
                 let detail = failures.join("; ");
                 let path = runtime_dir.path().join("startup-failure.json");
                 if let Err(error) = fs::write(
@@ -4566,7 +4555,7 @@ impl CrossProcessCluster {
             sql_user,
             be_grpc_ports,
             be_control_grpc_ports,
-            native_fault_proxies,
+            fault_proxies,
             fragment_failure_trigger_paths,
             fragment_failure_tokens: vec![None; cluster_size],
             query_lifecycle_fault_files,
@@ -4576,7 +4565,7 @@ impl CrossProcessCluster {
             runtime_dir: runtime_dir.into_path(),
             runtime,
             effective_launch_config_evidence,
-            native_trust_fixture,
+            rpc_trust_fixture,
             binary,
             fe_launch_identity,
             be_launch_identities,
@@ -4786,51 +4775,51 @@ impl CrossProcessCluster {
             .collect()
     }
 
-    /// The selected harness-owned Native transport profile.
-    pub fn native_trust_mode(&self) -> NativeTrustFixtureMode {
-        self.native_trust_fixture.fixture.mode()
+    /// The selected harness-owned RPC transport profile.
+    pub fn rpc_trust_mode(&self) -> RpcTrustFixtureMode {
+        self.rpc_trust_fixture.fixture.mode()
     }
 
     /// Build one endpoint using the exact advertised reference identity that
     /// the FE topology and TLS verifier used for this BE.
-    pub fn native_be_endpoint(&self, index: usize) -> Result<NativeEndpoint> {
+    pub fn rpc_be_endpoint(&self, index: usize) -> Result<RpcEndpoint> {
         let port = self
             .be_grpc_ports
             .get(index)
             .copied()
-            .ok_or_else(|| anyhow::anyhow!("native BE index {index} is out of bounds"))?;
-        NativeEndpoint::from_host_port(self.native_trust_fixture.fixture.advertise_host(), port)
+            .ok_or_else(|| anyhow::anyhow!("BE index {index} is out of bounds"))?;
+        RpcEndpoint::from_host_port(self.rpc_trust_fixture.fixture.advertise_host(), port)
             .map_err(anyhow::Error::msg)
-            .context("construct harness Native BE endpoint")
+            .context("construct harness BE endpoint")
     }
 
     /// Build the exact separately advertised BE Control endpoint.
-    pub fn native_be_control_endpoint(&self, index: usize) -> Result<NativeEndpoint> {
+    pub fn rpc_be_control_endpoint(&self, index: usize) -> Result<RpcEndpoint> {
         let port = self
             .be_control_grpc_ports
             .get(index)
             .copied()
-            .ok_or_else(|| anyhow::anyhow!("native BE index {index} is out of bounds"))?;
-        NativeEndpoint::from_host_port(self.native_trust_fixture.fixture.advertise_host(), port)
+            .ok_or_else(|| anyhow::anyhow!("BE index {index} is out of bounds"))?;
+        RpcEndpoint::from_host_port(self.rpc_trust_fixture.fixture.advertise_host(), port)
             .map_err(anyhow::Error::msg)
-            .context("construct harness Native BE Control endpoint")
+            .context("construct harness BE Control endpoint")
     }
 
     /// Control a selected BE's proxy without transferring its lifecycle owner.
     /// The control remains valid across BE/FE restarts; resume paused directions
     /// before using restart methods that wait for a live topology barrier.
-    pub fn native_fault_proxy(&self, index: usize) -> Result<NativeFaultProxyControl> {
+    pub fn rpc_fault_proxy(&self, index: usize) -> Result<RpcFaultProxyControl> {
         self.ensure_be_index(index)?;
-        let data = self.native_data_fault_proxy(index)?;
-        let control = self.native_control_fault_proxy(index)?;
+        let data = self.rpc_data_fault_proxy(index)?;
+        let control = self.rpc_control_fault_proxy(index)?;
         Ok(data.paired_with(control))
     }
 
     /// Observe and arm the selected H2 response actor. The runner must
     /// independently confirm the candidate's installed root before arming.
-    pub fn native_root_reply_fault(&self, index: usize) -> Result<RootReplyFaultControl> {
+    pub fn rpc_root_reply_fault(&self, index: usize) -> Result<RootReplyFaultControl> {
         self.ensure_be_index(index)?;
-        self.native_fault_proxies
+        self.fault_proxies
             .root_reply_proxies
             .get(&index)
             .map(RootReplyFaultProxy::control)
@@ -4841,7 +4830,7 @@ impl CrossProcessCluster {
     /// Live membership binds both the advertised subject and the exact process.
     /// Call before seed or Task traffic: each live subscription keeps the decoder
     /// chosen when its RPC starts. Binding does not begin or arm a fault capture.
-    pub fn native_exchange_fault(&self, index: usize) -> Result<RootReplyFaultControl> {
+    pub fn rpc_exchange_fault(&self, index: usize) -> Result<RootReplyFaultControl> {
         let session_deadline = self
             .test_sessions
             .as_ref()
@@ -4851,12 +4840,12 @@ impl CrossProcessCluster {
             session_deadline > Instant::now(),
             "Exchange fault test session has expired"
         );
-        let control = self.native_root_reply_fault(index)?;
+        let control = self.rpc_root_reply_fault(index)?;
         let mut peers = Vec::with_capacity(self.runtime.be.len());
         for backend in 0..self.runtime.be.len() {
             peers.push((
                 backend,
-                NativeCallerSubject::parse("be").map_err(anyhow::Error::msg)?,
+                RpcCallerSubject::parse("be").map_err(anyhow::Error::msg)?,
                 self.backend_process_id(backend)?,
             ));
         }
@@ -4871,48 +4860,46 @@ impl CrossProcessCluster {
     }
 
     /// Control only the actual Data proxy for domain-isolation scenarios.
-    pub fn native_data_fault_proxy(&self, index: usize) -> Result<NativeFaultProxyControl> {
+    pub fn rpc_data_fault_proxy(&self, index: usize) -> Result<RpcFaultProxyControl> {
         self.ensure_be_index(index)?;
-        self.native_fault_proxies
+        self.fault_proxies
             .proxies
             .get(&index)
-            .map(NativeFaultProxy::control)
-            .ok_or_else(|| {
-                anyhow::anyhow!("Native Data fault proxy is not enabled for BE[{index}]")
-            })
+            .map(RpcFaultProxy::control)
+            .ok_or_else(|| anyhow::anyhow!("Data RPC fault proxy is not enabled for BE[{index}]"))
     }
 
     /// Control only the independent Control proxy for lifecycle faults.
-    pub fn native_control_fault_proxy(&self, index: usize) -> Result<NativeFaultProxyControl> {
+    pub fn rpc_control_fault_proxy(&self, index: usize) -> Result<RpcFaultProxyControl> {
         self.ensure_be_index(index)?;
-        self.native_fault_proxies
+        self.fault_proxies
             .control_proxies
             .get(&index)
-            .map(NativeFaultProxy::control)
+            .map(RpcFaultProxy::control)
             .ok_or_else(|| {
-                anyhow::anyhow!("Native Control fault proxy is not enabled for BE[{index}]")
+                anyhow::anyhow!("Control RPC fault proxy is not enabled for BE[{index}]")
             })
     }
 
     /// Construct an authenticated test caller with the same deployment key as
     /// the launched cluster. The secret is never returned or serialized.
-    pub fn native_probe_trust(&self) -> Result<NativeTrust> {
-        self.native_trust_fixture.probe_trust()
+    pub fn rpc_probe_trust(&self) -> Result<RpcTrust> {
+        self.rpc_trust_fixture.probe_trust()
     }
 
-    pub fn native_backend_probe_trust(&self) -> Result<NativeTrust> {
-        self.native_trust_fixture.backend_probe_trust()
+    pub fn rpc_backend_probe_trust(&self) -> Result<RpcTrust> {
+        self.rpc_trust_fixture.backend_probe_trust()
     }
 
     /// Construct a raw-probe connector for an explicitly selected transport
-    /// mode. Negative scenarios use a mode different from `native_trust_mode`
+    /// mode. Negative scenarios use a mode different from `rpc_trust_mode`
     /// to prove that the listener has no transport fallback.
-    pub fn native_probe_connector(
+    pub fn rpc_probe_connector(
         &self,
-        endpoint: NativeEndpoint,
-        mode: NativeTrustFixtureMode,
-    ) -> Result<NativeEndpointConnector> {
-        self.native_trust_fixture.probe_connector(endpoint, mode)
+        endpoint: RpcEndpoint,
+        mode: RpcTrustFixtureMode,
+    ) -> Result<RpcEndpointConnector> {
+        self.rpc_trust_fixture.probe_connector(endpoint, mode)
     }
 
     /// Read the cumulative number of EES tasks first accepted by one backend.
@@ -5250,7 +5237,7 @@ impl CrossProcessCluster {
         }
         // Special H2 actors join while the role owners still exist. The
         // ordinary TCP Data/Control proxies retain their original later stop.
-        if let Err(error) = self.native_fault_proxies.stop_root_reply_actors() {
+        if let Err(error) = self.fault_proxies.stop_root_reply_actors() {
             failures.push(format!(
                 "join RootReply actors before role shutdown: {error:#}"
             ));
@@ -5263,7 +5250,7 @@ impl CrossProcessCluster {
                 failures.push(format!("stop cross-process BE[{index}]: {error:#}"));
             }
         }
-        self.native_fault_proxies.stop();
+        self.fault_proxies.stop();
         if failures.is_empty()
             && !self.retain_runtime_artifacts
             && let Err(error) = fs::remove_dir_all(&self.runtime_dir)
@@ -5276,7 +5263,7 @@ impl CrossProcessCluster {
         }
         // A retained failure artifact must keep redacted configs and logs for
         // diagnosis, but never the generated private key or certificate PEM.
-        self.native_trust_fixture.cleanup_sensitive_material();
+        self.rpc_trust_fixture.cleanup_sensitive_material();
         if failures.is_empty() {
             if !self.retain_runtime_artifacts {
                 self.fe_process.release_diagnostics()?;
@@ -5504,7 +5491,7 @@ impl CrossProcessCluster {
             self.fe_process.pid(),
             self.fe_config_path.display()
         );
-        self.native_fault_proxies.disconnect_all();
+        self.fault_proxies.disconnect_all();
         wait_for_live_backend_topology(
             LiveBackendTopologyWait {
                 runtime: &self.runtime,
@@ -5676,7 +5663,7 @@ impl TestClusterOwner for CrossProcessCluster {
         self.ensure_be_index(index)?;
         ensure!(
             self.test_sessions.is_some(),
-            "selected Native fault has no role session"
+            "selected Fault has no role session"
         );
         ensure!(
             !run_token.is_empty()
@@ -5684,18 +5671,18 @@ impl TestClusterOwner for CrossProcessCluster {
                 && run_token
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
-            "invalid frozen Native fault token"
+            "invalid frozen Fault token"
         );
         ensure!(
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
                 .is_none_or(|original| original == run_token),
-            "prior selected Native action must be ended before selecting another token"
+            "prior selected Action must be ended before selecting another token"
         );
         self.test_sessions
             .as_ref()
             .expect("checked role session")
-            .validate_native_fault_target(index, kind, run_token)?;
+            .validate_rpc_fault_target(index, kind, run_token)?;
         self.query_lifecycle_fault_tokens
             .insert((index, kind), run_token.to_owned());
         Ok(())
@@ -5711,12 +5698,12 @@ impl TestClusterOwner for CrossProcessCluster {
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
                 .is_some_and(|token| token == run_token),
-            "selected Native action end differs from its original armed token"
+            "selected Action end differs from its original armed token"
         );
         self.test_sessions
             .as_ref()
-            .context("Native action end has no original role session")?
-            .end_selected_native_fault(index, kind, run_token)?;
+            .context("Action end has no original role session")?
+            .end_selected_rpc_fault(index, kind, run_token)?;
         self.query_lifecycle_fault_tokens.remove(&(index, kind));
         Ok(())
     }
@@ -5730,7 +5717,7 @@ impl TestClusterOwner for CrossProcessCluster {
         self.test_sessions
             .as_ref()
             .context("deferred action has no original role session")?
-            .activate_deferred_native_fault(index, kind, run_token)
+            .activate_deferred_rpc_fault(index, kind, run_token)
     }
     fn selected_query_lifecycle_fault_hit(
         &self,
@@ -5741,8 +5728,8 @@ impl TestClusterOwner for CrossProcessCluster {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
-            .context("Native action observation has no role session")?
-            .native_fault_hit(index, kind, run_token)
+            .context("Action observation has no role session")?
+            .rpc_fault_hit(index, kind, run_token)
     }
     fn selected_query_lifecycle_fault_task(
         &self,
@@ -5753,10 +5740,10 @@ impl TestClusterOwner for CrossProcessCluster {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
-            .context("Native Task observation has no role session")?
-            .native_fault_task_binding(index, kind, run_token)
+            .context("Task observation has no role session")?
+            .rpc_fault_task_binding(index, kind, run_token)
     }
-    fn selected_native_observation_binding(
+    fn selected_execution_observation_binding(
         &self,
         index: usize,
         action: &str,
@@ -5766,8 +5753,8 @@ impl TestClusterOwner for CrossProcessCluster {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
-            .context("Native observation has no role session")?
-            .selected_native_observation_binding(index, action, run_token, attempt)
+            .context("Execution observation has no role session")?
+            .selected_execution_observation_binding(index, action, run_token, attempt)
     }
     fn await_query_lifecycle_statement_observation(
         &mut self,
@@ -6255,7 +6242,7 @@ impl TestClusterOwner for CrossProcessCluster {
                 .collect::<Vec<_>>();
             let mut failures = Vec::new();
             for (index, kind, token) in selected {
-                match plan.end_selected_native_fault(index, kind, &token) {
+                match plan.end_selected_rpc_fault(index, kind, &token) {
                     Ok(()) => {
                         self.query_lifecycle_fault_tokens.remove(&(index, kind));
                     }
@@ -6343,7 +6330,7 @@ impl TestClusterOwner for CrossProcessCluster {
         let (old_process_id, prior_log) = combine_restart_evidence(evidence, exited)?;
         self.be_log_history[index].push_str(&prior_log);
         self.be_processes[index].release_diagnostics()?;
-        self.native_fault_proxies.disconnect_backend(index);
+        self.fault_proxies.disconnect_backend(index);
 
         let config_path = self
             .be_config_paths
@@ -6547,7 +6534,7 @@ impl TestClusterOwner for CrossProcessCluster {
     fn writer_exit_observed(&self) -> bool {
         !self.unconfirmed_role_launch
             && self.role_sessions_joined
-            && self.native_fault_proxies.writer_exit_observed()
+            && self.fault_proxies.writer_exit_observed()
             && self.fe_process.cleanup_settled()
             && self
                 .be_processes
@@ -6659,7 +6646,7 @@ fn apply_launch_profile(command: &mut ManagedCommand, _launch_profile: LaunchPro
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
         "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
         "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-        "NOVAROCKS_SQL_TEST_NATIVE_REGISTRY_HOLD_TOKEN",
+        "NOVAROCKS_SQL_TEST_RPC_REGISTRY_HOLD_TOKEN",
         "NOVAROCKS_SQL_TEST_TASK_PREPARATION_HOLD_TOKEN",
         "NOVAROCKS_SQL_TEST_EMIT_GRPC_FRAGMENT_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CATALOG_MATERIALIZATION_MARKER",
@@ -6772,7 +6759,7 @@ fn verify_launched_role_ports(
     identity: &process_resources::ProcessLaunchIdentity,
     http: u16,
     sql: Option<u16>,
-    native: Option<(u16, u16)>,
+    rpc_ports: Option<(u16, u16)>,
 ) -> Result<()> {
     let ready = identity
         .ready
@@ -6781,7 +6768,7 @@ fn verify_launched_role_ports(
     ensure!(
         ready.http_port == http
             && ready.local_sql_port == sql
-            && ready.native_data_port.zip(ready.native_control_port) == native,
+            && ready.native_data_port.zip(ready.native_control_port) == rpc_ports,
         "role {} reported different listener ports than its launch input",
         identity.role,
     );
@@ -8554,7 +8541,8 @@ mod tests {
                 "build_identity": "test-build-identity", "node_version": "novarocks-test", "version_status": "Match",
                 "diagnostic_status": "Live", "status_detail": ""
             }]
-        })).unwrap();
+        }))
+        .unwrap();
         let rows = decode_frontend_backend_topology(wire).unwrap();
         let row = &rows[0];
         assert_eq!(row.process_id, "01900000-0000-7000-8000-000000000001");
@@ -9017,13 +9005,13 @@ mod tests {
     }
 
     #[test]
-    fn native_proxy_default_preserves_listen_and_advertised_endpoints() {
+    fn rpc_proxy_default_preserves_listen_and_advertised_endpoints() {
         let runtime = make_runtime_2be();
-        let proxies = BackendNativeFaultProxies::start(
+        let proxies = BackendRpcFaultProxies::start(
             &runtime,
-            CrossProcessNativeFaultProxyConfig::default(),
+            CrossProcessRpcFaultProxyConfig::default(),
             None,
-            &rendered_native_trust_fixture(),
+            &rendered_rpc_trust_fixture(),
         )
         .unwrap();
         assert!(proxies.proxies.is_empty());
@@ -9034,7 +9022,7 @@ mod tests {
             vec![19170, 19171]
         );
         assert_eq!(proxies.advertised_control_port(0), None);
-        let fixture = rendered_native_trust_fixture();
+        let fixture = rendered_rpc_trust_fixture();
         let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
             role: ClusterProcessRole::Be,
@@ -9042,11 +9030,11 @@ mod tests {
             runtime: &runtime,
             be_advertised_grpc_port: proxies.advertised_port(0),
             be_advertised_control_grpc_port: proxies.advertised_control_port(0),
-            runtime_dir: Path::new("/tmp/novarocks-no-native-proxy"),
+            runtime_dir: Path::new("/tmp/novarocks-no-rpc-proxy"),
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: Vec::new(),
-            native_trust_fixture: &fixture,
+            rpc_trust_fixture: &fixture,
         })
         .unwrap();
         let config: Value = rendered.parse().unwrap();
@@ -9060,15 +9048,15 @@ mod tests {
     }
 
     #[test]
-    fn native_proxy_renders_only_selected_be_advertisement_and_topology() {
+    fn rpc_proxy_renders_only_selected_be_advertisement_and_topology() {
         let runtime = make_runtime_2be();
-        let mut proxies = BackendNativeFaultProxies::start(
+        let mut proxies = BackendRpcFaultProxies::start(
             &runtime,
-            CrossProcessNativeFaultProxyConfig {
+            CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: BTreeMap::from([(1, 1024)]),
             },
             None,
-            &rendered_native_trust_fixture(),
+            &rendered_rpc_trust_fixture(),
         )
         .unwrap();
         let advertised = proxies.advertised_ports(&runtime);
@@ -9078,8 +9066,8 @@ mod tests {
         assert_eq!(advertised_control[0], runtime.be[0].control_grpc);
         assert_ne!(advertised_control[1], runtime.be[1].control_grpc);
         assert_ne!(advertised_control[1], advertised[1]);
-        let mut fixture = rendered_native_trust_fixture();
-        fixture.fixture = NativeTrustFixture::automatic_dns();
+        let mut fixture = rendered_rpc_trust_fixture();
+        fixture.fixture = RpcTrustFixture::automatic_dns();
         let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
             role: ClusterProcessRole::Be,
@@ -9087,11 +9075,11 @@ mod tests {
             runtime: &runtime,
             be_advertised_grpc_port: proxies.advertised_port(1),
             be_advertised_control_grpc_port: proxies.advertised_control_port(1),
-            runtime_dir: Path::new("/tmp/novarocks-native-proxy-config"),
+            runtime_dir: Path::new("/tmp/novarocks-rpc-proxy-config"),
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: Vec::new(),
-            native_trust_fixture: &fixture,
+            rpc_trust_fixture: &fixture,
         })
         .unwrap();
         let config: Value = rendered.parse().unwrap();
@@ -9136,26 +9124,26 @@ mod tests {
     }
 
     #[test]
-    fn native_proxy_rejects_invalid_backend_configuration() {
+    fn rpc_proxy_rejects_invalid_backend_configuration() {
         let runtime = make_runtime_1be();
         for (index, limit) in [(1, 1024), (0, 0)] {
-            let result = BackendNativeFaultProxies::start(
+            let result = BackendRpcFaultProxies::start(
                 &runtime,
-                CrossProcessNativeFaultProxyConfig {
+                CrossProcessRpcFaultProxyConfig {
                     backend_retained_byte_limits: BTreeMap::from([(index, limit)]),
                 },
                 None,
-                &rendered_native_trust_fixture(),
+                &rendered_rpc_trust_fixture(),
             );
             assert!(result.is_err());
         }
     }
 
     #[test]
-    fn native_trust_deployment_is_unique_per_cluster_and_stable_for_all_role_renders() {
-        let mut first = rendered_native_trust_fixture();
-        first.shared_secret = "test-only-native-trust-secret-at-least-32-bytes".into();
-        let second = rendered_native_trust_fixture();
+    fn rpc_trust_deployment_is_unique_per_cluster_and_stable_for_all_role_renders() {
+        let mut first = rendered_rpc_trust_fixture();
+        first.shared_secret = "test-only-rpc-trust-secret-at-least-32-bytes".into();
+        let second = rendered_rpc_trust_fixture();
         assert_ne!(first.fixture.deployment_id, second.fixture.deployment_id);
         let mut fe = toml::map::Map::new();
         let mut be = toml::map::Map::new();
@@ -9174,7 +9162,7 @@ mod tests {
             .fixture
             .probe_trust(
                 &first.shared_secret,
-                NativeProcessIdentity::Frontend(first.probe_frontend),
+                RpcProcessIdentity::Frontend(first.probe_frontend),
             )
             .unwrap();
         assert_eq!(
@@ -9184,15 +9172,15 @@ mod tests {
     }
 
     #[test]
-    fn explicit_native_deployment_reaches_role_renderer_restart_and_both_probes() {
+    fn explicit_deployment_reaches_role_renderer_restart_and_both_probes() {
         let expected = "retained_native_deployment";
-        let mut fixture = rendered_native_trust_fixture();
-        fixture.fixture = NativeTrustFixture::automatic_dns()
+        let mut fixture = rendered_rpc_trust_fixture();
+        fixture.fixture = RpcTrustFixture::automatic_dns()
             .with_deployment_id(expected)
             .expect("admit explicit cold recovery identity");
-        fixture.shared_secret = "test-only-native-trust-secret-at-least-32-bytes".into();
+        fixture.shared_secret = "test-only-rpc-trust-secret-at-least-32-bytes".into();
         let runtime = make_runtime_1be();
-        let render = |fixture: &PreparedNativeTrustFixture, role| {
+        let render = |fixture: &PreparedRpcTrustFixture, role| {
             render_cross_process_launch_config(CrossProcessLaunchConfig {
                 base_config: BASE_CONFIG,
                 role,
@@ -9204,7 +9192,7 @@ mod tests {
                 query_lifecycle_faults_enabled: false,
                 cleanup_faults_enabled: false,
                 overlays: Vec::new(),
-                native_trust_fixture: fixture,
+                rpc_trust_fixture: fixture,
             })
             .expect("render explicit deployment role")
             .parse::<Value>()
@@ -9224,7 +9212,7 @@ mod tests {
             );
             assert_eq!(
                 config["native_trust"]["shared_secret"].as_str(),
-                Some(format!("${{ENV:{SYSTEM_NATIVE_TRUST_SECRET_ENV}}}").as_str())
+                Some(format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}").as_str())
             );
         }
         assert_eq!(be["cluster"]["advertise_host"].as_str(), Some("localhost"));
@@ -9241,16 +9229,16 @@ mod tests {
         assert_eq!(backend_probe.deployment_id(), &domain);
         assert_eq!(
             frontend_probe.local_process_identity(),
-            Some(NativeProcessIdentity::Frontend(fixture.probe_frontend))
+            Some(RpcProcessIdentity::Frontend(fixture.probe_frontend))
         );
         assert_eq!(
             backend_probe.local_process_identity(),
-            Some(NativeProcessIdentity::Backend(fixture.probe_backend))
+            Some(RpcProcessIdentity::Backend(fixture.probe_backend))
         );
     }
 
     #[test]
-    fn explicit_native_deployment_rejects_invalid_identifiers() {
+    fn explicit_rpc_deployment_rejects_invalid_identifiers() {
         for id in [
             "",
             " leading",
@@ -9259,21 +9247,17 @@ mod tests {
             "with/slash",
             "-edge",
         ] {
-            assert!(
-                NativeTrustFixture::default()
-                    .with_deployment_id(id)
-                    .is_err()
-            );
+            assert!(RpcTrustFixture::default().with_deployment_id(id).is_err());
         }
     }
 
-    fn rendered_native_trust_fixture() -> PreparedNativeTrustFixture {
-        PreparedNativeTrustFixture {
-            fixture: NativeTrustFixture::plaintext_ip(),
+    fn rendered_rpc_trust_fixture() -> PreparedRpcTrustFixture {
+        PreparedRpcTrustFixture {
+            fixture: RpcTrustFixture::plaintext_ip(),
             shared_secret: "test-only-fixture-secret".to_string(),
             probe_frontend: novarocks_types::FrontendProcessId::new_v7(),
             probe_backend: novarocks_types::BackendProcessId::new_v7(),
-            pem_paths: NativeTrustPemPaths {
+            pem_paths: RpcTrustPemPaths {
                 certificate_chain: PathBuf::from("/tmp/novarocks-test-leaf.pem"),
                 private_key: PathBuf::from("/tmp/novarocks-test-leaf-key.pem"),
                 trust_roots: PathBuf::from("/tmp/novarocks-test-roots.pem"),
@@ -9428,7 +9412,7 @@ access_key_secret = "admin123"
     }
 
     #[test]
-    fn native_trust_fixture_renders_env_secret_and_exact_advertise_reference() {
+    fn rpc_trust_fixture_renders_env_secret_and_exact_advertise_reference() {
         let runtime = make_runtime_1be();
         let mut root =
             render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Fe, 0, &runtime)
@@ -9436,12 +9420,12 @@ access_key_secret = "admin123"
                 .parse::<Value>()
                 .expect("parse rendered config");
         let root = root.as_table_mut().expect("config root table");
-        let fixture = PreparedNativeTrustFixture {
-            fixture: NativeTrustFixture::automatic_dns(),
+        let fixture = PreparedRpcTrustFixture {
+            fixture: RpcTrustFixture::automatic_dns(),
             shared_secret: "test-only-fixture-secret".to_string(),
             probe_frontend: novarocks_types::FrontendProcessId::new_v7(),
             probe_backend: novarocks_types::BackendProcessId::new_v7(),
-            pem_paths: NativeTrustPemPaths {
+            pem_paths: RpcTrustPemPaths {
                 certificate_chain: PathBuf::from("/not-retained/leaf.pem"),
                 private_key: PathBuf::from("/not-retained/leaf-key.pem"),
                 trust_roots: PathBuf::from("/not-retained/roots.pem"),
@@ -9477,11 +9461,11 @@ access_key_secret = "admin123"
             runtime: &runtime,
             be_advertised_grpc_port: None,
             be_advertised_control_grpc_port: None,
-            runtime_dir: Path::new("/tmp/novarocks-native-trust-reference"),
+            runtime_dir: Path::new("/tmp/novarocks-rpc-trust-reference"),
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: Vec::new(),
-            native_trust_fixture: &fixture,
+            rpc_trust_fixture: &fixture,
         })
         .expect("render automatic BE config");
         let be: Value = be.parse().expect("parse automatic BE config");
@@ -9547,7 +9531,7 @@ access_key_secret = "admin123"
     #[test]
     fn ordinary_cross_process_launches_do_not_share_persisted_backend_rows() {
         let runtime = make_runtime_1be();
-        let native_trust_fixture = rendered_native_trust_fixture();
+        let rpc_trust_fixture = rendered_rpc_trust_fixture();
         let first_runtime = Path::new("/tmp/novarocks-cross-process-run-a");
         let second_runtime = Path::new("/tmp/novarocks-cross-process-run-b");
 
@@ -9562,7 +9546,7 @@ access_key_secret = "admin123"
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: Vec::new(),
-            native_trust_fixture: &native_trust_fixture,
+            rpc_trust_fixture: &rpc_trust_fixture,
         })
         .unwrap()
         .parse::<Value>()
@@ -9578,7 +9562,7 @@ access_key_secret = "admin123"
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: Vec::new(),
-            native_trust_fixture: &native_trust_fixture,
+            rpc_trust_fixture: &rpc_trust_fixture,
         })
         .unwrap()
         .parse::<Value>()
@@ -9630,7 +9614,7 @@ access_key_secret = "admin123"
         let output = root.path().join("runtime");
         fs::create_dir(&output).unwrap();
         let runtime = make_runtime_1be();
-        let trust = rendered_native_trust_fixture();
+        let trust = rendered_rpc_trust_fixture();
         let overlay = fixture.overlay().unwrap();
         for role in [ClusterProcessRole::Fe, ClusterProcessRole::Be] {
             let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
@@ -9644,7 +9628,7 @@ access_key_secret = "admin123"
                 query_lifecycle_faults_enabled: false,
                 cleanup_faults_enabled: false,
                 overlays: vec![&overlay],
-                native_trust_fixture: &trust,
+                rpc_trust_fixture: &trust,
             })
             .unwrap();
             let rendered = bind_role_catalog_config(rendered, Some(fixture.root())).unwrap();
@@ -9983,7 +9967,7 @@ access_key_secret = "admin123"
                 "resource",
                 "native_query_active_tasks"
             )
-            .expect("read exact native fragment activity sample"),
+            .expect("read exact fragment activity sample"),
             3.0
         );
         assert!(
@@ -10116,7 +10100,7 @@ access_key_secret = "admin123"
     #[test]
     fn per_be_config_overlay_applies_after_common_overlay() {
         let runtime = make_runtime_1be();
-        let fixture = rendered_native_trust_fixture();
+        let fixture = rendered_rpc_trust_fixture();
         let output = tempfile::tempdir().unwrap();
         let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
@@ -10129,10 +10113,10 @@ access_key_secret = "admin123"
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: vec![
-                "[runtime]\noperator_buffer_chunks = 11\n",
-                "[runtime]\noperator_buffer_chunks = 29\n",
+                "[runtime]\noperator_buffer_chunks = 11\n[runtime.memory]\ntrino_query_max_memory_per_node = '128MB'\n",
+                "[runtime]\noperator_buffer_chunks = 29\n[runtime.memory]\ntrino_query_max_memory_per_node = '64MB'\n",
             ],
-            native_trust_fixture: &fixture,
+            rpc_trust_fixture: &fixture,
         })
         .expect("render BE config with ordered overlays");
         let (directory, _) = role_directory::write_role_directory(
@@ -10151,12 +10135,20 @@ access_key_secret = "admin123"
                 .any(|line| line == "novarocks.runtime.operator-buffer-chunks=29")
         );
         assert!(!properties.contains("operator-buffer-chunks=11"));
+        assert!(!properties.contains("trino-query-max-memory-per-node"));
+        let config = fs::read_to_string(directory.join("config.properties")).unwrap();
+        assert!(
+            config
+                .lines()
+                .any(|line| line == "query.max-memory-per-node=64MB")
+        );
+        assert!(!config.contains("query.max-memory-per-node=128MB"));
     }
 
     #[test]
     fn per_be_config_overlay_cannot_change_harness_owned_keys() {
         let runtime = make_runtime_1be();
-        let fixture = rendered_native_trust_fixture();
+        let fixture = rendered_rpc_trust_fixture();
         let error = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
             role: ClusterProcessRole::Be,
@@ -10168,7 +10160,7 @@ access_key_secret = "admin123"
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
             overlays: vec!["[cluster]\nrole = 'fe'\n"],
-            native_trust_fixture: &fixture,
+            rpc_trust_fixture: &fixture,
         })
         .expect_err("per-BE config overlay must preserve harness-owned cluster keys");
         assert!(format!("{error:#}").contains("cannot modify [cluster]"));

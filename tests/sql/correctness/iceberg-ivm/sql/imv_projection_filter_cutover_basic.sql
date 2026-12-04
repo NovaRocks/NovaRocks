@@ -102,7 +102,7 @@ SELECT k1, v2 FROM orders LIMIT 1;
 -- Snapshot 0 is not a real revision of this table, so the request must fail
 -- closed rather than yielding a plan that looks executable.
 -- @expect_error=iceberg snapshot 0 does not exist
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT k1, v2 FROM TABLE(__nr_ivm_delta('ice_rest.ns_${uuid0}.orders', 0, 0)) WHERE v2 > 0;
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT k1, v2 FROM TABLE(__nr_ivm_delta('ice_rest.ns_${uuid0}.orders', 0, 0)) WHERE v2 > 0;
 
 -- query 8
 -- @cleanup=true

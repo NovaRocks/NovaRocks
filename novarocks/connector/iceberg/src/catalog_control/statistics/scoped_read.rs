@@ -57,8 +57,8 @@ impl std::error::Error for ReadQuotaFailure {
         Some(&self.original)
     }
 }
-impl novarocks_failure_contract::FailureProjection for ReadQuotaFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for ReadQuotaFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         self.original.failure_fact()
     }
 }
@@ -376,7 +376,7 @@ pub(super) fn error_backing_bytes() -> Result<usize, ConnectorError> {
 #[cfg(test)]
 mod failure_geometry_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureClass, FailureProjection, SharedFailureCause};
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_spi::connector::OriginalResultCheckError;
     use std::{
         error::Error,
@@ -391,9 +391,9 @@ mod failure_geometry_tests {
         }
     }
     impl Error for OriginalRefusal {}
-    impl novarocks_failure_contract::FailureProjection for OriginalRefusal {
-        fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-            novarocks_failure_contract::FailureProjection::failure_fact(
+    impl novarocks_failure_types::FailureProjection for OriginalRefusal {
+        fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+            novarocks_failure_types::FailureProjection::failure_fact(
                 &ConnectorErrorKind::ResourceExhausted,
             )
         }

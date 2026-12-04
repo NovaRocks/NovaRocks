@@ -88,7 +88,7 @@ ANALYZE ${case_db}.t1;
 ANALYZE ${case_db}.t2;
 
 -- INNER JOIN[broadcast] pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 
 -- query 2
 with cte0 as (
@@ -108,7 +108,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 3
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -128,7 +128,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fing
 from cte2;
 
 -- LEFT JOIN[broadcast] pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 4
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -147,7 +147,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 5
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -167,7 +167,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fing
 from cte2;
 
 -- FULL JOIN[shuffle] pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 6
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -186,7 +186,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 7
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -206,7 +206,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fing
 from cte2;
 
 -- CROSS JOIN pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 8
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -225,7 +225,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 9
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -245,7 +245,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+d0+e0), 0) as fing
 from cte2;
 
 -- LEFT SEMI JOIN[broadcast] pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 10
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -265,7 +265,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 11
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -286,7 +286,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerp
 from cte2;
 
 -- LEFT ANTI JOIN[broadcast] pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 12
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -306,7 +306,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 13
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -327,7 +327,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerp
 from cte2;
 
 -- RIGHT SEMI JOIN[shuffle] pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 14
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -347,7 +347,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 15
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -368,7 +368,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerp
 from cte2;
 
 -- RIGHT ANTI JOIN[shuffle] pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 16
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -388,7 +388,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 17
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -409,7 +409,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerp
 from cte2;
 
 -- NOT IN subquery pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 18
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -429,7 +429,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 19
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -450,7 +450,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerp
 from cte2;
 
 -- IN subquery pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 20
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -470,7 +470,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 21
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -491,7 +491,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerp
 from cte2;
 
 -- EXISTS subquery pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 22
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -511,7 +511,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 23
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -532,7 +532,7 @@ select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerp
 from cte2;
 
 -- NOT EXISTS subquery pair
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 -- query 24
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2
@@ -552,7 +552,7 @@ from cte1 inner join t2 on cte1.c0 = t2.c0
 select coalesce(sum(crc32(to_utf8(CAST(c0 AS VARCHAR)))+c1+c2+e0), 0) as fingerprint
 from cte2;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 -- query 25
 with cte0 as (
 select t1.c0, sum(crc32(to_utf8(CAST(t1.c1 AS VARCHAR)))) as c1, sum(crc32(to_utf8(CAST(t1.c2 AS VARCHAR)))) as c2

@@ -33,9 +33,9 @@ iceberg_rest_mv_target_catalog = [
 [impact]
 paths = [
     "novarocks/connector/iceberg/**",
-    "novarocks/frontend-application/src/catalog_application/query_catalog/**",
-    "novarocks/frontend-application/src/catalog_application/query_bindings.rs",
-    "novarocks/frontend-application/src/query_execution/dml/ctas.rs",
+    "novarocks/server/frontend/src/catalog_application/query_catalog/**",
+    "novarocks/server/frontend/src/catalog_application/query_bindings.rs",
+    "novarocks/server/frontend/src/query_execution/dml/ctas.rs",
     "tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala",
 ]
 

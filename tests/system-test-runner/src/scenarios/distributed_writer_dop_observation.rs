@@ -119,13 +119,13 @@ pub(in crate::scenarios::distributed_writer) fn mutate_observed(
         for (index, (before, after)) in before_writers.iter().zip(&after_writers).enumerate() {
             // These helpers read the existing private nomination files and
             // verify this exact launch/session/process/request/attempt.
-            let grpc = context.handle().selected_native_observation_binding(
+            let grpc = context.handle().selected_execution_observation_binding(
                 index,
                 novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
                 &selected.token,
                 None,
             )?;
-            let writer = context.handle().selected_native_observation_binding(
+            let writer = context.handle().selected_execution_observation_binding(
                 index,
                 novarocks_failpoint::observation_marker::ObservationAction::WriterMarker.as_str(),
                 &selected.token,
@@ -141,7 +141,7 @@ pub(in crate::scenarios::distributed_writer) fn mutate_observed(
             let stdout = context.handle().be_stdout_contents(index, usize::MAX)?;
             let mut backend = inventory(&stdout, grpc.as_ref(), execution, dop)?;
             if let Some(prefixes) = reader_before.as_ref() {
-                let reader = context.handle().selected_native_observation_binding(
+                let reader = context.handle().selected_execution_observation_binding(
                     index,
                     novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
                         .as_str(),

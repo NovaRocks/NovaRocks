@@ -70,7 +70,7 @@ run_matrix_side() {
             -j 1 \
             --cluster-mode cross-process \
             --cluster-size 3 \
-            --target-session-sql "SET enable_global_runtime_filter = $enabled" \
+            --target-session-sql "SET SESSION enable_dynamic_filtering = $enabled" \
             "${matrix_args[@]}"
     } 2>&1 | tee "$log_path"
 }

@@ -18,6 +18,7 @@
 //! Original source operation custody, early authored failures and pure exit proof.
 use crate::connector::{ConnectorError, ConnectorErrorKind};
 use std::{
+    alloc::Layout,
     any::Any,
     collections::HashMap,
     fmt,
@@ -52,19 +53,24 @@ impl ConnectorWorkObservation {
     }
 }
 type DeliverWork = dyn Fn(&mut dyn FnMut() -> bool) -> Result<(), ConnectorError> + Send + Sync;
+type AllocateWork =
+    dyn Fn(Layout, &mut dyn FnMut() -> bool) -> Result<(), ConnectorError> + Send + Sync;
 
 /// A synchronous Work scope and limit check carried by an admitted operation.
 /// The original owner uses it before yielding a step or publishing its result.
 /// Queue custody and the exit obligation stay with that owner.
 #[derive(Clone, Default)]
-pub struct ConnectorWorkDelivery(Option<Arc<DeliverWork>>);
+pub struct ConnectorWorkDelivery {
+    deliver: Option<Arc<DeliverWork>>,
+    allocate: Option<Arc<AllocateWork>>,
+}
 
 impl ConnectorWorkDelivery {
     pub fn run<T, E: From<ConnectorError>>(
         &self,
         step: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let Some(deliver) = &self.0 else {
+        let Some(deliver) = &self.deliver else {
             return step();
         };
         let mut original = Some(step);
@@ -82,6 +88,34 @@ impl ConnectorWorkDelivery {
             value => {
                 decision?;
                 value.expect("successful source delivery ran the original step")
+            }
+        }
+    }
+
+    /// Allocate a known new layout inside the current source's delivery step.
+    /// The callback performs only the actual allocation.
+    pub fn allocate_exact<T, E: From<ConnectorError>>(
+        &self,
+        layout: Layout,
+        step: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        crate::connector::resources::allocate_once(
+            layout,
+            |layout, run| self.run_allocation(layout, run),
+            step,
+        )
+    }
+
+    fn run_allocation(
+        &self,
+        layout: Layout,
+        step: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ConnectorError> {
+        match &self.allocate {
+            Some(allocate) => allocate(layout, step),
+            None => {
+                step();
+                Ok(())
             }
         }
     }
@@ -128,9 +162,9 @@ impl fmt::Display for ConnectorSourceFailure {
     }
 }
 impl std::error::Error for ConnectorSourceFailure {}
-impl novarocks_failure_contract::FailureProjection for ConnectorSourceFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for ConnectorSourceFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let (class, code) = match self {
             Self::ReceiverAlreadyClaimed => (FailureClass::Invariant, 180),
             Self::StopCallbackPanicked => (FailureClass::Unexpected, 181),
@@ -342,8 +376,30 @@ impl ConnectorSourceOperations {
         mut self,
         deliver: impl Fn(&mut dyn FnMut() -> bool) -> Result<(), ConnectorError> + Send + Sync + 'static,
     ) -> Self {
-        self.deliver_work = ConnectorWorkDelivery(Some(Arc::new(deliver)));
+        self.deliver_work.deliver = Some(Arc::new(deliver));
         self
+    }
+
+    /// Installs the same original source owner's exact allocation admission.
+    pub fn with_work_allocation(
+        mut self,
+        allocate: impl Fn(Layout, &mut dyn FnMut() -> bool) -> Result<(), ConnectorError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.deliver_work.allocate = Some(Arc::new(allocate));
+        self
+    }
+
+    /// Execute one allocation inside an already-active source Work step.
+    /// This uses the original allocator admission without opening a new step.
+    pub fn run_work_allocation(
+        &self,
+        layout: Layout,
+        step: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ConnectorError> {
+        self.deliver_work.run_allocation(layout, step)
     }
 
     fn empty() -> Self {
@@ -694,7 +750,7 @@ mod author_tests {
         let child = root.child().unwrap();
         let mut events = root.claim_failure_receiver().unwrap();
         let duplicate = root.claim_failure_receiver().err().unwrap();
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             duplicate.failure_fact(),
             ConnectorSourceFailure::ReceiverAlreadyClaimed.failure_fact()
@@ -773,7 +829,7 @@ mod author_tests {
         else {
             panic!("stop panic is never an originating work failure");
         };
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             cleanup.failure_fact(),
             ConnectorSourceFailure::StopCallbackPanicked.failure_fact()
@@ -846,7 +902,7 @@ mod author_tests {
         else {
             panic!("closure owner Drop is cleanup, not work");
         };
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             cause.failure_fact(),
             ConnectorSourceFailure::StopCallbackDropPanicked.failure_fact()
@@ -878,7 +934,7 @@ mod author_tests {
         else {
             panic!("a child cleanup fault reaches the original root immediately");
         };
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         assert_eq!(
             cleanup.failure_fact(),
             ConnectorSourceFailure::StopCallbackPanicked.failure_fact()

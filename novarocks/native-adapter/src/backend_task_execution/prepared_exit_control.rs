@@ -17,7 +17,7 @@
 
 //! Exact prepared-kernel drain hold. Polling never parks a Worker or driver.
 
-use crate::test_controls::{NativeHoldClaim, NativeTestControls};
+use crate::test_controls::{RpcHoldClaim, RpcTestControls};
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution_contract::TaskIdentity;
 use std::{
@@ -31,7 +31,7 @@ use std::{
 };
 
 pub(super) struct PreparedExitGate {
-    claim: NativeHoldClaim,
+    claim: RpcHoldClaim,
     identity: TaskIdentity,
     cause: ExecutionFailure,
     stream: tokio::io::unix::AsyncFd<UnixStream>,
@@ -45,7 +45,7 @@ pub(super) struct PreparedExitGate {
 }
 impl PreparedExitGate {
     pub(super) fn connect(
-        controls: &NativeTestControls,
+        controls: &RpcTestControls,
         identity: TaskIdentity,
         runtime: &tokio::runtime::Handle,
         readiness: Waker,
@@ -54,7 +54,7 @@ impl PreparedExitGate {
             return Ok(None);
         };
         let cancellation = claim.cancellation();
-        let path = novarocks_failpoint::native_registry_hold_socket_path(&claim.token)?;
+        let path = novarocks_failpoint::registry_hold_socket_path(&claim.token)?;
         let stream =
             novarocks_failpoint::liveness::connect_until(&path, cancellation.deadline(), || {
                 !cancellation.is_active()
@@ -63,7 +63,7 @@ impl PreparedExitGate {
         Self::from_stream(claim, identity, stream, runtime, readiness).map(Some)
     }
     fn from_stream(
-        claim: NativeHoldClaim,
+        claim: RpcHoldClaim,
         identity: TaskIdentity,
         stream: UnixStream,
         runtime: &tokio::runtime::Handle,
@@ -88,7 +88,7 @@ impl PreparedExitGate {
             return Err("prepared exit marker exceeds its finite identity bound".into());
         }
         // Register the same original descriptor before the first readiness
-        // check. The existing Native I/O reactor wakes the original Task;
+        // check. The existing RPC I/O reactor wakes the original Task;
         // no extra async task, polling timer or Work is created.
         let _entered = runtime.enter();
         // SAFETY: this owned UnixStream supplies its one live descriptor. The

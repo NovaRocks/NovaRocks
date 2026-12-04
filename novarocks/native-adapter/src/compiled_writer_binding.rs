@@ -35,21 +35,17 @@ use novarocks_execution::runtime::task::ExecutionFailure;
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
 
 use novarocks_connector_contract::ConnectorWriteRecipe;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
     TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
 };
-use novarocks_execution::runtime::query_options::{QueryOptions, query_expire_durations};
+use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
+use novarocks_spi::connector::ConnectorStopView;
 use novarocks_spi::connector::write_stack::validate_writer_handle_bytes;
-use novarocks_spi::connector::{
-    ConnectorRequestContext, ConnectorStopView, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
 use novarocks_types::UniqueId;
 use novarocks_worker::TypedScanRuntime;
 use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
@@ -57,17 +53,17 @@ use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 #[cfg(novarocks_dev_controls)]
 use crate::connector_write_data_plane::QueryScopedTableWriteAggregateFaultHook;
 use crate::connector_write_data_plane::{
-    NativeConnectorWriteObservationPort, RoleBoundCommitFragmentEncoder,
+    BackendConnectorWriteObservationPort, RoleBoundCommitFragmentEncoder,
     RootCommitFragmentCarrierValidator,
 };
 
 /// The Task facts every compiled writer and finish of one task binds with.
 pub(crate) struct CompiledWriteTaskFacts<'a> {
     #[cfg(novarocks_dev_controls)]
-    pub(crate) test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    pub(crate) test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
-        Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
     pub(crate) backend_process_id: novarocks_types::BackendProcessId,
     pub(crate) runtime: &'a TypedScanRuntime,
     pub(crate) task_key: UniqueId,
@@ -184,7 +180,7 @@ impl novarocks_execution_contract::failure::FailureProjection for WriterBindingC
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
@@ -277,7 +273,7 @@ pub(crate) fn bind_compiled_writers(
                         )
                     };
                     let node = i32::try_from(receiver.receiver_node).map_err(|_| {
-                        invalid("position shard receiver exceeds the native identity")
+                        invalid("position shard receiver exceeds the identity range")
                     })?;
                     let inbound = topology
                         .inbound_node(
@@ -336,9 +332,8 @@ pub(crate) fn bind_compiled_writers(
                             "the compiled input is not a strict logical summary",
                         ));
                     }
-                    let receiver_node = i32::try_from(receiver.receiver_node).map_err(|_| {
-                        invalid("summary receiver node exceeds the native identity")
-                    })?;
+                    let receiver_node = i32::try_from(receiver.receiver_node)
+                        .map_err(|_| invalid("summary receiver node exceeds the identity range"))?;
                     let inbound = topology
                         .inbound_node(
                             novarocks_execution_contract::descriptor::FragmentNodeId::new(
@@ -429,21 +424,17 @@ pub(crate) fn bind_compiled_writer(
         uuid_bytes(task.task_key.high(), task.task_key.low()),
         0,
     );
-    let (_, query_expire) = query_expire_durations(Some(task.query_options));
-    let request_context = ConnectorRequestContext::try_new(
-        Instant::now() + query_expire,
-        task.stop.clone(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    )
-    .map(|context| context.with_storage_resolver(task.runtime.storage_resolver()))
-    .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
+    let request_context = task
+        .query_options
+        .connector_request_context(task.stop.clone())
+        .map(|context| context.with_storage_resolver(task.runtime.storage_resolver()))
+        .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
     let execution = ObservedConnectorWriteExecution::new(
         binding.execution(),
         execution_id,
         node_id,
         Arc::new({
-            let observer = NativeConnectorWriteObservationPort::new(task.backend_process_id);
+            let observer = BackendConnectorWriteObservationPort::new(task.backend_process_id);
             #[cfg(novarocks_dev_controls)]
             let observer = if let Some(controls) = task.test_controls.as_ref() {
                 observer.with_test_controls(Arc::clone(controls))
@@ -545,7 +536,7 @@ pub(crate) fn bind_compiled_finish(
     Ok(finish)
 }
 
-/// The 16-byte form of a native `(high, low)` identity, in the same big-endian
+/// The 16-byte form of an RPC `(high, low)` identity, in the same big-endian
 /// halves its UUID rendering uses.
 const fn uuid_bytes(high: i64, low: i64) -> [u8; 16] {
     let high = high.to_be_bytes();

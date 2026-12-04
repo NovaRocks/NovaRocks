@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native encoding of the Worker dynamic-filter feedback loop.
+//! encoding of the Worker dynamic-filter feedback loop.
 //!
 //! A runtime-filter channel that reduces to a terminal logical domain has one
 //! thing left to do with it: tell the frontend, so the frontend's connector
@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
 use novarocks_execution_contract::task_execution::domain::DomainVersion;
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_proto_models::filter;
+use novarocks_proto::filter;
 use novarocks_task_codec::domain::wire_task_dynamic_filter;
 
 use novarocks_worker::runtime_filter::domain::{
@@ -70,10 +70,10 @@ pub struct TaskRuntimeFilterFeedbackEgress {
     /// cursor is per task, so the version has to be per task as well.
     next_version: AtomicU64,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<std::sync::Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<std::sync::Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     observation_controls:
-        Option<std::sync::Arc<crate::test_observation_controls::NativeObservationControls>>,
+        Option<std::sync::Arc<crate::test_observation_controls::BackendObservationControls>>,
 }
 
 impl TaskRuntimeFilterFeedbackEgress {
@@ -93,7 +93,7 @@ impl TaskRuntimeFilterFeedbackEgress {
     pub fn with_observation_controls(
         mut self,
         controls: Option<
-            std::sync::Arc<crate::test_observation_controls::NativeObservationControls>,
+            std::sync::Arc<crate::test_observation_controls::BackendObservationControls>,
         >,
     ) -> Self {
         self.observation_controls = controls;
@@ -103,7 +103,7 @@ impl TaskRuntimeFilterFeedbackEgress {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
-        controls: std::sync::Arc<crate::test_controls::NativeTestControls>,
+        controls: std::sync::Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
         self.test_controls = Some(controls);
         self
@@ -183,7 +183,7 @@ impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
         }
         let envelope = filter::RuntimeFilterEnvelope {
             kind: kind as i32,
-            query_id: Some(novarocks_proto_models::common::UniqueId {
+            query_id: Some(novarocks_proto::common::UniqueId {
                 hi: query_id.high(),
                 lo: query_id.low(),
             }),
@@ -232,7 +232,7 @@ impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
 
 #[cfg(novarocks_dev_controls)]
 struct FeedbackCommittedNotice {
-    controls: std::sync::Arc<crate::test_observation_controls::NativeObservationControls>,
+    controls: std::sync::Arc<crate::test_observation_controls::BackendObservationControls>,
     carrier: TaskIdentity,
     channel: RuntimeFilterChannelId,
 }
@@ -254,7 +254,7 @@ impl novarocks_worker::TaskDynamicFilterCommittedNotice for FeedbackCommittedNot
 /// exactly the defect this loop had.
 #[cfg(novarocks_dev_controls)]
 fn emit_advertised_marker(
-    controls: Option<&crate::test_observation_controls::NativeObservationControls>,
+    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
     carrier: TaskIdentity,
     channel_id: RuntimeFilterChannelId,
     version: DomainVersion,
@@ -270,7 +270,7 @@ fn emit_advertised_marker(
         Ok(Some(observer)) => observer,
         Ok(None) => return,
         Err(error) => {
-            eprintln!("Native filter observation rejected: {error}");
+            eprintln!("runtime filter observation rejected: {error}");
             return;
         }
     };
@@ -297,14 +297,12 @@ mod tests {
 
     use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_proto_models::filter;
+    use novarocks_proto::filter;
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
 
-    use crate::backend_task_execution::tests::node_fixture::{
-        NativeNodePreparation, PreparationStop,
-    };
+    use crate::backend_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
     use novarocks_worker::runtime_filter::domain::{
         BackendFrontendFeedbackOutcome, BackendFrontendFeedbackPublication,
         BackendFrontendFeedbackSink, BackendMaterializationOwner,
@@ -336,7 +334,7 @@ mod tests {
         // internal invariant violation, so a wrong tag or a wrong message type
         // here would make every real fetch fail rather than degrade.
         let identity = identity();
-        let status = NativeNodePreparation::new(identity);
+        let status = RpcNodePreparation::new(identity);
         let egress = TaskRuntimeFilterFeedbackEgress::new(identity, status.dynamic_filter_writer());
 
         egress.try_publish(
@@ -389,7 +387,7 @@ mod tests {
         // first reduction must not both claim version one -- the second would
         // be at or below the cursor and never fetched.
         let identity = identity();
-        let status = NativeNodePreparation::new(identity);
+        let status = RpcNodePreparation::new(identity);
         let egress = TaskRuntimeFilterFeedbackEgress::new(identity, status.dynamic_filter_writer());
 
         egress.try_publish(
@@ -436,7 +434,7 @@ mod tests {
         // payload, so advertising onto one would promise a fetch that can
         // never be served. The frontend widens the channel instead.
         let identity = identity();
-        let status = NativeNodePreparation::new(identity);
+        let status = RpcNodePreparation::new(identity);
         let writer = status.dynamic_filter_writer();
         // Cancellation and physical preparation return go through the actual
         // Node. The old publisher's weak writer cannot reopen its terminal
@@ -444,7 +442,7 @@ mod tests {
         status.stop(PreparationStop::Cancel(
             novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
         ));
-        NativeNodePreparation::release_participation(std::slice::from_ref(&status));
+        RpcNodePreparation::release_participation(std::slice::from_ref(&status));
         assert!(
             status
                 .wait_status(|current| current.is_terminal())

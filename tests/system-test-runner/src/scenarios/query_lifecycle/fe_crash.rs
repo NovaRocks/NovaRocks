@@ -142,9 +142,9 @@ impl FrontendCrash {
             "original-roles.json",
             &json!({
                 "frontend_launch": roles.frontend_launch,
-                "frontend_native": roles.frontend_native,
+                "frontend_native": roles.frontend,
                 "backend_launches": roles.backend_launches,
-                "backend_native": roles.backend_native.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "backend_native": roles.backend.iter().map(ToString::to_string).collect::<Vec<_>>(),
             }),
         )?;
         let selected = self.intent.take(0)?;
@@ -161,7 +161,7 @@ impl FrontendCrash {
         let session_settings = if self.retained_build {
             settings(true, 120)
         } else {
-            vec!["SET SESSION query_timeout = 120".into()]
+            vec!["SET SESSION query_max_run_time = '120s'".into()]
         };
         let mut query = QueryJob::start(context, selected, session_settings)?;
         let ready_deadline = (Instant::now() + READY_LIMIT).min(context.deadline());
@@ -385,9 +385,9 @@ impl Scenario for FrontendCrash {
 
 struct OriginalRoles {
     frontend_launch: ProcessLaunchIdentity,
-    frontend_native: String,
+    frontend: String,
     backend_launches: Vec<ProcessLaunchIdentity>,
-    backend_native: Vec<BackendProcessId>,
+    backend: Vec<BackendProcessId>,
 }
 
 impl OriginalRoles {
@@ -395,18 +395,18 @@ impl OriginalRoles {
         let (frontend, backends) = context.process_launch_identities();
         let frontend_launch = frontend.clone();
         let backend_launches = backends.to_owned();
-        let frontend_native = context
+        let frontend = context
             .handle()
             .authenticated_role_process(RoleSlot::Frontend)?
             .process_id;
-        let backend_native = (0..REQUIRED_BACKENDS)
+        let backend = (0..REQUIRED_BACKENDS)
             .map(|index| context.handle().backend_process_id(index))
             .collect::<Result<Vec<_>>>()?;
         let roles = Self {
             frontend_launch,
-            frontend_native,
+            frontend,
             backend_launches,
-            backend_native,
+            backend,
         };
         context.recheck_live_process_launch_identities()?;
         roles.recheck_backends(context)?;
@@ -425,8 +425,8 @@ impl OriginalRoles {
                 .authenticated_role_process(RoleSlot::Backend(index))?
                 .backend_process()?;
             ensure!(
-                current == self.backend_native[index],
-                "BE[{index}] Native process differs from the original launch"
+                current == self.backend[index],
+                "BE[{index}] Process differs from the original launch"
             );
         }
         Ok(())
@@ -475,8 +475,8 @@ fn witness_readiness(
     let mut execution = None::<QueryExecutionId>;
     let mut renewals = Vec::with_capacity(REQUIRED_BACKENDS);
     let mut logs = Vec::with_capacity(REQUIRED_BACKENDS);
-    for (index, backend) in roles.backend_native.iter().enumerate() {
-        let Some(binding) = context.handle().selected_native_observation_binding(
+    for (index, backend) in roles.backend.iter().enumerate() {
+        let Some(binding) = context.handle().selected_execution_observation_binding(
             index,
             ObservationAction::TaskProtocol.as_str(),
             token,
@@ -497,9 +497,8 @@ fn witness_readiness(
         let execution = execution_text(id);
         let backend = backend.to_string();
         let log = context.handle().be_stdout_contents(index, usize::MAX)?;
-        let same_participation = |fields: &Fields<'_>| {
-            same_identity(fields, &execution, &roles.frontend_native, &backend)
-        };
+        let same_participation =
+            |fields: &Fields<'_>| same_identity(fields, &execution, &roles.frontend, &backend);
         let established = log.lines().any(|line| {
             marker_fields(line, PARTICIPATION_ESTABLISH_APPLIED)
                 .is_some_and(|fields| same_participation(&fields))
@@ -528,8 +527,7 @@ fn witness_readiness(
     let execution = execution_text(execution.context("missing original execution identity")?);
     let join = match join_streams {
         Some([build, probe]) => {
-            let Some(join) = witness_join(&logs, &execution, &roles.backend_native, build, probe)?
-            else {
+            let Some(join) = witness_join(&logs, &execution, &roles.backend, build, probe)? else {
                 return Ok(None);
             };
             Some(join)
@@ -595,7 +593,7 @@ fn await_offline_convergence(
                 probe_complete = true;
             }
         }
-        for (index, backend) in roles.backend_native.iter().enumerate() {
+        for (index, backend) in roles.backend.iter().enumerate() {
             if completed[index] {
                 continue;
             }
@@ -618,7 +616,7 @@ fn await_offline_convergence(
             completed[index] = verify_lease_pair(
                 &records,
                 &ready.execution,
-                &roles.frontend_native,
+                &roles.frontend,
                 &backend.to_string(),
             )?;
         }

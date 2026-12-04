@@ -39,11 +39,11 @@ pub(super) fn verify(
     objects: &S3WriteFault,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    let artifact = context.scenario_root().join("distinct-present-native");
+    let artifact = context.scenario_root().join("distinct-present");
     fs::create_dir(&artifact)?;
     for command in [
-        "SET SESSION enable_global_runtime_filter = false".to_owned(),
-        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        "SET SESSION enable_dynamic_filtering = false".to_owned(),
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
             "CREATE TABLE {FULL_SOURCE} (k BIGINT, operand BIGINT, ballast VARBINARY) WITH (format_version=3, partitioning=ARRAY['k'])"
         ),
@@ -192,7 +192,7 @@ pub(super) fn verify(
         context,
         &mut sql,
         &refresh,
-        "execute native nonempty DISTINCT scope with optional RF off",
+        "execute nonempty DISTINCT scope with optional RF off",
     );
     let actual_files = objects.events();
     let refresh_trace = &actual_files[object_start..];
@@ -240,14 +240,14 @@ pub(super) fn verify(
         .filter(|line| line.contains(MV_AGGREGATE_SCOPE_RESOLVED))
         .collect();
     let [resolution] = resolutions.as_slice() else {
-        bail!("the exact native producer did not close its required Scope once: {resolutions:?}");
+        bail!("the exact producer did not close its required Scope once: {resolutions:?}");
     };
     ensure!(
         strict_replay_marker_field(resolution, "present") == Some("true")
             && ["execution_id", "task", "channel"]
                 .into_iter()
                 .all(|field| strict_replay_marker_field(resolution, field).is_some()),
-        "the required native scope was not authenticated as Present: {resolution}"
+        "the required scope was not authenticated as Present: {resolution}"
     );
 
     require_content_commit_count(t_start, proxy.mutation_counts("ns", &state), 1)?;
@@ -359,7 +359,7 @@ fn calibrate(
     let reads = data_requests(&actual[start..], metadata, S3Operation::Get)?;
     ensure!(
         files.iter().all(|path| reads.contains(path.as_str())),
-        "native S3 calibration missed known history for k={key}: expected={files:?}, observed={reads:?}"
+        "S3 calibration missed known history for k={key}: expected={files:?}, observed={reads:?}"
     );
     Ok(())
 }
@@ -407,7 +407,7 @@ fn independent_manifests(
                     && integral_k_paths(&spark_appended) == integral_k_paths(appended)
                     && hot_bytes == quoted_bytes
                     && cold_bytes > hot_bytes,
-                "the exact native To quote or file calibration disagrees with pinned Spark manifests: witness={witness}"
+                "the exact To quote or file calibration disagrees with pinned Spark manifests: witness={witness}"
             );
             Ok((
                 (),

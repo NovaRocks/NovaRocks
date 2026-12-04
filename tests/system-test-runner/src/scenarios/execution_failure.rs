@@ -21,8 +21,8 @@ use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use crate::scenarios::{
-    native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
     query_lifecycle::{await_resource_convergence, resource_snapshot},
+    sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
@@ -30,16 +30,18 @@ use novarocks_cluster_harness::{
     QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
 use novarocks_execution_contract::failure::{
-    FailureClass, FailureEvidence, FailureFact, ResourceDimension, ResourceScope, domain,
+    FailureClass, FailureEvidence, FailureFact, ResourceDimension, ResourceScope, memory_reason,
 };
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
+mod heterogeneous;
+
 const BACKENDS: usize = 3;
-// The finite UNION ALL uses real compiled Native preparation. The hint is
-// statement-scoped; neither subsequent query inherits its one-byte hard limit.
-const RESOURCE_SQL: &str = "WITH SESSION query_mem_limit = 1 SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT 17 AS v UNION ALL SELECT 19) t ORDER BY v";
+// The finite UNION ALL uses real compiled Preparation. The hint is
+// statement-scoped; subsequent queries keep their original node limits.
+const RESOURCE_SQL: &str = "WITH SESSION query_max_memory_per_node = '0B' SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT 17 AS v UNION ALL SELECT 19) t ORDER BY v";
 pub(super) const NEXT_SQL: &str =
     "SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT 17 AS v UNION ALL SELECT 19) t ORDER BY v";
 pub(super) const INDEPENDENT_SQL: &str = "SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT TRUE AS v UNION ALL SELECT TRUE) t ORDER BY v";
@@ -48,11 +50,16 @@ const LOW_JOIN_LIMIT: u64 = 24 * 1024 * 1024;
 const HIGH_JOIN_LIMIT: u64 = 48 * 1024 * 1024;
 
 fn multi_task_sql(limit: u64) -> String {
-    format!("WITH SESSION pipeline_dop = 4, query_mem_limit = {limit} {MULTI_TASK_QUERY}")
+    format!(
+        "WITH SESSION novarocks_pipeline_dop = 4, query_max_memory_per_node = '{limit}B' {MULTI_TASK_QUERY}"
+    )
 }
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![Box::new(ResourceRecoveryPolicy::default())]
+    vec![
+        Box::new(ResourceRecoveryPolicy::default()),
+        Box::new(heterogeneous::NodeQueryLimits::default()),
+    ]
 }
 
 #[derive(Default)]
@@ -172,13 +179,7 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
                     check_join_columns,
                 )?;
                 let error: TrinoError = serde_json::from_value(observed["error"].clone())?;
-                ensure!(
-                    error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
-                        && error
-                            .message
-                            .starts_with("[query.execution.resource_exhausted] "),
-                    "distributed JOIN changed its typed resource rejection: {error:?}"
-                );
+                assert_node_query_memory_error(&error)?;
                 write_artifact(context, "rejection-join-error.json", &observed)?;
             }
             let terminal = context
@@ -187,7 +188,7 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
             if healthy {
                 assert_healthy_terminal(&terminal)?;
             } else {
-                assert_query_work_limit(&terminal, limit)?;
+                assert_node_query_memory_terminal(&terminal, limit)?;
             }
             let inventory = prepared_join_tasks(context, &selected, &terminal)?;
             write_artifact(
@@ -247,7 +248,7 @@ fn prepared_join_tasks(
     let mut multiple_tasks = false;
     for index in 0..BACKENDS {
         let owner = context.handle();
-        let binding = owner.selected_native_observation_binding(
+        let binding = owner.selected_execution_observation_binding(
             index,
             ObservationAction::TaskProtocol.as_str(),
             &selected.token,
@@ -325,7 +326,7 @@ pub(super) fn run_rejection_policy(
 ) -> Result<()> {
     ensure!(
         context.handle().be_count() == BACKENDS,
-        "execution rejection requires native 1FE+3BE"
+        "execution rejection requires 1FE+3BE"
     );
     let baseline = resource_snapshot(context)?;
     ensure!(
@@ -439,18 +440,19 @@ fn run_rejection_body(
     drop(pending);
     write_artifact(context, "rejection-original-error.json", &observed)?;
     let error: TrinoError = serde_json::from_value(observed["error"].clone())?;
-    let sql_code = match expected_class {
-        FailureClass::Resource => "query.execution.resource_exhausted",
-        FailureClass::Representation => "query.execution.representation",
+    match expected_class {
+        FailureClass::Resource => assert_node_query_memory_error(&error)?,
+        FailureClass::Representation => ensure!(
+            error.error_code == 131072
+                && error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
+                && error.error_type == "INSUFFICIENT_RESOURCES"
+                && error
+                    .message
+                    .starts_with("[query.execution.representation] "),
+            "original representation rejection changed typed Trino identity: {error:?}"
+        ),
         _ => anyhow::bail!("unsupported original rejection class"),
-    };
-    ensure!(
-        error.error_code == 131072
-            && error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
-            && error.error_type == "INSUFFICIENT_RESOURCES"
-            && error.message.starts_with(&format!("[{sql_code}] ")),
-        "original rejection changed typed Trino identity: {error:?}"
-    );
+    }
     let terminal = context
         .handle()
         .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
@@ -466,16 +468,16 @@ fn run_rejection_body(
             .is_some_and(|fact| fact.class() == expected_class),
         "public rejection class differs from the authoritative original failure"
     );
-    let mut native_observations = Vec::new();
+    let mut execution_observations = Vec::new();
     let mut replacement_observed = false;
     for index in 0..BACKENDS {
-        let first = context.handle().selected_native_observation_binding(
+        let first = context.handle().selected_execution_observation_binding(
             index,
             novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
             &resource.token,
             Some(1),
         )?;
-        let replacement = context.handle().selected_native_observation_binding(
+        let replacement = context.handle().selected_execution_observation_binding(
             index,
             novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
             &resource.token,
@@ -487,13 +489,13 @@ fn run_rejection_body(
                 json!({"backend_index":binding.backend_index,"backend_process_id":binding.backend_process_id,
                 "query_id_hi":binding.query_id_hi,"query_id_lo":binding.query_id_lo,"attempt_id":binding.attempt_id})
             };
-        native_observations.push(json!({"backend_index":index,
+        execution_observations.push(json!({"backend_index":index,
             "original_attempt":first.map(binding_json),"replacement_attempt":replacement.map(binding_json)}));
     }
     write_artifact(
         context,
-        "rejection-native-attempts.json",
-        &json!(native_observations),
+        "rejection-attempts.json",
+        &json!(execution_observations),
     )?;
     ensure!(
         !replacement_observed,
@@ -548,7 +550,7 @@ fn run_rejection_body(
         "rejection-independent-terminal.json",
         &terminal_json(&other_terminal),
     )?;
-    context.action("verified explicit-session next statement and independent Native query returned exact typed rows after rejection");
+    context.action("verified explicit-session next statement and independent Query returned exact typed rows after rejection");
     Ok(())
 }
 
@@ -705,10 +707,13 @@ fn observe_zero_row_failure_with_columns(
 }
 
 fn assert_resource_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
-    assert_query_work_limit(terminal, 1)
+    assert_node_query_memory_terminal(terminal, 0)
 }
 
-fn assert_query_work_limit(terminal: &QueryLifecycleStructuredSnapshot, limit: u64) -> Result<()> {
+fn assert_node_query_memory_terminal(
+    terminal: &QueryLifecycleStructuredSnapshot,
+    limit: u64,
+) -> Result<()> {
     ensure!(
         terminal.execution_id.is_some() && terminal.attempt_id == 1,
         "hard-limit rejection did not retain the original attempt"
@@ -716,7 +721,7 @@ fn assert_query_work_limit(terminal: &QueryLifecycleStructuredSnapshot, limit: u
     let fact = terminal
         .failure_fact
         .context("selected terminal omitted the authoritative canonical failure fact")?;
-    assert_query_work_limit_fact(fact, limit)?;
+    assert_node_query_memory_fact(fact, limit)?;
     ensure!(
         terminal.worker_participations_converged,
         "selected attempt did not obtain actual Worker context convergence"
@@ -724,37 +729,42 @@ fn assert_query_work_limit(terminal: &QueryLifecycleStructuredSnapshot, limit: u
     Ok(())
 }
 
-pub(super) fn assert_query_work_limit_fact(fact: FailureFact, limit: u64) -> Result<()> {
+pub(super) fn assert_node_query_memory_error(error: &TrinoError) -> Result<()> {
+    ensure!(
+        error.error_code == 131079
+            && error.error_name == "EXCEEDED_LOCAL_MEMORY_LIMIT"
+            && error.error_type == "INSUFFICIENT_RESOURCES"
+            && error
+                .message
+                .starts_with("[query.execution.exceeded_local_memory_limit] "),
+        "original node query limit changed typed Trino identity: {error:?}"
+    );
+    Ok(())
+}
+
+pub(super) fn assert_node_query_memory_fact(fact: FailureFact, limit: u64) -> Result<()> {
     ensure!(
         fact.class() == FailureClass::Resource
             && fact.evidence() == FailureEvidence::Originating
-            && fact.reason().domain() == domain::MEMORY.get()
-            && fact.reason().code() == 1,
-        "selected failure was not the original query Work hard limit: {fact:?}"
-    );
-    ensure!(
-        fact.row_position().is_none() && fact.representation().is_none(),
-        "Work limit acquired invented row or representation facts"
+            && fact.reason() == memory_reason::NODE_QUERY_LIMIT,
+        "selected failure was not the original node query hard limit: {fact:?}"
     );
     let resource = fact
         .resource()
-        .context("original Work limit omitted resource facts")?;
+        .context("node query limit omitted resource facts")?;
     ensure!(
-        resource.dimension == ResourceDimension::Bytes
-            && resource.limit == Some(limit)
-            && resource.committed.is_some_and(|bytes| bytes > limit),
-        "actual hard-limit measurements were not preserved: {resource:?}"
-    );
-    ensure!(
-        resource.request_scope == Some(ResourceScope::Query)
+        fact.row_position().is_none()
+            && fact.representation().is_none()
+            && resource.request_scope == Some(ResourceScope::Request)
             && resource.constraint_scope == Some(ResourceScope::Query)
+            && resource.dimension == ResourceDimension::Bytes
+            && resource.limit == Some(limit)
             && resource.live.is_none()
-            && match (resource.requested, resource.required_growth) {
-                (Some(requested), Some(growth)) => requested > 0 && growth > 0,
-                (None, None) => true,
-                _ => false,
-            },
-        "Work limit lost the exact scope or the request's presence: {resource:?}"
+            && resource.requested.is_some_and(|bytes| bytes > 0)
+            && matches!((resource.committed, resource.required_growth),
+                (Some(committed), Some(growth)) if growth > 0
+                    && u128::from(committed) + u128::from(growth) > u128::from(limit)),
+        "node query refusal lost the original commitment and requested growth: {resource:?}"
     );
     Ok(())
 }
@@ -785,7 +795,7 @@ pub(super) fn assert_text_rows(observed: &StatementResult, expected: &[&str]) ->
     Ok(())
 }
 
-fn terminal_json(terminal: &QueryLifecycleStructuredSnapshot) -> Value {
+pub(super) fn terminal_json(terminal: &QueryLifecycleStructuredSnapshot) -> Value {
     json!({
         "execution_id": terminal.execution_id,
         "process_namespace": terminal.process_namespace,

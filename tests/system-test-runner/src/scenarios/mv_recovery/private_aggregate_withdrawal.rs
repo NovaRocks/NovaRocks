@@ -18,7 +18,7 @@
 use super::private_aggregate::{publication_points, state_binding, summary};
 use super::*;
 use crate::scenarios::mv_uea7_documents::wire::{proto_fields, record};
-use crate::scenarios::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use crate::scenarios::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use novarocks_cluster_harness::publication_catalog::{
     CatalogRequestEvent, CatalogRequestObservation,
 };
@@ -983,7 +983,7 @@ fn compare_visible(
         "read the actual aggregate result bag",
     )?;
     let mut oracle_session = connect(context)?;
-    oracle_session.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    oracle_session.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let oracle = query(
         context,
         &mut oracle_session,

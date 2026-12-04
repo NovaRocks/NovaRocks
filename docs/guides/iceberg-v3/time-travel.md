@@ -31,8 +31,8 @@ under the License.
 | 快照保留期读侧拒绝（拿过期 snapshot 报错） | ❌ | |
 
 实现入口：
-- `novarocks/sql/src/analyzer/iceberg_ref.rs`（IcebergRefBinding 解析与校验）
-- `novarocks/parser/src/parser/relation.rs`（typed grammar 保留 `FOR VERSION AS OF '<string>'`）
+- `novarocks/sql/planner/src/analyzer/iceberg_ref.rs`（IcebergRefBinding 解析与校验）
+- `novarocks/sql/parser/src/parser/relation.rs`（typed grammar 保留 `FOR VERSION AS OF '<string>'`）
 - `src/connector/iceberg/read.rs`（`build_read_snapshot_at` 按 snapshot_id 加载历史 schema）
 
 ---
@@ -83,7 +83,7 @@ SELECT * FROM t FOR VERSION AS OF 'dev';        -- 一个 branch
 SELECT * FROM t FOR VERSION AS OF 'release_v1'; -- 一个 tag
 ```
 
-> native typed parser 直接保留 `FOR VERSION AS OF '<ref>'` 的字符串字面量；analyzer 随后将它解析为 Iceberg branch 或 tag，而不经过文本重写。
+> Trino SQL parser 直接保留 `FOR VERSION AS OF '<ref>'` 的字符串字面量；analyzer 随后将它解析为 Iceberg branch 或 tag，而不经过文本重写。
 
 ## ✅ 跨 ref 自连接（多版本对比）
 

@@ -20,9 +20,9 @@
 use std::sync::Arc;
 
 use arrow_schema::{DataType as D, TimeUnit};
-use novarocks_result_contract::{
-    FrozenRootOutput, NativeRenderType as N, OpaqueRenderType as O, RenderField,
-    RenderTimeUnit as U, RootContractError, RootOutputContract, RootProfileV1,
+use novarocks_result_types::{
+    FrozenRootOutput, OpaqueRenderType as O, RenderField, RenderTimeUnit as U, RenderType as N,
+    RootContractError, RootOutputContract, RootProfileV1,
 };
 
 use crate::{TypedValueBinding, ValueKind, ValueLogicalType as V, ValueTypeRef};
@@ -134,7 +134,7 @@ fn matches_field(
         return false;
     }
     *nodes -= 1;
-    match (&field.native_type, value.kind()) {
+    match (&field.render_type, value.kind()) {
         (N::Temporal(expected), ValueKind::Temporal(actual)) => *expected == (*actual).into(),
         (N::String, ValueKind::String) | (N::Binary, ValueKind::Binary) => true,
         (N::BoundedCharacter(render), ValueKind::BoundedCharacter(input)) => render == input,
@@ -213,7 +213,7 @@ fn matches_field(
 mod tests {
     use super::*;
     use crate::{ValueField, ValueLayout, ValueTypeStorageHold, ValueTypeStorageLifetime};
-    use novarocks_result_contract::{
+    use novarocks_result_types::{
         ClientRenderSchema, NamedRenderField, RenderColumn, RenderPresentation, RootProfileId,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -252,11 +252,11 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
-    fn field(native_type: N, nullable: bool) -> RenderField {
+    fn field(render_type: N, nullable: bool) -> RenderField {
         RenderField {
             presentation: RenderPresentation::TrinoValue,
             nullable,
-            native_type,
+            render_type,
         }
     }
     fn contract(field: RenderField) -> Arc<RootOutputContract> {
@@ -264,8 +264,8 @@ mod tests {
             RootProfileId::V1,
             FrozenRootOutput::ClientRows(
                 ClientRenderSchema::try_new(
-                    novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                        novarocks_result_contract::TrinoJsonFacts {
+                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                        novarocks_result_types::TrinoJsonFacts {
                             parametric_datetime: true,
                             parametric_interval: false,
                             variant: true,
@@ -345,8 +345,8 @@ mod tests {
         );
         assert_eq!(
             ClientRenderSchema::try_new(
-                novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_contract::TrinoJsonFacts {
+                novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                    novarocks_result_types::TrinoJsonFacts {
                         parametric_datetime: true,
                         parametric_interval: false,
                         variant: true,
@@ -363,7 +363,7 @@ mod tests {
                 1,
             )
             .unwrap_err(),
-            novarocks_result_contract::RootContractError::UnsupportedRenderType
+            novarocks_result_types::RootContractError::UnsupportedRenderType
         );
     }
 

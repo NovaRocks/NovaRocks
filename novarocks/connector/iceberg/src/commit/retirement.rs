@@ -343,7 +343,7 @@ mod tests {
         let crate::commit::dependency::Verdict::ValidationConflict(failure) = verdict else {
             panic!("a retirement cannot move to a different main");
         };
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
         };
         assert_eq!(
@@ -355,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovered_retirement_checks_explicit_history_and_keeps_its_main_condition() {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
         };
 

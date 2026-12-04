@@ -33,7 +33,7 @@ use novarocks_execution_contract::{
     CreateTask, TaskCreationInput, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_worker_protocol::creation::{AdmissionRefusal, CreationCost, PayloadId};
+use novarocks_worker_decisions::creation::{AdmissionRefusal, CreationCost, PayloadId};
 use std::{
     any::Any,
     mem::ManuallyDrop,
@@ -119,8 +119,8 @@ pub(crate) struct InputDisposalJob {
 pub(crate) enum LoaderOutcome {
     Loaded {
         result: Box<Result<CreationCost, AdmissionRefusal>>,
-        shape: novarocks_worker_protocol::participation::TaskShape,
-        initial_domains: Vec<novarocks_worker_protocol::domain::TaskDomainInput>,
+        shape: novarocks_worker_decisions::participation::TaskShape,
+        initial_domains: Vec<novarocks_worker_decisions::domain::TaskDomainInput>,
     },
     Canceled,
     StartRefused(ExitCustodyError),
@@ -240,7 +240,7 @@ impl LoaderCustody {
         if cleanup.is_completed()
             || !self.0.scope.same_scope(&self.0.input_scope)
             || !matches!(cleanup.effect(), WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::DisposeLoadedInput { task, payload }
+                novarocks_worker_decisions::participation::ParticipationEffect::DisposeLoadedInput { task, payload }
             ) if *task == self.0.task && *payload == self.0.payload)
         {
             return Err((ActorTurnError::PublicationTargetMismatch, cleanup));
@@ -451,7 +451,7 @@ impl LoaderJob {
                         // Neutral projection belongs to the same admitted loader call.
                         // Codec getters never run on a metadata poller.
                         use novarocks_execution_contract::TaskDomainUpdate;
-                        use novarocks_worker_protocol::{
+                        use novarocks_worker_decisions::{
                             domain::TaskDomainInput, participation::TaskShape,
                         };
                         let descriptor = sources.request.descriptor();

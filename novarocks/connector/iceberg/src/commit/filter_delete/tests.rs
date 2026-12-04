@@ -815,7 +815,7 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
 
 #[tokio::test]
 async fn partition_replace_rejects_live_files_with_only_historical_partition_proof() {
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };
     use novarocks_spi::connector::MvExactPartitionTransform;

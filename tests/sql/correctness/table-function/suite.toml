@@ -20,22 +20,22 @@ fixture_catalogs = ["ice_hadoop"]
 
 [impact]
 paths = [
-    "novarocks/functions/src/evaluation.rs",
-    "novarocks/functions/src/kernel_input.rs",
-    "novarocks/expression-contract/**",
-    "novarocks/expression/**",
-    "novarocks/execution/src/exec/operators/compiled_table_function.rs",
-    "novarocks/execution/src/exec/node/table_function.rs",
-    "novarocks/local-compiler/src/table_function.rs",
-    "novarocks/functions/src/table_call.rs",
-    "novarocks/functions/src/table_kernel.rs",
-    "novarocks/functions/src/builtin/table_unnest*.rs",
-    "novarocks/functions/src/array_projection.rs",
-    "novarocks/functions/src/selected_copy.rs",
-    "novarocks/functions/src/selected_copy/guarded_nested.rs",
-    "novarocks/functions/src/arrow_result_custody.rs",
-    "novarocks/functions/src/array_backing_geometry.rs",
-    "novarocks/functions/src/source_custody_resources.rs",
+    "novarocks/scalar/functions/src/evaluation.rs",
+    "novarocks/scalar/functions/src/kernel_input.rs",
+    "novarocks/scalar/expression-types/**",
+    "novarocks/scalar/expression/**",
+    "novarocks/execution/kernel/src/exec/operators/compiled_table_function.rs",
+    "novarocks/execution/kernel/src/exec/node/table_function.rs",
+    "novarocks/execution/local-compiler/src/table_function.rs",
+    "novarocks/scalar/functions/src/table_call.rs",
+    "novarocks/scalar/functions/src/table_kernel.rs",
+    "novarocks/scalar/functions/src/builtin/table_unnest*.rs",
+    "novarocks/scalar/functions/src/array_projection.rs",
+    "novarocks/scalar/functions/src/selected_copy.rs",
+    "novarocks/scalar/functions/src/selected_copy/guarded_nested.rs",
+    "novarocks/scalar/functions/src/arrow_result_custody.rs",
+    "novarocks/scalar/functions/src/array_backing_geometry.rs",
+    "novarocks/scalar/functions/src/source_custody_resources.rs",
 ]
 
 [reuse]

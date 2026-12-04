@@ -288,7 +288,6 @@ impl PageSourceFileMetrics {
 /// different physical reader behavior.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub struct ConnectorPageSourceProviderOptions {
-    pub enable_parquet_reader_page_index: bool,
     /// Frozen query policy for external file reads. The connector maps these
     /// neutral values to its local cache implementation without accepting
     /// cache state or credentials from the coordinator.

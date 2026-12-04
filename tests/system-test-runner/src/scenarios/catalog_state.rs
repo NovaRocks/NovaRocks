@@ -211,11 +211,11 @@ impl Scenario for CatalogDropBlockedByMv {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         let mut declaration = super::declarations::for_module("catalog_state", self.name(), true);
         declaration.basis = Some(
-            "Two native 1FE+3BE deployments use the same private rest-mv catalog and absolute local warehouse. A static peer creates the MV. The development catalog refreshes it, survives the MV reference rejection, and drops after SQL cleanup.",
+            "Two 1FE+3BE deployments use the same private rest-mv catalog and absolute local warehouse. A static peer creates the MV. The development catalog refreshes it, survives the MV reference rejection, and drops after SQL cleanup.",
         );
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
-            detail: "requires private local-warehouse rest-mv and two native 1FE+3BE deployments",
+            detail: "requires private local-warehouse rest-mv and two 1FE+3BE deployments",
         });
         declaration
     }
@@ -504,9 +504,9 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let count = context.handle().be_count();
     ensure!(
         count == REQUIRED_BACKENDS,
-        "{} requires native 1FE+3BE, received 1FE+{count}BE",
+        "{} requires 1FE+3BE, received 1FE+{count}BE",
         context.name()
     );
-    context.action("verified native 1FE+3BE topology");
+    context.action("verified 1FE+3BE topology");
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Wire conversion for transport-neutral lifecycle identities.
 
-use novarocks_proto_models::{common, novarocks};
+use novarocks_proto::{common, novarocks};
 pub use novarocks_types::{AttemptId, QueryExecutionId};
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
@@ -54,7 +54,7 @@ mod tests {
         AttemptId, QueryExecutionId, decode_query_execution_id, encode_query_execution_id,
     };
     use crate::ProtocolErrorKind;
-    use novarocks_proto_models::{common, novarocks};
+    use novarocks_proto::{common, novarocks};
     use novarocks_types::QueryId;
 
     #[test]

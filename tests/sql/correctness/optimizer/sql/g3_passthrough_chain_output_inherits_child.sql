@@ -28,7 +28,7 @@ INSERT INTO ${case_db}.g3_pt_a VALUES ROW(1, 10), ROW(2, 20);
 INSERT INTO ${case_db}.g3_pt_b VALUES ROW(1, 100), ROW(2, 200);
 ANALYZE ${case_db}.g3_pt_a;
 ANALYZE ${case_db}.g3_pt_b;
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, SUM(a.v + b.w) AS s
 FROM ${case_db}.g3_pt_a a
 INNER JOIN ${case_db}.g3_pt_b b ON a.k = b.k

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Immutable Native query-options facts shared by the role-local task hosts.
+//! Immutable query-options facts shared by the role-local task hosts.
 //!
 //! An established query context is the only owner of its query-wide options.
 //! A task carries no copy of them -- its parallelism is the one task-local
@@ -37,7 +37,7 @@ pub struct EstablishedQueryOptions {
 
 /// The content identity of the exact wire options one establish installed.
 pub fn query_options_fingerprint(
-    wire: novarocks_proto_models::novarocks::QueryOptions,
+    wire: novarocks_proto::novarocks::QueryOptions,
 ) -> ContentFingerprint {
     WireContent::new(ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG, wire).fingerprint()
 }
@@ -61,7 +61,7 @@ impl EstablishedQueryOptions {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_proto_models::novarocks::QueryOptions;
+    use novarocks_proto::novarocks::QueryOptions;
 
     use super::query_options_fingerprint;
 
@@ -69,18 +69,18 @@ mod tests {
     fn the_wire_witness_keeps_every_original_field_distinct() {
         let original = QueryOptions {
             pipeline_dop: 8,
-            query_timeout: -1,
+            query_max_run_time_ms: None,
             runtime_filter_wait_timeout_ms: Some(0),
             ..Default::default()
         };
         let mut changed = original;
-        changed.query_timeout = 0;
+        changed.query_max_run_time_ms = Some(0);
         assert_ne!(
             query_options_fingerprint(original),
             query_options_fingerprint(changed),
-            "the wire's -1 and 0 must not collapse through runtime projection"
+            "absent and explicit zero must remain distinct"
         );
-        changed.query_timeout = -1;
+        changed.query_max_run_time_ms = None;
         changed.runtime_filter_wait_timeout_ms = None;
         assert_ne!(
             query_options_fingerprint(original),

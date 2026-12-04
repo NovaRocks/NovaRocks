@@ -44,7 +44,7 @@ use novarocks_execution_contract::{
     TaskConclusionProposal, TaskDescriptor, TaskDomainUpdate, TaskFailurePhase, TaskIdentity,
     TaskOperationId, UpdateTask,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     creation::PayloadId,
     domain::{CredentialInput, CredentialState, ParticipationDomainInput, TaskDomainInput},
     participation::{DomainRefusal, ParticipationCommand, ParticipationEffect, ParticipationInput},

@@ -16,7 +16,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Fixed finite native smoke for the receipt-bound repository Trino tools."""
+"""Fixed finite smoke for the receipt-bound repository Trino tools."""
 from __future__ import annotations
 
 import argparse

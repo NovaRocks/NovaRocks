@@ -941,7 +941,7 @@ mod tests {
     }
 
     #[test]
-    fn native_text_membership_uses_canonical_bytes_across_view_contribute_merge_and_probe() {
+    fn rpc_text_membership_uses_canonical_bytes_across_view_contribute_merge_and_probe() {
         use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
         use crate::runtime_filter::{
             artifact_query::BackendRuntimeFilterArtifactQuery,
@@ -1042,7 +1042,7 @@ mod tests {
             &profile,
             MaterializationAdmission::new(4096),
         ) else {
-            panic!("native membership profile materializes the complete canonical text domain");
+            panic!("membership profile materializes the complete canonical text domain");
         };
         let query = BackendRuntimeFilterArtifactQuery::membership_typed(&bundle, &schema).unwrap();
         assert_eq!(query.data_type(), &DataType::Utf8View);
@@ -1060,7 +1060,7 @@ mod tests {
         )
         .unwrap();
         let RuntimeFilterRowEvaluation::Evaluated { mask, .. } = outcome.evaluation() else {
-            panic!("native text membership artifact is probeable");
+            panic!("text membership artifact is probeable");
         };
         assert_eq!(
             mask.iter().collect::<Vec<_>>(),

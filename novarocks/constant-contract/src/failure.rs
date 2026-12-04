@@ -19,7 +19,7 @@
 use super::ConstantError;
 use arrow_buffer::MutableBufferError;
 use arrow_schema::ArrowError;
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
 };
 use std::{error::Error, fmt, num::NonZeroU16};
@@ -141,7 +141,7 @@ impl Error for ConstantBackingFailure {
 }
 impl FailureProjection for ConstantBackingFailure {
     fn failure_fact(&self) -> FailureFact {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             RepresentationBoundary, RepresentationFacts, RepresentationLayout,
         };
         fact(FailureClass::Representation, 9).with_representation(RepresentationFacts {
@@ -176,7 +176,7 @@ impl Error for ConstantOffsetExtentFailure {}
 
 impl FailureProjection for ConstantOffsetExtentFailure {
     fn failure_fact(&self) -> FailureFact {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             RepresentationBoundary, RepresentationFacts, RepresentationLayout,
         };
         fact(FailureClass::Representation, 13).with_representation(RepresentationFacts {
@@ -212,7 +212,7 @@ impl Error for ConstantMutableBufferFailure {
 
 impl FailureProjection for ConstantMutableBufferFailure {
     fn failure_fact(&self) -> FailureFact {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             RepresentationBoundary, RepresentationFacts, RepresentationLayout, ResourceDimension,
             ResourceFacts,
         };
@@ -321,7 +321,7 @@ impl FailureProjection for crate::ConstantTableError {
 mod tests {
     use super::*;
     use arrow_buffer::{MutableBuffer, alloc::ALIGNMENT};
-    use novarocks_failure_contract::RepresentationBoundary;
+    use novarocks_failure_types::RepresentationBoundary;
     use std::alloc::Layout;
 
     #[test]

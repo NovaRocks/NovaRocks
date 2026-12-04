@@ -23,7 +23,7 @@ use std::cell::Cell;
 use std::num::NonZeroUsize;
 
 use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCredit};
-use novarocks_result_contract::RootProfileV1;
+use novarocks_result_types::RootProfileV1;
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

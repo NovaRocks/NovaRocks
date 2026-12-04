@@ -42,13 +42,13 @@ ANALYZE ${case_db}.t_agg_pd_dis_b;
 -- @result_contains=INNER, eq:
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [a.k])
 -- @result_contains=HASH AGGREGATE (LOCAL, group by: [a.k])
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, SUM(a.v)
 FROM ${case_db}.t_agg_pd_dis_a a
 INNER JOIN ${case_db}.t_agg_pd_dis_b b ON a.k = b.k
 GROUP BY a.k;
 
-SET SESSION disable_optimizer_rules = 'AggregatePushdown';
+SET SESSION novarocks_disable_optimizer_rules = 'AggregatePushdown';
 
 -- With AggregatePushdown disabled: top aggregate only, no partial below join.
 -- @skip_result_check=true
@@ -56,10 +56,10 @@ SET SESSION disable_optimizer_rules = 'AggregatePushdown';
 -- @result_contains=INNER, eq:
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [a.k])
 -- @result_not_contains=sum(sum(a.v))
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, SUM(a.v)
 FROM ${case_db}.t_agg_pd_dis_a a
 INNER JOIN ${case_db}.t_agg_pd_dis_b b ON a.k = b.k
 GROUP BY a.k;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

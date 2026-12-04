@@ -14,13 +14,13 @@
 // KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Explicit native lifecycle coverage for JSON mark joins. The fixed integer
+//! Explicit lifecycle coverage for JSON mark joins. The fixed integer
 //! keys give an independent three-valued oracle; object key order differs on
 //! the two inputs. The existing joined SQL actor owns cancellation and reentry.
 use super::{
     connector::{create_catalog, create_warehouse},
-    native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
     query_lifecycle::{await_resource_convergence, resource_snapshot},
+    sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
     writer_statement_actor::{ReadSessionSettings, WriterActor, retain_write_result},
 };
 use crate::{
@@ -75,7 +75,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 fn selected_sql(case: Case) -> String {
     let (session, rhs) = match case {
         Case::Capacity => (
-            format!("WITH SESSION query_mem_limit = {CAPACITY_BYTES} "),
+            format!("WITH SESSION query_max_memory_per_node = '{CAPACITY_BYTES}B' "),
             "big_rhs",
         ),
         _ => (String::new(), "rhs"),
@@ -99,21 +99,22 @@ impl Scenario for JsonMembership {
         let mut declaration = super::declarations::for_module("query_lifecycle", self.name(), true);
         declaration.impact.paths.extend(
             [
-                "novarocks/execution/**",
-                "novarocks/sql/**",
+                "novarocks/execution/kernel/**",
+                "novarocks/sql/planner/**",
+                "novarocks/sql/testkit/**",
                 "novarocks/types/**",
-                "novarocks/local-compiler/**",
-                "novarocks/local-program/**",
-                "novarocks/physical-plan/**",
-                "novarocks/plan-codec/**",
+                "novarocks/execution/local-compiler/**",
+                "novarocks/execution/local-program/**",
+                "novarocks/execution/physical-plan/**",
+                "novarocks/execution/plan-codec/**",
                 "novarocks/failpoint/**",
-                "novarocks/functions/src/native_inlist*.rs",
-                "novarocks/functions/src/json_canonical*.rs",
-                "novarocks/functions/src/builtin/json_canonical*.rs",
-                "novarocks/functions/src/json_value.rs",
-                "novarocks/functions/src/json_value/**",
-                "novarocks/functions/src/builtin/parse_json_owner.rs",
-                "novarocks/json-value-format/**",
+                "novarocks/scalar/functions/src/inlist*.rs",
+                "novarocks/scalar/functions/src/json_canonical*.rs",
+                "novarocks/scalar/functions/src/builtin/json_canonical*.rs",
+                "novarocks/scalar/functions/src/json_value.rs",
+                "novarocks/scalar/functions/src/json_value/**",
+                "novarocks/scalar/functions/src/builtin/parse_json_owner.rs",
+                "novarocks/scalar/json-value-format/**",
                 "tests/system-test-runner/src/scenarios/json_membership.rs",
                 "tests/system-test-runner/src/scenarios/writer_statement_actor.rs",
             ]
@@ -121,7 +122,7 @@ impl Scenario for JsonMembership {
             .map(str::to_owned),
         );
         declaration.basis = Some(
-            "Fresh native FE+3BE and private managed-runtime Hadoop Iceberg files. Fixed integer-key/object-order oracle; exact statement/Task build hold and scheduler WaitFact observations; original joined SQL actor, same-session error reentry and resource convergence. Explicit relevant-change coverage; no external shared fixture.",
+            "Fresh FE+3BE and private managed-runtime Hadoop Iceberg files. Fixed integer-key/object-order oracle; exact statement/Task build hold and scheduler WaitFact observations; original joined SQL actor, same-session error reentry and resource convergence. Explicit relevant-change coverage; no external shared fixture.",
         );
         declaration
     }
@@ -161,7 +162,7 @@ impl Scenario for JsonMembership {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "JSON membership requires native 1FE+3BE"
+            "JSON membership requires 1FE+3BE"
         );
         let mut control =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
@@ -258,15 +259,8 @@ impl Scenario for JsonMembership {
                         .as_ref()
                         .err()
                         .context("capacity query must fail publicly")?;
-                    let error =
-                        sql::expect_error(failure, 131072, "GENERIC_INSUFFICIENT_RESOURCES")?;
-                    ensure!(
-                        error.error_type == "INSUFFICIENT_RESOURCES"
-                            && error
-                                .message
-                                .starts_with("[query.execution.resource_exhausted] "),
-                        "original JSON capacity failure changed typed identity: {error:?}"
-                    );
+                    let error = sql::expect_error(failure, 131079, "EXCEEDED_LOCAL_MEMORY_LIMIT")?;
+                    super::execution_failure::assert_node_query_memory_error(error)?;
                     let fact = snapshot
                         .failure_fact
                         .context("capacity query has no original failure fact")?;
@@ -274,7 +268,7 @@ impl Scenario for JsonMembership {
                         "original capacity failure fact={fact:?} site={:?}",
                         snapshot.failure_site
                     ));
-                    super::execution_failure::assert_query_work_limit_fact(fact, CAPACITY_BYTES)?;
+                    super::execution_failure::assert_node_query_memory_fact(fact, CAPACITY_BYTES)?;
                     let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                         identity,
                         ..
@@ -515,11 +509,13 @@ fn seed_capacity(context: &mut ScenarioContext, control: &mut SqlSession) -> Res
     }
     context.action("bounded large RHS fixture written");
     CAPACITY_SETTINGS.apply(control)?;
-    context.action("applied original pipeline_dop=1 session property; batch size remains default");
+    context.action(
+        "applied original novarocks_pipeline_dop=1 session property; batch size remains default",
+    );
     // Count the parsed JSON values and sum the original compact payload lengths
     // separately. The snapshot, pipeline settings and budget match the target.
     let produced = control.execute(format!(
-        "WITH SESSION query_mem_limit = {CAPACITY_BYTES} SELECT COUNT(*), COUNT(json_parse(txt)), SUM(LENGTH(txt)) FROM {CATALOG}.{DATABASE}.big_rhs"))?;
+        "WITH SESSION query_max_memory_per_node = '{CAPACITY_BYTES}B' SELECT COUNT(*), COUNT(json_parse(txt)), SUM(LENGTH(txt)) FROM {CATALOG}.{DATABASE}.big_rhs"))?;
     require_result_types(&produced, &["bigint", "bigint", "bigint"])?;
     // Each source key is distinct, so the canonical set cannot collapse it.
     let object_overhead = (key_prefix.len() + text_prefix.len() + object_suffix.len()) as i64;
@@ -539,7 +535,7 @@ fn seed_capacity(context: &mut ScenarioContext, control: &mut SqlSession) -> Res
     context.action("begin same-budget small mark control");
     let small = control.execute(selected_sql(Case::FullEos).replacen(
         "SELECT ",
-        &format!("WITH SESSION query_mem_limit = {CAPACITY_BYTES} SELECT "),
+        &format!("WITH SESSION query_max_memory_per_node = '{CAPACITY_BYTES}B' SELECT "),
         1,
     ))?;
     require_membership_result(&small, "same-budget small RHS")?;

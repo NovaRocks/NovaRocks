@@ -334,7 +334,7 @@ impl ConnectorPartitionKeyEvaluator for IcebergPartitionKeyEvaluator {
         let input = RecordBatch::try_new(self.input.clone(), sources).map_err(|error| {
             ConnectorError::new(ConnectorErrorKind::Internal, error.to_string())
         })?;
-        let adapted = adapt_temporal_batch(&input, &self.target, &self.temporal_storage)
+        let adapted = adapt_temporal_batch(&input, &self.target, &self.temporal_storage, None)
             .map_err(super::write_adaptation::WriteAdaptationError::into_connector_error)?;
         let mut keys = Vec::with_capacity(input.num_rows());
         self.projection

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Finite Native-owned observations and independent catalog fault permissions.
+//! Finite rpc-owned observations and independent catalog fault permissions.
 
 use novarocks_execution::runtime::exchange::TestEventObserver;
 use novarocks_failpoint::observation_marker::ObservationAction;
@@ -33,7 +33,7 @@ use std::time::Duration;
 mod participation;
 pub(crate) use participation::ParticipationObservationOutput;
 
-pub const DOMAIN: &str = "native-observation";
+pub const DOMAIN: &str = "execution-observation";
 const MAX_EVENTS: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,7 +68,7 @@ impl Action {
             }
             "catalog-hold" => Self::CatalogHold,
             "catalog-failure" => Self::CatalogFailure,
-            _ => return Err("unknown or unsupported Native observation action".into()),
+            _ => return Err("unknown or unsupported Execution observation action".into()),
         })
     }
     fn name(self) -> &'static str {
@@ -111,25 +111,25 @@ struct Authorized {
     observation: Mutex<Option<Arc<GrantedObservation>>>,
 }
 
-pub struct NativeObservationControls {
+pub struct BackendObservationControls {
     process: ProcessBinding,
     actions: Vec<Authorized>,
     nominated_queries: Mutex<HashMap<String, novarocks_types::QueryId>>,
 }
-impl std::fmt::Debug for NativeObservationControls {
+impl std::fmt::Debug for BackendObservationControls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NativeObservationControls")
+        f.debug_struct("BackendObservationControls")
             .field("process", &self.process)
             .field("actions", &self.actions.len())
             .finish()
     }
 }
 
-impl NativeObservationControls {
+impl BackendObservationControls {
     pub fn from_grants(grants: Vec<GrantHandle>) -> Result<Self, String> {
         let first = grants
             .first()
-            .ok_or("Native observations require finite grants")?
+            .ok_or("backend observations require finite grants")?
             .cancellation();
         let process = first.process();
         let session = first.session_id().to_string();
@@ -137,35 +137,35 @@ impl NativeObservationControls {
         let mut actions: Vec<Authorized> = Vec::new();
         for grant in grants {
             if grant.domain() != DOMAIN {
-                return Err("grant belongs to another Native observation domain".into());
+                return Err("grant belongs to another Execution observation domain".into());
             }
             let cancellation = grant.cancellation();
             if cancellation.process() != process
                 || cancellation.session_id() != session
                 || cancellation.launch_id() != launch
             {
-                return Err("Native observations cannot combine role launches".into());
+                return Err("backend observations cannot combine role launches".into());
             }
             let object = grant
                 .parameters()
                 .as_object()
-                .ok_or("Native observation parameters must be an object")?;
+                .ok_or("Execution observation parameters must be an object")?;
             let text = |key: &str| {
                 object
                     .get(key)
                     .and_then(serde_json::Value::as_str)
                     .filter(|value| !value.is_empty())
-                    .ok_or_else(|| format!("Native observation grant requires {key}"))
+                    .ok_or_else(|| format!("Execution observation grant requires {key}"))
             };
             let name = text("action")?;
             let bind = name.starts_with("bind-");
             let action = Action::parse(name.strip_prefix("bind-").unwrap_or(name))?;
             if bind != matches!(process, ProcessBinding::Frontend(_)) {
-                return Err("Native observation action does not match its actual role".into());
+                return Err("Execution observation action does not match its actual role".into());
             }
             let direct = object.contains_key("query_execution");
             if direct && (bind || action.injection()) {
-                return Err("direct Native query identity requires a BE observation action".into());
+                return Err("direct Query identity requires a BE observation action".into());
             }
             if direct && action == Action::ParticipationLifecycle {
                 return Err(
@@ -222,29 +222,27 @@ impl NativeObservationControls {
                 None
             };
             if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-                return Err("unknown Native observation parameter".into());
+                return Err("unknown Execution observation parameter".into());
             }
             let root = PathBuf::from(text("root")?);
             if !root.is_absolute() {
-                return Err("Native observation root must be absolute".into());
+                return Err("Execution observation root must be absolute".into());
             }
             let backend_index = object
                 .get("backend_index")
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|n| usize::try_from(n).ok())
-                .ok_or("Native observation grant requires backend_index")?;
+                .ok_or("Execution observation grant requires backend_index")?;
             let direct_execution = if direct {
                 let value = object["query_execution"]
                     .as_object()
-                    .ok_or("direct Native query_execution must be an object")?;
+                    .ok_or("direct query_execution must be an object")?;
                 if value.len() != 3
                     || value.keys().any(|key| {
                         !["query_id_hi", "query_id_lo", "attempt_id"].contains(&key.as_str())
                     })
                 {
-                    return Err(
-                        "direct Native query_execution requires exact identity fields".into(),
-                    );
+                    return Err("direct query_execution requires exact identity fields".into());
                 }
                 let hi = value["query_id_hi"]
                     .as_i64()
@@ -278,9 +276,9 @@ impl NativeObservationControls {
                 .map(|value| {
                     let id = value
                         .as_u64()
-                        .ok_or("Native observation attempt_id must be an integer")?;
+                        .ok_or("Execution observation attempt_id must be an integer")?;
                     novarocks_types::AttemptId::new(id)
-                        .map_err(|_| "Native observation attempt_id must be positive")?;
+                        .map_err(|_| "Execution observation attempt_id must be positive")?;
                     Ok::<_, &str>(id)
                 })
                 .transpose()?;
@@ -289,11 +287,11 @@ impl NativeObservationControls {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
             {
-                return Err("invalid Native observation statement token".into());
+                return Err("invalid Execution observation statement token".into());
             }
             let target_session_id = text("target_session_id")?.to_string();
             if !bind && target_session_id != session {
-                return Err("Native observation grant names another backend session".into());
+                return Err("Execution observation grant names another backend session".into());
             }
             let max_events = if bind || action.injection() {
                 1
@@ -303,7 +301,7 @@ impl NativeObservationControls {
                     .and_then(serde_json::Value::as_u64)
                     .and_then(|n| usize::try_from(n).ok())
                     .filter(|n| *n > 0 && *n <= MAX_EVENTS)
-                    .ok_or("Native observation grant needs a bounded positive max_events")?
+                    .ok_or("Execution observation grant needs a bounded positive max_events")?
             };
             if !bind && action == Action::ParticipationLifecycle && max_events < 2 {
                 return Err(
@@ -320,7 +318,7 @@ impl NativeObservationControls {
                         || old.attempt_id.is_none()
                         || attempt_id.is_none())
             }) {
-                return Err("duplicate or conflicting Native observation grant".into());
+                return Err("duplicate or conflicting Execution observation grant".into());
             }
             actions.push(Authorized {
                 grant,
@@ -369,9 +367,9 @@ impl NativeObservationControls {
             let pin = authorized
                 .frozen_nomination
                 .lock()
-                .map_err(|_| "Native nomination lock failed")?;
+                .map_err(|_| "Nomination lock failed")?;
             if pin.input.as_ref().is_some_and(|original| original != input) {
-                return Err("Native original statement input replacement refused".into());
+                return Err("Original statement input replacement refused".into());
             }
             pins.push(pin);
         }
@@ -390,13 +388,13 @@ impl NativeObservationControls {
     ) -> Result<(), String> {
         let cancellation = authorized.grant.cancellation();
         if !cancellation.is_active() {
-            return Err("Native statement nomination session is closed".into());
+            return Err("backend statement nomination session is closed".into());
         }
         if cancellation.process() != ProcessBinding::Frontend(frontend)
             || cancellation.session_id() != input.target_session_id
             || cancellation.launch_id() != input.target_launch_id
         {
-            return Err("Native nomination belongs to another FE session".into());
+            return Err("Nomination belongs to another FE session".into());
         }
         Ok(())
     }
@@ -426,12 +424,12 @@ impl NativeObservationControls {
             let pin = authorized
                 .frozen_nomination
                 .lock()
-                .map_err(|_| "Native nomination lock failed")?;
+                .map_err(|_| "Nomination lock failed")?;
             match pin.input.as_ref() {
                 Some(original) if original == input => {}
-                Some(_) => return Err("Native original statement input replacement refused".into()),
+                Some(_) => return Err("Original statement input replacement refused".into()),
                 None => {
-                    return Err("Native statement input was not pinned before nomination".into());
+                    return Err("backend statement input was not pinned before nomination".into());
                 }
             }
             if pin
@@ -439,7 +437,7 @@ impl NativeObservationControls {
                 .as_ref()
                 .is_some_and(|original| original != nomination)
             {
-                return Err("Native nominated statement generation replacement refused".into());
+                return Err("Nominated statement generation replacement refused".into());
             }
             pins.push(pin);
         }
@@ -459,7 +457,7 @@ impl NativeObservationControls {
     ) -> Result<bool, String> {
         nomination
             .validate()
-            .map_err(|error| format!("Native publish nomination is invalid: {error}"))?;
+            .map_err(|error| format!("statement publish nomination is invalid: {error}"))?;
         let action = Action::parse(action)?;
         for authorized in &self.actions {
             if !authorized.bind
@@ -474,12 +472,14 @@ impl NativeObservationControls {
             let frozen = authorized
                 .frozen_nomination
                 .lock()
-                .map_err(|_| "Native nomination lock failed")?;
+                .map_err(|_| "Nomination lock failed")?;
             if frozen.statement.as_ref() != Some(nomination) {
-                return Err("Native publish differs from the frozen original statement".into());
+                return Err(
+                    "published statement differs from the frozen original statement".into(),
+                );
             }
             if !authorized.grant.cancellation().is_active() {
-                return Err("Native statement nomination session is closed".into());
+                return Err("backend statement nomination session is closed".into());
             }
             drop(frozen);
             let receipt = RoleProcessReceipt::read_private(
@@ -504,12 +504,10 @@ impl NativeObservationControls {
             let mut queries = self
                 .nominated_queries
                 .lock()
-                .map_err(|_| "Native nominated logical query lock failed")?;
+                .map_err(|_| "nominated logical query lock failed")?;
             if let Some(original) = queries.get(&authorized.run_token) {
                 if *original != execution.query_id() {
-                    return Err(
-                        "Native nominated statement changed its logical query identity".into(),
-                    );
+                    return Err("Nominated statement changed its logical query identity".into());
                 }
             } else {
                 queries.insert(authorized.run_token.clone(), execution.query_id());
@@ -531,11 +529,11 @@ impl NativeObservationControls {
             if let Err(error) = binding.write_private(&path) {
                 if error.kind() != std::io::ErrorKind::AlreadyExists {
                     return Err(format!(
-                        "publish exact Native observation nomination: {error}"
+                        "publish exact Execution observation nomination: {error}"
                     ));
                 }
                 let existing = StatementExecutionBinding::read_private(&path)
-                    .map_err(|error| format!("read existing exact Native nomination: {error}"))?;
+                    .map_err(|error| format!("read existing exact Nomination: {error}"))?;
                 if existing.target_session_id != binding.target_session_id
                     || existing.statement_run_token != binding.statement_run_token
                     || existing.backend_index != binding.backend_index
@@ -545,8 +543,7 @@ impl NativeObservationControls {
                         != binding.execution().map_err(|error| error.to_string())?
                 {
                     return Err(
-                        "Native nomination conflicts with another generation/session/process"
-                            .into(),
+                        "Nomination conflicts with another generation/session/process".into(),
                     );
                 }
             }
@@ -578,7 +575,7 @@ impl NativeObservationControls {
             let mut cached = authorized
                 .observation
                 .lock()
-                .map_err(|_| "Native observation state lock failed")?;
+                .map_err(|_| "Execution observation state lock failed")?;
             let observation = cached
                 .get_or_insert_with(|| {
                     Arc::new(GrantedObservation {
@@ -594,7 +591,9 @@ impl NativeObservationControls {
                 })
                 .clone();
             if observation.execution != execution {
-                return Err("Native observation was already bound to another query attempt".into());
+                return Err(
+                    "Execution observation was already bound to another query attempt".into(),
+                );
             }
             return Ok(Some(observation));
         }
@@ -630,7 +629,7 @@ impl NativeObservationControls {
                     return Err("catalog context released during authorized hold".into());
                 }
                 if !claim.cancellation().is_active() {
-                    return Err("Native test session ended during catalog hold".into());
+                    return Err("development test session ended during catalog hold".into());
                 }
                 std::thread::park_timeout(Duration::from_millis(10));
             }
@@ -638,7 +637,7 @@ impl NativeObservationControls {
                 return Err("catalog context released during authorized hold".into());
             }
             if !claim.cancellation().is_active() {
-                return Err("Native test session ended during catalog hold".into());
+                return Err("development test session ended during catalog hold".into());
             }
         }
         Ok(())
@@ -700,7 +699,7 @@ impl Authorized {
         let binding = match StatementExecutionBinding::read_private(&self.binding_path()) {
             Ok(binding) => binding,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(format!("read Native observation nomination: {error}")),
+            Err(error) => return Err(format!("read Execution observation nomination: {error}")),
         };
         Ok(binding.target_session_id == self.target_session_id
             && binding.statement_run_token == self.run_token
@@ -812,8 +811,8 @@ mod tests {
             }
             let declaration = SessionDeclaration {
                 schema_version: 1,
-                session_id: "native-be".into(),
-                launch_id: "native-launch".into(),
+                session_id: "rpc-be".into(),
+                launch_id: "rpc-launch".into(),
                 role,
                 lifetime_millis: 3000,
                 liveness_socket: root.join("live.sock"),
@@ -846,12 +845,12 @@ mod tests {
                 runner,
             }
         }
-        fn controls(&self) -> Result<NativeObservationControls, String> {
-            NativeObservationControls::from_grants(self.role.scope().grants_for(DOMAIN))
+        fn controls(&self) -> Result<BackendObservationControls, String> {
+            BackendObservationControls::from_grants(self.role.scope().grants_for(DOMAIN))
         }
         fn bind(&self, action: &str, execution: QueryExecutionId, process: BackendProcessId) {
             StatementExecutionBinding::new(
-                "native-be".into(),
+                "rpc-be".into(),
                 "statement-run".into(),
                 2,
                 process,
@@ -905,7 +904,7 @@ mod tests {
         QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(attempt).unwrap()).unwrap()
     }
     fn grant(action: &str) -> Value {
-        let mut grant = json!({"action":action,"root":"/tmp","backend_index":2,"statement_run_token":"statement-run","target_session_id":"native-be"});
+        let mut grant = json!({"action":action,"root":"/tmp","backend_index":2,"statement_run_token":"statement-run","target_session_id":"rpc-be"});
         if !action.starts_with("bind-") && !matches!(action, "catalog-hold" | "catalog-failure") {
             grant["max_events"] = json!(2);
         }
@@ -1087,7 +1086,7 @@ mod tests {
 
     fn direct_grant() -> Value {
         json!({"action":"task-protocol","root":"/tmp","backend_index":2,
-            "target_session_id":"native-be","max_events":2,
+            "target_session_id":"rpc-be","max_events":2,
             "query_execution":{"query_id_hi":7,"query_id_lo":9,"attempt_id":1}})
     }
     #[test]
@@ -1136,7 +1135,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        observer.observe("NATIVE_TEST_EVENT direct-request");
+        observer.observe("RPC_TEST_EVENT direct-request");
         assert_eq!(
             session
                 .role
@@ -1232,11 +1231,11 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        sink.observe("NATIVE_TEST_EVENT first");
+        sink.observe("RPC_TEST_EVENT first");
         assert!(sink.is_active());
-        sink.observe("NATIVE_TEST_EVENT second");
+        sink.observe("RPC_TEST_EVENT second");
         assert!(!sink.is_active());
-        sink.observe("NATIVE_TEST_EVENT rejected-third");
+        sink.observe("RPC_TEST_EVENT rejected-third");
         assert_eq!(
             session
                 .role
@@ -1286,7 +1285,7 @@ mod tests {
         let controls = session.controls().unwrap();
         for attempt in [1, 2] {
             let binding = StatementExecutionBinding::new(
-                "native-be".into(),
+                "rpc-be".into(),
                 "statement-run".into(),
                 2,
                 session.process(),
@@ -1310,7 +1309,7 @@ mod tests {
                 )
                 .unwrap()
                 .unwrap();
-            observer.observe("NATIVE_TEST_EVENT exact-attempt");
+            observer.observe("RPC_TEST_EVENT exact-attempt");
         }
         assert!(
             controls
@@ -1458,7 +1457,7 @@ mod tests {
             .unwrap()
             .unwrap();
         session.close();
-        sink.observe("NATIVE_TEST_EVENT closed");
+        sink.observe("RPC_TEST_EVENT closed");
         assert!(!sink.is_active());
         assert!(session.role.scope().observations().is_empty());
     }
@@ -1471,12 +1470,12 @@ mod tests {
             "other-domain",
         );
         assert!(
-            NativeObservationControls::from_grants(
+            BackendObservationControls::from_grants(
                 other_domain.role.scope().grants_for("other-domain")
             )
             .is_err()
         );
-        assert!(NativeObservationControls::from_grants(Vec::new()).is_err());
+        assert!(BackendObservationControls::from_grants(Vec::new()).is_err());
         let role = Session::new(vec![grant("reader-marker")], SessionRole::Fe);
         assert!(role.controls().is_err());
         let mut wrong = grant("reader-marker");
@@ -1652,9 +1651,9 @@ mod tests {
         replacements[2].frontend_process_id =
             novarocks_types::FrontendProcessId::new_v7().to_string();
         let expected_errors = [
-            "Native nominated statement generation replacement refused",
-            "Native original statement input replacement refused",
-            "Native nomination belongs to another FE session",
+            "Nominated statement generation replacement refused",
+            "Original statement input replacement refused",
+            "Nomination belongs to another FE session",
         ];
         for (b, expected_error) in replacements.into_iter().zip(expected_errors) {
             assert_eq!(

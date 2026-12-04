@@ -78,6 +78,7 @@ REFRESH MATERIALIZED VIEW spj_mv;
 -- SPJ exact predicate match -> hit
 -- @skip_result_check=true
 -- @explain_contains=rewritten with mv: spj_mv
+WITH SESSION max_recursion_depth = 2
 SELECT region, day, amount FROM orders WHERE amount > 98;
 
 -- query 10

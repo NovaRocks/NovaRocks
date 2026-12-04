@@ -84,7 +84,7 @@ pub(super) fn plan(
 ) -> Result<(ClusterTestSessionPlan, Inputs)> {
     ensure!(
         cluster_size == 3,
-        "Storage credential consumers require native 1FE+3BE"
+        "Storage credential consumers require 1FE+3BE"
     );
     let mut plan = ClusterTestSessionPlan::new(original_deadline)?;
     let root = plan.reserve_transport("storage-authority")?;
@@ -122,11 +122,11 @@ pub(super) fn plan(
             READER_ACTIONS
         } {
             for index in 0..cluster_size {
-                fe_grants.push(DomainGrant { domain:"native-observation".into(),grant_id:format!("{}-bind-{action}-{index}",query.run_token),
+                fe_grants.push(DomainGrant { domain:"execution-observation".into(),grant_id:format!("{}-bind-{action}-{index}",query.run_token),
                     parameters:json!({"action":format!("bind-{action}"),"root":bindings,"backend_index":index,
                         "statement_run_token":query.run_token,"target_session_id":backends[index].session_id,
                         "target_process_receipt":backends[index].process_receipt}) });
-                be_grants[index].push(DomainGrant { domain:"native-observation".into(),grant_id:format!("{}-{action}",query.run_token),
+                be_grants[index].push(DomainGrant { domain:"execution-observation".into(),grant_id:format!("{}-{action}",query.run_token),
                     parameters:json!({"action":action,"root":bindings,"backend_index":index,
                         "statement_run_token":query.run_token,"target_session_id":backends[index].session_id,"max_events":4096}) });
             }
@@ -140,7 +140,7 @@ pub(super) fn plan(
             fe_grants,
             requirements(&[
                 "novarocks-server",
-                "novarocks-frontend-application",
+                "novarocks-frontend",
                 "novarocks-native-adapter",
             ]),
         )?;
@@ -498,7 +498,7 @@ pub(super) fn assert_acquisition_failure(
 
 /// Cross-check the original server packet against the same statement's
 /// owner-authored safe detail. A client transport failure proves no server
-/// failure descriptor, even if an independent Native terminal was observed.
+/// failure descriptor, even if an independent Terminal was observed.
 fn check_acquisition_sql_error<'a>(
     error: &'a StatementFailure,
     safe_detail: &str,

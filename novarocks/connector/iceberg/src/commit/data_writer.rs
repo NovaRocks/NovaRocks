@@ -33,23 +33,24 @@ pub(crate) use sorted_runs::supports_aggregate_state_sort;
 
 use super::partition_key::PartitionRows;
 use super::write_adaptation::{WriteAdaptationError, adapt_batch, adapt_temporal_batch};
-use crate as novarocks_connector_iceberg;
+use crate as novarocks_iceberg;
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_iceberg::iceberg::arrow::schema_to_arrow_schema;
-use novarocks_connector_iceberg::iceberg::spec::{
+use novarocks_iceberg::iceberg::arrow::schema_to_arrow_schema;
+use novarocks_iceberg::iceberg::spec::{
     DataFile, DataFileBuilder, DataFileFormat, PartitionSpecRef, SchemaRef, TableMetadata,
 };
-use novarocks_connector_iceberg::iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
-use novarocks_connector_iceberg::iceberg::writer::file_writer::ParquetWriterBuilder;
-use novarocks_connector_iceberg::iceberg::writer::file_writer::location_generator::{
+use novarocks_iceberg::iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
+use novarocks_iceberg::iceberg::writer::file_writer::ParquetWriterBuilder;
+use novarocks_iceberg::iceberg::writer::file_writer::location_generator::{
     DefaultFileNameGenerator, DefaultLocationGenerator, LocationGenerator,
 };
-use novarocks_connector_iceberg::iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
-use novarocks_connector_iceberg::iceberg::writer::{IcebergWriter, IcebergWriterBuilder};
+use novarocks_iceberg::iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
+use novarocks_iceberg::iceberg::writer::{IcebergWriter, IcebergWriterBuilder};
+use novarocks_spi::connector::ConnectorExecutionResources;
 use parquet::file::properties::WriterProperties;
 
-use novarocks_connector_iceberg::commit::report as iceberg_report;
-use novarocks_connector_iceberg::delete_file::IcebergFileContent;
+use novarocks_iceberg::commit::report as iceberg_report;
+use novarocks_iceberg::delete_file::IcebergFileContent;
 
 type IcebergDataFileWriterBuilder = DataFileWriterBuilder<
     ParquetWriterBuilder,
@@ -157,11 +158,12 @@ impl StagedDataFileWriter {
 }
 
 pub struct StagedWriteContext {
-    metadata: Arc<novarocks_connector_iceberg::iceberg::spec::TableMetadata>,
-    file_io: novarocks_connector_iceberg::iceberg::io::FileIO,
+    metadata: Arc<novarocks_iceberg::iceberg::spec::TableMetadata>,
+    file_io: novarocks_iceberg::iceberg::io::FileIO,
     writer_schema: SchemaRef,
     annotated_schema: arrow::datatypes::SchemaRef,
     temporal_storage: Option<Box<[crate::temporal::TemporalReadProjection]>>,
+    resources: Option<ConnectorExecutionResources>,
     /// Target table partition spec id reported in sink commit metadata. The
     /// staged writer may use synthetic metadata for schema/partition binding,
     /// but the coordinator must commit files under the real target spec id.
@@ -171,9 +173,7 @@ pub struct StagedWriteContext {
 }
 
 impl StagedWriteContext {
-    pub fn from_table(
-        table: &novarocks_connector_iceberg::iceberg::table::Table,
-    ) -> Result<Self, String> {
+    pub fn from_table(table: &novarocks_iceberg::iceberg::table::Table) -> Result<Self, String> {
         let writer_schema = table.metadata().current_schema().clone();
         let annotated_schema = Arc::new(
             schema_to_arrow_schema(&writer_schema)
@@ -183,7 +183,7 @@ impl StagedWriteContext {
     }
 
     fn from_table_with_schema(
-        table: &novarocks_connector_iceberg::iceberg::table::Table,
+        table: &novarocks_iceberg::iceberg::table::Table,
         writer_schema: SchemaRef,
         annotated_schema: arrow::datatypes::SchemaRef,
     ) -> Result<Self, String> {
@@ -196,8 +196,8 @@ impl StagedWriteContext {
     }
 
     pub fn from_parts(
-        metadata: novarocks_connector_iceberg::iceberg::spec::TableMetadata,
-        file_io: novarocks_connector_iceberg::iceberg::io::FileIO,
+        metadata: novarocks_iceberg::iceberg::spec::TableMetadata,
+        file_io: novarocks_iceberg::iceberg::io::FileIO,
         writer_schema: SchemaRef,
         annotated_schema: arrow::datatypes::SchemaRef,
     ) -> Result<Self, String> {
@@ -212,8 +212,8 @@ impl StagedWriteContext {
     }
 
     pub fn from_parts_with_partition_spec_id(
-        metadata: novarocks_connector_iceberg::iceberg::spec::TableMetadata,
-        file_io: novarocks_connector_iceberg::iceberg::io::FileIO,
+        metadata: novarocks_iceberg::iceberg::spec::TableMetadata,
+        file_io: novarocks_iceberg::iceberg::io::FileIO,
         writer_schema: SchemaRef,
         annotated_schema: arrow::datatypes::SchemaRef,
         partition_spec_id: i32,
@@ -225,6 +225,7 @@ impl StagedWriteContext {
             writer_schema,
             annotated_schema,
             temporal_storage: None,
+            resources: None,
             partition_spec_id,
             target_file_size_bytes:
                 crate::iceberg::spec::TableProperties::PROPERTY_WRITE_TARGET_FILE_SIZE_BYTES_DEFAULT,
@@ -256,7 +257,12 @@ impl StagedWriteContext {
 
     fn adapt(&self, batch: &RecordBatch) -> Result<RecordBatch, WriteAdaptationError> {
         if let Some(temporals) = &self.temporal_storage {
-            adapt_temporal_batch(batch, &self.annotated_schema, temporals)
+            adapt_temporal_batch(
+                batch,
+                &self.annotated_schema,
+                temporals,
+                self.resources.as_ref(),
+            )
         } else {
             adapt_batch(batch, &self.annotated_schema)
         }
@@ -285,7 +291,7 @@ impl StagedWriteContext {
         self.metadata.as_ref()
     }
 
-    pub fn file_io(&self) -> &novarocks_connector_iceberg::iceberg::io::FileIO {
+    pub fn file_io(&self) -> &novarocks_iceberg::iceberg::io::FileIO {
         &self.file_io
     }
 
@@ -327,7 +333,7 @@ pub struct IcebergStreamingDataFileWriter {
 }
 
 impl IcebergStreamingDataFileWriter {
-    pub fn new(table: novarocks_connector_iceberg::iceberg::table::Table) -> Result<Self, String> {
+    pub fn new(table: novarocks_iceberg::iceberg::table::Table) -> Result<Self, String> {
         let ctx = StagedWriteContext::from_table(&table)?;
         let writer = StagedDataFileWriter::new(ctx);
         Ok(Self { writer })
@@ -344,7 +350,7 @@ impl IcebergStreamingDataFileWriter {
 }
 
 pub async fn write_record_batches_as_data_files(
-    table: &novarocks_connector_iceberg::iceberg::table::Table,
+    table: &novarocks_iceberg::iceberg::table::Table,
     batches: impl IntoIterator<Item = RecordBatch>,
 ) -> Result<Vec<DataFile>, String> {
     let ctx = StagedWriteContext::from_table(table)?;
@@ -548,7 +554,7 @@ fn u64_stats_to_i64(stats: &HashMap<i32, u64>, field: &str) -> Result<BTreeMap<i
 }
 
 fn datum_bounds_to_bytes(
-    bounds: &HashMap<i32, novarocks_connector_iceberg::iceberg::spec::Datum>,
+    bounds: &HashMap<i32, novarocks_iceberg::iceberg::spec::Datum>,
     field: &str,
 ) -> Result<BTreeMap<i32, Vec<u8>>, String> {
     bounds
@@ -629,17 +635,16 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::array::Array;
-    use novarocks_connector_iceberg::iceberg::spec::{
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
+    use novarocks_iceberg::iceberg::spec::{
         DataContentType, NestedField, PrimitiveType, Struct, Type,
     };
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
 
-    pub(super) fn local_test_binding()
-    -> novarocks_connector_iceberg::access_binding::IcebergReadBinding {
+    pub(super) fn local_test_binding() -> novarocks_iceberg::access_binding::IcebergReadBinding {
         let runtime = tokio::runtime::Handle::current();
-        novarocks_connector_iceberg::access_binding::IcebergReadBinding::new(
+        novarocks_iceberg::access_binding::IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
             Arc::new(TokioFileIoRuntime::new(runtime.clone())),
@@ -725,12 +730,12 @@ mod tests {
             "{}/custom-data",
             table.metadata().location().trim_end_matches('/')
         );
-        let metadata = novarocks_connector_iceberg::iceberg::spec::TableMetadataBuilder::new(
+        let metadata = novarocks_iceberg::iceberg::spec::TableMetadataBuilder::new(
             writer_schema.as_ref().clone(),
             table.metadata().default_partition_spec().as_ref().clone(),
-            novarocks_connector_iceberg::iceberg::spec::SortOrder::unsorted_order(),
+            novarocks_iceberg::iceberg::spec::SortOrder::unsorted_order(),
             table.metadata().location().to_string(),
-            novarocks_connector_iceberg::iceberg::spec::FormatVersion::V2,
+            novarocks_iceberg::iceberg::spec::FormatVersion::V2,
             std::collections::HashMap::from([(
                 "write.data.path".to_string(),
                 data_location.clone(),
@@ -997,12 +1002,12 @@ mod tests {
     }
 
     pub(super) struct LocalFsTestTable {
-        table: novarocks_connector_iceberg::iceberg::table::Table,
+        table: novarocks_iceberg::iceberg::table::Table,
         _dir: tempfile::TempDir,
     }
 
     impl std::ops::Deref for LocalFsTestTable {
-        type Target = novarocks_connector_iceberg::iceberg::table::Table;
+        type Target = novarocks_iceberg::iceberg::table::Table;
 
         fn deref(&self) -> &Self::Target {
             &self.table
@@ -1043,7 +1048,7 @@ mod tests {
         let file_io_location = location.clone();
 
         let schema = Arc::new(
-            novarocks_connector_iceberg::iceberg::spec::Schema::builder()
+            novarocks_iceberg::iceberg::spec::Schema::builder()
                 .with_schema_id(1)
                 .with_fields(vec![
                     NestedField::required(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
@@ -1052,83 +1057,76 @@ mod tests {
                 .expect("schema"),
         );
         let metadata_builder = if partitioned && partition_spec_id > 0 {
-            let mut builder =
-                novarocks_connector_iceberg::iceberg::spec::TableMetadataBuilder::new(
-                    schema.as_ref().clone(),
-                    novarocks_connector_iceberg::iceberg::spec::PartitionSpec::unpartition_spec(),
-                    novarocks_connector_iceberg::iceberg::spec::SortOrder::unsorted_order(),
-                    location,
-                    novarocks_connector_iceberg::iceberg::spec::FormatVersion::V2,
-                    std::collections::HashMap::new(),
-                )
-                .expect("builder");
+            let mut builder = novarocks_iceberg::iceberg::spec::TableMetadataBuilder::new(
+                schema.as_ref().clone(),
+                novarocks_iceberg::iceberg::spec::PartitionSpec::unpartition_spec(),
+                novarocks_iceberg::iceberg::spec::SortOrder::unsorted_order(),
+                location,
+                novarocks_iceberg::iceberg::spec::FormatVersion::V2,
+                std::collections::HashMap::new(),
+            )
+            .expect("builder");
             for idx in 1..partition_spec_id {
                 let transform = if idx <= 3 {
-                    novarocks_connector_iceberg::iceberg::spec::Transform::Bucket((idx + 1) as u32)
+                    novarocks_iceberg::iceberg::spec::Transform::Bucket((idx + 1) as u32)
                 } else {
-                    novarocks_connector_iceberg::iceberg::spec::Transform::Truncate(
-                        (idx - 2) as u32,
-                    )
+                    novarocks_iceberg::iceberg::spec::Transform::Truncate((idx - 2) as u32)
                 };
-                let spec =
-                    novarocks_connector_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
-                        .add_partition_field(1, format!("id_evolved_{idx}"), transform)
-                        .expect("add evolved partition field")
-                        .build();
+                let spec = novarocks_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
+                    .add_partition_field(1, format!("id_evolved_{idx}"), transform)
+                    .expect("add evolved partition field")
+                    .build();
                 builder = builder
                     .add_default_partition_spec(spec)
                     .expect("add evolved partition spec");
             }
-            let identity_spec =
-                novarocks_connector_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
-                    .add_partition_field(
-                        1,
-                        "id",
-                        novarocks_connector_iceberg::iceberg::spec::Transform::Identity,
-                    )
-                    .expect("add identity partition field")
-                    .build();
+            let identity_spec = novarocks_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
+                .add_partition_field(
+                    1,
+                    "id",
+                    novarocks_iceberg::iceberg::spec::Transform::Identity,
+                )
+                .expect("add identity partition field")
+                .build();
             builder
                 .add_default_partition_spec(identity_spec)
                 .expect("add identity partition spec")
         } else {
             let partition_spec = if partitioned {
-                novarocks_connector_iceberg::iceberg::spec::PartitionSpec::builder(schema.clone())
+                novarocks_iceberg::iceberg::spec::PartitionSpec::builder(schema.clone())
                     .with_spec_id(partition_spec_id)
                     .add_partition_field(
                         "id",
                         "id",
-                        novarocks_connector_iceberg::iceberg::spec::Transform::Identity,
+                        novarocks_iceberg::iceberg::spec::Transform::Identity,
                     )
                     .expect("add partition field")
                     .build()
                     .expect("partition spec")
             } else {
-                novarocks_connector_iceberg::iceberg::spec::PartitionSpec::unpartition_spec()
+                novarocks_iceberg::iceberg::spec::PartitionSpec::unpartition_spec()
             };
-            novarocks_connector_iceberg::iceberg::spec::TableMetadataBuilder::new(
+            novarocks_iceberg::iceberg::spec::TableMetadataBuilder::new(
                 schema.as_ref().clone(),
                 partition_spec,
-                novarocks_connector_iceberg::iceberg::spec::SortOrder::unsorted_order(),
+                novarocks_iceberg::iceberg::spec::SortOrder::unsorted_order(),
                 location,
-                novarocks_connector_iceberg::iceberg::spec::FormatVersion::V2,
+                novarocks_iceberg::iceberg::spec::FormatVersion::V2,
                 std::collections::HashMap::new(),
             )
             .expect("builder")
         };
         let metadata = metadata_builder.build().expect("metadata").metadata;
 
-        let table = novarocks_connector_iceberg::iceberg::table::Table::builder()
+        let table = novarocks_iceberg::iceberg::table::Table::builder()
             .identifier(
-                novarocks_connector_iceberg::iceberg::TableIdent::from_strs(["db", name])
+                novarocks_iceberg::iceberg::TableIdent::from_strs(["db", name])
                     .expect("table ident"),
             )
-            .file_io(
-                novarocks_connector_iceberg::fs_io::build_file_io_for_location(
-                    &file_io_location,
-                    local_test_binding(),
-                ),
-            )
+            .file_io(novarocks_iceberg::fs_io::build_file_io_for_location(
+                &file_io_location,
+                local_test_binding(),
+            ))
             .metadata(metadata)
             .runtime(crate::iceberg::Runtime::try_current().expect("test runtime"))
             .build()

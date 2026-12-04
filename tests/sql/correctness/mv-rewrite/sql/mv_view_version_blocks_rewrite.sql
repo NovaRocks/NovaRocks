@@ -47,7 +47,7 @@ SELECT id, y FROM source_view WHERE id > 11900 ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 
 -- query 7
 SELECT id, y FROM source_view WHERE id > 11900 ORDER BY id;

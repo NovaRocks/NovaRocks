@@ -37,7 +37,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_contract::ParticipationRef;
 use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     lease::LeaseBounds,
     participation::{ParticipationConfig, ParticipationCore},
 };

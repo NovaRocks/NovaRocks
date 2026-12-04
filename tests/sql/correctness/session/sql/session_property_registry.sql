@@ -27,51 +27,51 @@ SET SESSION trc_unknown_property = 1;
 
 -- query 2
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION trc_unknown_property = 1;
+SET SESSION query_timeout = 1;
 
 -- query 3
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION enable_global_runtime_filter = 'true';
+SET SESSION enable_dynamic_filtering = 'true';
 
 -- query 4
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION enable_global_runtime_filter = 1;
+SET SESSION enable_dynamic_filtering = 1;
 
 -- query 5
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = '4';
+SET SESSION novarocks_pipeline_dop = '4';
 
 -- query 6
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = 8.5;
+SET SESSION novarocks_pipeline_dop = 8.5;
 
 -- query 7
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = 2147483648;
+SET SESSION novarocks_pipeline_dop = 2147483648;
 
 -- query 8
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = 2e0;
+SET SESSION novarocks_pipeline_dop = 2e0;
 
 -- query 9
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = NULL;
+SET SESSION novarocks_pipeline_dop = NULL;
 
 -- query 10
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = (SELECT 1);
+SET SESSION novarocks_pipeline_dop = (SELECT 1);
 
 -- query 11
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = DEFAULT;
+SET SESSION novarocks_pipeline_dop = DEFAULT;
 
 -- query 12
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION enable_global_runtime_filter = off;
+SET SESSION enable_dynamic_filtering = off;
 
 -- query 13
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION runtime_filter_scan_wait_time = -1;
+SET SESSION novarocks_runtime_filter_scan_wait_time = -1;
 
 -- query 14
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
@@ -99,101 +99,101 @@ SET ROLE = admin;
 
 -- query 20
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION recursive_cte_max_depth = 0;
+SET SESSION max_recursion_depth = 0;
 
 -- query 21
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION query_mem_limit = 0;
+SET SESSION query_max_memory_per_node = 0;
 
 -- query 22
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION query_mem_limit = -1;
+SET SESSION query_max_memory_per_node = '-1B';
 
 -- query 23
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET SESSION enable_global_runtime_filter = on;
+SET SESSION enable_dynamic_filtering = on;
 
 -- query 24
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET GLOBAL pipeline_dop = 1;
+SET GLOBAL novarocks_pipeline_dop = 1;
 
 -- query 25
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SET GLOBAL trc_unknown_property = 1;
 
 -- query 26
-SET SESSION pipeline_dop = 1 + 2;
+SET SESSION novarocks_pipeline_dop = 1 + 2;
 
 -- query 27
-SET SESSION pipeline_dop = CAST(4 AS tinyint);
+SET SESSION novarocks_pipeline_dop = CAST(4 AS tinyint);
 
 -- query 28
-SET SESSION global_runtime_filter_probe_min_selectivity = 1;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 1;
 
 -- query 29
-SET SESSION global_runtime_filter_probe_min_selectivity = CAST(1 AS bigint);
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = CAST(1 AS bigint);
 
 -- query 30
-SET SESSION enable_global_runtime_filter = CAST('true' AS boolean);
+SET SESSION enable_dynamic_filtering = CAST('true' AS boolean);
 
 -- query 31
-SET SESSION enable_global_runtime_filter = NOT false;
+SET SESSION enable_dynamic_filtering = NOT false;
 
 -- query 32
-SET SESSION sql_mode = concat('3', '2');
+SET SESSION novarocks_sql_mode = concat('3', '2');
 
 -- query 33
-SET SESSION query_mem_limit = 1073741824;
+SET SESSION query_max_memory_per_node = '1073741824B';
 
 -- query 34
-SET SESSION recursive_cte_max_depth = 10;
+SET SESSION max_recursion_depth = 10;
 
 -- query 35
 -- Disable optional folding; every following SET still requires the original compiled constant evaluator.
-SET SESSION disable_optimizer_rules = 'FoldConstant';
+SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- query 36
-SET SESSION pipeline_dop = 1 + 2;
+SET SESSION novarocks_pipeline_dop = 1 + 2;
 
 -- query 37
-SET SESSION sql_mode = concat('3', '2');
+SET SESSION novarocks_sql_mode = concat('3', '2');
 
 -- query 38
-SET SESSION pipeline_dop = CASE WHEN true THEN 3 ELSE 1 / 0 END;
+SET SESSION novarocks_pipeline_dop = CASE WHEN true THEN 3 ELSE 1 / 0 END;
 
 -- query 39
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = CASE WHEN false THEN 3 ELSE 1 / 0 END;
+SET SESSION novarocks_pipeline_dop = CASE WHEN false THEN 3 ELSE 1 / 0 END;
 
 -- query 40
-SET SESSION enable_global_runtime_filter = false AND (1 / 0 = 1);
+SET SESSION enable_dynamic_filtering = false AND (1 / 0 = 1);
 
 -- query 41
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION enable_global_runtime_filter = true AND (1 / 0 = 1);
+SET SESSION enable_dynamic_filtering = true AND (1 / 0 = 1);
 
 -- query 42
-SET SESSION enable_global_runtime_filter = true OR (1 / 0 = 1);
+SET SESSION enable_dynamic_filtering = true OR (1 / 0 = 1);
 
 -- query 43
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION enable_global_runtime_filter = false OR (1 / 0 = 1);
+SET SESSION enable_dynamic_filtering = false OR (1 / 0 = 1);
 
 -- query 44
-SET SESSION pipeline_dop = COALESCE(3, 1 / 0);
+SET SESSION novarocks_pipeline_dop = COALESCE(3, 1 / 0);
 
 -- query 45
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION pipeline_dop = COALESCE(CAST(NULL AS integer), 1 / 0);
+SET SESSION novarocks_pipeline_dop = COALESCE(CAST(NULL AS integer), 1 / 0);
 
 -- query 46
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 47
-SET SESSION recursive_cte_max_depth = 2;
+SET SESSION max_recursion_depth = 2;
 
 -- query 48
--- NovaRocks preserves its existing depth cap: the result is 1..2, not an over-depth error.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 WITH RECURSIVE numbers(n) AS (
     SELECT 1
     UNION ALL
@@ -202,27 +202,27 @@ WITH RECURSIVE numbers(n) AS (
 SELECT n FROM numbers ORDER BY n;
 
 -- query 49
--- The existing root hint overrides the admitted session depth without changing it.
-WITH SESSION recursive_cte_max_depth = 4 WITH RECURSIVE numbers(n) AS (
+-- The statement override leaves the connection depth unchanged.
+WITH SESSION max_recursion_depth = 4 WITH RECURSIVE numbers(n) AS (
     SELECT 1
     UNION ALL
-    SELECT n + 1 FROM numbers WHERE n < 10
+    SELECT n + 1 FROM numbers WHERE n < 5
 )
-SELECT /*+ SET_VAR(recursive_cte_max_depth = 4) */ n FROM numbers ORDER BY n;
+SELECT n FROM numbers ORDER BY n;
 
 -- query 50
-SET SESSION recursive_cte_max_depth = 5;
+SET SESSION max_recursion_depth = 5;
 
 -- query 51
 WITH RECURSIVE numbers(n) AS (
     SELECT 1
     UNION ALL
-    SELECT n + 1 FROM numbers WHERE n < 10
+    SELECT n + 1 FROM numbers WHERE n < 6
 )
 SELECT n FROM numbers ORDER BY n;
 
 -- query 52
-WITH SESSION query_mem_limit = 1073741824 SELECT /*+ SET_VAR(query_mem_limit = 1073741824) */ 1;
+WITH SESSION query_max_memory_per_node = '1073741824B' SELECT 1;
 
 -- query 53
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
@@ -237,18 +237,25 @@ RESET SESSION decimal_overflow_to_double;
 WITH SESSION decimal_overflow_to_double = true SELECT 1;
 
 -- query 56
-SET SESSION disable_optimizer_rules = 'FoldConstant';
+SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- query 57
-SET SESSION recursive_cte_max_depth = CAST(regexp_count('aba', 'a') AS INTEGER);
+SET SESSION max_recursion_depth = CAST(regexp_count('aba', 'a') AS INTEGER);
 
 -- query 58
 WITH RECURSIVE numbers(n) AS (
     SELECT 1
     UNION ALL
-    SELECT n + 1 FROM numbers WHERE n < 10
+    SELECT n + 1 FROM numbers WHERE n < 3
 )
 SELECT n FROM numbers ORDER BY n;
 
 -- query 59
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- query 60
+SET SESSION query_max_memory_per_node = '0B';
+
+-- query 61
+-- @expect_update_count=NULL
+RESET SESSION query_max_memory_per_node;

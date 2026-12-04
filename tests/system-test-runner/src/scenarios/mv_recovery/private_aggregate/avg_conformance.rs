@@ -39,11 +39,11 @@ pub(super) fn verify(
     objects: &S3WriteFault,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    let artifact = context.scenario_root().join("bigint-avg-native");
+    let artifact = context.scenario_root().join("bigint-avg");
     fs::create_dir(&artifact)?;
     for command in [
-        "SET SESSION enable_global_runtime_filter = false".to_owned(),
-        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        "SET SESSION enable_dynamic_filtering = false".to_owned(),
+        "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
             "CREATE TABLE {FULL_SOURCE} (k VARCHAR, v BIGINT, ballast VARBINARY) WITH (format_version=3, partitioning=ARRAY['k'])"
         ),

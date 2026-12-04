@@ -223,7 +223,7 @@ fn idle_snapshot(
             for phase in ["running", "waiting"] {
                 let used = metric(
                     rows,
-                    "novarocks_backend_native_ingress_slots",
+                    "novarocks_backend_rpc_ingress_slots",
                     &[("class", class), ("phase", phase), ("dimension", "used")],
                 )?;
                 idle &= used == 0;
@@ -329,7 +329,7 @@ pub(super) const ROOT_OBSERVATION_IDLE_SAMPLES: usize = 51;
 pub(super) fn check_original_root_deadline(deadline: Instant) -> Result<()> {
     ensure!(
         Instant::now() < deadline,
-        "original prelaunch exact native clock expired"
+        "original prelaunch exact monotonic clock expired"
     );
     Ok(())
 }
@@ -421,7 +421,7 @@ pub(super) async fn original_root_census(
             for phase in ["running", "waiting"] {
                 idle &= metric(
                     rows,
-                    "novarocks_backend_native_ingress_slots",
+                    "novarocks_backend_rpc_ingress_slots",
                     &[("class", class), ("phase", phase), ("dimension", "used")],
                 )? == 0;
             }

@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE orders (id BIGINT NOT NULL, label VARCHAR) WITH (format_version = 2);
 INSERT INTO orders VALUES ROW(1, 'old'), ROW(2, 'keep');
 CREATE MATERIALIZED VIEW order_labels AS SELECT label FROM orders;

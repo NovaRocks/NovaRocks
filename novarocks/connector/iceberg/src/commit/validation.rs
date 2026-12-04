@@ -439,7 +439,7 @@ pub fn match_select_schema_to_table(
 }
 
 /// Returns `true` when `arrow_ty` and `iceberg_ty` represent the same logical
-/// type. Delegates to `novarocks_connector_iceberg::iceberg::arrow::type_to_arrow_type` so there is one
+/// type. Delegates to `novarocks_iceberg::iceberg::arrow::type_to_arrow_type` so there is one
 /// canonical mapping. On conversion error (unknown / complex type), returns
 /// `false` (conservative reject).
 fn arrow_iceberg_types_compatible(

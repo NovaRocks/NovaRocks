@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One original S+8 Trino query, a real held Native replay and two sealed ACKs.
-//! Ordinary explicit registry entry; the original Native driver owns its actual
+//! One original S+8 Trino query, a real held Replay and two sealed ACKs.
+//! Ordinary explicit registry entry; the original result driver owns its actual
 //! encoded response and Join. The FE proxy copy has a separate owner.
 use super::independent_root_target::{
     FrontendIdentitySource, IndependentRootObserver, IndependentRootTarget,
 };
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
 use super::result_delivery_root_protocol::{
     held_response::{HeldObservation, HeldRootResponse, JoinedOriginalConnection, ProvenReplayOne},
     probe_owned,
@@ -31,21 +30,22 @@ use super::result_delivery_support::{
     check_original_root_deadline as check, original_root_census as census,
     sleep_original_root_sample as sleep_until_sample,
 };
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, TrinoValue, single_integer};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::native_root_reply_fault::{
+use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
+use novarocks_cluster_harness::rpc_root_reply_fault::{
     RootReplyFaultBounds, RootReplyFaultObservation, RootReplyOriginalDisposition,
     RootReplyOriginalIdentity,
 };
-use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
 use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, LaunchProfile, TestClusterOwner,
 };
 use novarocks_execution_contract::{TaskIdentity, root_result::RootResultRead};
 use novarocks_proto_codec::FieldPath;
-use novarocks_result_contract::{RootOutputKind, RootProfileId};
+use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_task_codec::root_result::{decode_read, encode_read};
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
@@ -128,11 +128,11 @@ impl Scenario for HeldLateAck {
         ensure!(clock.is_none(), "original prelaunch clock already captured");
         *clock = Some(Instant::now() + WHOLE);
         Ok(ScenarioLaunchConfig {
-            native_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
+            rpc_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
             }),
-            native_fault_proxies: novarocks_cluster_harness::CrossProcessNativeFaultProxyConfig {
+            fault_proxies: novarocks_cluster_harness::CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: (0..3).map(|index| (index, 1_048_576)).collect(),
             },
             ..ScenarioLaunchConfig::default()
@@ -172,7 +172,7 @@ impl Scenario for HeldLateAck {
             "held scene lost its original 1FE+3BE clock"
         );
         for index in 0..3 {
-            context.handle().native_exchange_fault(index)?;
+            context.handle().rpc_exchange_fault(index)?;
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -516,7 +516,7 @@ fn run_owned(
     intent: &SqlIntentOwner,
 ) -> Result<()> {
     let original_roles = original_role_inventory(context.process_launch_identities())?;
-    let control = context.handle().native_root_reply_fault(0)?;
+    let control = context.handle().rpc_root_reply_fault(0)?;
     let mut actor: Option<HeldRootResponse> = None;
     let mut job: Option<PublicJob> = None;
     let mut http = None::<TrinoClient>;
@@ -551,7 +551,7 @@ fn run_owned(
             FrontendIdentitySource::RootObservation,
         )?;
         // Captured once before submission/discovery; neither another HTTP page
-        // nor the independent Native actor renews this original five seconds.
+        // nor the independent RPC actor renews this original five seconds.
         let phase = deadline.min(Instant::now() + PROTOCOL);
         protocol_deadline = Some(phase);
         facts.protocol_started_from_original_prelaunch_us = Some(origin.elapsed().as_micros());
@@ -892,7 +892,7 @@ fn run_owned(
             let after=runtime.block_on(census(context,deadline))?.created;
             facts.health_after_tasks_created=Some(after);
             ensure!(after.iter().zip(before).any(|(a,b)|*a>b) && after.iter().zip(before).all(|(a,b)|*a>=b),
-                "ordinary health query produced no real Native Tasks");
+                "ordinary health query produced no real backend Tasks");
             check(deadline)
         })().err();
     }
@@ -1065,7 +1065,7 @@ fn validate_proxy_join(
 mod tests;
 
 // Read only known owned type/context fields. No arbitrary Error Display/Debug
-// is called while retaining evidence, including on a failing native run.
+// is called while retaining evidence, including on a failing scenario run.
 fn error_fact(error: &anyhow::Error) -> Value {
     if let Some(text) = error.downcast_ref::<String>() {
         return json!({"class":"OwnedStringContext","context":text.chars().take(1024).collect::<String>(),"truncated":text.chars().count()>1024});

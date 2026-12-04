@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Focused contracts using the real native interpreter and original account.
+//! Focused contracts using the real RPC interpreter and original account.
 use super::super::execution_host::tests::compiled_package_host::{
     interpreter, select_one_producer,
 };
@@ -23,7 +23,7 @@ use super::super::project_materialization::{
     CompiledProjectMetadataHost, ProjectMetadataHost, ProjectMetadataJournal, ProjectMetadataPhase,
 };
 use super::*;
-use crate::backend_task_execution::tests::node_fixture::{NativeNodePreparation, PreparationStop};
+use crate::backend_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_execution::{
     exec::chunk::ChunkSchema,
@@ -93,13 +93,13 @@ fn compile(
     let mut type_journal = super::super::TypeMaterializationJournal::default();
     let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut type_journal);
     let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    compile_native_package_with_funding_for_test(
+    compile_rpc_package_with_funding_for_test(
         &interpreter(),
         &bytes,
         CompiledTaskOptions {
             pipeline_dop: NonZeroUsize::MIN,
         },
-        MemTracker::new_root("native funded compile fixture"),
+        MemTracker::new_root("backend funded compile fixture"),
         &Control,
         &mut type_host,
         &mut project_host,
@@ -118,9 +118,9 @@ fn project(program: &LocalProgram) -> ProgramNodeId {
 }
 
 #[test]
-fn project_metadata_real_native_compile_and_schema_share_one_binding() {
+fn project_metadata_real_rpc_compile_and_schema_share_one_binding() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let output = compile(&binding, &loan, &mut journal);
@@ -162,9 +162,9 @@ fn project_metadata_real_native_compile_and_schema_share_one_binding() {
 }
 
 #[test]
-fn project_metadata_private_native_loan_rejects_wrong_program_and_layout_before_body() {
+fn project_metadata_private_rpc_loan_rejects_wrong_program_and_layout_before_body() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let output = compile(&binding, &loan, &mut journal).into_preparation();
@@ -175,7 +175,7 @@ fn project_metadata_private_native_loan_rejects_wrong_program_and_layout_before_
     let copied = layout.clone();
     let calls = Cell::new(0);
     let mut host = CompiledProjectMetadataHost::new(
-        output.native_metadata_loan().unwrap(),
+        output.rpc_metadata_loan().unwrap(),
         &binding,
         &loan,
         &Control,
@@ -207,24 +207,24 @@ fn project_metadata_private_native_loan_rejects_wrong_program_and_layout_before_
 }
 
 #[test]
-fn project_metadata_explicit_direct_product_cannot_lend_native_provenance() {
+fn project_metadata_explicit_direct_product_cannot_lend_rpc_provenance() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let output = compile(&binding, &loan, &mut journal);
-    let native = match output.output {
-        CompiledProgramOutput::Native(native) => native,
+    let compiled = match output.output {
+        CompiledProgramOutput::Compiled(compiled) => compiled,
         CompiledProgramOutput::Direct(_) => {
-            panic!("only the real interpreter issues this native output")
+            panic!("only the real interpreter issues this output")
         }
     };
-    let direct = CompiledTaskProgram::direct(native.program, output.runtime_filters);
+    let direct = CompiledTaskProgram::direct(compiled.program, output.runtime_filters);
     assert!(matches!(
         direct.program().graph().nodes()[project(direct.program()).index()].kind(),
         ProgramNodeKind::Project { .. }
     ));
-    assert!(direct.into_preparation().native_metadata_loan().is_none());
+    assert!(direct.into_preparation().rpc_metadata_loan().is_none());
 }
 
 /// Exercise a real prepared operator's creator refusal inside the funded body.
@@ -292,7 +292,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
     let allocated_before = tracker.allocated();
     let original_pointer = Cell::new(std::ptr::null::<u8>());
     let mut host = CompiledProjectMetadataHost::new(
-        prepared.native_metadata_loan().unwrap(),
+        prepared.rpc_metadata_loan().unwrap(),
         binding,
         loan,
         &Control,
@@ -352,7 +352,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
 #[test]
 fn project_metadata_original_body_error_keeps_owned_bytes_through_the_real_host() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let compiled = compile(&binding, &loan, &mut journal);
@@ -376,7 +376,7 @@ fn project_metadata_original_worker_stop_refuses_compile_body_with_exact_cause()
         PreparationStop::Abort(AbortCause::PeerTaskFailed),
     ] {
         let binding = binding(64 << 20);
-        let owner = NativeNodePreparation::new(preparation_identity(&binding));
+        let owner = RpcNodePreparation::new(preparation_identity(&binding));
         assert!(owner.stop(stop));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
@@ -411,7 +411,7 @@ fn project_metadata_original_worker_stop_refuses_compile_body_with_exact_cause()
 #[test]
 fn project_metadata_real_capacity_and_arithmetic_refuse_before_compile_body() {
     let binding = binding(1024);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     for requests in [
         CompleteMetadataRequestFacts {
@@ -514,7 +514,7 @@ fn project_metadata_real_pending_requalifies_one_original_compiler_body() {
         account,
     )
     .unwrap();
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut type_journal = super::super::TypeMaterializationJournal::default();
     let mut type_host = TypeMaterializationHost::new(&binding, &loan, &mut type_journal);
@@ -540,8 +540,8 @@ fn project_metadata_real_pending_requalifies_one_original_compiler_body() {
         admissions: 0,
         calls: &calls,
     };
-    let program = with_native_type_construction_for_test(
-        MemTracker::new_root("native Pending Project fixture"),
+    let program = with_type_construction_for_test(
+        MemTracker::new_root("backend Pending Project fixture"),
         &Control,
         |creation, scopes| {
             use novarocks_type_contract::ValueSchemaCreationFactory;
@@ -595,13 +595,13 @@ fn compile_window(
     let mut type_journal = super::super::TypeMaterializationJournal::default();
     let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut type_journal);
     let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    compile_native_package_with_funding_for_test(
+    compile_rpc_package_with_funding_for_test(
         &window_interpreter(),
         &window_producer(),
         CompiledTaskOptions {
             pipeline_dop: NonZeroUsize::MIN,
         },
-        MemTracker::new_root("native funded compile fixture"),
+        MemTracker::new_root("backend funded compile fixture"),
         &Control,
         &mut type_host,
         &mut project_host,
@@ -619,9 +619,9 @@ fn analytic(program: &LocalProgram) -> ProgramNodeId {
     )
 }
 #[test]
-fn analytic_schema_real_native_compile_and_original_schema_share_one_binding() {
+fn analytic_schema_real_rpc_compile_and_original_schema_share_one_binding() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let compiled = compile_window(&binding, &loan, &mut journal);
@@ -656,9 +656,9 @@ fn analytic_schema_real_native_compile_and_original_schema_share_one_binding() {
     assert_eq!(journal.body.stopped, Some(Ok(())));
 }
 #[test]
-fn analytic_schema_private_native_loan_rejects_wrong_program_kind_site_and_layout_before_body() {
+fn analytic_schema_private_rpc_loan_rejects_wrong_program_kind_site_and_layout_before_body() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let prepared = compile_window(&binding, &loan, &mut journal).into_preparation();
@@ -680,7 +680,7 @@ fn analytic_schema_private_native_loan_rejects_wrong_program_kind_site_and_layou
     let prior_settlement = journal.body.settlement.is_some();
     let calls = Cell::new(0);
     let mut host = CompiledProjectMetadataHost::new(
-        prepared.native_metadata_loan().unwrap(),
+        prepared.rpc_metadata_loan().unwrap(),
         &binding,
         &loan,
         &Control,
@@ -691,13 +691,13 @@ fn analytic_schema_private_native_loan_rejects_wrong_program_kind_site_and_layou
             other.program(),
             CompiledSchemaSite::AnalyticOutput(node),
             layout,
-            "Analytic schema program is not its native owner",
+            "Analytic schema program is not its owner",
         ),
         (
             program,
             CompiledSchemaSite::AnalyticOutput(ProgramNodeId::new(usize::MAX)),
             layout,
-            "Analytic schema site has no native node",
+            "Analytic schema site has no compiled node",
         ),
         (
             program,
@@ -709,7 +709,7 @@ fn analytic_schema_private_native_loan_rejects_wrong_program_kind_site_and_layou
             program,
             CompiledSchemaSite::AnalyticOutput(node),
             &copied,
-            "Analytic schema layout is not its native output",
+            "Analytic schema layout is not its output",
         ),
     ] {
         let failure = host
@@ -745,7 +745,7 @@ fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_b
         PreparationStop::Abort(AbortCause::PeerTaskFailed),
     ] {
         let binding = binding(64 << 20);
-        let owner = NativeNodePreparation::new(preparation_identity(&binding));
+        let owner = RpcNodePreparation::new(preparation_identity(&binding));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
         let prepared = compile_window(&binding, &loan, &mut journal).into_preparation();
@@ -755,7 +755,7 @@ fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_b
         assert!(owner.stop(stop));
         let calls = Cell::new(0);
         let mut host = CompiledProjectMetadataHost::new(
-            prepared.native_metadata_loan().unwrap(),
+            prepared.rpc_metadata_loan().unwrap(),
             &binding,
             &loan,
             &Control,
@@ -792,7 +792,7 @@ fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_b
 #[test]
 fn analytic_schema_original_body_error_keeps_owned_bytes_through_the_real_host() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let compiled = compile_window(&binding, &loan, &mut journal);
@@ -809,7 +809,7 @@ fn analytic_schema_original_body_error_keeps_owned_bytes_through_the_real_host()
 #[test]
 fn analytic_schema_actual_policy_refuses_before_original_body() {
     let binding = binding(64 << 20);
-    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let owner = RpcNodePreparation::new(preparation_identity(&binding));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let output = compile_window(&binding, &loan, &mut journal).into_preparation();
@@ -821,7 +821,7 @@ fn analytic_schema_actual_policy_refuses_before_original_body() {
         .install_policy(0, novarocks_memory::LimitDimension::Work);
     let calls = Cell::new(0);
     let mut host = CompiledProjectMetadataHost::new(
-        output.native_metadata_loan().unwrap(),
+        output.rpc_metadata_loan().unwrap(),
         &binding,
         &loan,
         &Control,
@@ -852,11 +852,11 @@ fn analytic_schema_actual_policy_refuses_before_original_body() {
     assert!(journal.body.settlement.is_none());
 }
 
-/// Numeric diagnostics use the actual Native creator, never a test grant. The
+/// Numeric diagnostics use the actual RPC creator, never a test grant. The
 /// recorder checks the already frozen invoice against actual request callbacks;
 /// GLOBAL capacity/origin qualification remains in the Server targets.
 #[test]
-fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
+fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
     use novarocks_plan_codec::{
         host_projection_v2::ProjectionFailure,
         physical_type_v2::{
@@ -882,11 +882,11 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
         inner: super::CompiledTypeScope<'a>,
         counts: &'a Counts,
     }
-    impl ValueSchemaCreationScope<NativeTypeConstructionError> for Scope<'_> {
+    impl ValueSchemaCreationScope<TypeConstructionError> for Scope<'_> {
         fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
             self.inner.storage_lifetime()
         }
-        fn request_layout(&mut self, layout: Layout) -> Result<(), NativeTypeConstructionError> {
+        fn request_layout(&mut self, layout: Layout) -> Result<(), TypeConstructionError> {
             self.inner.request_layout(layout)?;
             record(self.counts, layout.size());
             Ok(())
@@ -894,7 +894,7 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
         fn observe_opaque_upper_bound(
             &mut self,
             bytes: usize,
-        ) -> Result<(), NativeTypeConstructionError> {
+        ) -> Result<(), TypeConstructionError> {
             self.inner.observe_opaque_upper_bound(bytes)?;
             record(self.counts, bytes);
             Ok(())
@@ -904,7 +904,7 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
         inner: &'a CompiledTypeScopes<'a, 'control>,
         counts: &'a Counts,
     }
-    impl ValueSchemaCreationFactory<NativeTypeConstructionError> for Factory<'_, '_> {
+    impl ValueSchemaCreationFactory<TypeConstructionError> for Factory<'_, '_> {
         type Scope<'a>
             = Scope<'a>
         where
@@ -918,8 +918,8 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
         {
             self.inner.visit_scope_allocation_layouts(visit)
         }
-        fn begin_scope(&self) -> Result<Self::Scope<'_>, NativeTypeConstructionError> {
-            self.begin_scope_observed(&mut |_| Ok::<_, NativeTypeConstructionError>(()))
+        fn begin_scope(&self) -> Result<Self::Scope<'_>, TypeConstructionError> {
+            self.begin_scope_observed(&mut |_| Ok::<_, TypeConstructionError>(()))
                 .map_err(|error| match error {
                     ValueSchemaScopeBeginFailure::Observer(error)
                     | ValueSchemaScopeBeginFailure::Creator(error) => error,
@@ -928,7 +928,7 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
         fn begin_scope_observed<O>(
             &self,
             observe: &mut dyn FnMut(Layout) -> Result<(), O>,
-        ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, NativeTypeConstructionError>>
+        ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, TypeConstructionError>>
         {
             let inner = self.inner.begin_scope_observed(&mut |layout| {
                 observe(layout)?;
@@ -946,16 +946,16 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
         calls: usize,
         scopes: usize,
     }
-    impl PackageTypeFundingScope<NativeTypeConstructionError> for Invoices<'_> {
+    impl PackageTypeFundingScope<TypeConstructionError> for Invoices<'_> {
         fn materialize(
             &mut self,
             _: TypeMaterializationNamespace,
             facts: &PackageTypeProjectionFacts,
             body: &mut dyn FnMut() -> Result<
                 DecodedTypeTable,
-                ProjectionFailure<TypeCodecError, NativeTypeConstructionError>,
+                ProjectionFailure<TypeCodecError, TypeConstructionError>,
             >,
-        ) -> Result<DecodedTypeTable, ProjectionFailure<TypeCodecError, NativeTypeConstructionError>>
+        ) -> Result<DecodedTypeTable, ProjectionFailure<TypeCodecError, TypeConstructionError>>
         {
             let frozen = *facts;
             let before = self.counts.get();
@@ -976,8 +976,8 @@ fn type_tail_frozen_invoice_covers_actual_native_factory_callbacks() {
             result
         }
     }
-    let tracker = MemTracker::new_root("actual Native tail invoice diagnostic");
-    let output = with_native_type_construction_for_test(Arc::clone(&tracker), &Control, |creation, scopes| {
+    let tracker = MemTracker::new_root("actual Tail invoice diagnostic");
+    let output = with_type_construction_for_test(Arc::clone(&tracker), &Control, |creation, scopes| {
         let counts = Counts::new((0, 0));
         let factory = Factory { inner: scopes, counts: &counts };
         let mut invoices = Invoices { counts: &counts, calls: 0, scopes: 0 };
@@ -1022,7 +1022,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
     ] {
         let binding = binding(64 << 20);
         let expected = raw.failure_fact();
-        let owner = NativeNodePreparation::new(preparation_identity(&binding));
+        let owner = RpcNodePreparation::new(preparation_identity(&binding));
         owner.report_failure(raw.clone());
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
         let control = TaskPreparationControl::new(stop.view(), owner.stop_view());
@@ -1034,8 +1034,8 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
             crate::backend_test_support::find_source::<ExecutionFailure>(&interruption).unwrap();
         assert!(std::ptr::eq(source.cause(), raw.cause()));
         assert_eq!(expected.evidence(), FailureEvidence::Originating);
-        let tracker = MemTracker::new_root("original Task source before native type reservation");
-        let refusal = match crate::native_type_construction::NativeTypeConstruction::try_new(
+        let tracker = MemTracker::new_root("original Task source before type reservation");
+        let refusal = match crate::type_construction::TypeConstruction::try_new(
             tracker.clone(),
             stop.view(),
             owner.stop_view(),

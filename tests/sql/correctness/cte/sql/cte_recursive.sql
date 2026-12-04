@@ -22,15 +22,15 @@
 -- Test Objective:
 -- 1. Basic recursive CTE: org hierarchy traversal with path concatenation.
 -- 2. Recursive CTE with explicit column names in header.
--- 3. Recursive CTE generating numeric sequences (respects default max_depth=5).
+-- 3. Recursive CTE generating numeric sequences within the default depth.
 -- 4. Multiple recursive CTEs in one WITH clause.
 -- 5. Recursive CTE with JOIN in outer query.
 -- 6. Recursive CTE with aggregation in final query.
 -- 7. Recursive CTE with WHERE in recursive part (level limit).
--- 8. Recursive CTE with UNION ALL + UNION (complex, result not checked).
--- 9. Recursive CTE with UNION only (result not checked).
--- 10. Fibonacci: without recursive_cte_max_depth hint → error (Unknown table).
--- 11. Fibonacci: with recursive_cte_max_depth=10 → full 10-row sequence.
+-- 8. Mixed UNION quantifiers are rejected during shape admission.
+-- 9. A nonempty probe fails even when DISTINCT would remove its rows.
+-- 10. Fibonacci with the default depth.
+-- 11. Fibonacci with an explicit statement depth.
 -- 12. Manager chain traversal (upward walk).
 -- 13. Error case: recursive reference in non-recursive anchor → error.
 -- 14. Non-recursive CTE with RECURSIVE keyword (no UNION) → returns result normally.
@@ -75,9 +75,8 @@ ROW(25, 'Yolanda', 14, 'Junior Engineer');
 -- query 2
 -- @order_sensitive=true
 -- Basic recursive CTE: org hierarchy with path, ordered by employee_id
--- Default max_depth=5 means level-6 employees (20-25) are not returned
 WITH RECURSIVE org_hierarchy AS (
-    SELECT employee_id, name, manager_id, title, cast(1 as bigint) AS "level", name AS path
+    SELECT employee_id, name, manager_id, title, cast(1 as bigint) AS "level", CAST(name AS varchar) AS path
     FROM ${case_db}.employees
     WHERE manager_id IS NULL
     UNION ALL
@@ -93,7 +92,7 @@ ORDER BY employee_id;
 -- @order_sensitive=true
 -- Recursive CTE with explicit column names in header; same hierarchy, same result
 WITH RECURSIVE org_hierarchy(emp_id, emp_name, mgr_id, emp_title, emp_level, emp_path) AS (
-    SELECT employee_id, name, manager_id, title, cast(1 as bigint), name
+    SELECT employee_id, name, manager_id, title, cast(1 as bigint), CAST(name AS varchar)
     FROM ${case_db}.employees
     WHERE manager_id IS NULL
     UNION ALL
@@ -107,7 +106,7 @@ ORDER BY emp_id;
 
 -- query 4
 -- @order_sensitive=true
--- Numbers 1..10 but default max_depth=5 limits to n=1..5 only
+-- The final recursive application is empty after the sequence reaches ten.
 WITH RECURSIVE numbers AS (
     SELECT cast(1 as bigint) AS n, cast(1 as bigint) AS square, cast(1 as bigint) AS cc
     UNION ALL
@@ -121,7 +120,7 @@ ORDER BY n;
 
 -- query 5
 -- @order_sensitive=true
--- Multiple recursive CTEs: cte1 generates 1..5, cte2 generates 10..15 (both limited by max_depth=5)
+-- The two recursive CTEs converge independently.
 WITH RECURSIVE
 cte1 AS (
     SELECT cast(1 as bigint) AS n
@@ -205,9 +204,8 @@ FROM numbers
 ORDER BY n, category;
 
 -- query 10
--- @skip_result_check=true
--- Recursive CTE with UNION only (not UNION ALL) in body; succeeds in NovaRocks (result not validated in original)
-WITH RECURSIVE numbers AS (
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH SESSION max_recursion_depth = 2 WITH RECURSIVE numbers AS (
     SELECT cast(1 as bigint) AS n, cast(1 as bigint) AS category
     UNION
     SELECT n + 1, 1 FROM numbers WHERE n < 5
@@ -220,8 +218,7 @@ ORDER BY n, category;
 
 -- query 11
 -- @order_sensitive=true
--- Fibonacci WITHOUT explicit recursive_cte_max_depth; NovaRocks runs with default max_depth
--- (StarRocks produces error here; NovaRocks succeeds with default depth limit)
+-- Fibonacci converges under the configured default.
 WITH RECURSIVE fibonacci(n, fib_n, fib_n_plus_1) AS (
     SELECT cast(1 as bigint), cast(0 as bigint), cast(1 as bigint)
     UNION ALL
@@ -235,15 +232,15 @@ ORDER BY n;
 
 -- query 12
 -- @order_sensitive=true
--- Fibonacci WITH recursive_cte_max_depth=10 → correct 10-row Fibonacci sequence
-WITH SESSION recursive_cte_max_depth = 10 WITH RECURSIVE fibonacci(n, fib_n, fib_n_plus_1) AS (
+-- An explicit statement depth also admits the full Fibonacci sequence.
+WITH SESSION max_recursion_depth = 10 WITH RECURSIVE fibonacci(n, fib_n, fib_n_plus_1) AS (
     SELECT cast(1 as bigint), cast(0 as bigint), cast(1 as bigint)
     UNION ALL
     SELECT n + 1, fib_n_plus_1, fib_n + fib_n_plus_1
     FROM fibonacci
     WHERE n < 10
 )
-SELECT /*+ SET_VAR( recursive_cte_max_depth=10)*/ n, fib_n AS fibonacci_number
+SELECT n, fib_n AS fibonacci_number
 FROM fibonacci
 ORDER BY n;
 
@@ -301,3 +298,29 @@ manager_chain AS (
 SELECT  employee_id, name, title, steps, id
 FROM manager_chain, const_cte
 ORDER BY steps;
+
+-- query 17
+-- The first round is empty when the anchor has no rows.
+WITH SESSION max_recursion_depth = 2 WITH RECURSIVE numbers(n) AS (
+    SELECT employee_id FROM ${case_db}.employees WHERE employee_id = -1
+    UNION ALL
+    SELECT n + 1 FROM numbers
+)
+SELECT n FROM numbers;
+
+-- query 18
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH SESSION max_recursion_depth = 2 WITH RECURSIVE numbers(n) AS (
+    SELECT 1
+    UNION ALL
+    SELECT n + 1 FROM numbers
+)
+SELECT n FROM numbers WHERE n < 0;
+
+-- query 19
+WITH SESSION max_recursion_depth = 2 WITH RECURSIVE numbers(n) AS (
+    SELECT 1
+    UNION ALL
+    SELECT n + 1 FROM numbers
+)
+SELECT n FROM numbers OFFSET 1 LIMIT 0;

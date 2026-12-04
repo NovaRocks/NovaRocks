@@ -1,10 +1,10 @@
 explicit_only = true
 fixture_catalogs = ["ice_rest"]
 reference_inputs = ["trino-image"]
-heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, the shared REST/MinIO fixture and native 1FE+3BE" }
+heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, the shared REST/MinIO fixture and 1FE+3BE" }
 
 [impact]
-paths = ["novarocks/frontend-application/src/statistics/**", "novarocks/frontend-application/src/query_execution/statistics.rs", "novarocks/frontend-application/src/query_execution/statistics/**", "novarocks/spi/src/connector/statistics.rs", "novarocks/spi/src/connector/statistics/**", "novarocks/result-render/**", "novarocks/connector/iceberg/**", "docker/fixture-inputs/**", "docker/iceberg-rest/trino_run.py", "tests/datasketches-tck/interop/trino/**", "tests/cluster-harness/src/reference_inputs*"]
+paths = ["novarocks/server/frontend/src/statistics/**", "novarocks/server/frontend/src/query_execution/statistics.rs", "novarocks/server/frontend/src/query_execution/statistics/**", "novarocks/spi/src/connector/statistics.rs", "novarocks/spi/src/connector/statistics/**", "novarocks/result/render/**", "novarocks/connector/iceberg/**", "docker/fixture-inputs/**", "docker/iceberg-rest/trino_run.py", "tests/datasketches-tck/interop/trino/**", "tests/cluster-harness/src/reference_inputs*"]
 
 [reuse]
 scope = "suite"

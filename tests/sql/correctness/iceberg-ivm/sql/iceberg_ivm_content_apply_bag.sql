@@ -23,7 +23,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE TABLE left_input (
   id BIGINT NOT NULL, label VARCHAR, measurement DOUBLE, amount DECIMAL(8,2),
   observed_at TIMESTAMP(6) WITH TIME ZONE, details ROW(code BIGINT, note VARCHAR),

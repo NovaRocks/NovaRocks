@@ -886,7 +886,7 @@ mod tests {
         let RuntimeFilterExecutionContract::Membership(schema) =
             state.policy().producer().contract()
         else {
-            panic!("bounded tests use the native membership contract");
+            panic!("bounded tests use the membership contract");
         };
         let encoded = encode_contribution(
             &TypedContribution::Membership(ValueDomainDelta::new(values, contains_null)),

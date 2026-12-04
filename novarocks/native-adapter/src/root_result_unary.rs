@@ -33,9 +33,9 @@ use hyper::body::{Body, Frame, SizeHint};
 use novarocks_execution_contract::root_result::{
     RootReadOutcome, RootReadResponse, RootResultReply,
 };
+use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as wire;
-use novarocks_result_contract::RootProfileV1;
+use novarocks_result_types::RootProfileV1;
 use novarocks_task_codec::root_result::{decode_read, encode_reply, encode_response};
 use prost::Message;
 use tonic::codec::{BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
@@ -43,9 +43,7 @@ use tonic::codegen::http;
 use tonic::server::UnaryService;
 use tonic::{Code, Request, Response, Status};
 
-use crate::root_result_reader::{
-    NativeRootReadResponse, NativeRootResultReader, NativeRootSendOwnership,
-};
+use crate::root_result_reader::{RpcRootReadResponse, RpcRootResultReader, RpcRootSendOwnership};
 
 const GRPC_PREFIX: usize = 5;
 pub(crate) const ROOT_CONTROL_FRAME_MAX_BYTES: usize = RootProfileV1::ENVELOPE_BYTES;
@@ -55,7 +53,7 @@ pub(crate) const ROOT_DATA_FRAME_MAX_BYTES: usize =
 struct OwnedWireReply {
     // The DTO (including the original offered alias) exits before its owner.
     message: wire::FetchRootResultResponse,
-    _ownership: Option<NativeRootSendOwnership>,
+    _ownership: Option<RpcRootSendOwnership>,
 }
 
 // Design: ADR-0277 (docs/adr/ADR-0277-third-party-encoding-buffers-use-transport-headroom.md)
@@ -111,13 +109,13 @@ impl RootFrameEncoding {
 
 struct RootReplyHandoff {
     encoding: RootFrameEncoding,
-    ownership: Option<NativeRootSendOwnership>,
+    ownership: Option<RpcRootSendOwnership>,
 }
 
 /// Root-owned reply metadata covers the DATA wrapper and the DTO's backend UUID.
 /// Tonic owns its encoding body, shared header and byte backing.
-pub fn native_root_unary_metadata_bytes() -> usize {
-    novarocks_worker::guarded_bytes::owner_wrapper_bytes::<Bytes, NativeRootSendOwnership>()
+pub fn rpc_root_unary_metadata_bytes() -> usize {
+    novarocks_worker::guarded_bytes::owner_wrapper_bytes::<Bytes, RpcRootSendOwnership>()
         .checked_add(16)
         .expect("fixed root unary metadata fits usize")
 }
@@ -127,9 +125,9 @@ pub fn native_root_unary_metadata_bytes() -> usize {
 /// the admitted service returns. The finite lane owner is supplied by the
 /// eventual listener, not manufactured from a late root admission here.
 pub async fn root_result_unary<B>(
-    reader: &NativeRootResultReader,
+    reader: &RpcRootResultReader,
     request: http::Request<B>,
-) -> http::Response<NativeRootUnaryBody>
+) -> http::Response<RpcRootUnaryBody>
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<tonic::codegen::StdError> + Send,
@@ -157,7 +155,7 @@ where
     let (parts, inner) = response.into_parts();
     http::Response::from_parts(
         parts,
-        NativeRootUnaryBody {
+        RpcRootUnaryBody {
             inner,
             ownership,
             emitted_data: false,
@@ -166,7 +164,7 @@ where
 }
 
 struct RootService<'a> {
-    reader: &'a NativeRootResultReader,
+    reader: &'a RpcRootResultReader,
     handoff: &'a Mutex<Option<RootReplyHandoff>>,
 }
 impl<'a> UnaryService<wire::FetchRootResultRequest> for RootService<'a> {
@@ -183,16 +181,16 @@ impl<'a> UnaryService<wire::FetchRootResultRequest> for RootService<'a> {
             let read = decode_read(request.get_ref(), FieldPath::root("root_read"))
                 .map_err(|_| Status::new(Code::InvalidArgument, "invalid frozen root read"))?;
             let (message, ownership) = match reader
-                .read_with_transport_metadata(&read, native_root_unary_metadata_bytes())
+                .read_with_transport_metadata(&read, rpc_root_unary_metadata_bytes())
                 .await
             {
-                NativeRootReadResponse::Owned(reply) => {
+                RpcRootReadResponse::Owned(reply) => {
                     let ownership = reply.ownership();
                     let message = encode_reply(reply.reply())
                         .map_err(|_| Status::new(Code::Internal, "invalid owned root reply"))?;
                     (message, Some(ownership))
                 }
-                NativeRootReadResponse::AwaitTerminalControl { accepted_consumed } => {
+                RpcRootReadResponse::AwaitTerminalControl { accepted_consumed } => {
                     let message = encode_reply(&RootResultReply {
                         root_task: read.root_task(),
                         profile: read.profile(),
@@ -203,12 +201,12 @@ impl<'a> UnaryService<wire::FetchRootResultRequest> for RootService<'a> {
                     .map_err(|_| Status::new(Code::Internal, "invalid sealed root reply"))?;
                     (message, None)
                 }
-                NativeRootReadResponse::Deferred(reason) => {
+                RpcRootReadResponse::Deferred(reason) => {
                     let message = encode_response(&RootReadResponse::Deferred(reason))
                         .map_err(|_| Status::internal("invalid root deferral projection"))?;
                     (message, None)
                 }
-                NativeRootReadResponse::Refused(reason) => {
+                RpcRootReadResponse::Refused(reason) => {
                     let message = encode_response(&RootReadResponse::Refused(reason))
                         .map_err(|_| Status::internal("invalid root refusal projection"))?;
                     (message, None)
@@ -268,7 +266,7 @@ impl Decoder for RootDecoder {
 }
 struct RootEncoder {
     encoding: RootFrameEncoding,
-    _ownership: Option<NativeRootSendOwnership>,
+    _ownership: Option<RpcRootSendOwnership>,
 }
 impl Encoder for RootEncoder {
     type Item = OwnedWireReply;
@@ -299,12 +297,12 @@ impl Encoder for RootEncoder {
 /// Keep this concrete value through the framework's body handoff. Field
 /// order drops Tonic's inner Box/buffer before the independent send owner.
 /// Every owned DATA frame retains that owner through all Bytes slices.
-pub struct NativeRootUnaryBody {
+pub struct RpcRootUnaryBody {
     inner: tonic::body::BoxBody,
-    ownership: Option<NativeRootSendOwnership>,
+    ownership: Option<RpcRootSendOwnership>,
     emitted_data: bool,
 }
-impl Body for NativeRootUnaryBody {
+impl Body for RpcRootUnaryBody {
     type Data = Bytes;
     type Error = Status;
     fn poll_frame(
@@ -418,7 +416,7 @@ mod tests {
             result: Some(wire::fetch_root_result_response::Result::Reply(
                 wire::RootReadReceipt {
                     outcome: Some(wire::root_read_receipt::Outcome::Data(
-                        novarocks_proto_models::result::RootData {
+                        novarocks_proto::result::RootData {
                             body: Bytes::from(vec![0; body_bytes]),
                             ..Default::default()
                         },

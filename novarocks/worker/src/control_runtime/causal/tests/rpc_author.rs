@@ -17,7 +17,7 @@
 
 //! Actual common roles, original causal senders and real Core input receipts.
 //! These empty-vector protocol fixtures prove no production R escrow budget,
-//! Native getter/delivery exit, RF loan or S8 recovery qualification.
+//! Runtime getter/delivery exit, RF loan or S8 recovery qualification.
 
 use super::*;
 use crate::control_runtime::reported_work_admission::dispose_unused_completion;
@@ -427,7 +427,7 @@ fn retire_original_producer_pairs(h: &Harness) {
 /// original API. Do not mint substitutes merely to use the ordinary wrapper.
 fn finish_after_producer_storage_exit(mut h: Harness) {
     use crate::task_proposal_ingress::{IngressError, PairRoute};
-    use novarocks_worker_protocol::proposal_summary::CutError;
+    use novarocks_worker_decisions::proposal_summary::CutError;
 
     h.exit_author();
     assert!(h.inbox.lock().unwrap().is_empty());

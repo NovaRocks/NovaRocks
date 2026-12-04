@@ -1044,7 +1044,7 @@ mod tests {
     async fn staged_create_loser_rejects_both_policies_and_cleans_only_its_files() {
         use crate::iceberg::TableRequirement;
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection,
             connector_reason::ICEBERG_TABLE_ALREADY_EXISTS,
         };

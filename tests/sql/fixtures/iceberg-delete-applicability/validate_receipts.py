@@ -128,11 +128,11 @@ def check_mutation_seed(receipt: dict, seed_path: pathlib.Path) -> None:
     if (before["table"] != after["table"] or lower["table_uuid"] != upper["table_uuid"]
             or upper["parent_snapshot"] != before["snapshot"]
             or upper["snapshot_sequence"] != lower["snapshot_sequence"] + 1):
-        raise ValueError("Native DELETE must publish one child of the exact Java seed")
+        raise ValueError("DELETE must publish one child of the exact Java seed")
     if lower["format_version"] != 3 or upper["format_version"] != 3:
         raise ValueError("Materialization requires the upgraded v3 table")
     if lower["current_spec"] != upper["current_spec"]:
-        raise ValueError("Native mutation changed the historical partition setup")
+        raise ValueError("The mutation changed the historical partition setup")
     def by_data_path(entries):
         return {entry["file"]["path"]: entry for entry in entries}
 
@@ -170,7 +170,7 @@ def check_mutation_seed(receipt: dict, seed_path: pathlib.Path) -> None:
         raise ValueError("Seed delete inventory did not contain the intended immutable peers")
     if any(delete_entry_for_comparison(after_deletes[key]) != delete_entry_for_comparison(before_deletes[key])
            for key in preserved):
-        raise ValueError("Native DELETE changed a shared, suppressed, equality, or untouched entry")
+        raise ValueError("DELETE changed a shared, suppressed, equality, or untouched entry")
 
     created = [after_deletes[key] for key in after_deletes.keys() - before_deletes.keys()]
     expected_counts = {lower["target_a"]: 2, b: 3}
@@ -189,7 +189,7 @@ def check_mutation_seed(receipt: dict, seed_path: pathlib.Path) -> None:
     digests = {artifact["path"]: artifact["sha256"] for artifact in receipt["artifacts"]}
     for artifact in seed["artifacts"]:
         if artifact["kind"] != "metadata" and digests.get(artifact["path"]) != artifact["sha256"]:
-            raise ValueError(f"Native DELETE modified a historical object: {artifact['path']}")
+            raise ValueError(f"DELETE modified a historical object: {artifact['path']}")
     if any(entry["path"] not in digests for entry in created):
         raise ValueError("New Puffin artifacts were not retained")
     receipt["mutation_seed_receipt"] = {
@@ -213,7 +213,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode == "lineage":
+    if mode in ("lineage", "manifest-pruning"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -321,6 +321,38 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
             raise ValueError(f"{endpoint['case']}: endpoint added row-bag mismatch")
     receipt = {"runtime": runtime[0], "mode": mode, "cases": cases,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
+    if mode == "manifest-pruning":
+        visits = [r for r in records if r["record"] == "manifest-pruning"]
+        if {case["case"] for case in visits} != {"historical", "current", "missing-summary"} or len(visits) != 3:
+            raise ValueError("Expected distinct historical, current and missing-summary phase controls")
+        cases_by_name = {case["case"]: case for case in visits}
+        old, current, absent = (cases_by_name[name] for name in ("historical", "current", "missing-summary"))
+        if old["snapshot"] == current["snapshot"] or absent["snapshot"] != current["snapshot"]:
+            raise ValueError("Phase inputs must cover a real historical endpoint and the same current snapshot without one summary")
+        if absent["manifest_list"] == current["manifest_list"] or len({old["table"], current["table"], absent["table"]}) != 2:
+            raise ValueError("Missing-summary control must have its own list and table registration")
+        def by_path(case):
+            return {m["path"]: m for m in case["manifests"]}
+        with_summary, without_summary = by_path(current), by_path(absent)
+        if set(with_summary) != set(without_summary):
+            raise ValueError("Summary control changed physical manifests")
+        changed = [path for path in with_summary if with_summary[path] != without_summary[path]]
+        if len(changed) != 1 or with_summary[changed[0]]["kind"] != "prunable" or without_summary[changed[0]]["kind"] != "missing":
+            raise ValueError("Summary control must remove only the prunable descriptor summary")
+        changed_path = changed[0]
+        allowed = {"kind": "missing", "lower": None, "upper": None}
+        if (with_summary[changed_path] | allowed) != without_summary[changed_path]:
+            raise ValueError("Removing the summary changed other descriptor facts")
+        for case in visits:
+            kinds = {m["kind"] for m in case["manifests"]}
+            if not {"kept", "delete"}.issubset(kinds):
+                raise ValueError(f"{case['case']}: missing necessary data or delete control")
+            if len(case["manifests"]) != len(by_path(case)):
+                raise ValueError(f"{case['case']}: duplicate manifest paths")
+            sources = {case["manifest_list"], *by_path(case)}
+            if sources - artifact_paths:
+                raise ValueError(f"{case['case']}: descriptor evidence is incomplete")
+        receipt["phase_controls"] = visits
     if mode == "lineage":
         receipt["lineage_phase"] = lineage_phase
         receipt["lineage"] = validate_lineage(records, artifact_paths, lineage_phase)
@@ -342,7 +374,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=("positive", "anomalies", "corpus", "promotion", "projection", "lineage",
+    parser.add_argument("--mode", choices=("positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

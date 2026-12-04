@@ -17,10 +17,10 @@
 
 //! Worker-owned connector writer lifecycle and its role-local observation port.
 //!
-//! A Worker opens and drives the writer that one of its drivers owns.  Native
+//! A Worker opens and drives the writer that one of its drivers owns.  Runtime
 //! metrics, logging, and debug fault selection remain role-local effects, so
 //! this module emits already-observed lifecycle facts through a one-way port
-//! instead of depending on a Native adapter.  The port cannot open a writer,
+//! instead of depending on an RPC adapter.  The port cannot open a writer,
 //! produce a fragment, or alter a writer result.  Its only control result is a
 //! debug-only request to hold an already-live append; the Worker retains the
 //! pending future and cancellation ownership.
@@ -263,10 +263,15 @@ impl ObservedConnectorBatchWriter {
             use novarocks_spi::connector::ConnectorOperationControl;
             // No provider append has started yet. Ending this artificial wait
             // never drops an in-flight provider future or reborrows its writer.
-            let released = tokio::select! {
-                outcome = release => outcome,
-                _ = self.append_stop.stopped() => Ok(()),
-                _ = tokio::time::sleep_until(self.append_control.deadline().into()) => Ok(()),
+            let mut release = std::pin::pin!(release);
+            let released = loop {
+                let deadline = self.append_control.deadline();
+                tokio::select! {
+                    outcome = &mut release => break outcome,
+                    _ = self.append_stop.stopped() => break Ok(()),
+                    _ = tokio::time::sleep_until(deadline.into()) => break Ok(()),
+                    _ = self.append_control.deadline_shortened_since(deadline) => {}
+                }
             };
             // Preserve the original operation author's typed stop/deadline
             // failure. Action/role end alone just releases the debugging hold.
@@ -379,7 +384,7 @@ fn emit_writer_marker(
         let execution = writer.execution_id();
         let physical = writer.physical();
         let bytes = physical.task_key();
-        // The original Native binding authors these two big-endian halves.
+        // The original runtime binding authors these two big-endian halves.
         // Render the same identity as the Task's prepared-DOP observation.
         let high = i64::from_be_bytes(bytes[..8].try_into().expect("fixed identity high half"));
         let low = i64::from_be_bytes(bytes[8..].try_into().expect("fixed identity low half"));

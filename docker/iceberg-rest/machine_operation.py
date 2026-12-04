@@ -67,7 +67,7 @@ def process_group_running(group):
                 if int(fields[2]) == group and fields[0] not in {"Z", "X"}:
                     return True
             except (IndexError, ValueError) as error:
-                raise runtime.RuntimeFailure("ProcessGroupUnobserved", "invalid native process state") from error
+                raise runtime.RuntimeFailure("ProcessGroupUnobserved", "invalid process state") from error
         return False
     if sys.platform != "darwin":
         raise runtime.RuntimeFailure("ProcessGroupUnobserved", "native group observation is unavailable")
@@ -85,7 +85,7 @@ def process_group_running(group):
         # Darwin PROC_PGRP_ONLY=2; the live unreaped leader prevents PGID reuse.
         count = list_pids(2, group, pids, size)
         if count < 0:
-            raise OSError(ctypes.get_errno(), "native process group enumeration failed")
+            raise OSError(ctypes.get_errno(), "process group enumeration failed")
         if count == size:
             if capacity >= 65536:
                 raise runtime.RuntimeFailure("ProcessGroupUnobserved", "native group enumeration exceeds bound")
@@ -104,7 +104,7 @@ def process_group_running(group):
                 error = ctypes.get_errno()
                 if error == 3:
                     continue
-                raise OSError(error, "native process group member is unobserved")
+                raise OSError(error, "process group member is unobserved")
             _, _, actual_group, status = struct.unpack_from("=IIII", info.raw)
             if actual_group == group and status != 5:
                 return True
@@ -137,7 +137,7 @@ class CommandOwner:
         except ProcessLookupError:
             pass
         except PermissionError as error:
-            # Keep the unreaped leader, the flock, and the native exit check.
+            # Keep the unreaped leader, the flock, and the exit check.
             self.fact.setdefault("group_signal_refusals", []).append(
                 dict(pid=pid, signal=signum.name, errno=error.errno))
 

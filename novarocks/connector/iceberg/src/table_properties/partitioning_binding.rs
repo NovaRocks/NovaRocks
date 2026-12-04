@@ -23,7 +23,7 @@ use crate::catalog_control::catalog_mutation::{
     initial_partition_field, partition_source, validate_partition_transform,
 };
 use crate::iceberg::spec::{PartitionSpec, Schema, SchemaRef, UnboundPartitionSpec};
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPartitionTransform,
 };
@@ -72,18 +72,18 @@ fn bind_create_table_partitioning_inner(
         let unbound = initial_partition_field(&field, source_id, index).map_err(invalid)?;
         builder = builder
             .add_partition_fields([unbound])
-            .map_err(native_spec_error)?;
+            .map_err(spec_error)?;
         resolved.push((source_id, field));
     }
     // Java completes field syntax/lookup/name admission before final type
-    // compatibility. Reuse the original native validator in that final order.
+    // compatibility. Reuse the original validator in that final order.
     for (source_id, field) in &resolved {
         control.check_active()?;
         validate_partition_transform(&schema, *source_id, field)
             .map_err(|failure| failure.into_connector_error())?;
     }
     control.check_active()?;
-    let spec = builder.build().bind(schema).map_err(native_spec_error)?;
+    let spec = builder.build().bind(schema).map_err(spec_error)?;
     control.check_active()?;
     Ok(spec)
 }
@@ -213,33 +213,33 @@ impl PropertyOutputNames {
 }
 
 #[derive(Debug)]
-struct NativeSpecFailure {
+struct SpecFailure {
     kind: ConnectorErrorKind,
     cause: crate::iceberg::Error,
 }
-impl fmt::Display for NativeSpecFailure {
+impl fmt::Display for SpecFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.cause, f)
     }
 }
-impl Error for NativeSpecFailure {
+impl Error for SpecFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.cause)
     }
 }
-impl FailureProjection for NativeSpecFailure {
+impl FailureProjection for SpecFailure {
     fn failure_fact(&self) -> FailureFact {
         self.kind.failure_fact()
     }
 }
-fn native_spec_error(cause: crate::iceberg::Error) -> ConnectorError {
+fn spec_error(cause: crate::iceberg::Error) -> ConnectorError {
     let kind = match cause.kind() {
         crate::iceberg::ErrorKind::DataInvalid | crate::iceberg::ErrorKind::FeatureUnsupported => {
             ConnectorErrorKind::Unsupported
         }
         _ => ConnectorErrorKind::Internal,
     };
-    ConnectorError::from_domain(kind, NativeSpecFailure { kind, cause })
+    ConnectorError::from_domain(kind, SpecFailure { kind, cause })
 }
 fn invalid(detail: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, detail)

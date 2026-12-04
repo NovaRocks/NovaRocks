@@ -244,6 +244,7 @@ impl MaintenanceEngine {
                 ..
             } => {
                 if let Some(inputs) = sql_execute {
+                    let config = self.runtime.control_state().configuration();
                     validate_retention_procedure(
                         RetentionProcedure::ExpireSnapshots,
                         metadata.format_version() as u8,
@@ -253,7 +254,10 @@ impl MaintenanceEngine {
                             .map(String::as_str),
                         &format!("{namespace}.{table_name}"),
                         inputs.retention,
-                        self.runtime.control_state().configuration().maintenance,
+                        config.maintenance,
+                        config.session.is_private(
+                            crate::catalog_config::EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+                        ),
                     )?;
                 }
                 let retain_last = match (retain_last, sql_execute) {

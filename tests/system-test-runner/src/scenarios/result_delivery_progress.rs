@@ -16,7 +16,7 @@
 // under the License.
 
 //! Independent requests progress while the original Trino consumer pauses
-//! continuation or holds its actual HTTP body and Native Data window is full.
+//! continuation or holds its actual HTTP body and root data window is full.
 
 use super::result_delivery::root_census;
 use super::result_delivery_support::await_idle;
@@ -27,7 +27,7 @@ use crate::actors::trino_protocol::{
 use crate::scenario::{Scenario, ScenarioContext};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_result_contract::RootProfileV1;
+use novarocks_result_types::RootProfileV1;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -70,7 +70,7 @@ impl Scenario for ClientProgress {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "client progress requires native 1FE+3BE"
+            "client progress requires 1FE+3BE"
         );
         let epoch = Instant::now();
         await_idle(context, "client-progress", "before", epoch)?;
@@ -125,7 +125,7 @@ impl Scenario for ClientProgress {
                 "first data page consumed the complete declared result"
             );
             // No active HTTP reader exists in this phase. The continuation and
-            // actual Native producer/window are its separate liveness facts.
+            // actual root producer/window are its separate liveness facts.
             await_saturated_root(
                 context,
                 deadline,
@@ -326,7 +326,7 @@ impl Scenario for ClientProgress {
             "original_body_joined_us":body_joined_us,"public_terminal_observed_us":terminal_error_us,
             "held_observations":held_samples,"actual_reader_joins":joined,"root_census":census,"independent_queries":independent,
             "post_cancel_health":health,"cleanup_terminal":cleanup_terminal,"actual_failure_sources":failures.len(),
-            "scope":"Original HTTP body and actual Native producer/window are separately observed. No TCP receive-buffer, allocator or server socket-write pressure claim. HTTP JSON prefix is not a row. MySQL packet/metadata ordering and physical socket error exemptions retire."});
+            "scope":"Original HTTP body and actual root producer/window are separately observed. No TCP receive-buffer, allocator or server socket-write pressure claim. HTTP JSON prefix is not a row. MySQL packet/metadata ordering and physical socket error exemptions retire."});
         let stored = serde_json::to_vec_pretty(&receipt)
             .map_err(anyhow::Error::from)
             .and_then(|bytes| {
@@ -529,11 +529,11 @@ fn independent_progress(
             .iter()
             .chain(&after)
             .all(|count| count.is_finite() && *count >= 0.0 && count.fract() == 0.0),
-        "actual Native task counter is unavailable or invalid"
+        "actual Task counter is unavailable or invalid"
     );
     ensure!(
         after.iter().sum::<f64>() > before.iter().sum::<f64>(),
-        "independent queries did not create actual Native work"
+        "independent queries did not create actual Work"
     );
     facts.push(json!({"phase":phase,"before_tasks_created":before,"after_tasks_created":after}));
     Ok(())

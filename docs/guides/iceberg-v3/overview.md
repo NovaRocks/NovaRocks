@@ -33,7 +33,7 @@ under the License.
 
 ## 适合的场景
 
-- ✅ 已有 Iceberg v3 表（含 row-lineage / Deletion Vector / equality-delete），需要一个 Rust-native 的查询引擎
+- ✅ 已有 Iceberg v3 表（含 row-lineage / Deletion Vector / equality-delete），需要一个 Rust 的查询引擎
 - ✅ 需要 SSB / TPC-H / TPC-DS 级别的分析查询性能（三套基准全部通过）
 - ✅ 需要在 Iceberg 上跑 INSERT / DELETE / UPDATE / MERGE INTO 全套 DML
 - ✅ 需要时间旅行（snapshot id / timestamp / branch / tag）

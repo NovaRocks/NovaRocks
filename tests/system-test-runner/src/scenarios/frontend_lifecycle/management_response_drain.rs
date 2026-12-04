@@ -100,10 +100,7 @@ impl Scenario for ManagementResponseDrain {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        ensure!(
-            cluster_size == super::REQUIRED_BACKENDS,
-            "expected native 1FE+3BE"
-        );
+        ensure!(cluster_size == super::REQUIRED_BACKENDS, "expected 1FE+3BE");
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
         let backend = plan.reserve_launch(RoleSlot::Backend(0))?;
@@ -117,7 +114,7 @@ impl Scenario for ManagementResponseDrain {
         for (launch, role_owner, bearer, gather, drain) in [
             (
                 &frontend,
-                "novarocks-frontend-application",
+                "novarocks-frontend",
                 &bearers.frontend,
                 &bearers.fe_gather,
                 None,

@@ -15,13 +15,15 @@
 
 use super::limit_zero::{FAULT, QueryRead, release_observed_then_clear};
 use super::*;
-use crate::scenarios::native_create_hold::{HeldCreate, HoldListener};
+use crate::actors::sql::{StatementFailure, StatementResult};
 use crate::scenarios::paimon::scan_statement_actor::combine;
+use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_SNAPSHOT, FE_FROZEN_LIMIT, ObservationAction, TASK_PREPARED_DOP, TASK_PREPARED_LIMIT,
     TASK_SPLIT_ASSIGNMENT_ACCEPTED,
 };
 
+const LOCAL_GATHER_HOLD: &str = "exchange-deliver-before-rpc-hold";
 const QUERIES: [(&str, &str, &str); 2] = [
     (
         "SELECT v FROM dpx_catalog.dpx_db.dpx_data LIMIT 10",
@@ -72,7 +74,9 @@ impl Scenario for DistributedLimitStages {
             .iter()
             .map(|(sql, _, _)| StatementSpec {
                 sql: (*sql).into(),
-                faults: (0..REQUIRED_BACKENDS).map(|index| (index, FAULT)).collect(),
+                faults: (0..REQUIRED_BACKENDS)
+                    .flat_map(|index| [(index, FAULT), (index, LOCAL_GATHER_HOLD)])
+                    .collect(),
                 observations: (0..REQUIRED_BACKENDS)
                     .flat_map(|index| {
                         [
@@ -173,6 +177,23 @@ fn read_creates(
     Ok(())
 }
 
+fn require_pending_limit(
+    done: &mpsc::Receiver<std::result::Result<StatementResult, StatementFailure>>,
+    witness: &str,
+) -> Result<()> {
+    match done.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => Ok(()),
+        Err(mpsc::TryRecvError::Disconnected) => {
+            bail!("distributed LIMIT client disconnected before {witness}")
+        }
+        Ok(Ok(_)) => bail!("distributed LIMIT completed before {witness}"),
+        Ok(Err(error)) => {
+            Err(anyhow::Error::new(error)
+                .context(format!("distributed LIMIT failed before {witness}")))
+        }
+    }
+}
+
 fn run_positive(
     context: &mut ScenarioContext,
     selected: SelectedStatement,
@@ -194,28 +215,30 @@ fn run_positive(
     })));
     let mut held = Vec::new();
     let result = (|| -> Result<String> {
-        let root_index = loop {
+        let (root_index, local_sender_index) = loop {
             read_creates(context, &listener, &selected.token, &mut held)?;
             if let Some(root) = held.iter().position(|create| create.outbound_edges == 0)
-                && held
-                    .iter()
-                    .filter(|create| {
-                        create.outbound_edges == 1 && create.execution == held[root].execution
-                    })
-                    .map(|create| create.backend)
-                    .collect::<BTreeSet<_>>()
-                    .len()
-                    >= 2
+                && let Some(local_sender) = held.iter().position(|create| {
+                    create.outbound_edges == 1
+                        && create.execution == held[root].execution
+                        && create.backend == held[root].backend
+                })
+                && held.iter().any(|create| {
+                    create.outbound_edges == 1
+                        && create.execution == held[root].execution
+                        && create.stage == held[local_sender].stage
+                        && create.backend != held[root].backend
+                })
             {
-                break root;
+                break (root, local_sender);
             }
-            ensure!(
-                matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)),
-                "statement ended before its distributed Create fixture"
-            );
+            require_pending_limit(
+                &done,
+                "the original root and local and remote sender Creates",
+            )?;
             thread::sleep(
                 context
-                    .remaining("reach original root and at least two sending backends")?
+                    .remaining("reach original root and local and remote senders")?
                     .min(RESOURCE_POLL_INTERVAL),
             );
         };
@@ -270,6 +293,29 @@ fn run_positive(
             "frozen Limit stages do not share their exact demand-driven gather: {partial} / {final_node}"
         );
 
+        let local_sender_stage = held[local_sender_index].stage.clone();
+        let local_sender_task = held[local_sender_index].task.clone();
+        let receiver_node = receiver
+            .strip_prefix("Some(")
+            .and_then(|node| node.strip_suffix(')'))
+            .context("missing frozen gather receiver node")?
+            .parse()?;
+        // Split inputs are delivered serially. Allow every Task to install and
+        // accept input, while the root-local sender's data waits before RPC.
+        context.handle().publish_i4_probe_selector(
+            root_backend,
+            &selected.token,
+            [
+                local_sender_stage.parse()?,
+                held[root_index].stage.parse()?,
+                receiver_node,
+            ],
+        )?;
+        context.action(format!(
+            "selected root-local gather data hold for {} at receiver node {receiver_node}",
+            held[local_sender_index].payload
+        ));
+
         loop {
             read_creates(context, &listener, &selected.token, &mut held)?;
             for create in &mut held {
@@ -278,9 +324,15 @@ fn run_positive(
                     "fixture replaced its execution: {}",
                     create.payload
                 );
-                if create.outbound_edges == 0 || create.backend != root_backend {
-                    create.release()?;
-                }
+                ensure!(
+                    create.backend != root_backend
+                        || create.outbound_edges == 0
+                        || create.stage != local_sender_stage
+                        || create.task == local_sender_task,
+                    "a different local Task matches the gather data hold: {}",
+                    create.payload
+                );
+                create.release()?;
             }
             let root_log = context.handle().be_log_contents(root_backend)?;
             let root = &held[root_index];
@@ -308,6 +360,7 @@ fn run_positive(
                 let sender = held.iter().position(|create| {
                     create.backend != root_backend
                         && create.outbound_edges == 1
+                        && create.stage == local_sender_stage
                         && matches_fields(
                             line,
                             &[
@@ -320,9 +373,11 @@ fn run_positive(
                 Some((line, sender))
             });
             if let Some((handoff, sender_index)) = witness {
-                for create in &mut held {
-                    create.release()?;
-                }
+                context.handle().end_selected_query_lifecycle_fault(
+                    root_backend,
+                    LOCAL_GATHER_HOLD,
+                    &selected.token,
+                )?;
                 let sender = &held[sender_index];
                 let root = &held[root_index];
                 let sending_processes = held
@@ -436,6 +491,7 @@ fn run_positive(
                         );
                         create.release()?;
                     }
+                    require_pending_limit(&done, "the assigned scan input for the remote sender")?;
                     thread::sleep(
                         context
                             .remaining("observe assigned scan input for the remote data sender")?
@@ -456,6 +512,7 @@ fn run_positive(
                 }
                 break;
             }
+            require_pending_limit(&done, "the nonempty remote gather handoff")?;
             thread::sleep(
                 context
                     .remaining("observe nonempty remote gather handoff")?

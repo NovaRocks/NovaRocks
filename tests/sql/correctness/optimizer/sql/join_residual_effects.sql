@@ -46,11 +46,11 @@ ANALYZE ${case_db}.i1_join_left;
 -- @skip_result_check=true
 ANALYZE ${case_db}.i1_join_right;
 
-SET SESSION disable_optimizer_rules = 'JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
-SET SESSION global_runtime_filter_probe_min_selectivity = 0.0;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 
 -- @explain_contains=HASH JOIN
 -- @explain_contains=other:
@@ -127,7 +127,7 @@ FROM (
 JOIN ${case_db}.i1_join_right r
   ON p.k = r.k AND CAST(p.s AS BIGINT) = r.v;
 
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 
 -- @explain_contains=HASH JOIN
 -- @explain_not_contains=RUNTIME FILTER GRAPH
@@ -157,7 +157,7 @@ FROM (
 JOIN ${case_db}.i1_join_right r
   ON p.k = r.k AND CAST(p.s AS BIGINT) = r.v;
 
-SET SESSION disable_optimizer_rules = 'JoinCommutativity,JoinToHashJoin';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity,JoinToHashJoin';
 
 -- @explain_contains=NEST LOOP JOIN
 -- @explain_not_contains=HASH JOIN
@@ -167,14 +167,14 @@ JOIN ${case_db}.i1_join_right r
   ON l.k = r.k AND CAST(l.s AS BIGINT) = r.v
 ORDER BY l.k;
 
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION enable_dynamic_filtering = true;
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- @result_contains=NEST LOOP JOIN
 -- @result_not_contains=HASH JOIN
 -- @result_not_contains=RUNTIME FILTER GRAPH
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.k
 FROM ${case_db}.i1_join_left l
 JOIN ${case_db}.i1_join_right r
@@ -199,7 +199,7 @@ JOIN (SELECT k, v FROM ${case_db}.i1_join_right WHERE k = 2) r
 -- unmatched probe row before the input relation's own checked filter.
 -- @result_contains=HASH JOIN
 -- @result_contains=consumer binding
-EXPLAIN WITH SESSION explain_detail = 'VERBOSE', disable_optimizer_rules = 'JoinCommutativity'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE', novarocks_disable_optimizer_rules = 'JoinCommutativity'
 SELECT l.k
 FROM (SELECT k FROM ${case_db}.i1_join_left WHERE CAST(s AS BIGINT) > 0) l
 JOIN ${case_db}.i1_join_right r ON l.k = r.k;

@@ -211,7 +211,7 @@ fn start(
     Ok((ports, resources))
 }
 #[test]
-fn native_exit_evidence_follows_the_actual_action_capture_destruction() {
+fn exit_evidence_follows_the_actual_action_capture_destruction() {
     run_node_lifecycle_with_task(
         1,
         NodeClose::Abort,

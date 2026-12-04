@@ -44,7 +44,7 @@ INSERT INTO ice_rest.ns_${uuid0}.join_right_${uuid0} VALUES
 -- query 2
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
-SET SESSION enable_materialized_view_rewrite = false;
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW join_mv_${uuid0} AS SELECT l.id, CAST(l.amount AS BIGINT) AS amount, r.label
 FROM join_left_${uuid0} AS l
 JOIN join_right_${uuid0} AS r ON l.rid = r.rid;

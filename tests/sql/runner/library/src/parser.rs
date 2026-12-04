@@ -344,9 +344,9 @@ fn parse_publication_catalog_fault_target(raw: &str) -> Result<PublicationCatalo
     let name = relation.context("publication_catalog_fault_target requires table or view")?;
     // Reuse the SQL object-name grammar, never a wildcard or inferred session scope.
     let command = format!("DROP TABLE {namespace}.{name}");
-    let statement = novarocks_parser::parser::parse_statement(&command)
+    let statement = novarocks_sql_parser::parser::parse_statement(&command)
         .map_err(|_| anyhow::anyhow!("invalid publication_catalog_fault_target SQL names"))?;
-    let novarocks_parser::ast::TrinoStatement::DropTable(drop) = statement else {
+    let novarocks_sql_parser::ast::TrinoStatement::DropTable(drop) = statement else {
         bail!("publication_catalog_fault_target must name exactly one namespace.table");
     };
     let [namespace, table] = drop.table_name.parts.as_slice() else {
@@ -1005,7 +1005,7 @@ fn parse_meta_with_name_binding(
                 meta.mv_rest_document_graph = Some(raw_value);
             }
             "native_observation_attempts" => {
-                if meta.native_observation_attempts.is_some() {
+                if meta.execution_observation_attempts.is_some() {
                     bail!(
                         "@native_observation_attempts must be declared only once per metadata scope"
                     );
@@ -1024,7 +1024,7 @@ fn parse_meta_with_name_binding(
                     }
                     attempts.push(attempt);
                 }
-                meta.native_observation_attempts = Some(attempts);
+                meta.execution_observation_attempts = Some(attempts);
             }
             "iceberg_dictionary_output" => {
                 meta.iceberg_dictionary_output = Some(match raw_value.as_str() {
@@ -1447,10 +1447,10 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .mv_rest_document_graph
             .clone()
             .or_else(|| base.mv_rest_document_graph.clone()),
-        native_observation_attempts: override_meta
-            .native_observation_attempts
+        execution_observation_attempts: override_meta
+            .execution_observation_attempts
             .clone()
-            .or_else(|| base.native_observation_attempts.clone()),
+            .or_else(|| base.execution_observation_attempts.clone()),
         iceberg_dictionary_output: override_meta
             .iceberg_dictionary_output
             .or(base.iceberg_dictionary_output),
@@ -1617,17 +1617,17 @@ pub struct CaseSourceDefinition {
 pub struct CaseSourceStep {
     pub query_number: usize,
     pub source_range: std::ops::Range<usize>,
-    pub native_sql: String,
+    pub sql: String,
     pub meta: QueryMeta,
 }
 
 /// Extract the original framing and metadata without substituting variables.
 ///
-/// Ranges refer to `source`. `native_sql` uses the same preface and line-ending
+/// Ranges refer to `source`. `sql` uses the same preface and line-ending
 /// handling as the native loader; it is not a contiguous source range or a
 /// guarantee that the SQL parses. Callers retain the original source and own
 /// any subsequent preparation receipts. Parsed metadata grants no runtime
-/// control authority. The regular expressions are the native caller's existing
+/// control authority. The regular expressions are the caller's existing
 /// metadata and query-marker inputs, as for `load_sql_case_from_file`.
 pub fn extract_case_source_definition(
     source: &str,
@@ -1650,7 +1650,7 @@ pub fn extract_case_source_definition(
             .lines()
             .map(str::to_string)
             .collect::<Vec<_>>();
-        let (section_meta, native_sql) = extract_meta_and_sql_with_name_binding(
+        let (section_meta, sql) = extract_meta_and_sql_with_name_binding(
             &section,
             meta_re,
             MetadataNameBinding::LiteralDefinition,
@@ -1658,7 +1658,7 @@ pub fn extract_case_source_definition(
         steps.push(CaseSourceStep {
             query_number,
             source_range,
-            native_sql,
+            sql,
             meta: merge_meta(&file_meta, &section_meta),
         });
     }
@@ -1993,7 +1993,7 @@ mod opt5_directive_tests {
     use regex::Regex;
 
     #[test]
-    fn case_source_definition_keeps_original_ranges_and_native_metadata() {
+    fn case_source_definition_keeps_original_ranges_and_metadata() {
         let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
         let meta = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
         let source = "-- café\r\n-- @order_sensitive=true\r\n-- query 1 local note\r\n-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR\r\nSELECT @bad;  \r\n-- query 2\r\n-- metadata only\r\n-- query 3\nSELECT 1;\n";
@@ -2010,14 +2010,14 @@ mod opt5_directive_tests {
             "-- query 1 local note\r\n-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR\r\nSELECT @bad;  \r\n"
         );
         assert_eq!(first.query_number, 1);
-        assert_eq!(first.native_sql, "SELECT @bad;");
+        assert_eq!(first.sql, "SELECT @bad;");
         assert_eq!(first.meta.order_sensitive, Some(true));
         let expected = first.meta.expect_trino_error.as_ref().unwrap();
         assert_eq!(expected.name, "SYNTAX_ERROR");
         assert_eq!(expected.error_type, "USER_ERROR");
-        assert_eq!(fields.steps[1].native_sql, "");
+        assert_eq!(fields.steps[1].sql, "");
         assert!(fields.steps[1].meta.expect_trino_error.is_none());
-        assert_eq!(fields.steps[2].native_sql, "SELECT 1;");
+        assert_eq!(fields.steps[2].sql, "SELECT 1;");
         assert_eq!(fields.steps[2].meta.order_sensitive, Some(true));
         assert!(
             extract_case_source_definition(
@@ -2036,10 +2036,10 @@ mod opt5_directive_tests {
         let source = "-- query 1\nSELECT '${case_db}', default_catalog.${case_db}.t;\n-- query 2\nshell: echo '${case_db}'\n";
         let fields = extract_case_source_definition(source, &meta, &marker).unwrap();
         assert_eq!(
-            fields.steps[0].native_sql,
+            fields.steps[0].sql,
             "SELECT '${case_db}', default_catalog.${case_db}.t;"
         );
-        assert_eq!(fields.steps[1].native_sql, "shell: echo '${case_db}'");
+        assert_eq!(fields.steps[1].sql, "shell: echo '${case_db}'");
         assert_eq!(
             &source[fields.steps[1].source_range.clone()],
             "-- query 2\nshell: echo '${case_db}'\n"
@@ -2048,11 +2048,11 @@ mod opt5_directive_tests {
         let fields = extract_case_source_definition(decorative, &meta, &marker).unwrap();
         assert_eq!(fields.steps.len(), 1);
         assert_eq!(fields.steps[0].query_number, 1);
-        assert_eq!(fields.steps[0].native_sql, "SELECT 1; SELECT 2;");
+        assert_eq!(fields.steps[0].sql, "SELECT 1; SELECT 2;");
     }
 
     #[test]
-    fn native_source_frames_preserve_marked_byte_ranges_and_empty_steps() {
+    fn source_frames_preserve_marked_byte_ranges_and_empty_steps() {
         let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
         let source = "-- café\r\n-- query 1\r\nSELECT 1;\r\n-- query 2\r\n-- metadata only\r\n-- query 3\nSELECT 1;\n";
         let frames = frame_case_source(source, &marker).unwrap();
@@ -2080,7 +2080,7 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn native_source_frames_keep_unmarked_line_rules_and_local_directives() {
+    fn source_frames_keep_unmarked_line_rules_and_local_directives() {
         let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
         let meta = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
         let source = "-- comment ending in semicolon;\r\n-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR\nSELECT @x;\r\nSELECT 1;\n-- trailing comment\n";
@@ -3599,7 +3599,7 @@ mod opt5_directive_tests {
         let dir = tempfile::tempdir().unwrap();
         let json = r#"{"tables":[{"table_suffix":".${case_db}.build","rows":10,"confidence":"Exact","source":"IcebergManifest"}],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#;
         let raw = format!(
-            "-- @query_stats_contract={json}\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT * FROM ice.${{case_db}}.build;\n"
+            "-- @query_stats_contract={json}\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT * FROM ice.${{case_db}}.build;\n"
         );
         let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
         let variables = crate::fixture_context::test_variables(&["left", "right"]);
@@ -3669,7 +3669,7 @@ mod opt5_directive_tests {
             "expect_sql_code=sql.parse.unsupported_statement",
         ] {
             let raw = format!(
-                "-- @query_stats_contract={json}\n-- @{error}\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT missing_function();\n"
+                "-- @query_stats_contract={json}\n-- @{error}\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT missing_function();\n"
             );
             let failure = load_query_stats_test_case(&raw).unwrap_err();
             assert!(
@@ -3687,7 +3687,7 @@ mod opt5_directive_tests {
             "INSERT INTO forbidden VALUES (1)",
             "DROP TABLE forbidden",
             "SELECT 1",
-            "EXPLAIN WITH SESSION explain_detail='VERBOSE' SELECT 1",
+            "EXPLAIN WITH SESSION novarocks_explain_detail='VERBOSE' SELECT 1",
             "EXPLAIN (TYPE LOGICAL) SELECT 1",
         ] {
             let raw = format!("-- @query_stats_contract={json}\n{sql};\n");
@@ -3700,7 +3700,7 @@ mod opt5_directive_tests {
         // Markers keep both statements in one step: a valid first statement
         // cannot authorize the following side effect.
         let raw = format!(
-            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 1;\nINSERT INTO forbidden VALUES (1);\n-- query 2\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 2;\n"
+            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\nINSERT INTO forbidden VALUES (1);\n-- query 2\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 2;\n"
         );
         assert!(load_query_stats_test_case(&raw).is_err());
     }
@@ -3710,14 +3710,14 @@ mod opt5_directive_tests {
         let json = query_stats_loader_json();
         for override_meta in [String::new(), format!("-- @query_stats_contract={json}\n")] {
             let raw = format!(
-                "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 1;\n-- query 2\n{override_meta}INSERT INTO forbidden VALUES (1);\n"
+                "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\n-- query 2\n{override_meta}INSERT INTO forbidden VALUES (1);\n"
             );
             let failure = load_query_stats_test_case(&raw).unwrap_err();
             assert!(format!("{failure:#}").contains("contract-2"), "{failure:#}");
             assert!(format!("{failure:#}").contains("invalid @query_stats_contract SQL"));
         }
         let raw = format!(
-            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 1;\n-- query 2\n-- @query_stats_contract={json}\n-- @skip_result_check=true\nEXPLAIN WITH SESSION explain_detail='COSTS' SELECT 2;\n"
+            "-- @query_stats_contract={json}\n-- query 1\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1;\n-- query 2\n-- @query_stats_contract={json}\n-- @skip_result_check=true\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 2;\n"
         );
         let case = load_query_stats_test_case(&raw).unwrap();
         assert_eq!(case.steps.len(), 2);
@@ -3879,30 +3879,30 @@ mod opt5_directive_tests {
         assert!(merged.imv_accelerator_wipe_restart.is_none());
     }
     #[test]
-    fn native_observation_attempts_parse_and_inherit_explicit_finite_slots() {
+    fn execution_observation_attempts_parse_and_inherit_explicit_finite_slots() {
         let re = meta_re();
         let base = parse_meta(&["-- @native_observation_attempts=1, 2".into()], &re).unwrap();
-        assert_eq!(base.native_observation_attempts, Some(vec![1, 2]));
+        assert_eq!(base.execution_observation_attempts, Some(vec![1, 2]));
         let default = QueryMeta::default();
         assert_eq!(
-            merge_meta(&base, &default).native_observation_attempts,
+            merge_meta(&base, &default).execution_observation_attempts,
             Some(vec![1, 2])
         );
         let replacement = parse_meta(&["-- @native_observation_attempts=2,4".into()], &re).unwrap();
         assert_eq!(
-            merge_meta(&base, &replacement).native_observation_attempts,
+            merge_meta(&base, &replacement).execution_observation_attempts,
             Some(vec![2, 4])
         );
         assert!(
             parse_meta(&[], &re)
                 .unwrap()
-                .native_observation_attempts
+                .execution_observation_attempts
                 .is_none()
         );
     }
 
     #[test]
-    fn native_observation_attempts_reject_malformed_or_repeated_declarations() {
+    fn execution_observation_attempts_reject_malformed_or_repeated_declarations() {
         let re = meta_re();
         for value in [
             "",

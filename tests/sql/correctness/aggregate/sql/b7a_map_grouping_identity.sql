@@ -39,7 +39,7 @@ VALUES ROW(2, ARRAY[2, 1], ARRAY[CAST(NULL AS INTEGER), 11]);
 
 -- query 4
 -- @skip_result_check=true
-SET SESSION pipeline_dop = 3;
+SET SESSION novarocks_pipeline_dop = 3;
 
 -- query 5
 SELECT id, element_at(map_entries(MAP(entry_keys, entry_values)), 1)[1] AS first_key
@@ -79,7 +79,7 @@ FROM representative;
 -- @normalize_explain_timing=true
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH EXCHANGE
--- @result_contains=algorithm=novarocks.native-exchange.v2
+-- @result_contains=algorithm=novarocks.exchange.v2
 EXPLAIN ANALYZE SELECT DISTINCT MAP(entry_keys, entry_values) AS m
 FROM ${case_db}.b7a_map_grouping;
 
@@ -88,10 +88,10 @@ FROM ${case_db}.b7a_map_grouping;
 -- @normalize_explain_timing=true
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH EXCHANGE
--- @result_contains=algorithm=novarocks.native-exchange.v2
+-- @result_contains=algorithm=novarocks.exchange.v2
 EXPLAIN ANALYZE SELECT DISTINCT ARRAY[MAP(entry_keys, entry_values)] AS m
 FROM ${case_db}.b7a_map_grouping;
 
 -- query 12
 -- @skip_result_check=true
-RESET SESSION pipeline_dop;
+RESET SESSION novarocks_pipeline_dop;

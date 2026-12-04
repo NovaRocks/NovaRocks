@@ -90,7 +90,7 @@ ALTER TABLE metrics EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm
 SELECT id, details FROM metrics ORDER BY id NULLS LAST;
 
 -- query 12
-SET SESSION enable_connector_static_predicate_pushdown = true;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 
 -- query 13
 SELECT id, details FROM metrics WHERE id >= 0 OR id IS NULL ORDER BY id NULLS LAST;
@@ -100,7 +100,7 @@ SELECT id, details FROM metrics WHERE id >= 0 OR id IS NULL ORDER BY id NULLS LA
 SELECT id, details FROM metrics WHERE id = 3000000000 ORDER BY id NULLS LAST;
 
 -- query 15
-SET SESSION enable_connector_static_predicate_pushdown = false;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
 
 -- query 16
 SELECT id, details FROM metrics WHERE id >= 0 OR id IS NULL ORDER BY id NULLS LAST;
@@ -110,7 +110,7 @@ SELECT id, details FROM metrics WHERE id >= 0 OR id IS NULL ORDER BY id NULLS LA
 SELECT id, details FROM metrics WHERE id = 3000000000 ORDER BY id NULLS LAST;
 
 -- query 18
-SET SESSION enable_connector_static_predicate_pushdown = true;
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 
 -- query 19
 -- @result_contains=RWM17C_HADOOP_MAPPING_AND_JAVA_METRICS_VERIFIED

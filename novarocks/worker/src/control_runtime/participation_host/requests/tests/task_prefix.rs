@@ -16,7 +16,7 @@
 // under the License.
 
 //! The same paid Task request preserves the original proposal prefix before
-//! its high-priority event. The fixture never starts Native execution.
+//! its high-priority event. The fixture never starts execution.
 
 use super::*;
 use novarocks_control_runtime::actor_turn::{ActorRuntime, Clock, InputPhase};
@@ -123,7 +123,7 @@ fn task_rpc_consumes_its_actual_proposal_prefix_before_its_control_event() {
     drop(clock);
 
     // These model effects carry neutral protocol facts. Their completion is
-    // not a Loader, Native preparation, runtime-stop or opaque-source exit.
+    // not a Loader, runtime preparation, runtime-stop or opaque-source exit.
     complete_model_effects(&mut f, prefix);
     let ticket = reply(&f, actual.event);
     let WorkerAction::Reply(settlement) = &ticket.effect else {
@@ -143,7 +143,7 @@ fn task_rpc_consumes_its_actual_proposal_prefix_before_its_control_event() {
     let delivered = handle.try_take().expect("the original request's reply");
     assert_eq!(delivered.request().operation, operation);
     assert_eq!(delivered.request().deadline, deadline);
-    // The fixture supplies no final Native statistics or physical completion;
+    // The fixture supplies no final statistics or physical completion;
     // its ordering proof does not guess a final Task verdict from the proposal.
     drop((handle, delivered));
 

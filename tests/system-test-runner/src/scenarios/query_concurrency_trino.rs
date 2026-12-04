@@ -59,9 +59,12 @@ impl TierClient {
     }
 
     pub(super) async fn prepare(&mut self, seconds: u64) -> Result<()> {
-        let effect = format!("query_timeout={seconds}");
+        let effect = format!("query_max_run_time={seconds}s");
         let page = self
-            .statement(&format!("SET SESSION query_timeout = {seconds}"), None)
+            .statement(
+                &format!("SET SESSION query_max_run_time = '{seconds}s'"),
+                None,
+            )
             .await?;
         let result = page.assert_success()?;
         ensure!(
@@ -81,7 +84,7 @@ impl TierClient {
 
     pub(super) async fn run_timeout(&mut self, sql: &str, seconds: u64) -> Result<()> {
         let page = self
-            .statement(sql, Some(&format!("query_timeout={seconds}")))
+            .statement(sql, Some(&format!("query_max_run_time={seconds}s")))
             .await?;
         let error = require_error(
             &page,

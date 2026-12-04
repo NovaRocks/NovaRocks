@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use anyhow::{Result, anyhow};
 use novarocks_config_value::{parse_boolean, parse_enum};
-use novarocks_connector_iceberg::catalog_config::{IcebergCatalogKind, IcebergDeploymentText};
+use novarocks_iceberg::catalog_config::{IcebergCatalogKind, IcebergDeploymentText};
 use novarocks_types::ClusterRole;
 
 use super::*;
@@ -265,9 +265,11 @@ impl PreparedIcebergDeclaration {
                 | "iceberg.target-max-file-size"
                 | "iceberg.expire-snapshots.min-retention"
                 | "iceberg.remove-orphan-files.min-retention"
+                | "iceberg.incremental-refresh-enabled"
                 | "parquet.max-read-block-row-count"
                 | "parquet.max-read-block-size"
                 | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY => frontend,
+                "parquet.use-column-index" => !frontend,
                 "fs.hadoop.enabled" | "fs.azure.enabled" | "fs.gcs.enabled"
                 | "fs.local.enabled" | "fs.cache.enabled" | S3_MAPPING => {
                     if resolver.boolean(key, false)? {

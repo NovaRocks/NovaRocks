@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native acceptance for connector scans their pipeline driver polls.
+//! Acceptance for connector scans their pipeline driver polls.
 //!
 //! A typed scan's CPU work runs on the driver that polls its page stream;
 //! while the stream waits on an object read it returns `Pending`, and the
@@ -51,9 +51,9 @@ use super::connector::{
     await_resource_convergence, connector_reader_environment, require_three_backends,
     resource_baseline,
 };
-use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::paimon::scan_statement_actor::{ScanActor, combine};
 use super::paimon::{Fixture as PaimonFixture, create_paimon_catalog, load_shared_fixture};
+use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::uea4_catalog_planning::await_frontend_local_exit;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};

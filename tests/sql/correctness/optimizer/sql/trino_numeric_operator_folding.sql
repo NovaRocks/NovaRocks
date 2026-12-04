@@ -46,7 +46,7 @@ SELECT CASE WHEN selected THEN n / d ELSE DECIMAL '2' END FROM (VALUES (TRUE, DE
 
 -- query 6
 -- @skip_result_check=true
-SET SESSION disable_optimizer_rules = 'FoldConstant';
+SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- query 7
 -- Reference: decimal_ratio
@@ -56,4 +56,4 @@ SELECT DECIMAL '1.00' / DECIMAL '3.00' AS folded_ratio;
 
 -- query 8
 -- @skip_result_check=true
-RESET SESSION disable_optimizer_rules;
+RESET SESSION novarocks_disable_optimizer_rules;

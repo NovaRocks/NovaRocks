@@ -947,8 +947,7 @@ fn bind_source(
                     .map_err(delete_error)?;
                 let metrics = manifest_metrics_for_metadata(file, schema, active)?;
                 let path_metrics = metrics
-                    .fields()
-                    .get(&POSITION_FILE_PATH_FIELD_ID)
+                    .get(POSITION_FILE_PATH_FIELD_ID)
                     .map(|field| (POSITION_FILE_PATH_FIELD_ID, field.clone()))
                     .into_iter()
                     .collect();

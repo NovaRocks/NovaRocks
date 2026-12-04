@@ -190,8 +190,6 @@ fn apply_reader_policy(
     mut options: IcebergPageSourceProviderOptions,
     reader_policy: ConnectorPageSourceProviderOptions,
 ) -> IcebergPageSourceProviderOptions {
-    options.reader_options.enable_parquet_reader_page_index =
-        reader_policy.enable_parquet_reader_page_index;
     options.cache_options = external_cache_options(reader_policy.data_cache);
     options
 }
@@ -375,11 +373,12 @@ mod tests {
     }
 
     #[test]
-    fn query_reader_policy_overrides_the_generation_default() {
+    fn query_cache_policy_preserves_the_catalog_page_index_setting() {
+        let mut defaults = IcebergPageSourceProviderOptions::default();
+        defaults.reader_options.enable_parquet_reader_page_index = true;
         let options = apply_reader_policy(
-            IcebergPageSourceProviderOptions::default(),
+            defaults,
             ConnectorPageSourceProviderOptions {
-                enable_parquet_reader_page_index: true,
                 data_cache: ConnectorDataCacheOptions {
                     enable_scan_datacache: true,
                     enable_populate_datacache: true,
@@ -396,11 +395,10 @@ mod tests {
         let options = apply_reader_policy(
             options,
             ConnectorPageSourceProviderOptions {
-                enable_parquet_reader_page_index: false,
                 data_cache: ConnectorDataCacheOptions::default(),
             },
         );
-        assert!(!options.reader_options.enable_parquet_reader_page_index);
+        assert!(options.reader_options.enable_parquet_reader_page_index);
         assert!(!options.cache_options.enable_scan_datacache);
     }
 

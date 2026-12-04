@@ -26,7 +26,7 @@
 //! success.
 //!
 //! Endpoint retry, dispatch, admission, and resource policy belongs to the
-//! query application, Worker, or Native adapter rather than this contract.
+//! query application, Worker, or RPC adapter rather than this contract.
 
 use std::fmt;
 use std::time::Duration;
@@ -1040,6 +1040,7 @@ pub struct EstablishParticipation {
     query_options: Arc<dyn CodecOwnedContent>,
     initial_credential: CredentialUpdate,
     initial_lease_valid_for: LeaseValidFor,
+    query_deadline: Option<std::time::Instant>,
 }
 
 /// Owned transport fields before the application attaches source custody.
@@ -1056,6 +1057,7 @@ pub struct EstablishParticipationParts {
     pub query_options: Arc<dyn CodecOwnedContent>,
     pub initial_credential: CredentialUpdate,
     pub initial_lease_valid_for: LeaseValidFor,
+    pub query_deadline: Option<std::time::Instant>,
 }
 
 impl EstablishParticipation {
@@ -1070,6 +1072,7 @@ impl EstablishParticipation {
             query_options,
             initial_credential,
             initial_lease_valid_for,
+            query_deadline,
         } = self;
         EstablishParticipationParts {
             envelope,
@@ -1081,6 +1084,7 @@ impl EstablishParticipation {
             query_options,
             initial_credential,
             initial_lease_valid_for,
+            query_deadline,
         }
     }
     pub fn new(
@@ -1106,12 +1110,22 @@ impl EstablishParticipation {
             query_options,
             initial_credential,
             initial_lease_valid_for,
+            query_deadline: None,
         }
     }
 
     pub fn with_required_task_catalogs(mut self, required: bool) -> Self {
         self.requires_task_catalogs = required;
         self
+    }
+
+    pub fn with_query_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
+        self.query_deadline = deadline;
+        self
+    }
+
+    pub const fn query_deadline(&self) -> Option<std::time::Instant> {
+        self.query_deadline
     }
 
     pub const fn envelope(&self) -> OperationEnvelope {

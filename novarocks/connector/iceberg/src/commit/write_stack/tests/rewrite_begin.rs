@@ -21,7 +21,7 @@ use crate::commit::write_stack::control::{
 };
 use crate::commit::write_stack::test_support::FixtureByteAuthor;
 use crate::distributed_rewrite::FrozenRewritePlanContent;
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
 };
 use novarocks_spi::connector::write_stack::{

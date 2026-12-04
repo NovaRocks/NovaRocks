@@ -17,7 +17,7 @@
 
 //! Worker-owned runtime-filter oracle for one typed connector scan.
 //!
-//! The Native adapter has already converted the fragment carrier into the
+//! The RPC adapter has already converted the fragment carrier into the
 //! exact filter-id to SPI-column correspondence before this module runs.  The
 //! worker consequently owns subscription and local bounds evaluation without
 //! receiving generated DTOs, carrier column handles, or a role-local decoder.
@@ -37,7 +37,7 @@ use novarocks_spi::connector::read_stack::{
     ConnectorReadDynamicFilter, ConnectorValue, DynamicFilter, TupleDomain,
 };
 
-/// One-way result of Native scan-carrier decoding.
+/// One-way result of runtime scan-carrier decoding.
 #[derive(Clone, Debug, Default)]
 pub struct TypedScanFilterBindings {
     by_filter_id: BTreeMap<u32, ConnectorReadColumnHandle>,

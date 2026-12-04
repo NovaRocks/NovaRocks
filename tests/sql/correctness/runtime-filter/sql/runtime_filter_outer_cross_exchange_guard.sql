@@ -45,7 +45,7 @@ INSERT INTO ${case_db}.rf_outer_l VALUES
 INSERT INTO ${case_db}.rf_outer_r VALUES ROW(10), ROW(40);
 INSERT INTO ${case_db}.rf_outer_dim VALUES ROW(10), ROW(30), ROW(40);
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (PARTITIONED, FULL OUTER
 -- @explain_not_contains=RUNTIME FILTER GRAPH
 WITH x AS (
@@ -68,7 +68,7 @@ SELECT id, k, rk
 FROM q
 ORDER BY COALESCE(id, 999999), COALESCE(k, rk);
 
-SET SESSION disable_optimizer_rules = 'RuntimeFilterPushDown';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 WITH x AS (
     SELECT l.id, l.k, r.k AS rk
     FROM ${case_db}.rf_outer_l l
@@ -89,4 +89,4 @@ SELECT id, k, rk
 FROM q
 ORDER BY COALESCE(id, 999999), COALESCE(k, rk);
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';

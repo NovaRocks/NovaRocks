@@ -65,7 +65,7 @@ WHERE NOT EXISTS (
 ORDER BY k;
 -- query 12
 
-SET SESSION disable_optimizer_rules = 'ExistentialApplyToJoin';
+SET SESSION novarocks_disable_optimizer_rules = 'ExistentialApplyToJoin';
 -- query 13
 
 -- Disabling ExistentialApplyToJoin should make the Apply backstop reject the
@@ -81,5 +81,5 @@ WHERE EXISTS (
 ORDER BY k;
 -- query 14
 
-SET SESSION disable_optimizer_rules = '';
+SET SESSION novarocks_disable_optimizer_rules = '';
 -- query 15

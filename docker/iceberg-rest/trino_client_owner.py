@@ -136,7 +136,7 @@ def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=Non
                     pass
                 child.wait(timeout=budget.remaining_seconds())
         intent.update(state="cleanup_failed" if errors else "released", errors=errors,
-                      child_waited=child is not None and child.poll() is not None, native_exit=code)
+                      child_waited=child is not None and child.poll() is not None, exit=code)
         runtime.atomic_json(directory / "owner.json", intent)
         if errors:
             raise runtime.RuntimeFailure("ResourcesStillPresent", "; ".join(errors))
@@ -153,9 +153,14 @@ def cli(env_file, image, directory, arguments, metrics):
     interrupt = "--probe-interrupt" in arguments
     if interrupt and not metrics:
         raise runtime.RuntimeFailure("InvalidConfiguration", "CLI interrupt requires its original FE metrics endpoint")
+    launcher = ["/usr/bin/trino"]
     if interrupt:
         arguments.remove("--probe-interrupt")
-    command = ["/bin/sh", "-c", 'printf "%s\\n" "$$" >/tmp/trc1-cli.pid; exec /usr/bin/trino "$@"', "trc1-cli", *arguments]
+        # The deadline guard's background child inherits SIGINT ignored. Reset it
+        # on exec so the CLI at the recorded PID can install its interrupt handler.
+        launcher = ["/usr/bin/env", "--default-signal=INT", "--", *launcher]
+    command = ["/bin/sh", "-c", 'printf "%s\\n" "$$" >/tmp/trc1-cli.pid; exec "$@"',
+               "trc1-cli", *launcher, *arguments]
     return run(env_file, image, directory, command, mounts=mounts, interrupt_metrics=metrics if interrupt else None)
 
 

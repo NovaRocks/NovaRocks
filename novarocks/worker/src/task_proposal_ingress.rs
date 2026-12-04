@@ -45,7 +45,7 @@ use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::Exec
 use novarocks_execution_contract::{
     RetainedTaskSource, TaskConclusionProposal, TaskIdentity, TaskOperationId,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     lease::MonotonicInstant,
     participation::{ParticipationCommand, ParticipationInput, TaskCloseIntent},
     proposal_summary::{CausalSegments, CutError, CutId, Diagnostic, ProposalSummary, SourceId},
@@ -1105,7 +1105,7 @@ impl TaskProposalIngress {
         use novarocks_control_runtime::actor_turn::ActorTurnError;
         let source = match cleanup.effect() {
             WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::DisposeSource {
+                novarocks_worker_decisions::participation::ParticipationEffect::DisposeSource {
                     source,
                     ..
                 },
@@ -1776,7 +1776,7 @@ mod tests {
         AcceptedConclusion, AcceptedTaskConclusion, TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     };
-    use novarocks_worker_protocol::proposal_summary::{ConclusionState, Diagnostics};
+    use novarocks_worker_decisions::proposal_summary::{ConclusionState, Diagnostics};
     use std::{
         fmt,
         num::{NonZeroU16, NonZeroU64},

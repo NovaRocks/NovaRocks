@@ -189,7 +189,7 @@ impl QueryStatsContract {
 
     /// Reject unsupported statements before the runner executes a fixture step.
     pub fn validate_sql(&self, sql: &str) -> Result<()> {
-        use novarocks_parser::ast::{
+        use novarocks_sql_parser::ast::{
             Expr, LiteralKind, TrinoExplainFormat, TrinoExplainOptionKind, TrinoExplainType,
             TrinoStatement,
         };
@@ -197,7 +197,7 @@ impl QueryStatsContract {
         let [piece] = pieces.as_slice() else {
             bail!("@query_stats_contract requires exactly one physical EXPLAIN COSTS query");
         };
-        let statement = novarocks_parser::parser::parse_statement(piece)?;
+        let statement = novarocks_sql_parser::parser::parse_statement(piece)?;
         let TrinoStatement::Explain(explain) = statement else {
             bail!("@query_stats_contract requires exactly one physical EXPLAIN COSTS query");
         };
@@ -206,7 +206,7 @@ impl QueryStatsContract {
         };
         let costs = query.session_properties.iter().any(|property| {
             let [name] = property.name.parts.as_slice() else { return false };
-            name.value.eq_ignore_ascii_case("explain_detail")
+            name.value.eq_ignore_ascii_case("novarocks_explain_detail")
                 && matches!(&property.value, Expr::Literal(value)
                     if matches!(&value.kind, LiteralKind::String(level) if level.eq_ignore_ascii_case("COSTS")))
         });
@@ -431,7 +431,7 @@ fn require_keys(fields: &BTreeMap<&str, &str>, required: &[&str]) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SQL: &str = "EXPLAIN WITH SESSION explain_detail = 'COSTS'  SELECT 1";
+    const SQL: &str = "EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 1";
 
     fn exact_contract() -> String {
         r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#.to_string()
@@ -481,7 +481,7 @@ mod tests {
         assert!(contract.verify("SELECT 1", &good).is_err());
         assert!(
             contract
-                .verify("EXPLAIN WITH SESSION explain_detail = 'COSTS'  SELECT 1; EXPLAIN WITH SESSION explain_detail = 'COSTS'  SELECT 2", &good)
+                .verify("EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 1; EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 2", &good)
                 .is_err()
         );
     }

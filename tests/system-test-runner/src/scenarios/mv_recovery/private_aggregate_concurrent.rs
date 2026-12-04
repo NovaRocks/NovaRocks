@@ -266,8 +266,8 @@ pub(super) fn verify_state_commit_races(
 ) -> Result<()> {
     let (rest, _) = oracle;
     let (mut actor_a, forwarding_a) = actor_a_route;
-    a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
-    b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
+    b.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     verify_calibration(context, a, b, rest, &actor_a, &actor_b)?;
     verify_known_race(context, a, b, rest, &actor_a, &actor_b, "a_first")?;
     verify_known_race(context, b, a, rest, &actor_b, &actor_a, "b_first")?;
@@ -522,8 +522,8 @@ fn verify_compaction_race(
     actor_b: &Actor<'_>,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
-    b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
+    b.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     let mut race = Race::prepare_baseline(
         context,
         a,
@@ -663,7 +663,7 @@ fn verify_compaction_race(
             .objects
             .iter()
             .any(|event| event.completed_get_for(file)),
-        "B's original native read did not actually consume the independently located compacted file"
+        "B's original read did not actually consume the independently located compacted file"
     );
     write_json(
         context,
@@ -1461,7 +1461,7 @@ fn verify_orphan_result_race(
     race.drop(context, b, rest)?;
     restart_frontend(context, "restart actor A for the next independent race")?;
     *a = connect(context)?;
-    a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     actor_a.port = context.trino_port();
     Ok(())
 }
@@ -1592,7 +1592,7 @@ fn prove_expected_publication(
             && fields.iter().any(|(tag, bytes)| {
                 *tag == 5 && published.binding.as_deref() == Some(hex_bytes(bytes).as_str())
             }),
-        "the native race did not write the declared update kind under P's exact binding",
+        "the race did not write the declared update kind under P's exact binding",
     );
     let bag = match rows {
         ResultRows::Public => verify_visible_bag(context, reader, race, source, east)?,

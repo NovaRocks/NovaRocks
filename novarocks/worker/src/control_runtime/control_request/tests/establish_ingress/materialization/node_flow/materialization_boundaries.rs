@@ -637,7 +637,7 @@ impl Drop for OriginalSenderWake {
     }
 }
 struct OriginalSenderFuture<F> {
-    // Match the Native carrier's physical order: inner future/captures first,
+    // Match the runtime carrier's physical order: inner future/captures first,
     // the original WorkWake second. The wake contains metadata only.
     future: std::pin::Pin<Box<F>>,
     _wake: OriginalSenderWake,

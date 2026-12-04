@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native wire projection for a sealed runtime-filter observation.
+//! RPC wire projection for a sealed runtime-filter observation.
 //!
 //! Worker owns the observation and its semantics. This adapter only encodes
-//! that immutable snapshot as terminal telemetry for the Native carrier.
+//! that immutable snapshot as terminal telemetry for the RPC carrier.
 
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionV1;
 use novarocks_worker::RuntimeFilterContractError;
@@ -33,7 +33,7 @@ pub const RUNTIME_FILTER_TERMINAL_CAPTURE_STAGE: &str = "runtime_filter_terminal
 fn terminal_profile_contribution(
     snapshot: RuntimeFilterObservationSnapshot,
 ) -> Result<QueryTerminalProfileContributionV1, RuntimeFilterContractError> {
-    use novarocks_proto_models::{common, novarocks as wire};
+    use novarocks_proto::{common, novarocks as wire};
     let channels = snapshot
         .channels()
         .iter()
@@ -191,10 +191,10 @@ pub fn capture_runtime_filter_terminal_profile_contribution(
     snapshot: Option<RuntimeFilterObservationSnapshot>,
     runtime_filter_installed: bool,
 ) -> Result<
-    novarocks_proto_models::novarocks::QueryTerminalProfileContributionTelemetry,
+    novarocks_proto::novarocks::QueryTerminalProfileContributionTelemetry,
     RuntimeFilterContractError,
 > {
-    use novarocks_proto_models::novarocks as wire;
+    use novarocks_proto::novarocks as wire;
     use wire::query_terminal_profile_contribution_telemetry::Telemetry;
     let unavailable = |code: &str| wire::QueryTerminalProfileContributionTelemetry {
         telemetry: Some(Telemetry::Unavailable(wire::TerminalTelemetryUnavailable {
@@ -247,7 +247,7 @@ mod tests {
     fn absent_uninstalled_participant_projects_an_empty_available_contribution() {
         let telemetry = capture_runtime_filter_terminal_profile_contribution(None, false)
             .expect("empty contribution projection");
-        let Some(novarocks_proto_models::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Available(contribution)) = telemetry.telemetry else {
+        let Some(novarocks_proto::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Available(contribution)) = telemetry.telemetry else {
             panic!("uninstalled participant must have an available empty contribution");
         };
         assert_eq!(
@@ -261,7 +261,7 @@ mod tests {
     fn released_installed_participant_projects_a_stable_unavailable_stage() {
         let telemetry = capture_runtime_filter_terminal_profile_contribution(None, true)
             .expect("unavailable contribution projection");
-        let Some(novarocks_proto_models::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Unavailable(unavailable)) = telemetry.telemetry else {
+        let Some(novarocks_proto::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Unavailable(unavailable)) = telemetry.telemetry else {
             panic!("released participant must have unavailable telemetry");
         };
         assert_eq!(unavailable.stage, RUNTIME_FILTER_TERMINAL_CAPTURE_STAGE);

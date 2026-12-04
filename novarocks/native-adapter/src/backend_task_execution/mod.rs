@@ -15,17 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native backend adapters for the Worker-owned task protocol.
+//! backend adapters for the Worker-owned task protocol.
 //!
 //! Worker owns Context/Task cells, pure protocol decisions, covered observation
 //! and original admission/exit custody. This module supplies role-local
-//! execution hosts; Native DTO decoding and wire projection remain in the
+//! execution hosts; RPC DTO decoding and wire projection remain in the
 //! sibling Worker Node ingress.
 //!
 //! ```text
-//! Native RPC -> WorkerTaskControl -> WorkerNodeHost
+//! RPC -> WorkerTaskControl -> WorkerNodeHost
 //!                                  |-- original Context/Task cells and Core
-//!                                  `-- supervised Native execution host ports
+//!                                  `-- supervised RPC execution host ports
 //! ```
 //!
 //! Host callbacks report physical facts through their original Worker roles.
@@ -50,10 +50,10 @@ pub(crate) mod tests;
 
 pub use compiled_package::{
     CompiledPackageCompiler, CompiledPackageError, CompiledPackageInterpreter, CompiledTaskOptions,
-    CompiledTaskProgram, CompiledTypeScope, CompiledTypeScopes, NativeTypeConstructionError,
+    CompiledTaskProgram, CompiledTypeScope, CompiledTypeScopes, TypeConstructionError,
 };
-pub use execution_host::{NativeTaskExecutionHost, TaskParticipationFacts};
-pub use participation_host::{NativeParticipationHost, NativeQueryExecutionResourceSnapshot};
+pub use execution_host::{RpcTaskExecutionHost, TaskParticipationFacts};
+pub use participation_host::{RpcParticipationHost, RpcQueryExecutionResourceSnapshot};
 
 #[cfg(any(test, novarocks_dev_controls))]
 #[doc(hidden)]
@@ -88,7 +88,7 @@ pub use window_metadata_test_support::{
 };
 
 #[cfg(any(test, novarocks_dev_controls))]
-pub use compiled_package::compile_native_package_with_funding_for_test;
+pub use compiled_package::compile_rpc_package_with_funding_for_test;
 
 #[cfg(any(test, novarocks_dev_controls))]
-pub use compiled_package::with_native_type_construction_for_test;
+pub use compiled_package::with_type_construction_for_test;

@@ -27,8 +27,8 @@ DROP TABLE IF EXISTS ${case_db}.rf_ordered_timestamp_zone;
 CREATE TABLE ${case_db}.rf_ordered_timestamp_zone (k INT) WITH (format_version = 3);
 INSERT INTO ${case_db}.rf_ordered_timestamp_zone VALUES ROW(1), ROW(2);
 
-SET SESSION disable_optimizer_rules = 'PushDownTopNToPreAgg';
-SET SESSION enable_global_runtime_filter = true;
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
+SET SESSION enable_dynamic_filtering = true;
 -- @explain_contains=LOCAL TOP-N (limit=1, offset=0)
 -- @explain_contains=HASH AGGREGATE (GLOBAL, group by: [rf_ordered_timestamp_zone$snapshots.committed_at])
 -- @explain_contains=domain = OrderedBound
@@ -36,11 +36,11 @@ SELECT COUNT(*) AS snapshots_at_first_commit
 FROM ${case_db}."rf_ordered_timestamp_zone$snapshots"
 GROUP BY committed_at ORDER BY committed_at LIMIT 1;
 
-SET SESSION enable_global_runtime_filter = false;
+SET SESSION enable_dynamic_filtering = false;
 SELECT COUNT(*) AS snapshots_at_first_commit
 FROM ${case_db}."rf_ordered_timestamp_zone$snapshots"
 GROUP BY committed_at ORDER BY committed_at LIMIT 1;
 
-SET SESSION enable_global_runtime_filter = true;
-SET SESSION disable_optimizer_rules = '';
+SET SESSION enable_dynamic_filtering = true;
+SET SESSION novarocks_disable_optimizer_rules = '';
 DROP TABLE ${case_db}.rf_ordered_timestamp_zone;

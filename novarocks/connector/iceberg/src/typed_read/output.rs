@@ -287,8 +287,15 @@ impl OutputCursor {
             .transpose()?
             .flatten();
         let mut observed_bytes = self.source_array_bytes;
+        let mut allocate = |layout, allocate: &mut dyn FnMut() -> bool| match &context.range {
+            Some(range) => range.operations().run_work_allocation(layout, allocate),
+            None => {
+                allocate();
+                Ok(())
+            }
+        };
         let columns = prefix
-            .build_observed(
+            .build_with_allocation(
                 &mut |layout| {
                     context.check_active().map_err(map_file_error)?;
                     if let Some(reservation) = &mut output_reservation {
@@ -299,6 +306,7 @@ impl OutputCursor {
                     }
                     Ok(())
                 },
+                &mut allocate,
                 &mut work,
             )
             .map_err(value_failure)?;
@@ -310,13 +318,12 @@ impl OutputCursor {
                 .into_iter()
                 .zip(projection.iter())
                 .map(|(column, temporal)| match temporal {
-                    Some(temporal) => {
-                        temporal
-                            .projection
-                            .materialize(column, &temporal.path, &mut || {
-                                context.check_active().map_err(map_file_error)
-                            })
-                    }
+                    Some(temporal) => temporal.projection.materialize_with_allocation(
+                        column,
+                        &temporal.path,
+                        &mut || context.check_active().map_err(map_file_error),
+                        &mut allocate,
+                    ),
                     None => Ok(column),
                 })
                 .collect::<Result<Vec<_>, _>>()?
