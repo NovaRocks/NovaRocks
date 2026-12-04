@@ -75,6 +75,12 @@ fn outside_summary(
 }
 
 fn decode_bound(ty: &PrimitiveType, bytes: &[u8]) -> Option<CanonicalScalar> {
+    let datum = decode_typed_bound(ty, bytes)?;
+    let value = CanonicalScalar::from_literal(datum.literal(), ty).ok()?;
+    (!is_nan(&value)).then_some(value)
+}
+
+pub(super) fn decode_typed_bound(ty: &PrimitiveType, bytes: &[u8]) -> Option<Datum> {
     // The SDK accepts any nonzero Boolean encoding. Such a bound cannot
     // prove exclusion. Fixed-length binary similarly requires its exact size.
     match ty {
@@ -82,9 +88,7 @@ fn decode_bound(ty: &PrimitiveType, bytes: &[u8]) -> Option<CanonicalScalar> {
         PrimitiveType::Fixed(size) if u64::try_from(bytes.len()).ok()? != *size => return None,
         _ => {}
     }
-    let datum = Datum::try_from_bytes(bytes, ty.clone()).ok()?;
-    let value = CanonicalScalar::from_literal(datum.literal(), ty).ok()?;
-    (!is_nan(&value)).then_some(value)
+    Datum::try_from_bytes(bytes, ty.clone()).ok()
 }
 
 fn is_nan(value: &CanonicalScalar) -> bool {

@@ -213,7 +213,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode == "lineage":
+    if mode in ("lineage", "manifest-pruning"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -321,6 +321,38 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
             raise ValueError(f"{endpoint['case']}: endpoint added row-bag mismatch")
     receipt = {"runtime": runtime[0], "mode": mode, "cases": cases,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
+    if mode == "manifest-pruning":
+        visits = [r for r in records if r["record"] == "manifest-pruning"]
+        if {case["case"] for case in visits} != {"historical", "current", "missing-summary"} or len(visits) != 3:
+            raise ValueError("Expected distinct historical, current and missing-summary phase controls")
+        cases_by_name = {case["case"]: case for case in visits}
+        old, current, absent = (cases_by_name[name] for name in ("historical", "current", "missing-summary"))
+        if old["snapshot"] == current["snapshot"] or absent["snapshot"] != current["snapshot"]:
+            raise ValueError("Phase inputs must cover a real historical endpoint and the same current snapshot without one summary")
+        if absent["manifest_list"] == current["manifest_list"] or len({old["table"], current["table"], absent["table"]}) != 2:
+            raise ValueError("Missing-summary control must have its own list and table registration")
+        def by_path(case):
+            return {m["path"]: m for m in case["manifests"]}
+        with_summary, without_summary = by_path(current), by_path(absent)
+        if set(with_summary) != set(without_summary):
+            raise ValueError("Summary control changed physical manifests")
+        changed = [path for path in with_summary if with_summary[path] != without_summary[path]]
+        if len(changed) != 1 or with_summary[changed[0]]["kind"] != "prunable" or without_summary[changed[0]]["kind"] != "missing":
+            raise ValueError("Summary control must remove only the prunable descriptor summary")
+        changed_path = changed[0]
+        allowed = {"kind": "missing", "lower": None, "upper": None}
+        if (with_summary[changed_path] | allowed) != without_summary[changed_path]:
+            raise ValueError("Removing the summary changed other descriptor facts")
+        for case in visits:
+            kinds = {m["kind"] for m in case["manifests"]}
+            if not {"kept", "delete"}.issubset(kinds):
+                raise ValueError(f"{case['case']}: missing necessary data or delete control")
+            if len(case["manifests"]) != len(by_path(case)):
+                raise ValueError(f"{case['case']}: duplicate manifest paths")
+            sources = {case["manifest_list"], *by_path(case)}
+            if sources - artifact_paths:
+                raise ValueError(f"{case['case']}: descriptor evidence is incomplete")
+        receipt["phase_controls"] = visits
     if mode == "lineage":
         receipt["lineage_phase"] = lineage_phase
         receipt["lineage"] = validate_lineage(records, artifact_paths, lineage_phase)
@@ -342,7 +374,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=("positive", "anomalies", "corpus", "promotion", "projection", "lineage",
+    parser.add_argument("--mode", choices=("positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

@@ -33,11 +33,17 @@ receipt_dir="$repo/logs/rwm14/historical-${uuid0}"
 "$repo/tests/sql/fixtures/iceberg-delete-applicability/run.sh" --mode lineage --lineage-phase historical --namespace ${case_db} --prefix rwm14_${uuid0} --output "$receipt_dir"
 
 -- query 3
+SELECT id FROM ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity WHERE p = 11;
+
+-- query 4
+SELECT id FROM ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity WHERE p = 3000000001;
+
+-- query 5
 -- @skip_result_check=true
 INSERT INTO ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_old_bucket VALUES ROW(3, 'new');
 INSERT INTO ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity VALUES ROW(13, 3000000002, CAST(3.75 AS DOUBLE));
 
--- query 4
+-- query 6
 -- @result_contains=UEA4G_FIXTURE_OK
 shell: set -eu
 repo="${NOVAROCKS_WORKSPACE_ROOT:-.}"
@@ -45,16 +51,16 @@ mkdir -p "$repo/logs/rwm14"
 receipt_dir="$(mktemp -d "$repo/logs/rwm14/historical-check-${uuid0}-XXXXXX")"
 "$repo/tests/sql/fixtures/iceberg-delete-applicability/run.sh" --mode lineage --lineage-phase historical-check --lineage-seed-receipt "$repo/logs/rwm14/historical-${uuid0}/receipt.json" --namespace ${case_db} --prefix rwm14_${uuid0} --output "$receipt_dir"
 
--- query 5
+-- query 7
 SELECT id, value FROM ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_old_bucket ORDER BY id;
 
--- query 6
+-- query 8
 SELECT id, p, CAST(q * 100 AS BIGINT) AS q_times_100
 FROM ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity ORDER BY id;
 
 -- Reclaim directly after successful verification. Early failures leave the
 -- owned scratch namespace to the runner's actual-exit cleanup.
--- query 7
+-- query 9
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_old_bucket ;
 DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity ;

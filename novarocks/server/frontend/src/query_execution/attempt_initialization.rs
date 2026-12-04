@@ -451,6 +451,11 @@ struct ProductionInitializationState {
     enumeration_coverage: bool,
     #[cfg(novarocks_dev_controls)]
     early_close: Option<crate::query_execution::split_assignment::ContentTargetEarlyClose>,
+    #[cfg(novarocks_dev_controls)]
+    split_open: Option<(
+        ScanNodeKey,
+        Arc<crate::test_session::split_open::SplitOpenGrant>,
+    )>,
     session: Option<novarocks_spi::connector::read_stack::ConnectorSession>,
     connector_context: ConnectorRequestContext,
     metadata_preparation:
@@ -469,6 +474,8 @@ struct ProductionSourceRecipe {
     admission: ConnectorBlockingIoAdmission,
     source: RoundSplitSourceRecipe,
     deferred_scope: Option<DeferredScopeBinding>,
+    #[cfg(novarocks_dev_controls)]
+    split_open: Option<Arc<crate::test_session::split_open::SplitOpenGrant>>,
     session: novarocks_spi::connector::read_stack::ConnectorSession,
     connector_context: ConnectorRequestContext,
     metadata_preparation:
@@ -737,6 +744,8 @@ struct ProductionSourceOpening {
     >,
     poisoned: bool,
     open_started: bool,
+    #[cfg(novarocks_dev_controls)]
+    split_open: Option<futures::future::BoxFuture<'static, Result<(), ConnectorError>>>,
 }
 fn poll_original_preparation<T>(
     future: &mut Option<futures::future::BoxFuture<'static, T>>,
@@ -959,6 +968,16 @@ impl ProductionSourceOpening {
         {
             self.open_result = Some(Err(error));
         }
+        #[cfg(novarocks_dev_controls)]
+        if self.open_result.is_none()
+            && let Some(barrier) = &mut self.split_open
+        {
+            let result = std::task::ready!(barrier.as_mut().poll(cx));
+            self.split_open = None;
+            if let Err(error) = result {
+                self.open_result = Some(Err(error));
+            }
+        }
         if self.open_future.is_none() && self.open_result.is_none() {
             let recipe = &self.recipe.as_ref().unwrap().recipe;
             self.poisoned = true;
@@ -1069,6 +1088,11 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 deferred_scope: self
                     .deferred_scopes
                     .remove(&ScanNodeKey::new(fragment_id, plan_node_id)),
+                #[cfg(novarocks_dev_controls)]
+                split_open: self
+                    .split_open
+                    .take_if(|(scan, _)| *scan == ScanNodeKey::new(fragment_id, plan_node_id))
+                    .map(|(_, grant)| grant),
                 session: self.session.as_ref().unwrap().clone(),
                 // Every source belongs to this same admitted attempt. Preserve
                 // its request scope so provider-private capability caches can
@@ -1087,6 +1111,15 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         recipe: AttemptSourceRecipe<Self::Recipe>,
         _: &ConnectorBlockingIoSupervisor,
     ) -> Self::Opening {
+        #[cfg(novarocks_dev_controls)]
+        let split_open = recipe.recipe.split_open.as_ref().map(|grant| {
+            Box::pin(Arc::clone(grant).before_open(
+                recipe.recipe.connector_context.clone(),
+                recipe.identity.execution_id,
+                recipe.identity.fragment_id,
+                recipe.identity.plan_node_id,
+            )) as futures::future::BoxFuture<'static, _>
+        });
         Some(ProductionSourceOpening {
             recipe: Some(recipe),
             responsibility: None,
@@ -1101,6 +1134,8 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             open_result: None,
             poisoned: false,
             open_started: false,
+            #[cfg(novarocks_dev_controls)]
+            split_open,
         })
     }
     fn poll_open_in(
@@ -1294,6 +1329,35 @@ impl AttemptInitializing {
     }
 
     #[cfg(novarocks_dev_controls)]
+    pub(crate) fn bind_split_open_control(
+        &mut self,
+        grant: Arc<crate::test_session::split_open::SplitOpenGrant>,
+    ) -> Result<(), &'static str> {
+        let state = &mut self.progress.state;
+        let artifacts = state.artifacts.as_ref().expect("original frozen scan plan");
+        let mut scans = artifacts.typed_scans().filter(|&(fragment, node)| {
+            artifacts
+                .share_connector_attempt_access(fragment, node)
+                .is_some_and(|entry| {
+                    entry.scan_table.as_ref().is_some_and(|table| {
+                        grant.targets(
+                            entry.catalog_properties().handle().catalog_name().as_str(),
+                            table,
+                        )
+                    })
+                })
+        });
+        let (fragment, node) = scans
+            .next()
+            .ok_or("Iceberg split-open grant has no exact scan")?;
+        if scans.next().is_some() {
+            return Err("Iceberg split-open grant matches more than one scan");
+        }
+        state.split_open = Some((ScanNodeKey::new(fragment, node), grant));
+        Ok(())
+    }
+
+    #[cfg(novarocks_dev_controls)]
     pub(crate) fn bind_content_target_early_close(
         &mut self,
         fault: crate::mv::test_controls::ContentTargetEnumerationClose,
@@ -1385,6 +1449,8 @@ impl AttemptInitializing {
                     enumeration_coverage: false,
                     #[cfg(novarocks_dev_controls)]
                     early_close: None,
+                    #[cfg(novarocks_dev_controls)]
+                    split_open: None,
                     session: None,
                     connector_context,
                     metadata_preparation,

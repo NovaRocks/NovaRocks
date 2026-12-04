@@ -70,9 +70,9 @@ use novarocks_spi::connector::{
         ConnectorReadConstraint, ConnectorReadDistribution, ConnectorReadMetadata,
         ConnectorReadMetadataKind, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
         ConnectorReadNullOrdering, ConnectorReadProperties, ConnectorReadPublicSchema,
-        ConnectorReadRelationVersion, ConnectorReadRequestControl, ConnectorReadSortDirection,
-        ConnectorReadStaticFacts, ConnectorReadTableHandle, ConnectorSession, ConnectorValueType,
-        Constraint, SchemaTableName, TupleDomain,
+        ConnectorReadRelationPurpose, ConnectorReadRelationVersion, ConnectorReadRequestControl,
+        ConnectorReadSortDirection, ConnectorReadStaticFacts, ConnectorReadTableHandle,
+        ConnectorSession, ConnectorValueType, Constraint, SchemaTableName, TupleDomain,
         negotiation::{
             ReadFreezeRequest, ReadNegotiation, ReadPushdownDisposition, ReadPushdownOp,
             ReadPushdownOutcome,
@@ -111,6 +111,8 @@ const READ_VARIABLE_PREFIX: &str = "r";
 /// with the plan version.
 pub(crate) struct FrozenProviderRead {
     pub(crate) content_target: bool,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) scan_table: SchemaTableName,
     pub(crate) access: ConnectorReadAttemptAccess,
     /// The generation this read was frozen against, held open for as long as
     /// the plan may run. Releasing it earlier would let the provider retire a
@@ -172,6 +174,7 @@ pub(crate) enum ProviderCreatorMode {
 }
 pub(crate) struct FrontendProviderReadFacts {
     creator_mode: ProviderCreatorMode,
+    ordinary_query_reads: bool,
     control: Arc<ConnectorControlHost>,
     bindings: Arc<QueryTableBindingStore>,
     session: ConnectorSession,
@@ -222,6 +225,7 @@ impl FrontendProviderReadFacts {
     ) -> Self {
         Self {
             creator_mode: ProviderCreatorMode::BindingOnly,
+            ordinary_query_reads: false,
             control,
             bindings,
             session,
@@ -238,6 +242,10 @@ impl FrontendProviderReadFacts {
     }
     pub(super) fn with_creator_mode(mut self, mode: ProviderCreatorMode) -> Self {
         self.creator_mode = mode;
+        self
+    }
+    pub(super) fn with_ordinary_query_reads(mut self, ordinary_query_reads: bool) -> Self {
+        self.ordinary_query_reads = ordinary_query_reads;
         self
     }
     /// Explicit unqualified Counted fixture. Production never takes this path.
@@ -464,6 +472,7 @@ impl FrontendProviderReadFacts {
                 self.control.as_ref(),
                 self.bindings.as_ref(),
                 &self.context,
+                self.ordinary_query_reads,
             )?);
             let prepared = source.prepared.as_mut().expect("stable opening");
             let pin = &prepared.opening.planning_pin;
@@ -649,6 +658,7 @@ struct ReadOpening {
     original_reference: Option<String>,
     original_table:
         Option<novarocks_spi::connector::read_stack::ConnectorReadOriginalTableObservation>,
+    purpose: ConnectorReadRelationPurpose,
     name: String,
 }
 
@@ -657,6 +667,7 @@ fn prepare_read_opening(
     control: &ConnectorControlHost,
     bindings: &QueryTableBindingStore,
     context: &ConnectorRequestContext,
+    ordinary_query_reads: bool,
 ) -> Result<ReadOpening, ProviderReadError> {
     let relation = need.relation();
     let identity = relation_identity(relation);
@@ -668,6 +679,7 @@ fn prepare_read_opening(
     let mut original_table = None;
     let mut original_name = None;
     let mut original_reference = None;
+    let mut purpose = ConnectorReadRelationPurpose::FullObservation;
     let target = match relation {
         ProviderReadRelationNeed::MvTarget {
             target_table_uuid,
@@ -870,6 +882,21 @@ fn prepare_read_opening(
                                         source: source.clone(),
                                     },
                                 );
+                                if ordinary_query_reads
+                                    && !context.reuses_original_table_preparation()
+                                    && let QueryTableBindingAdmission::Exact(pin) =
+                                        &binding.admission
+                                    && Arc::ptr_eq(
+                                        pin.binding(),
+                                        materialization.planning_pin.binding(),
+                                    )
+                                    && binding.mv_target_read.is_none()
+                                    && materialization.mv_partition_selection.is_none()
+                                    && original.derived_view().is_none()
+                                    && is_ordinary_data_selector(relation, materialization.selector)
+                                {
+                                    purpose = ConnectorReadRelationPurpose::OrdinaryBaseTableScan;
+                                }
                             }
                             AdmittedRead::Relation(materialization)
                         }
@@ -916,11 +943,35 @@ fn prepare_read_opening(
         admitted,
         original_table,
         original_reference,
+        purpose,
         planning_pin,
         read,
         request_control,
         table,
     })
+}
+
+fn is_ordinary_data_selector(
+    relation: &ProviderReadRelationNeed,
+    selector: ConnectorReadSelector,
+) -> bool {
+    match (relation, selector) {
+        (
+            ProviderReadRelationNeed::Data {
+                version: ProviderReadVersionNeed::Current,
+                ..
+            },
+            ConnectorReadSelector::Current,
+        ) => true,
+        (
+            ProviderReadRelationNeed::FrozenInputSet {
+                version: ProviderReadVersionNeed::Snapshot(requested),
+                ..
+            },
+            ConnectorReadSelector::SnapshotId(admitted),
+        ) => *requested == admitted,
+        _ => false,
+    }
 }
 
 enum ReadObservation {
@@ -941,8 +992,9 @@ fn begin_one_read(
     control: &ConnectorControlHost,
     bindings: &QueryTableBindingStore,
     context: &ConnectorRequestContext,
+    ordinary_query_reads: bool,
 ) -> Result<PreparedProviderRead, ProviderReadError> {
-    let opening = prepare_read_opening(&need, control, bindings, context)?;
+    let opening = prepare_read_opening(&need, control, bindings, context, ordinary_query_reads)?;
     Ok(PreparedProviderRead {
         observation: None,
         opening,
@@ -1105,8 +1157,9 @@ async fn prepare_observation(
             relation => return Err(unsupported_family(relation).into()),
         }
     };
-    let mut request =
-        Request::new(opening.table.clone(), kind).with_filter_offer(!need.predicates().is_empty());
+    let mut request = Request::new(opening.table.clone(), kind)
+        .with_filter_offer(!need.predicates().is_empty())
+        .with_purpose(opening.purpose);
     if let Some(original) = &opening.original_table {
         request = request.with_original_table(original.clone());
     }
@@ -1138,7 +1191,7 @@ pub(crate) async fn probe_delete_filter(
     };
 
     let original_context = context.clone().with_original_table_preparation_reuse();
-    let opening = prepare_read_opening(need, control, bindings, &original_context)?;
+    let opening = prepare_read_opening(need, control, bindings, &original_context, false)?;
     let Some(source) = original.source_read_facts() else {
         return Ok(Outcome::Refused {
             reason: "DELETE target has no original provider read facts".into(),
@@ -1576,6 +1629,8 @@ fn finish_read_from_opened(
                         need.relation(),
                         ProviderReadRelationNeed::MvContentTarget { .. }
                     ),
+                    #[cfg(novarocks_dev_controls)]
+                    scan_table: opening.table.clone(),
                     access,
                     generation: planning_pin.clone(),
                     catalog: catalog_properties,

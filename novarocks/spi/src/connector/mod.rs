@@ -186,8 +186,9 @@ pub use identity::{
 pub use io_admission::{
     ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoPermit,
     ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
-    ConnectorIoStreamCustody, ConnectorIoWeakPhase, HdfsServiceOrigin, NetworkServiceOrigin,
-    SelectedThriftServiceOrigin, SharedDependency, ThriftServiceOrigin,
+    ConnectorIoStreamCustody, ConnectorIoWeakPhase, ConnectorMetadataBacking,
+    ConnectorOwnedMetadata, ConnectorOwnedMetadataInventory, HdfsServiceOrigin,
+    NetworkServiceOrigin, SelectedThriftServiceOrigin, SharedDependency, ThriftServiceOrigin,
 };
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use maintenance_data_size::{ConnectorDataSize, DataSizeParseFailure, parse_airlift_data_size};

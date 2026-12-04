@@ -84,6 +84,7 @@ pub fn merge_pipeline_profiles(profiler: &Profiler) -> Profiler {
 
 pub const RUNTIME_FILTER_INPUT_ROWS: &str = "RuntimeFilterInputRows";
 pub const RUNTIME_FILTER_OUTPUT_ROWS: &str = "RuntimeFilterOutputRows";
+pub const SCAN_SOURCE_ROWS_READ: &str = "RowsRead";
 
 /// The root profile of one fragment instance.
 ///

@@ -690,6 +690,8 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .unwrap(),
         source,
         deferred_scope: None,
+        #[cfg(novarocks_dev_controls)]
+        split_open: None,
         session: read::ConnectorSession::try_new("q", "u", "UTC", "en_US", SystemTime::UNIX_EPOCH)
             .unwrap(),
         connector_context: connector,
@@ -1217,6 +1219,8 @@ mod required_scope_opening {
                     .unwrap(),
                     source,
                     deferred_scope: Some(binding),
+                    #[cfg(novarocks_dev_controls)]
+                    split_open: None,
                     session: read::ConnectorSession::try_new(
                         "q",
                         "u",

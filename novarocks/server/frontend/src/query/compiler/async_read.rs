@@ -159,6 +159,10 @@ impl FrontendQueryCompiler {
                     state_store,
                 )
                 .map_err(|error| FrontendQueryCompilerError::Engine(error.to_string()))?
+                .with_ordinary_query_reads(
+                    matches!(&query, ReadCompilerInput::Query(_))
+                        && execution.prepared_parameters().is_none(),
+                )
                 .with_snapshot_planning(
                     sql_compile_control_from_execution(execution),
                     execution.cancellation().clone(),

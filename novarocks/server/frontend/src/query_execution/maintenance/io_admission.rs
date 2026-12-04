@@ -27,16 +27,18 @@ use novarocks_resource_contract::SharedDependency;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
     ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
-    ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope,
-    ConnectorPayloadRetentionGuard, ConnectorRequestContext, OriginalResultCheckClass,
-    OriginalResultCheckError,
+    ConnectorMetadataBacking, ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope,
+    ConnectorOwnedMetadataInventory, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
+    OriginalResultCheckClass, OriginalResultCheckError,
 };
 use novarocks_workload_control::joint_admission::{
     AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, JointLane, JointProposalSlotWait,
     JointTryBegin, RetainedPayloadAlias, RetainedPayloadGrant, RootDomainBinding,
     RootDomainInitialAdmission, RootDomainInitialSource, RootPayloadAdmission, RootPayloadReady,
 };
-use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
+use novarocks_workload_control::{
+    ResultPayloadBytes, ResultWindowAlias, WorkError, WorkOwner, WorkScope,
+};
 use std::{
     any::Any,
     future::Future,
@@ -87,9 +89,32 @@ pub(crate) struct MetadataIoAdmission {
     // One retention-only pin to the installed original payload. CPU creators
     // can borrow it while the same Source's progress Body is on loan.
     payload_retention: OnceLock<RetainedPayloadAlias>,
+    // Both the read facade and direct computation context use this original budget.
+    backing_budget: OnceLock<ResultWindowAlias>,
+    owned_metadata_inventory: Arc<ConnectorOwnedMetadataInventory>,
     // Publication is an original journal fact, not permission minted by a loan.
     settlement: AtomicBool,
     cleanup: Mutex<CleanupReceipt>,
+}
+
+struct MetadataBacking {
+    bytes: ResultPayloadBytes,
+    root: WorkScope,
+}
+
+impl ConnectorMetadataBacking for MetadataBacking {
+    fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
+        self.root.check().map_err(metadata_source_error)?;
+        self.bytes
+            .try_grow(additional)
+            .map_err(metadata_source_error)
+    }
+
+    fn release_destroyed(&mut self, bytes: u64) {
+        self.bytes
+            .release_destroyed(bytes)
+            .expect("metadata backing can release only its own charge");
+    }
 }
 #[derive(Default)]
 struct RequestIngress {
@@ -260,6 +285,18 @@ fn error(error: &WorkError) -> ConnectorError {
         error.clone(),
         "original metadata I/O admission refused",
     )
+}
+pub(crate) fn metadata_source_error(error: WorkError) -> ConnectorError {
+    let kind = match &error {
+        WorkError::Cancelled(_) | WorkError::Closed | WorkError::Released => {
+            ConnectorErrorKind::Cancelled
+        }
+        WorkError::Capacity(_) | WorkError::CapacityWaitTimeout | WorkError::ArithmeticOverflow => {
+            ConnectorErrorKind::ResourceExhausted
+        }
+        _ => ConnectorErrorKind::Internal,
+    };
+    ConnectorError::from_domain(kind, error)
 }
 fn busy() -> ConnectorError {
     ConnectorError::new(
@@ -675,6 +712,10 @@ impl MetadataIoAdmission {
             body_returned: BodyReturn::default(),
             requests: Mutex::new(RequestIngress::default()),
             payload_retention: OnceLock::new(),
+            backing_budget: OnceLock::new(),
+            owned_metadata_inventory: Arc::new(ConnectorOwnedMetadataInventory::new(
+                initial_owned_bytes,
+            )),
             settlement: AtomicBool::new(false),
             cleanup: Mutex::new(CleanupReceipt::default()),
             original: Mutex::new(Some(Body {
@@ -1410,6 +1451,25 @@ impl MetadataIoAdmission {
         Self::capacity_from_body(loan.body.as_ref().ok_or(WorkError::NotReady)?)
     }
 
+    fn poll_metadata_budget(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<ResultWindowAlias, WorkError>> {
+        let loan = match self.try_loan_body() {
+            Ok(loan) => loan,
+            Err(BodyLoanError::Borrowed) => {
+                self.observe_body_return(cx);
+                return Poll::Pending;
+            }
+            Err(BodyLoanError::Missing) => return Poll::Ready(Err(WorkError::Released)),
+        };
+        let body = loan.body.as_ref().ok_or(WorkError::Released)?;
+        let payload = body.payload.as_ref().ok_or(WorkError::NotReady)?;
+        Poll::Ready(ResultWindowAlias::from_internal_payload(
+            &body.root, &body.root, payload,
+        ))
+    }
+
     fn capacity_from_body(body: &Body) -> Result<QueryResultCapacityBinding, WorkError> {
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
             return Err(WorkError::Released);
@@ -2071,6 +2131,40 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
     fn request_owned(&self, additional: NonZeroU64) -> Result<ConnectorIoRequest, ConnectorError> {
         self.request_in(None, Some(additional))
     }
+    fn owned_metadata_inventory(
+        &self,
+    ) -> Result<Option<Arc<ConnectorOwnedMetadataInventory>>, ConnectorError> {
+        Ok(Some(Arc::clone(&self.owned_metadata_inventory)))
+    }
+    fn poll_metadata_backing_ready(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), ConnectorError>> {
+        if self.backing_budget.get().is_none() {
+            let window =
+                std::task::ready!(self.poll_metadata_budget(cx)).map_err(metadata_source_error)?;
+            let _ = self.backing_budget.set(window);
+        }
+        Poll::Ready(Ok(()))
+    }
+    fn reserve_metadata_backing(
+        &self,
+        bytes: u64,
+    ) -> Result<Box<dyn ConnectorMetadataBacking>, ConnectorError> {
+        let window = self
+            .backing_budget
+            .get()
+            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?;
+        let root = window.root_scope();
+        root.check().map_err(metadata_source_error)?;
+        let bytes = window
+            .reserve_payload_bytes(bytes)
+            .map_err(metadata_source_error)?;
+        Ok(Box::new(MetadataBacking {
+            bytes,
+            root: root.clone(),
+        }))
+    }
     fn publication_obligation_started(&self) {
         self.settlement.store(true, AtomicOrdering::Release);
         self.wake.wake();
@@ -2708,6 +2802,86 @@ mod original_governor_tests {
         drop(held);
         drop(captured);
         drop(original);
+        drop(source);
+        root.business.release();
+        root.owner.complete_after_terminal_cancel_settled();
+        drive_original(&mut driver);
+        assert_eq!(control.snapshot().root_responsibilities, 0);
+    }
+
+    #[test]
+    fn owned_metadata_inventory_sums_independent_contexts_and_keeps_backing_aliases() {
+        use novarocks_spi::connector::{ConnectorOwnedMetadata, ConnectorStopOwner};
+        use std::time::{Duration, Instant};
+
+        let (control, mut driver, root) = original_governor();
+        let source_bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
+        let profile = ConnectorMetadataMaintenanceIoProfile::try_new(
+            NonZeroUsize::new(2).unwrap(),
+            NonZeroU64::new(source_bytes).unwrap(),
+            NonZeroU64::new(128).unwrap(),
+            vec![SharedDependency::LocalHost],
+        )
+        .unwrap();
+        let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
+        let stopped = ConnectorStopOwner::new();
+        let new_context = || {
+            ConnectorRequestContext::try_new(
+                Instant::now() + Duration::from_secs(30),
+                stopped.view(),
+                novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+                novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            )
+            .unwrap()
+            .with_io_admission(Arc::clone(&source) as Arc<dyn ConnectorIoAdmissionPort>)
+        };
+        let planning = new_context();
+        let attempt = new_context();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut reserve = |backing: &mut ConnectorOwnedMetadata, bytes| {
+            let mut pending = std::pin::pin!(backing.reserve(NonZeroU64::new(bytes).unwrap()));
+            for _ in 0..256 {
+                if let Poll::Ready(result) = pending.as_mut().poll(&mut cx) {
+                    return result;
+                }
+                source.poll_progress(&root.owner, &mut cx).unwrap();
+                drive_original(&mut driver);
+            }
+            panic!("original metadata reservation did not settle");
+        };
+        let floor = || {
+            source
+                .original
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .provider_owned_floor
+        };
+        let mut list = planning.track_owned_metadata().unwrap().unwrap();
+        let mut old_work = attempt.track_owned_metadata().unwrap().unwrap();
+        reserve(&mut list, 384).unwrap();
+        let list = Arc::new(list);
+        let shared_by_attempt = Arc::clone(&list);
+        reserve(&mut old_work, 512).unwrap();
+        assert_eq!(floor(), 128 + 384 + 512);
+
+        let mut new_work = new_context().track_owned_metadata().unwrap().unwrap();
+        let error = reserve(&mut new_work, u64::MAX - 512).unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+        drop(list);
+        reserve(&mut new_work, 640).unwrap();
+        assert_eq!(floor(), 128 + 384 + 512 + 640);
+
+        // Only actual destruction retires each receipt. The new attempt does
+        // not repay the same list or inherit the retired attempt's charge.
+        drop(shared_by_attempt);
+        drop(old_work);
+        reserve(&mut new_work, 1536).unwrap();
+        assert_eq!(floor(), 128 + 1536);
+        drop(new_work);
+        assert!(source.poll_quiescent(&root.owner, &mut cx).is_ready());
+        drive_original(&mut driver);
         drop(source);
         root.business.release();
         root.owner.complete_after_terminal_cancel_settled();

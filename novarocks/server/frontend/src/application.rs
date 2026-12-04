@@ -2153,6 +2153,7 @@ impl FrontendApplicationHost {
                 session.rpc_controls.clone(),
                 session.observation.clone(),
                 session.statement.as_ref().map(Arc::downgrade),
+                session.split_open.clone(),
             ),
             None => backend_runtime,
         };

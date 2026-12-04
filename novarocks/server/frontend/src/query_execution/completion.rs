@@ -286,22 +286,16 @@ fn render_profile_result(
     fragment_profiles: Vec<crate::query_execution::profile::FragmentProfileTree>,
     diagnostics: Vec<String>,
 ) -> Result<novarocks_query::api::QueryResult, String> {
-    // Per-fragment attribution is read while each tree still carries the
-    // fragment its producer named; every other summary below is a counter sum
-    // over the trees themselves and needs no attribution.
     let per_fragment =
         crate::query_execution::profile::collect_per_fragment_profile_summaries(&fragment_profiles);
-    let reported_runtime = fragment_profiles.iter().any(|profile| {
-        profile.fragment_root_plan_node_id().is_some() && profile.has_runtime_statistics()
-    });
+    let actuals = crate::query_execution::profile::collect_per_fragment_actuals(&fragment_profiles);
+    let reported_runtime = fragment_profiles
+        .iter()
+        .any(|profile| profile.fragment_id().is_some() && profile.has_runtime_statistics());
     let fragment_profiles = fragment_profiles
         .into_iter()
         .map(crate::query_execution::profile::FragmentProfileTree::into_tree)
         .collect::<Vec<_>>();
-    let actuals =
-        crate::query_execution::profile::collect_actuals_by_plan_node_id_from_profile_trees(
-            &fragment_profiles,
-        );
     let profile_summary =
         crate::query_execution::profile::collect_distributed_profile_summary_from_profile_trees(
             &fragment_profiles,
@@ -412,11 +406,10 @@ impl PreparedQueryCompletion {
                 for ((task, fact), (_, fragment)) in
                     snapshot.tasks.iter().zip(snapshot.fragments.iter())
                 {
-                    let fragment = plan
-                        .fragments()
-                        .get(&novarocks_physical_plan::FragmentId::new(*fragment))
-                        .ok_or_else(|| "EXPLAIN ANALYZE diagnostic Task names an absent plan fragment".to_string())?;
-                    let root = i32::try_from(fragment.root().get()).map_err(|_| "EXPLAIN ANALYZE fragment root exceeds execution profile range".to_string())?;
+                    let fragment = novarocks_physical_plan::FragmentId::new(*fragment);
+                    if !plan.fragments().contains_key(&fragment) {
+                        return Err("EXPLAIN ANALYZE diagnostic Task names an absent plan fragment".to_string());
+                    }
                     match fact {
                         ProfileTaskDiagnostic::Available(info) => {
                             if info.final_status().identity() != *task {
@@ -426,11 +419,11 @@ impl PreparedQueryCompletion {
                                 );
                             }
                             profiles
-                                .apply_task_operator_statistics(info, root)
+                                .apply_task_operator_statistics(info, fragment)
                                 .map_err(|error| error.to_string())?;
                         }
                         ProfileTaskDiagnostic::Missing(reason) => {
-                            profiles.apply_missing_task_information(*task, root);
+                            profiles.apply_missing_task_information(*task, fragment);
                             diagnostics.push(format!(
                                 "Diagnostics missing: stage={} task={}; reason={reason:?}",
                                 task.stage_id(), task.task_id()
@@ -470,9 +463,12 @@ impl PreparedQueryCompletion {
 fn render_completed_profile(
     plan: &novarocks_physical_plan::PhysicalPlan,
     annotations: &[novarocks_sql::compiler::SqlDisplayAnnotation],
-    actuals: &std::collections::HashMap<i32, crate::query_execution::profile::ActualMetrics>,
+    actuals: &std::collections::HashMap<
+        novarocks_physical_plan::FragmentId,
+        std::collections::HashMap<i32, crate::query_execution::profile::ActualMetrics>,
+    >,
     per_fragment: &std::collections::HashMap<
-        i32,
+        novarocks_physical_plan::FragmentId,
         crate::query_execution::profile::DistributedProfileSummary,
     >,
     control: &novarocks_sql::compiler::SqlCompileControl,
@@ -490,49 +486,51 @@ fn render_completed_profile(
                 let wire_id = i32::try_from(node_id.get()).map_err(|_| {
                     "completed EXPLAIN ANALYZE node ID exceeds execution profile range".to_string()
                 })?;
-                let observation = actuals.get(&wire_id).map_or(
-                    SqlExplainObservation::Unavailable(
-                        SqlExplainUnavailableReason::RuntimeDidNotReport,
-                    ),
-                    |metrics| {
-                        SqlExplainObservation::Available(
-                            SqlExplainOperatorMetrics::new(
-                                metrics.output_rows,
-                                metrics.total_time_ns,
-                                metrics.peak_mem_bytes,
+                let observation = actuals
+                    .get(fragment_id)
+                    .and_then(|nodes| nodes.get(&wire_id))
+                    .map_or(
+                        SqlExplainObservation::Unavailable(
+                            SqlExplainUnavailableReason::RuntimeDidNotReport,
+                        ),
+                        |metrics| {
+                            SqlExplainObservation::Available(
+                                SqlExplainOperatorMetrics::new(
+                                    metrics.reported_output_rows(),
+                                    metrics.total_time_ns,
+                                    metrics.peak_mem_bytes,
+                                )
+                                .with_time_range(
+                                    metrics.total_time_min_ns,
+                                    metrics.total_time_max_ns,
+                                )
+                                .with_hash_join_times(
+                                    metrics.build_ht_ns,
+                                    metrics.search_ns,
+                                    metrics.out_build_ns,
+                                    metrics.out_probe_ns,
+                                )
+                                .with_dictionary_counts(
+                                    metrics.dict_input_rows,
+                                    metrics.dict_input_columns,
+                                    metrics.dict_kept_rows,
+                                    metrics.dict_kept_columns,
+                                    metrics.dict_hydrated_rows,
+                                    metrics.dict_hydrated_columns,
+                                    metrics.dict_unsupported_columns,
+                                ),
                             )
-                            .with_time_range(metrics.total_time_min_ns, metrics.total_time_max_ns)
-                            .with_hash_join_times(
-                                metrics.build_ht_ns,
-                                metrics.search_ns,
-                                metrics.out_build_ns,
-                                metrics.out_probe_ns,
-                            )
-                            .with_dictionary_counts(
-                                metrics.dict_input_rows,
-                                metrics.dict_input_columns,
-                                metrics.dict_kept_rows,
-                                metrics.dict_kept_columns,
-                                metrics.dict_hydrated_rows,
-                                metrics.dict_hydrated_columns,
-                                metrics.dict_unsupported_columns,
-                            ),
-                        )
-                    },
-                );
+                        },
+                    );
                 Ok((SqlExplainNodeKey::new(*fragment_id, *node_id), observation))
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let fragments = plan
         .fragments()
-        .iter()
-        .map(|(fragment_id, fragment)| {
-            let root_id = i32::try_from(fragment.root().get()).map_err(|_| {
-                "completed EXPLAIN ANALYZE fragment root exceeds execution profile range"
-                    .to_string()
-            })?;
-            let observation = per_fragment.get(&root_id).map_or(
+        .keys()
+        .map(|fragment_id| {
+            let observation = per_fragment.get(fragment_id).map_or(
                 SqlExplainObservation::Unavailable(
                     SqlExplainUnavailableReason::RuntimeDidNotReport,
                 ),
@@ -551,9 +549,9 @@ fn render_completed_profile(
                     )
                 },
             );
-            Ok((*fragment_id, observation))
+            (*fragment_id, observation)
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Vec<_>>();
     let profile = SqlCompletedExplainProfile::try_new(plan.version(), operators, fragments)
         .map_err(|error| error.to_string())?;
     novarocks_sql::compiler::render_completed_plan(

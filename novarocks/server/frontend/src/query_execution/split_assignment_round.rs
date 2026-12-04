@@ -1855,6 +1855,56 @@ mod tests {
     }
 
     #[test]
+    fn acknowledged_zero_splits_with_skipped_manifests_cannot_prove_inventory() {
+        use novarocks_spi::connector::read_stack::SplitPruningLedger;
+
+        let execution =
+            QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap();
+        let (closed_tx, _closed_rx) = mpsc::channel();
+        let source = cleanup_test_source(closed_tx);
+        let scan = source.scan;
+        let receipts = Arc::new(
+            crate::query_execution::split_assignment::SplitEnumerationReceipts::new(
+                execution,
+                std::iter::once(scan),
+            ),
+        );
+        let targets = (0..3)
+            .map(|backend_idx| AssignmentTarget {
+                backend_idx,
+                task_key: novarocks_types::UniqueId::new(17, 20 + backend_idx as i64),
+            })
+            .collect();
+        let transport = Arc::new(AcknowledgedSplitUpdates::default());
+        let mut round = RoundSplitAssignment::new(
+            execution,
+            transport.clone(),
+            BTreeMap::from([(scan, targets)]),
+            4,
+            vec![source],
+            TaskUpdateRetryPolicy::default(),
+            Duration::ZERO,
+        )
+        .with_enumeration_receipts(receipts.clone());
+        let mut pruning = SplitPruningLedger::default();
+        pruning.mark_static_file_sources_unenumerated();
+        assert!(
+            round
+                .deliver(scan, ConnectorSplitBatch::natural_end(Vec::new(), pruning))
+                .unwrap()
+        );
+        while round.delivery_in_progress() {
+            assert!(round.drive_delivery().unwrap());
+        }
+        assert_eq!(
+            *transport.requests.lock().unwrap(),
+            vec![(0, 0, true, 0, 7), (1, 0, true, 0, 7), (2, 0, true, 0, 7)],
+        );
+        assert!(receipts.complete(execution).is_none());
+        round.close();
+    }
+
+    #[test]
     fn closed_source_or_destination_does_not_produce_an_enumeration_receipt() {
         for (batch, already_finished_backend) in [
             (ConnectorSplitBatch::closed(), None),

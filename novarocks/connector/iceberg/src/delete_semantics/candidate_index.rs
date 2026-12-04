@@ -176,6 +176,68 @@ pub struct DeleteCandidateIndex {
 }
 
 impl DeleteCandidateIndex {
+    pub(crate) fn scan_backing_bytes(manifests: usize, deletes: usize) -> Option<u64> {
+        use novarocks_type_contract::owned_resources::{
+            hashmap::fresh_table_layout, layout::arc_layout,
+        };
+        use std::alloc::Layout;
+
+        fn table<K, V>(len: usize) -> Option<usize> {
+            let current = fresh_table_layout::<K, V>(len)
+                .ok()?
+                .request_bytes_upper_bound;
+            current.checked_mul(2)
+        }
+        fn vec_growth<T>(len: usize) -> Option<usize> {
+            if len == 0 {
+                return Some(0);
+            }
+            let capacity = len.max(4).checked_next_power_of_two()?;
+            Layout::array::<T>(capacity).ok()?.size().checked_mul(2)
+        }
+
+        let observation = table::<Arc<str>, ()>(manifests)?
+            .checked_add(table::<Arc<str>, ()>(deletes)?)?
+            .checked_add(vec_growth::<Arc<DeleteFact>>(deletes)?)?;
+        if deletes == 0 {
+            return u64::try_from(observation).ok();
+        }
+        let tables = [
+            table::<EqualityFieldGroup, ()>(deletes)?,
+            table::<BucketKind, Vec<Arc<DeleteFact>>>(deletes)?,
+            table::<Arc<str>, Arc<DeleteFact>>(deletes)?,
+            table::<TypedPartition, Vec<Arc<FrozenBucket>>>(deletes)?,
+            table::<TypedPartition, Arc<FrozenBucket>>(deletes)?,
+            table::<Arc<str>, PathPositionBucket>(deletes)?,
+        ]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)?;
+        let buckets = arc_layout(Layout::new::<FrozenBucket>())
+            .ok()?
+            .size()
+            .checked_mul(deletes)?;
+        // A nonempty group holds at least one member; its source Vec starts
+        // with at most four slots per member and may overlap its replacement.
+        let member_cells = Layout::array::<Arc<DeleteFact>>(deletes.checked_mul(8)?)
+            .ok()?
+            .size();
+        let prefix_cells = Layout::array::<usize>(deletes.checked_mul(2)?).ok()?.size();
+        let group_cells = Layout::array::<Arc<FrozenBucket>>(deletes.checked_mul(8)?)
+            .ok()?
+            .size();
+        [
+            observation,
+            tables,
+            buckets,
+            member_cells,
+            prefix_cells,
+            group_cells,
+        ]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+    }
+
     pub fn try_new(domain: Arc<ReadDomain>, observation: DeleteObservation) -> Result<Self> {
         match Self::try_new_checked(domain, observation, || {
             Ok::<(), std::convert::Infallible>(())
@@ -314,6 +376,44 @@ impl DeleteCandidateIndex {
     /// O(relevant buckets × log(bucket length)) metadata lookup, plus O(B)
     /// view storage. Expanding the view for inline wire remains a separate cost.
     pub fn for_data(&self, data: &DataFileFact) -> Result<DeleteSet> {
+        self.for_data_with(data, || Arc::new(data.clone()))
+    }
+
+    pub(crate) fn for_owned_data(&self, data: Arc<DataFileFact>) -> Result<DeleteSet> {
+        self.for_data_with(&data, || Arc::clone(&data))
+    }
+
+    pub(crate) fn scan_view_bytes(&self, data: &DataFileFact) -> Option<usize> {
+        let equality = self.global_equality.len().checked_add(
+            self.partition_equality
+                .get(data.partition())
+                .map_or(0, Vec::len),
+        )?;
+        let equality = if equality == 0 {
+            0
+        } else {
+            // Vec grows before publishing a new candidate view. Cover old
+            // and new storage as well as the separately produced load view.
+            equality
+                .max(4)
+                .checked_next_power_of_two()?
+                .checked_mul(2)?
+        };
+        let position = if self.deletion_vectors.contains_key(data.path()) {
+            0
+        } else {
+            2
+        };
+        std::alloc::Layout::array::<BucketView>(equality.checked_add(position)?)
+            .ok()
+            .map(|layout| layout.size())
+    }
+
+    fn for_data_with(
+        &self,
+        data: &DataFileFact,
+        retain: impl FnOnce() -> Arc<DataFileFact>,
+    ) -> Result<DeleteSet> {
         validate_partition_binding(&self.partition_bindings, data.partition())?;
         let mut cost = CandidateLookupCost::default();
         let position = if let Some(dv) = self.deletion_vectors.get(data.path()) {
@@ -351,7 +451,7 @@ impl DeleteCandidateIndex {
         }
         Ok(DeleteSet::new(
             Arc::clone(&self.domain),
-            Arc::new(data.clone()),
+            retain(),
             position,
             equality,
             cost,

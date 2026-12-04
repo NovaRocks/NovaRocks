@@ -16,7 +16,9 @@
 // under the License.
 
 //! Same statement Source, first seeded by an actual selected request or factory.
-use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
+use crate::query_execution::maintenance::io_admission::{
+    MetadataIoAdmission, metadata_source_error,
+};
 use novarocks_spi::connector::*;
 use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
 use std::sync::{Arc, Mutex};
@@ -55,7 +57,7 @@ impl ReadMetadataIoSource {
                     self.local_preparation.clone(),
                     self.local_preparation.metadata_bytes().get(),
                 )
-                .map_err(work_error)?,
+                .map_err(metadata_source_error)?,
             );
         }
         Ok(Arc::clone(
@@ -78,18 +80,7 @@ impl ReadMetadataIoSource {
         self.original().and_then(|io| io.health_failure())
     }
 }
-fn work_error(error: WorkError) -> ConnectorError {
-    let kind = match &error {
-        WorkError::Cancelled(_) | WorkError::Closed | WorkError::Released => {
-            ConnectorErrorKind::Cancelled
-        }
-        WorkError::Capacity(_) | WorkError::CapacityWaitTimeout | WorkError::ArithmeticOverflow => {
-            ConnectorErrorKind::ResourceExhausted
-        }
-        _ => ConnectorErrorKind::Internal,
-    };
-    ConnectorError::from_domain(kind, error)
-}
+
 impl ConnectorIoAdmissionPort for ReadMetadataIoSource {
     fn configure_read_source(
         &self,
@@ -122,6 +113,27 @@ impl ConnectorIoAdmissionPort for ReadMetadataIoSource {
                 )
             })?
             .request_owned(additional)
+    }
+    fn owned_metadata_inventory(
+        &self,
+    ) -> Result<Option<Arc<ConnectorOwnedMetadataInventory>>, ConnectorError> {
+        self.install()?.owned_metadata_inventory()
+    }
+    fn reserve_metadata_backing(
+        &self,
+        bytes: u64,
+    ) -> Result<Box<dyn ConnectorMetadataBacking>, ConnectorError> {
+        self.original()
+            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?
+            .reserve_metadata_backing(bytes)
+    }
+    fn poll_metadata_backing_ready(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), ConnectorError>> {
+        self.original()
+            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?
+            .poll_metadata_backing_ready(cx)
     }
     fn publication_obligation_started(&self) {
         if let Some(io) = self.original() {

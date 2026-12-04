@@ -19,6 +19,7 @@ mod frontend_lifecycle;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
 mod iceberg_delete_warm;
+mod iceberg_manifest_pruning;
 #[cfg(unix)]
 mod independent_root_target;
 mod json_membership;
@@ -106,6 +107,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(iceberg_delete_warm::scenarios());
     scenarios.push(Box::new(
         iceberg_delete_applicability::IcebergDeleteApplicability::default(),
+    ));
+    scenarios.push(Box::new(
+        iceberg_manifest_pruning::IcebergManifestPruning::default(),
     ));
     scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),

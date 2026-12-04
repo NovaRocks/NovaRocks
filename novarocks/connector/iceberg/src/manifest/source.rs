@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::iceberg::io::FileIO;
-use crate::iceberg::spec::{Manifest, ManifestFile, ManifestMetadata};
+use crate::iceberg::spec::{Manifest, ManifestEntryRef, ManifestFile, ManifestMetadata};
 use crate::iceberg::{Error, ErrorKind, Result};
 
 use super::binding::BoundEntries;
@@ -91,7 +91,12 @@ impl<'a> ManifestSource<'a> {
 
     pub(crate) fn bind(self, raw: &'a Manifest) -> Result<BoundEntries<'a>> {
         self.check_header(raw.metadata())?;
-        BoundEntries::new(self, raw.entries())
+        self.bind_entries(raw.entries())
+    }
+
+    /// For a scan that validated the original header and then discarded it.
+    pub(crate) fn bind_entries(self, entries: &'a [ManifestEntryRef]) -> Result<BoundEntries<'a>> {
+        BoundEntries::new(self, entries)
     }
 
     pub(crate) fn check_header(self, header: &ManifestMetadata) -> Result<()> {

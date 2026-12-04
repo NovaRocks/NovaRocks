@@ -82,7 +82,7 @@ pub(super) fn produce_delete_receipt(
     let program = repo.join("tests/sql/fixtures/iceberg-delete-applicability/run.sh");
     let output = root.join(format!("delete-{mode}-input"));
     let env_file = rest.runtime_env_file()?;
-    let namespace = format!("uea4g_{mode}");
+    let namespace = format!("uea4g_{}", mode.replace('-', "_"));
     let mut command = ManagedCommand::new("bash");
     command
         .arg(&program)

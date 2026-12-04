@@ -816,6 +816,8 @@ pub(crate) struct FrontendBackendLogicalExecutionRuntime {
         Option<std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
     clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     #[cfg(novarocks_dev_controls)]
+    split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
+    #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<novarocks_native_adapter::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     observations: Option<
@@ -907,7 +909,9 @@ impl FrontendBackendLogicalExecutionRuntime {
         statement_observation: Option<
             std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>,
         >,
+        split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
     ) -> Self {
+        self.split_open_control = split_open_control;
         self.statement_observation = statement_observation;
         self.test_controls = Some(controls);
         self.observations = observations;
@@ -935,6 +939,8 @@ impl FrontendBackendLogicalExecutionRuntime {
             clock,
             #[cfg(novarocks_dev_controls)]
             statement_observation: None,
+            #[cfg(novarocks_dev_controls)]
+            split_open_control: None,
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
@@ -1042,6 +1048,8 @@ impl LogicalExecutionLauncher for FrontendBackendLogicalExecutionLauncher {
                 handoffs: None,
                 pending_projection: None,
                 pending_handoff: None,
+                #[cfg(novarocks_dev_controls)]
+                split_open_observation: observation.clone(),
             };
             let attempts = FrontendAttemptPreparationPort::new(
                 template,
@@ -1191,6 +1199,8 @@ impl LogicalExecutionLauncher for FrontendBackendLogicalExecutionLauncher {
                 handoffs: Some(handoffs.reserve_view()),
                 pending_projection: None,
                 pending_handoff: None,
+                #[cfg(novarocks_dev_controls)]
+                split_open_observation: observation.clone(),
             };
             let attempts = FrontendAttemptPreparationPort::new(
                 template,
@@ -1280,6 +1290,8 @@ struct ProductionManifestAttemptProjection {
     // callbacks. Its existing round convergence remains the actual exit author.
     pending_projected: Option<ProjectedManifestAttempt>,
     credential_anchor: Option<Arc<InitialComputationCredentials>>,
+    #[cfg(novarocks_dev_controls)]
+    split_open_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl std::fmt::Debug for ProductionManifestAttemptProjection {
@@ -1908,6 +1920,8 @@ struct ProductionDormantAttemptFactory {
     handoffs: Option<AttemptHandoffReserveView>,
     pending_projection: Option<ProductionManifestAttemptProjection>,
     pending_handoff: Option<AttemptHandoffProducer>,
+    #[cfg(novarocks_dev_controls)]
+    split_open_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
 impl std::fmt::Debug for ProductionDormantAttemptFactory {
@@ -1963,6 +1977,8 @@ impl FrontendDormantAttemptFactory for ProductionDormantAttemptFactory {
             pending_ready: None,
             pending_projected: None,
             credential_anchor: None,
+            #[cfg(novarocks_dev_controls)]
+            split_open_observation: self.split_open_observation.clone(),
         });
         if let Some(offers) = self.handoffs.as_ref() {
             // The actual producer enters this stable factory field before an
@@ -2355,6 +2371,23 @@ impl ProductionManifestAttemptProjection {
             .and_then(|original| original.split_coverage())
             .cloned();
         let initializing = self.pending_initializer.as_mut().unwrap();
+        #[cfg(novarocks_dev_controls)]
+        if let Some(grant) = self
+            .runtime
+            .split_open_control
+            .as_ref()
+            .and_then(|control| {
+                let nomination = self
+                    .split_open_observation
+                    .as_ref()?
+                    .nomination_for_exact_execution(execution)?;
+                control.for_nomination(&nomination)
+            })
+        {
+            initializing
+                .bind_split_open_control(grant)
+                .map_err(projection_message)?;
+        }
         for (channel, scan) in scope_scans {
             let scope = feedback
                 .bind_required_scope(channel, scan)
