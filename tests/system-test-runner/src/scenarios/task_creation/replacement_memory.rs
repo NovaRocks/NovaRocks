@@ -58,6 +58,13 @@ impl ReplacementMemory {
 }
 
 impl Scenario for ReplacementMemory {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "query.memory",
+            secondary: &["task.lifecycle"],
+        }
+    }
+
     fn name(&self) -> &'static str {
         match (self.retained, self.release_first) {
             (60, false) => "task-creation/replacement-memory-60-60-retained",

@@ -4157,6 +4157,13 @@ impl StaticPageIndexDefaults {
 }
 
 impl Scenario for StaticPageIndexDefaults {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "iceberg.pruning",
+            secondary: &["sql.session"],
+        }
+    }
+
     fn name(&self) -> &'static str {
         "connector/static-page-index-defaults"
     }

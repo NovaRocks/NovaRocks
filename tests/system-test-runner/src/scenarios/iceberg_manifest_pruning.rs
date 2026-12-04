@@ -26,7 +26,9 @@ use super::iceberg_delete_applicability::{
 use super::paimon::scan_statement_actor::ScanActor;
 use super::sql_execution_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::delayed_s3::{
     DelayedS3Config, DelayedS3Event, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy,
@@ -220,6 +222,10 @@ impl Control {
 }
 
 impl Scenario for IcebergManifestPruning {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.pruning")
+    }
+
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration =
             super::declarations::for_module("iceberg_manifest_pruning", self.name(), true);
