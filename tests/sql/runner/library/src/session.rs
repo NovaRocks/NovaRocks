@@ -2211,6 +2211,7 @@ mod session_tests {
             order_sensitive_default: false,
             float_epsilon: None,
             preview_lines: 0,
+            verified_step_output: None,
             update_expected: false,
             session_defaults: Default::default(),
             target_session_sql: vec![],
@@ -2589,6 +2590,230 @@ mod session_tests {
                 ]
             })
             .collect()
+    }
+
+    const VERIFIED_ROWS: &str =
+        "-- query 3\n-- types\tinteger\tvarchar\nid\tvalue\n1\talpha\n2\tbeta\n3\tgamma\n";
+
+    fn verified_step_pages(last: &str) -> Vec<Reply> {
+        let first = serde_json::json!({
+            "id":"observed-query", "nextUri":"$BASE/rows",
+            "columns":[
+                {"name":"id","type":"integer","typeSignature":{"rawType":"integer","arguments":[]}},
+                {"name":"value","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[]}}
+            ],
+            "data":[[1,"alpha"],[2,"beta"]]
+        });
+        let rows = serde_json::json!({
+            "id":"observed-query", "nextUri":"$BASE/terminal", "data":[[3,last]]
+        });
+        vec![
+            Reply::json("POST", "/v1/statement", &first.to_string()),
+            Reply::json("GET", "/rows", &rows.to_string()),
+        ]
+    }
+
+    #[test]
+    fn verified_step_is_visible_after_terminal_and_before_a_blocked_successor() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("verified.jsonl");
+        let output = crate::verified_step::VerifiedStepOutput::create(
+            "boundary/boundary/3".parse().unwrap(),
+            &path,
+        )
+        .unwrap();
+        let gate = || {
+            Arc::new(FaultPeerGate {
+                wait_for_action: true,
+                ..Default::default()
+            })
+        };
+        let terminal_gate = gate();
+        let next_gate = gate();
+        let mut replies = verified_step_pages("gamma");
+        let mut terminal = Reply::json("GET", "/terminal", r#"{"id":"observed-query"}"#);
+        terminal.fault_gate = Some(Arc::clone(&terminal_gate));
+        replies.push(terminal);
+        let mut successor = Reply::json("POST", "/v1/statement", &integer_result("v", 7));
+        successor.fault_gate = Some(Arc::clone(&next_gate));
+        replies.push(successor);
+        let peer = Peer::start(replies);
+        let read_while_held = |gate: &FaultPeerGate| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !gate.request_seen.load(Ordering::Acquire) {
+                assert!(
+                    Instant::now() < deadline,
+                    "verified-step HTTP request did not arrive"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            let contents = std::fs::read_to_string(&path);
+            gate.action_done.store(true, Ordering::Release);
+            contents.unwrap()
+        };
+        let initial = format!("{VERIFIED_ROWS}\n-- query 4\n-- types\tbigint\nv\n7\n");
+        let (outcome, (before, after)) = thread::scope(|scope| {
+            let observer =
+                scope.spawn(|| (read_while_held(&terminal_gate), read_while_held(&next_gate)));
+            let (outcome, _, _) = run_boundary_steps_configured(
+                &peer,
+                &temp,
+                crate::Mode::Verify,
+                false,
+                vec![
+                    boundary_step(3, "SELECT 3", Default::default()),
+                    boundary_step(4, "SELECT 7", Default::default()),
+                ],
+                Some(&initial),
+                (Box::new(BoundaryServer), |ctx| {
+                    ctx.preview_lines = 3;
+                    ctx.verified_step_output = Some(Arc::new(output));
+                }),
+            );
+            (outcome, observer.join().unwrap())
+        });
+        assert_eq!(outcome.status, crate::CaseStatus::Pass, "{}", outcome.log);
+        assert!(
+            before.is_empty(),
+            "data pages alone emitted a verified step"
+        );
+        assert!(after.ends_with('\n'));
+        assert_eq!(after.lines().count(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&after).unwrap(),
+            serde_json::json!({
+                "kind": "verified_step", "suite":"boundary", "case":"boundary", "step":3,
+                "query_id":"observed-query", "row_count":3, "columns":["id","value"],
+                "column_types":["integer","varchar"], "rows":[["1","alpha"],["2","beta"],["3","gamma"]]
+            })
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), after);
+        assert_eq!(posted_requests(&peer.finish()), ["SELECT 3", "SELECT 7"]);
+    }
+
+    #[test]
+    fn verified_step_omits_wrong_rows_terminal_errors_and_skipped_comparisons() {
+        use crate::CaseStatus::{Fail, Pass};
+        for (last, terminal_fails, skip_result_check, expected_status) in [
+            ("different", false, false, Fail),
+            ("gamma", true, false, Fail),
+            ("different", false, true, Pass),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("verified.jsonl");
+            let output = crate::verified_step::VerifiedStepOutput::create(
+                "boundary/boundary/3".parse().unwrap(),
+                &path,
+            )
+            .unwrap();
+            let mut replies = verified_step_pages(last);
+            let terminal = if terminal_fails {
+                serde_json::json!({"id":"observed-query","error":{
+                    "message":"terminal failure","errorCode":1,"errorName":"GENERIC_USER_ERROR","errorType":"USER_ERROR"
+                }})
+            } else {
+                serde_json::json!({"id":"observed-query"})
+            };
+            replies.push(Reply::json("GET", "/terminal", &terminal.to_string()));
+            let peer = Peer::start(replies);
+            let step = boundary_step(
+                3,
+                "SELECT 3",
+                crate::types::QueryMeta {
+                    skip_result_check,
+                    ..Default::default()
+                },
+            );
+            let (outcome, _, _) = run_boundary_steps_configured(
+                &peer,
+                &temp,
+                crate::Mode::Verify,
+                false,
+                vec![step],
+                Some(VERIFIED_ROWS),
+                (Box::new(BoundaryServer), |ctx| {
+                    ctx.verified_step_output = Some(Arc::new(output))
+                }),
+            );
+            assert_eq!(outcome.status, expected_status, "{}", outcome.log);
+            assert!(std::fs::read(path).unwrap().is_empty());
+            assert_eq!(peer.finish().len(), 3);
+        }
+    }
+
+    #[test]
+    fn verified_step_previews_actual_wire_order_and_counts_all_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("verified.jsonl");
+        let output = crate::verified_step::VerifiedStepOutput::create(
+            "boundary/boundary/3".parse().unwrap(),
+            &path,
+        )
+        .unwrap();
+        let mut replies = verified_step_pages("gamma");
+        replies.push(Reply::json(
+            "GET",
+            "/terminal",
+            r#"{"id":"observed-query"}"#,
+        ));
+        let peer = Peer::start(replies);
+        let expected =
+            "-- query 3\n-- types\tinteger\tvarchar\nid\tvalue\n3\tgamma\n2\tbeta\n1\talpha\n";
+        let (outcome, _, _) = run_boundary_steps_configured(
+            &peer,
+            &temp,
+            crate::Mode::Verify,
+            false,
+            vec![boundary_step(3, "SELECT 3", Default::default())],
+            Some(expected),
+            (Box::new(BoundaryServer), |ctx| {
+                ctx.preview_lines = 1;
+                ctx.verified_step_output = Some(Arc::new(output));
+            }),
+        );
+        assert_eq!(outcome.status, crate::CaseStatus::Pass, "{}", outcome.log);
+        let event: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(event["row_count"], 3);
+        assert_eq!(event["rows"], serde_json::json!([["1", "alpha"]]));
+        assert_eq!(peer.finish().len(), 3);
+    }
+
+    #[test]
+    fn verified_step_write_failure_preserves_native_oracles_and_case_completion() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("verified.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let output = crate::verified_step::VerifiedStepOutput::from_file(
+            "boundary/boundary/3".parse().unwrap(),
+            std::fs::File::open(&path).unwrap(),
+        );
+        let peer = Peer::start(boundary_success_replies(2));
+        let initial = "-- query 3\n-- types\tbigint\nv\n7\n\n-- query 4\n-- types\tbigint\nv\n7\n";
+        let (outcome, evidence, _) = run_boundary_steps_configured(
+            &peer,
+            &temp,
+            crate::Mode::Verify,
+            false,
+            vec![
+                boundary_step(3, "SELECT 7", Default::default()),
+                boundary_step(4, "SELECT 7", Default::default()),
+            ],
+            Some(initial),
+            (Box::new(BoundaryServer), |ctx| {
+                ctx.verified_step_output = Some(Arc::new(output))
+            }),
+        );
+        assert_eq!(outcome.status, crate::CaseStatus::Pass, "{}", outcome.log);
+        assert!(
+            outcome
+                .log
+                .contains("Verified-step observation unavailable: write verified-step")
+        );
+        assert!(oracle_recorded(&evidence, 3, "result_set", "pass"));
+        assert!(oracle_recorded(&evidence, 4, "result_set", "pass"));
+        assert!(std::fs::read(path).unwrap().is_empty());
+        assert_eq!(posted_requests(&peer.finish()), ["SELECT 7", "SELECT 7"]);
     }
 
     #[test]

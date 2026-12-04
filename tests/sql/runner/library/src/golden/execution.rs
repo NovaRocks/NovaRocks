@@ -17,9 +17,20 @@
 
 //! Typed result construction and the runner's unchanged comparison policy.
 use anyhow::{Result, ensure};
-use novarocks_test_trino_client::{StatementResult, TrinoValue};
+use novarocks_test_trino_client::{Column, StatementResult, TrinoValue};
 
 use super::{Block, parse_cell, parse_text, parse_type, render_cell};
+
+pub(crate) fn render_row(columns: &[Column], row: &[TrinoValue]) -> Result<Vec<String>> {
+    ensure!(
+        row.len() == columns.len(),
+        "Trino result width differs from its columns"
+    );
+    row.iter()
+        .zip(columns)
+        .map(|(value, column)| render_cell(&column.type_signature, value))
+        .collect()
+}
 
 pub fn blocks_from_results(results: &[StatementResult]) -> Result<Vec<Block>> {
     results
@@ -36,16 +47,7 @@ pub fn blocks_from_results(results: &[StatementResult]) -> Result<Vec<Block>> {
             let rows = result
                 .rows
                 .iter()
-                .map(|row| {
-                    ensure!(
-                        row.len() == result.columns.len(),
-                        "Trino result width differs from its columns"
-                    );
-                    row.iter()
-                        .zip(&result.columns)
-                        .map(|(value, column)| render_cell(&column.type_signature, value))
-                        .collect::<Result<Vec<_>>>()
-                })
+                .map(|row| render_row(&result.columns, row))
                 .collect::<Result<Vec<_>>>()?;
             Ok(Block::Typed {
                 types: result

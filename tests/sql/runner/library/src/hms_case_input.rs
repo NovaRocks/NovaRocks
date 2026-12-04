@@ -2261,6 +2261,7 @@ else:
                         order_sensitive_default: false,
                         float_epsilon: None,
                         preview_lines: 0,
+                        verified_step_output: None,
                         update_expected: false,
                         session_defaults: crate::suite_manifest::SuiteSessionDefaults::default(),
                         case_input: Some(
