@@ -496,7 +496,8 @@ class LinuxEnvironment:
         if not isinstance(url, str) or not url.startswith("https://"):
             raise EnvironmentFailure(f"{name} transport URL must use HTTPS")
         self.run(["curl", "--fail", "--location", "--show-error", "--connect-timeout", "20",
-                  "--max-time", str(self.timeout), "--output", str(temporary), url], account=True)
+                  "--retry", "2", "--retry-all-errors", "--max-time", str(self.timeout),
+                  "--output", str(temporary), url], account=True, timeout=self.timeout)
         with temporary.open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual != item["sha256"]:

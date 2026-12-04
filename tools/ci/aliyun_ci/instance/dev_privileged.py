@@ -81,6 +81,7 @@ def execute(verb, directory):
         worker = prep / 'tools/ci/aliyun_ci/instance/dev_round.py'
         subprocess.run(['/usr/bin/systemd-run', '--quiet', '--unit', service, '--service-type=exec',
                         '--property=RemainAfterExit=yes', '--property=KillMode=control-group',
+                        '--property=LimitNOFILE=65536',
                         '--property=TimeoutStopSec=30', f'--property=RuntimeMaxSec={remaining}',
                         f'--uid={account.pw_uid}', f'--gid={account.pw_gid}',
                         '--setenv=HOME=' + account.pw_dir, '--setenv=USER=' + account.pw_name,

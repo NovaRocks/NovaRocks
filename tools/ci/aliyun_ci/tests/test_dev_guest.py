@@ -23,9 +23,11 @@ import platform
 import tarfile
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from aliyun_ci.instance import dev_round, dev_workload as workload
+from aliyun_ci.instance import dev_privileged, dev_round, dev_workload as workload
 
 
 class GuestTest(unittest.TestCase):
@@ -37,6 +39,14 @@ class GuestTest(unittest.TestCase):
                         round_dir=str(self.root))
         self.end = dev_round.packet(self.req, 'end', exit_code=0, sql='passed', cleanup='passed',
                                     writers_exited=True)
+
+    def test_worker_launch_grants_native_roles_the_local_rust_service_fd_limit(self):
+        request = dict(self.req, deadline=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())
+        account = SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_name='ubuntu', pw_dir='/home/ubuntu')
+        with patch.object(dev_privileged, 'authority', return_value=(request, self.root, account)), \
+                patch.object(dev_privileged.subprocess, 'run') as launch:
+            dev_privileged.execute('start', self.root)
+        self.assertIn('--property=LimitNOFILE=65536', launch.call_args.args[0])
 
     def test_golden_and_actual_role_and_cleanup_witnesses(self):
         procs = [{'role': role, 'pid': n+11, 'process_start_token': 's'+str(n)}
