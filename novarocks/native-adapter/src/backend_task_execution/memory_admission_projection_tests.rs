@@ -17,7 +17,7 @@
 
 //! Exact real admission refusal projected at the existing task-resource boundary.
 use super::memory_admission_failure_to_host;
-use crate::native_query_context::{NativeQueryContextRuntime, NativeTaskAdmissionError};
+use crate::rpc_query_context::{RpcQueryContextRuntime, RpcTaskAdmissionError};
 use novarocks_execution::runtime::query_context::QueryMemoryAccountError;
 use novarocks_execution_contract::{TaskFailureCategory, TaskIdentity};
 use novarocks_memory::{AuthorityConfig, CapacityError, MemoryAuthority};
@@ -31,7 +31,7 @@ fn mem_a1_v2_actual_none_metadata_refusal_uses_existing_task_resource_category()
     let mut config = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);
     config.max_accounts = 1;
     let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-    let runtime = NativeQueryContextRuntime::new(authority);
+    let runtime = RpcQueryContextRuntime::new(authority);
     let execution =
         QueryExecutionId::new(QueryId::new(97401, 97402), AttemptId::new(1).unwrap()).unwrap();
     let identity = TaskIdentity::new(
@@ -46,7 +46,7 @@ fn mem_a1_v2_actual_none_metadata_refusal_uses_existing_task_resource_category()
         .unwrap();
     assert!(matches!(
         &error,
-        NativeTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(
+        RpcTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(
             CapacityError::MetadataExhausted { .. }
         ))
     ));

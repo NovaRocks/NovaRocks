@@ -46,7 +46,7 @@ pub use identity::{
     QueryIdAttribution, QueryProcessNamespace, StageId, TaskId, UniqueId, format_uuid,
 };
 pub use network::{
-    AdvertiseEndpoint, CanonicalDnsName, NativeEndpoint, NativeReferenceHost, format_host_for_url,
+    AdvertiseEndpoint, CanonicalDnsName, ReferenceHost, RpcEndpoint, format_host_for_url,
 };
 pub use primitive::PrimitiveType;
 pub use slot_id::SlotId;

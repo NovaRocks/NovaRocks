@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Key, Precondition, StateStore, StateStoreLimits, StateStoreOpenRequest, Value,
 };
 use novarocks_state_store_testkit::conformance::{

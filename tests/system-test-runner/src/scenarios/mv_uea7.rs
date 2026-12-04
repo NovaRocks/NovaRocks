@@ -316,12 +316,12 @@ pub(super) fn require_preconfigured_catalog(
 pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     if context.handle().be_count() != 3 {
         bail!(
-            "{} requires native 1FE+3BE, but runner launched {} BE(s)",
+            "{} requires 1FE+3BE, but runner launched {} BE(s)",
             context.name(),
             context.handle().be_count()
         );
     }
-    context.action("confirmed native 1FE+3BE topology");
+    context.action("confirmed 1FE+3BE topology");
     Ok(())
 }
 

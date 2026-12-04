@@ -31,7 +31,7 @@ use novarocks_expression::{
         expression_text::{TextColumn, TextContext, TextError, TypedText, type_expression_text},
     },
 };
-use novarocks_expression_contract::{
+use novarocks_expression_types::{
     BoundFunction, ExprKind, ExpressionCallClaim, PhysicalCallRequest, RootScope, ValueId,
     materialize_call_request_observed,
 };

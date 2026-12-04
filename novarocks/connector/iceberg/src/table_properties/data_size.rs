@@ -19,7 +19,7 @@
 //!
 //! This normalizes a property value; it does not execute a property mutation.
 
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, DdlPropertyValue,
 };

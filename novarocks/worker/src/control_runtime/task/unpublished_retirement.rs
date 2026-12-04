@@ -30,7 +30,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::{ActorId, ReservationId, ScopedWorkRef, WorkId};
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_worker_protocol::{creation::PayloadId, participation::ParticipationEffect};
+use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 
 pub(super) struct BoundUnpublished {
     pub(super) lifetime: WorkObligation,

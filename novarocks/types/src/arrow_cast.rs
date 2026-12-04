@@ -42,10 +42,10 @@ impl ScalarCastFailure {
     fn new(cause: ScalarCastCause) -> Self {
         Self(Box::new(cause))
     }
-    fn contract(cause: novarocks_failure_contract::BoundedDetail) -> Self {
+    fn contract(cause: novarocks_failure_types::BoundedDetail) -> Self {
         Self::new(ScalarCastCause::Contract(cause))
     }
-    fn numeric(cause: novarocks_failure_contract::BoundedDetail) -> Self {
+    fn numeric(cause: novarocks_failure_types::BoundedDetail) -> Self {
         Self::new(ScalarCastCause::Numeric(cause))
     }
     fn cast(cause: arrow_schema::ArrowError) -> Self {
@@ -75,10 +75,10 @@ impl ScalarCastFailure {
 }
 #[derive(Debug)]
 enum ScalarCastCause {
-    Contract(novarocks_failure_contract::BoundedDetail),
+    Contract(novarocks_failure_types::BoundedDetail),
     Decimal(novarocks_functions::decimal128_rescale::DecimalCastFailure),
     LargeIntText(novarocks_functions::largeint::LargeIntCarrierFailure),
-    Numeric(novarocks_failure_contract::BoundedDetail),
+    Numeric(novarocks_failure_types::BoundedDetail),
     Cast(arrow_schema::ArrowError),
     Build(arrow_schema::ArrowError),
     Slice(std::array::TryFromSliceError),
@@ -116,10 +116,10 @@ impl std::error::Error for ScalarCastFailure {
         }
     }
 }
-impl novarocks_failure_contract::FailureProjection for ScalarCastFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for ScalarCastFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use arrow_schema::ArrowError;
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureFact, FailureReason, RepresentationBoundary, RepresentationFacts,
             RepresentationLayout, domain,
         };
@@ -175,14 +175,14 @@ impl novarocks_failure_contract::FailureProjection for ScalarCastFailure {
 }
 // Scalar casts can produce value failures and deliberately have no outer-only marker.
 fn scalar_contract(detail: impl std::fmt::Display) -> ScalarCastFailure {
-    ScalarCastFailure::contract(
-        novarocks_failure_contract::BoundedDetail::truncating_display(detail),
-    )
+    ScalarCastFailure::contract(novarocks_failure_types::BoundedDetail::truncating_display(
+        detail,
+    ))
 }
 fn numeric_failure(detail: impl std::fmt::Display) -> ScalarCastFailure {
-    ScalarCastFailure::numeric(
-        novarocks_failure_contract::BoundedDetail::truncating_display(detail),
-    )
+    ScalarCastFailure::numeric(novarocks_failure_types::BoundedDetail::truncating_display(
+        detail,
+    ))
 }
 fn largeint_source<'a>(
     array: &'a ArrayRef,
@@ -1991,7 +1991,7 @@ mod tests {
 
     #[test]
     fn scalar_numeric_and_frozen_carrier_failures_keep_their_owner_facts() {
-        use novarocks_failure_contract::{FailureClass, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureProjection};
         let input: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![i64::MAX]));
         let weak = Arc::downgrade(&input);
         let failure = cast_scalar_with_special_rules(

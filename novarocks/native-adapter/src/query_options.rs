@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native wire reconstruction of execution query options.
+//! RPC wire reconstruction of execution query options.
 
 use novarocks_execution::runtime::query_options::{QueryCacheOptions, QueryOptions};
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
     QueryOptions {
@@ -59,7 +59,7 @@ pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
 #[cfg(test)]
 mod tests {
     use super::decode_query_options;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
 
     #[test]
     fn preserves_explicit_zero_and_absent_bitset() {

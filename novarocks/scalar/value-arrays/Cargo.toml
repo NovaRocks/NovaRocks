@@ -1,0 +1,21 @@
+[package]
+name = "novarocks-value-arrays"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-type-contract.workspace = true
+novarocks-failure-types.workspace = true
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-data.workspace = true
+arrow-schema.workspace = true
+allocator-api2.workspace = true
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

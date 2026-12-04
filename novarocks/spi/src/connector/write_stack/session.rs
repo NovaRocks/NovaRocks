@@ -333,7 +333,7 @@ impl ConnectorWriteNeededReadyReceiving {
 /// This value carries no publication or commit authority and is never encoded
 /// into a writer handle. The frontend lowers its ordinary aggregate
 /// requirements into the plan; only the resulting resolved generic plan facts
-/// cross the native boundary.
+/// cross the boundary.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WriteStatisticsContract {
     requirements: Vec<StatisticsRequiredAggregation>,

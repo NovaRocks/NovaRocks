@@ -40,7 +40,7 @@ pub struct ManagedCommand {
     group_exit_until: Option<Instant>,
 }
 
-/// The admitted payload's work clock expired, independently of its native exit.
+/// The admitted payload's work clock expired, independently of its exit.
 #[derive(Debug)]
 pub struct PayloadLifetimeExpired;
 impl std::fmt::Display for PayloadLifetimeExpired {

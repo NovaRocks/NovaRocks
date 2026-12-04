@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native Paimon product acceptance against the external Spark/Paimon oracle.
+//! Paimon product acceptance against the external Spark/Paimon oracle.
 //!
 //! Every scenario is explicit because the checked-in fixture definition uses
 //! Docker, Spark and MinIO. Read-only scenarios consume the manifest prepared
@@ -26,7 +26,7 @@ use super::connector::{
     await_resource_convergence, connector_launch_config, create_catalog, create_warehouse,
     require_three_backends, resource_baseline,
 };
-use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::task_evidence::assert_query_completed_across_boundary;
 #[path = "scan_statement_actor.rs"]
 pub(super) mod scan_statement_actor;
@@ -779,7 +779,7 @@ impl Scenario for IcebergPaimonRead {
         let selected = self.intent.take(0)?;
         let (joined_result, observation) = run_selected(context, &mut control, &selected)?;
         let joined: Vec<(i64, String, String)> = paimon_int_text_text(joined_result)
-            .context("join Paimon and Iceberg through one native query")?;
+            .context("join Paimon and Iceberg through one query")?;
         ensure!(
             joined
                 == [
@@ -1685,7 +1685,7 @@ mod tests {
                 assert!(
                     grants
                         .iter()
-                        .all(|grant| grant["domain"] == "native-observation"
+                        .all(|grant| grant["domain"] == "execution-observation"
                             && grant["action"] == novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str())
                 );
             }

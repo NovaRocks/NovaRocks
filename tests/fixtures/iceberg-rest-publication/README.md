@@ -143,7 +143,7 @@ JDBC conflict and then reject the original requirement.
 ## Publication lifecycle observations
 
 `tests/cluster-harness/src/publication.rs` owns the private Java REST service,
-transparent proxy, their cancellation, and actual joins for native system
+transparent proxy, their cancellation, and actual joins for System
 scenarios. SQL suites consume the same `publication_catalog` and
 `publication_service` owners; the original MV conflict oracle still requires
 its original six ordered events, exact base/updated identity, one competitor,
@@ -173,14 +173,14 @@ shutdown ends the stream. Bodyless success statuses retain their decisive
 status. This fault never invents catalog state or a successful mutation.
 
 These facilities are test-only. Quick proxy/control tests belong to the normal
-cluster-harness publication unit filter; Java/native cases are explicit and
-run when publication or maintenance semantics change and at final acceptance.
+cluster-harness publication unit filter. Scenarios that use the Java fixture
+and FE/BE run explicitly when publication or maintenance semantics change and at final acceptance.
 The image uses local pinned inputs and `--pull=false`. Missing input is a
 fixture precondition failure. Keep raw failed attempts, trace, image identity,
 container logs, SQL error/result, release result and actual-exit evidence;
 retries use a fresh artifact directory and preserve the original failure.
 
-The native `catalog-publication/expiry-concurrency` scenario uses fresh tables
+The `catalog-publication/expiry-concurrency` scenario uses fresh tables
 for each property. It checks an external move of an existing ref (actual REST
 409 and a fresh successful attempt), a new branch followed by an append (exact
 branch snapshot and manifest-list plus branch reads), and an externally added
@@ -206,11 +206,11 @@ catalog lifecycle owner, not inferred from this same-generation scenario.
 For every slow-body mutation, `stream-deadline` preserves the complete arm
 trace (`sequence`, `arm_id`, `event`), SQL outcome and before/after actual HTTP
 counters before asserting one forwarded mutation. Stream exit verification
-still runs if saving the initial trace fails. Native service-held actors
+still runs if saving the initial trace fails. The actors that hold service requests
 aggregate primary phase, release, SQL join, exact original Java wrapper exit
 and trace-write failures, and retain each result in `*-actors.json`. A release
 failure never skips joining the SQL actor. These are executable assertions;
-changing them does not constitute a same-SHA native acceptance receipt. Run
+changing them does not constitute a same-SHA acceptance receipt. Run
 each of the four explicit scenario names individually with `--only` and a
 fresh artifact root when collecting final evidence.
 

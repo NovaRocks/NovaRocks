@@ -21,7 +21,7 @@ use std::alloc::Layout;
 use std::sync::Arc;
 
 use novarocks_connector_contract::PureProviderCompileError;
-use novarocks_failure_contract::{FailureFact, FailureProjection, SharedFailureCause};
+use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_type_contract::owned_resources::layout::arc_layout;
 use novarocks_type_contract::{CompileControlError, FunctionValueType, ValueTypeStorageLifetime};
 

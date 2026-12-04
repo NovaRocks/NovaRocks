@@ -194,9 +194,9 @@ impl RootReadSealed {
     }
 }
 
-impl novarocks_failure_contract::FailureProjection for RootLifetimeError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::*;
+impl novarocks_failure_types::FailureProjection for RootLifetimeError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
         let (class, code) = match self {
             Self::Closed => (FailureClass::Control, 220),
             Self::ConflictingEnd => (FailureClass::Invariant, 221),

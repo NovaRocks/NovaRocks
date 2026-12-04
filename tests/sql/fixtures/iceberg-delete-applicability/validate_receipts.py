@@ -128,11 +128,11 @@ def check_mutation_seed(receipt: dict, seed_path: pathlib.Path) -> None:
     if (before["table"] != after["table"] or lower["table_uuid"] != upper["table_uuid"]
             or upper["parent_snapshot"] != before["snapshot"]
             or upper["snapshot_sequence"] != lower["snapshot_sequence"] + 1):
-        raise ValueError("Native DELETE must publish one child of the exact Java seed")
+        raise ValueError("DELETE must publish one child of the exact Java seed")
     if lower["format_version"] != 3 or upper["format_version"] != 3:
         raise ValueError("Materialization requires the upgraded v3 table")
     if lower["current_spec"] != upper["current_spec"]:
-        raise ValueError("Native mutation changed the historical partition setup")
+        raise ValueError("The mutation changed the historical partition setup")
     def by_data_path(entries):
         return {entry["file"]["path"]: entry for entry in entries}
 
@@ -170,7 +170,7 @@ def check_mutation_seed(receipt: dict, seed_path: pathlib.Path) -> None:
         raise ValueError("Seed delete inventory did not contain the intended immutable peers")
     if any(delete_entry_for_comparison(after_deletes[key]) != delete_entry_for_comparison(before_deletes[key])
            for key in preserved):
-        raise ValueError("Native DELETE changed a shared, suppressed, equality, or untouched entry")
+        raise ValueError("DELETE changed a shared, suppressed, equality, or untouched entry")
 
     created = [after_deletes[key] for key in after_deletes.keys() - before_deletes.keys()]
     expected_counts = {lower["target_a"]: 2, b: 3}
@@ -189,7 +189,7 @@ def check_mutation_seed(receipt: dict, seed_path: pathlib.Path) -> None:
     digests = {artifact["path"]: artifact["sha256"] for artifact in receipt["artifacts"]}
     for artifact in seed["artifacts"]:
         if artifact["kind"] != "metadata" and digests.get(artifact["path"]) != artifact["sha256"]:
-            raise ValueError(f"Native DELETE modified a historical object: {artifact['path']}")
+            raise ValueError(f"DELETE modified a historical object: {artifact['path']}")
     if any(entry["path"] not in digests for entry in created):
         raise ValueError("New Puffin artifacts were not retained")
     receipt["mutation_seed_receipt"] = {

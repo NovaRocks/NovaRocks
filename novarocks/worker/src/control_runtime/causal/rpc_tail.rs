@@ -22,7 +22,7 @@ use crate::control_runtime::source_positions::{
     DetachedSourcePosition, RetirementProbe, SourcePositionObservation, SourcePositionPair,
     UnusedPosition,
 };
-use novarocks_worker_protocol::creation::RequestReplyTag;
+use novarocks_worker_decisions::creation::RequestReplyTag;
 
 pub(crate) struct RpcTailBinding<'a> {
     pub request: RequestReplyTag,

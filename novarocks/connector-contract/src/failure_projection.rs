@@ -17,7 +17,7 @@
 
 //! Projection of this crate's frozen Connector contract failures.
 use crate::*;
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
     ResourceScope, domain,
 };

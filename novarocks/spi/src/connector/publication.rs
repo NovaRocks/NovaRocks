@@ -270,7 +270,7 @@ impl LakePublicationStatementTag {
 }
 
 /// The public, provider-neutral terminal projection for a lake publication.
-/// Provider receipts and reconciliation evidence retain their native codecs.
+/// Provider receipts and reconciliation evidence retain their codecs.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LakePublicationTerminal {
     header: LakePublicationMarkerHeader,

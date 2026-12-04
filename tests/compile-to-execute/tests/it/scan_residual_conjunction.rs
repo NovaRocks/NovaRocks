@@ -17,7 +17,7 @@
 
 //! Ordered original Scan residuals use the existing conjunction consumer.
 //! This isolated required predicate preserves an explicit optimizer variant;
-//! it does not claim native whole-case or provider execution acceptance.
+//! it does not claim whole-case or provider execution acceptance.
 use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array},
     record_batch::RecordBatch,
@@ -106,7 +106,7 @@ fn predicate_units(
     node: novarocks_local_program::ProgramNodeId,
 ) -> Vec<(
     Arc<novarocks_expression::CompiledExprSet>,
-    novarocks_expression_contract::RootOrdinal,
+    novarocks_expression_types::RootOrdinal,
 )> {
     let ProgramNodeKind::Scan { residuals, .. } = program.graph().nodes()[node.index()].kind()
     else {
@@ -209,7 +209,7 @@ fn scan_ordered_required_actual_indexed_roots_and_sparse_empty_slices() {
 #[test]
 fn unsafe_decimal_join_keeps_the_closed_provider_equality_and_original_join_predicate() {
     use arrow::datatypes::{DataType, Field};
-    use novarocks_expression_contract::ExprKind;
+    use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::NodeKind;
     use novarocks_sql_testkit::sql_source_with_declared_fields;
     use novarocks_test_compile_to_execute::compiler_results::source_packages;

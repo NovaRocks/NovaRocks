@@ -98,7 +98,7 @@ impl<P: ?Sized> ReadProvider<P> {
 /// Everything one typed scan needs, shared by the source, the op, and the
 /// stream the op hands out.
 struct TypedConnectorScanShared {
-    /// Immutable SPI facts decoded at the native edge. It names the relation,
+    /// Immutable SPI facts decoded at the edge. It names the relation,
     /// assignments, and initial complete filter without retaining a carrier.
     descriptor: TypedConnectorReadDescriptor,
     provider: ReadProvider<dyn ConnectorReadPageSourceProvider>,

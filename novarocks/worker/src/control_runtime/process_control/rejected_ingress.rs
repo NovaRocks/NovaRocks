@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original Native-backed disposal before any Worker RPC is admitted. Rich
+//! Original backed disposal before any Worker RPC is admitted. Rich
 //! Drop runs only in the existing cleanup pool; this lane creates no RPC,
-//! input, Participation, Source, or request charge. Native backing stays until the
+//! input, Participation, Source, or request charge. Runtime backing stays until the
 //! same role, independent report consumer and actual header have retired.
 
 use super::{LIFETIME, ProcessControlOwner};
@@ -393,7 +393,7 @@ struct RetryScan {
     through: WorkId,
 }
 /// Each row is the actual original owner, not a second report/claim table.
-/// Every row retains the real Native backing until its genuine final exit.
+/// Every row retains the real runtime backing until its genuine final exit.
 pub(super) struct RejectedIngressLane {
     runtime: ActorRuntime<WorkerActor>,
     registration: ActorRegistration,
@@ -731,7 +731,7 @@ impl RejectedIngressLane {
                 .expect("original rejected ingress retention")
                 .take();
             drop(retained);
-            drop(original); // Only the documented pure Native admission marker remains.
+            drop(original); // Only the documented pure runtime admission marker remains.
             progress.retired += 1;
         }
         progress.runnable = !self.ready.is_empty()

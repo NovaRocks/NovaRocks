@@ -17,7 +17,7 @@
 
 //! One Worker's installed vended credentials for one query context.
 //!
-//! Native decoding remains outside this crate.  This owner receives already
+//! Runtime decoding remains outside this crate.  This owner receives already
 //! validated SPI scope announcements, atomically replaces its local table, and
 //! is the only place that resolves an attempt-local storage request.
 //!

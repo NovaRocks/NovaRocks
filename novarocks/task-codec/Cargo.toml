@@ -13,10 +13,10 @@ doctest = false
 [dependencies]
 novarocks-execution-contract.workspace = true
 novarocks-proto-codec.workspace = true
-novarocks-proto-models.workspace = true
+novarocks-proto.workspace = true
 novarocks-spi.workspace = true
 novarocks-types.workspace = true
-novarocks-result-contract.workspace = true
+novarocks-result-types.workspace = true
 bytes.workspace = true
 prost.workspace = true
 sha2.workspace = true

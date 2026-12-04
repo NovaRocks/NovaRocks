@@ -17,7 +17,7 @@
 //! Public SQL completion inputs for owner and compile-to-execute tests.
 use crate::sql_source_with_single_field_and_core_residuals;
 use arrow::datatypes::{DataType, Field};
-use novarocks_expression_contract::ExprKind;
+use novarocks_expression_types::ExprKind;
 use novarocks_physical_plan::NodeKind;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 
@@ -27,9 +27,9 @@ pub fn unit_definitions(
 ) -> impl Iterator<
     Item = (
         &novarocks_physical_plan::PhysicalNode,
-        &novarocks_expression_contract::BoundExprSet,
-        &novarocks_expression_contract::ExprId,
-        &novarocks_expression_contract::ExprNode,
+        &novarocks_expression_types::BoundExprSet,
+        &novarocks_expression_types::ExprId,
+        &novarocks_expression_types::ExprNode,
     ),
 > {
     fragment.nodes().values().flat_map(|node| {

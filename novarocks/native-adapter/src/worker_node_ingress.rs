@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native mutation projection over the one actual Worker Node. Every reply
+//! RPC mutation projection over the one actual Worker Node. Every reply
 //! comes from its original admitted R; no later snapshot reconstructs an ACK.
 
 use crate::{
@@ -26,7 +26,7 @@ use novarocks_execution_contract::{
     AdmissionTicketId, OperationOutcome, ParticipationRef, ReleaseOutcome, TaskOperationId,
     UpdateParticipation, operation::OperationResult,
 };
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::{
     operation::{
         DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
@@ -58,7 +58,7 @@ pub struct WorkerNodeTaskIngress {
     control: WorkerTaskControl,
     static_package_admission: Arc<StaticPackageAdmission>,
     #[cfg(novarocks_dev_controls)]
-    test_controls: std::sync::OnceLock<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: std::sync::OnceLock<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     test_update_host: std::sync::OnceLock<Arc<dyn novarocks_worker::TaskExecutionHost>>,
     #[cfg(novarocks_dev_controls)]
@@ -83,25 +83,25 @@ impl WorkerNodeTaskIngress {
     #[cfg(novarocks_dev_controls)]
     pub fn install_test_controls(
         &self,
-        controls: Arc<crate::test_controls::NativeTestControls>,
+        controls: Arc<crate::test_controls::RpcTestControls>,
         execution: Arc<dyn novarocks_worker::TaskExecutionHost>,
         worker_drain_process: Option<novarocks_types::BackendProcessId>,
     ) -> Result<(), String> {
         if let Some(process) = worker_drain_process {
             self.worker_drain_process
                 .set(process)
-                .map_err(|_| "Native Node ingress drain observation was already installed")?;
+                .map_err(|_| "BE ingress drain observation was already installed")?;
         }
         self.test_update_host
             .set(execution)
-            .map_err(|_| "Native Node ingress test update host was already installed")?;
+            .map_err(|_| "RPC node ingress test update host was already installed")?;
         self.test_controls
             .set(controls)
-            .map_err(|_| "Native Node ingress test controls were already installed".into())
+            .map_err(|_| "RPC node ingress test controls were already installed".into())
     }
     fn deadline(&self, original: Instant) -> WorkerMonotonicInstant {
         // Preserve the one original ingress deadline when moving between the
-        // Native and Worker clocks. Never grant a fresh per-poll wait.
+        // RPC and Worker clocks. Never grant a fresh per-poll wait.
         self.control
             .now()
             .saturating_add(original.saturating_duration_since(Instant::now()))
@@ -112,11 +112,11 @@ impl WorkerNodeTaskIngress {
 impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
     fn validate_ingress_ownership(
         &self,
-        ownership: Option<&Arc<crate::native_ingress::NativeIngressOwnership>>,
+        ownership: Option<&Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<(), Status> {
         ownership.map(|_| ()).ok_or_else(|| {
             Status::failed_precondition(
-                "the actual Worker operation requires original Native ingress ownership",
+                "the actual Worker operation requires original RPC ingress ownership",
             )
         })
     }
@@ -125,11 +125,11 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         &self,
         operation: DecodedOperation,
         deadline: Instant,
-        ownership: Option<Arc<crate::native_ingress::NativeIngressOwnership>>,
+        ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<Receipt, Status> {
         let ownership = ownership.ok_or_else(|| {
             Status::failed_precondition(
-                "the actual Worker operation requires original Native ingress ownership",
+                "the actual Worker operation requires original RPC ingress ownership",
             )
         })?;
         let identity = operation.envelope().operation_id();
@@ -138,13 +138,11 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         let deadline = self.deadline(deadline);
         match operation {
             DecodedOperation::AcquireParticipationAdmissionTicket(request) => {
-                // A new independent Native nonce, never a hash/reinterpretation
+                // A new independent RPC nonce, never a hash/reinterpretation
                 // of the caller's operation ID. The Worker chooses replay.
                 let ticket =
                     AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes())
-                        .map_err(|_| {
-                            Status::internal("Native ticket nonce issuer produced zero")
-                        })?;
+                        .map_err(|_| Status::internal("RPC ticket nonce issuer produced zero"))?;
                 match self.control.acquire(request, ticket, deadline).await {
                     Ok(original) => encode_control(identity, original),
                     Err(error) => {
@@ -436,7 +434,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                             .get()
                             .ok_or_else(|| {
                                 Status::failed_precondition(
-                                    "Native Node ingress has no original test update host",
+                                    "RPC node ingress has no original test update host",
                                 )
                             })?
                             .reserve_test_update_consumption(&request, target.cancellation())
@@ -864,14 +862,14 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         _request: proto::ApplyTaskOperationsRequest,
     ) -> Result<proto::ApplyTaskOperationsResponse, Status> {
         Err(Status::failed_precondition(
-            "original Native ingress timing is required for Task operations",
+            "original RPC ingress timing is required for Task operations",
         ))
     }
     async fn apply_task_operations_at(
         &self,
         request: proto::ApplyTaskOperationsRequest,
         timing: crate::task_protocol::TaskIngressTiming,
-        ownership: Arc<crate::native_ingress::NativeIngressOwnership>,
+        ownership: Arc<crate::rpc_ingress::RpcIngressOwnership>,
     ) -> Result<proto::ApplyTaskOperationsResponse, Status> {
         crate::task_protocol::apply_task_operations_with_ownership_at(
             self,
@@ -886,14 +884,14 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         _request: proto::ApplyTaskControlOperationsRequest,
     ) -> Result<proto::ApplyTaskOperationsResponse, Status> {
         Err(Status::failed_precondition(
-            "original Native ingress timing is required for Task control operations",
+            "original RPC ingress timing is required for Task control operations",
         ))
     }
     async fn apply_task_control_operations_at(
         &self,
         request: proto::ApplyTaskControlOperationsRequest,
         timing: crate::task_protocol::TaskIngressTiming,
-        ownership: Arc<crate::native_ingress::NativeIngressOwnership>,
+        ownership: Arc<crate::rpc_ingress::RpcIngressOwnership>,
     ) -> Result<proto::ApplyTaskOperationsResponse, Status> {
         crate::task_protocol::apply_task_control_operations_with_ownership_at(
             self,
@@ -907,7 +905,7 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         &self,
         request: proto::SubscribeTaskStatusRequest,
         deadline: Instant,
-        ownership: Arc<crate::native_ingress::NativeIngressOwnership>,
+        ownership: Arc<crate::rpc_ingress::RpcIngressOwnership>,
     ) -> Result<crate::task_protocol::TaskStatusEventStream, Status> {
         crate::worker_node_observation::subscribe_task_status(
             &self.control,
@@ -1087,7 +1085,7 @@ fn encode_task_domain(
 /// status snapshot. A plain ACK loss grants no input-consumption authority.
 #[cfg(novarocks_dev_controls)]
 fn drop_task_update_ack(
-    controls: &crate::test_controls::NativeTestControls,
+    controls: &crate::test_controls::RpcTestControls,
     task: novarocks_execution_contract::TaskIdentity,
     terminal_nonempty: bool,
     original: &WorkerParticipationReplyBody,

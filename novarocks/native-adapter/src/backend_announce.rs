@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native transport supervision for one Backend membership advertisement.
+//! RPC transport supervision for one Backend membership advertisement.
 //!
 //! The Worker owns the one-way drain fact. This adapter only reads that fact
-//! while it drives authenticated announcement over the Native process boundary;
+//! while it drives authenticated announcement over the RPC process boundary;
 //! it does not own membership, task admission, or any Worker lifecycle state.
 
 use std::sync::{Arc, Condvar, Mutex};
@@ -26,14 +26,14 @@ use std::time::Duration;
 
 use novarocks_execution_contract::{BackendProcessDescriptor, BackendReportedState};
 use novarocks_proto_codec::membership::{BackendAnnounceRequest, BackendAnnounceResult};
-use novarocks_types::NativeEndpoint;
+use novarocks_types::RpcEndpoint;
 use novarocks_worker::{WorkerDrainState, WorkerServingState};
 
-use crate::{BackendDataRuntime, NativeRpcClient};
+use crate::{BackendDataRuntime, RpcClient};
 
 const ANNOUNCE_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The Native transport supervisor for one immutable Backend process descriptor.
+/// The RPC transport supervisor for one immutable Backend process descriptor.
 pub struct BackendAnnounceSupervisor {
     wake: Arc<(Mutex<AnnounceControl>, Condvar)>,
     join: Option<std::thread::JoinHandle<()>>,
@@ -68,7 +68,7 @@ impl BackendAnnounceSupervisor {
     )]
     pub fn start(
         data_runtime: BackendDataRuntime,
-        frontend_endpoint: NativeEndpoint,
+        frontend_endpoint: RpcEndpoint,
         descriptor: BackendProcessDescriptor,
         serving: Arc<WorkerDrainState>,
         interval: Duration,
@@ -81,9 +81,8 @@ impl BackendAnnounceSupervisor {
         let join = std::thread::Builder::new()
             .name("backend-announce".to_string())
             .spawn(move || {
-                novarocks_memory::attribution::roles::enter_registered_thread_role("native_rpc");
-                let client =
-                    NativeRpcClient::new_membership_endpoint(data_runtime, frontend_endpoint);
+                novarocks_memory::attribution::roles::enter_registered_thread_role("rpc");
+                let client = RpcClient::new_membership_endpoint(data_runtime, frontend_endpoint);
                 let initial_backoff = initial_backoff.max(Duration::from_millis(1));
                 let max_backoff = max_backoff.max(initial_backoff);
                 let mut retry_delay = initial_backoff;
@@ -172,7 +171,7 @@ impl BackendAnnounceSupervisor {
 }
 
 fn announce_once(
-    client: &NativeRpcClient,
+    client: &RpcClient,
     request: BackendAnnounceRequest,
     interval: Duration,
     initial_backoff: Duration,
@@ -203,7 +202,7 @@ fn announce_once(
 }
 
 fn announce_request(
-    client: &NativeRpcClient,
+    client: &RpcClient,
     request: BackendAnnounceRequest,
 ) -> Result<BackendAnnounceResult, String> {
     client

@@ -546,7 +546,7 @@ pub(crate) fn carried_statistics_registration(
 #[cfg(test)]
 mod scoped_refusal_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureFact, FailureProjection};
+    use novarocks_failure_types::{FailureFact, FailureProjection};
     use novarocks_spi::connector::{
         ConnectorError, ConnectorErrorKind, ConnectorMutationFailureKind,
     };

@@ -197,7 +197,7 @@ fn execute(
 
 fn assert_failure(
     outcome: ExternalMutationOutcome<ConnectorDataMutationReceipt>,
-    reason: novarocks_failure_contract::FailureReason,
+    reason: novarocks_failure_types::FailureReason,
     detail: &str,
 ) {
     let ExternalMutationOutcome::KnownUncommitted {

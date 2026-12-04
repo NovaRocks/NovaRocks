@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Finite Native fault grants owned by one actual role launch.
+//! Finite RPC fault grants owned by one actual role launch.
 
 use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_failpoint::scope::{ActionClaim, ControlCancellation, GrantHandle, ProcessBinding};
@@ -59,16 +59,16 @@ struct Claimed {
     hit: Mutex<Option<Result<(), String>>>,
 }
 #[derive(Clone, Debug)]
-pub struct NativeFaultClaim {
+pub struct RpcFaultClaim {
     inner: Arc<Claimed>,
 }
-impl std::ops::Deref for NativeFaultClaim {
+impl std::ops::Deref for RpcFaultClaim {
     type Target = QueryLifecycleFaultScope;
     fn deref(&self) -> &Self::Target {
         &self.inner.scope
     }
 }
-impl NativeFaultClaim {
+impl RpcFaultClaim {
     pub(crate) fn requires_replay_barrier(&self) -> bool {
         self.inner.replay_barrier
     }
@@ -105,14 +105,14 @@ impl NativeFaultClaim {
     }
     /// The selected action and its role scope are distinct release authors.
     /// Keep the original claim in this caller-owned future; no background
-    /// task, new permission or file interpretation escapes the Native owner.
+    /// task, new permission or file interpretation escapes the RPC owner.
     pub(crate) async fn wait_for_action_end(self) -> Result<(), String> {
         let cancellation = self.cancellation();
         loop {
             if !cancellation.is_active() || self.action_ended()? {
                 return Ok(());
             }
-            // Reuse the finite Native action observation cadence. This is
+            // Reuse the finite RPC action observation cadence. This is
             // control-file polling, not a delay applied to provider work.
             tokio::select! {
                 _ = cancellation.cancelled() => return Ok(()),
@@ -125,12 +125,12 @@ impl NativeFaultClaim {
             .inner
             .hit
             .lock()
-            .map_err(|_| "Native action hit state lock failed")?;
+            .map_err(|_| "Action hit state lock failed")?;
         if let Some(result) = state.as_ref() {
             return result.clone();
         }
         let result = match self.action_ended() {
-            Ok(true) => Err("Native action grant ended before a new hit".into()),
+            Ok(true) => Err("Action grant ended before a new hit".into()),
             Ok(false) => self.publish_hit(),
             Err(error) => Err(error),
         };
@@ -142,7 +142,7 @@ impl NativeFaultClaim {
             .inner
             .permission
             .lock()
-            .map_err(|_| "Native fault claim lock failed")?;
+            .map_err(|_| "Fault claim lock failed")?;
         permission.record_hit().map_err(|error| error.to_string())?;
         // This is output from the existing action point, never authorization
         // for a later attempt. The receiver records it only after Accepted.
@@ -166,7 +166,7 @@ impl NativeFaultClaim {
         }))
         .map_err(|error| error.to_string())?;
         if bytes.len() > 4096 {
-            return Err("Native action hit receipt exceeds byte bound".into());
+            return Err("Action hit receipt exceeds byte bound".into());
         }
         let path = fault_binding_path(
             &self.inner.root,
@@ -187,14 +187,14 @@ impl NativeFaultClaim {
         let staging = path.with_extension("pending");
         let mut file = options
             .open(&staging)
-            .map_err(|error| format!("publish Native action hit: {error}"))?;
+            .map_err(|error| format!("publish Action hit: {error}"))?;
         std::io::Write::write_all(&mut file, &bytes)
             .and_then(|()| file.sync_all())
-            .map_err(|error| format!("retain Native action hit: {error}"))?;
+            .map_err(|error| format!("retain Action hit: {error}"))?;
         std::fs::hard_link(&staging, &path)
-            .map_err(|error| format!("publish completed Native action hit: {error}"))?;
+            .map_err(|error| format!("publish completed Action hit: {error}"))?;
         std::fs::remove_file(staging)
-            .map_err(|error| format!("remove Native action hit staging file: {error}"))
+            .map_err(|error| format!("remove Action hit staging file: {error}"))
     }
 }
 
@@ -210,13 +210,13 @@ struct HoldGrant {
     trigger_operation: Option<novarocks_execution_contract::TaskOperationId>,
 }
 #[derive(Debug)]
-pub struct NativeHoldClaim {
+pub struct RpcHoldClaim {
     pub token: String,
     pub backend_index: usize,
     pub process_id: BackendProcessId,
     permission: ActionClaim,
 }
-impl NativeHoldClaim {
+impl RpcHoldClaim {
     pub fn cancellation(&self) -> ControlCancellation {
         self.permission.cancellation()
     }
@@ -227,18 +227,18 @@ impl NativeHoldClaim {
     }
 }
 
-pub struct NativeReplayTargetReservation {
-    controls: Arc<NativeTestControls>,
+pub struct RpcReplayTargetReservation {
+    controls: Arc<RpcTestControls>,
     identity: TaskIdentity,
     operation: novarocks_execution_contract::TaskOperationId,
     cancellation: ControlCancellation,
 }
-impl NativeReplayTargetReservation {
+impl RpcReplayTargetReservation {
     pub fn cancellation(&self) -> ControlCancellation {
         self.cancellation.clone()
     }
 }
-impl Drop for NativeReplayTargetReservation {
+impl Drop for RpcReplayTargetReservation {
     fn drop(&mut self) {
         let mut pending = self
             .controls
@@ -260,26 +260,26 @@ struct NominationPin {
 }
 
 /// Composition constructs this once and injects the same role-local handle
-/// into only the Native domain owners. There is no process-global accessor.
+/// into only the RPC domain owners. There is no process-global accessor.
 #[derive(Debug)]
-pub struct NativeTestControls {
+pub struct RpcTestControls {
     faults: Vec<FaultGrant>,
     holds: Vec<HoldGrant>,
     held_once: Mutex<HashSet<usize>>,
     published_once: Mutex<HashSet<usize>>,
     nominations: Mutex<Vec<NominationPin>>,
-    claimed: Mutex<HashMap<(QueryLifecycleFaultKind, QueryExecutionId), NativeFaultClaim>>,
+    claimed: Mutex<HashMap<(QueryLifecycleFaultKind, QueryExecutionId), RpcFaultClaim>>,
     replay_reservations: Mutex<
         HashMap<QueryExecutionId, (TaskIdentity, novarocks_execution_contract::TaskOperationId)>,
     >,
     restart: Mutex<
         HashMap<
             novarocks_execution_contract::task_execution::identity::ParticipationRef,
-            NativeFaultClaim,
+            RpcFaultClaim,
         >,
     >,
 }
-impl NativeTestControls {
+impl RpcTestControls {
     /// Placement reads the exact target process receipt, never a live index or ambient arm file.
     pub fn preferred_backend_process(
         &self,
@@ -306,7 +306,7 @@ impl NativeTestControls {
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("read exact Native placement binding: {error}")),
+                Err(error) => return Err(format!("read exact backend placement binding: {error}")),
             }
             let receipt = RoleProcessReceipt::read_private(
                 grant
@@ -334,7 +334,7 @@ impl NativeTestControls {
                 continue;
             }
             if selected.is_some_and(|previous| previous != process) {
-                return Err("Native placement grants name more than one process".into());
+                return Err("backend placement grants name more than one process".into());
             }
             selected = Some(process);
         }
@@ -352,7 +352,7 @@ impl NativeTestControls {
         });
         for handle in &handles {
             if handle.domain() != "native" {
-                return Err("Native controls require only Native domain grants".into());
+                return Err("RPC controls require grants in their own domain".into());
             }
             let cancellation = handle.cancellation();
             if owner.as_ref().is_some_and(|owner| {
@@ -360,7 +360,7 @@ impl NativeTestControls {
                     || owner.1 != cancellation.session_id()
                     || owner.2 != cancellation.launch_id()
             }) {
-                return Err("Native controls cannot combine distinct role launches".into());
+                return Err("RPC controls cannot combine distinct role launches".into());
             }
         }
         let mut faults = Vec::new();
@@ -369,11 +369,11 @@ impl NativeTestControls {
             let parameters = handle
                 .parameters()
                 .as_object()
-                .ok_or("Native fault parameters must be an object")?;
+                .ok_or("Fault parameters must be an object")?;
             let action = parameters
                 .get("action")
                 .and_then(|value| value.as_str())
-                .ok_or("Native fault action is missing")?;
+                .ok_or("Fault action is missing")?;
             if matches!(
                 action,
                 "ingress-hold"
@@ -412,32 +412,32 @@ impl NativeTestControls {
                 if parameters.len() != keys.len()
                     || keys.iter().any(|key| !parameters.contains_key(*key))
                 {
-                    return Err("Native direct hold target fields are invalid".into());
+                    return Err("Direct RPC hold target fields are invalid".into());
                 }
                 if !matches!(handle.cancellation().process(), ProcessBinding::Backend(_)) {
-                    return Err("Native direct hold requires backend scope".into());
+                    return Err("Direct RPC hold requires backend scope".into());
                 }
                 let token = parameters["token"]
                     .as_str()
-                    .ok_or("Native hold token is invalid")?
+                    .ok_or("Hold token is invalid")?
                     .to_owned();
-                novarocks_failpoint::native_registry_hold_socket_path(&token)?;
+                novarocks_failpoint::registry_hold_socket_path(&token)?;
                 let backend_index = parameters["backend_index"]
                     .as_u64()
                     .and_then(|value| usize::try_from(value).ok())
-                    .ok_or("Native hold backend index is invalid")?;
+                    .ok_or("Hold backend index is invalid")?;
                 let query = QueryId::new(
                     parameters["query_id_hi"]
                         .as_i64()
-                        .ok_or("Native hold query high is invalid")?,
+                        .ok_or("Hold query high is invalid")?,
                     parameters["query_id_lo"]
                         .as_i64()
-                        .ok_or("Native hold query low is invalid")?,
+                        .ok_or("Hold query low is invalid")?,
                 );
                 let attempt = AttemptId::new(
                     parameters["attempt_id"]
                         .as_u64()
-                        .ok_or("Native hold attempt is invalid")?,
+                        .ok_or("Hold attempt is invalid")?,
                 )
                 .map_err(|error| error.to_string())?;
                 let execution =
@@ -448,7 +448,7 @@ impl NativeTestControls {
                     Some(
                         parameters["frontend_process_id"]
                             .as_str()
-                            .ok_or("Native hold frontend identity is invalid")?
+                            .ok_or("Hold frontend identity is invalid")?
                             .parse::<FrontendProcessId>()
                             .map_err(|error| error.to_string())?,
                     )
@@ -458,12 +458,12 @@ impl NativeTestControls {
                         .as_u64()
                         .and_then(|value| u32::try_from(value).ok())
                         .filter(|value| *value > 0)
-                        .ok_or("Native hold stage is invalid")?;
+                        .ok_or("Hold stage is invalid")?;
                     let task = parameters["task_id"]
                         .as_u64()
                         .and_then(|value| u32::try_from(value).ok())
                         .filter(|value| *value > 0)
-                        .ok_or("Native hold task is invalid")?;
+                        .ok_or("Hold task is invalid")?;
                     Some((stage, task))
                 } else {
                     None
@@ -490,7 +490,7 @@ impl NativeTestControls {
                 if holds.iter().any(|grant: &HoldGrant| {
                     grant.action == action && grant.execution == execution && grant.task == task
                 }) {
-                    return Err("duplicate Native direct hold target".into());
+                    return Err("duplicate Direct RPC hold target".into());
                 }
                 let action = action.to_owned();
                 holds.push(HoldGrant {
@@ -555,24 +555,24 @@ impl NativeTestControls {
                     + usize::from(replay_barrier)
                     + usize::from(remote_writer_sender)
             {
-                return Err("Native fault grant target parameters are invalid".into());
+                return Err("Fault grant target parameters are invalid".into());
             }
             let target_process_receipt = if bind {
                 let receipt = PathBuf::from(
                     parameters
                         .get("target_process_receipt")
                         .and_then(|value| value.as_str())
-                        .ok_or("Native bind grant requires exact target process receipt")?,
+                        .ok_or("statement bind grant requires exact target process receipt")?,
                 );
                 if !receipt.is_absolute() {
-                    return Err("Native target process receipt must be absolute".into());
+                    return Err("Target process receipt must be absolute".into());
                 }
                 Some(receipt)
             } else {
                 None
             };
             if bind != matches!(handle.cancellation().process(), ProcessBinding::Frontend(_)) {
-                return Err("Native fault action does not match its actual role".into());
+                return Err("Fault action does not match its actual role".into());
             }
             let target_session_id = parameters
                 .get("target_session_id")
@@ -584,10 +584,10 @@ impl NativeTestControls {
                             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
                         })
                 })
-                .ok_or("Native fault target session identity is invalid")?
+                .ok_or("Fault target session identity is invalid")?
                 .to_owned();
             if !bind && target_session_id != handle.cancellation().session_id() {
-                return Err("Native fault belongs to another role session".into());
+                return Err("Fault belongs to another role session".into());
             }
             let kind =
                 QueryLifecycleFaultKind::parse(action.strip_prefix("bind-").unwrap_or(action))
@@ -598,33 +598,33 @@ impl NativeTestControls {
                                 | QueryLifecycleFaultKind::TerminalSnapshotConflict
                         )
                     })
-                    .ok_or("Native fault action is unsupported")?;
+                    .ok_or("Fault action is unsupported")?;
             let root = PathBuf::from(
                 parameters
                     .get("root")
                     .and_then(|value| value.as_str())
-                    .ok_or("Native fault root is missing")?,
+                    .ok_or("Fault root is missing")?,
             );
             if !root.is_absolute() || !root.is_dir() {
-                return Err("Native fault root must be an existing absolute directory".into());
+                return Err("Fault root must be an existing absolute directory".into());
             }
             let backend_index = parameters
                 .get("backend_index")
                 .and_then(|value| value.as_u64())
                 .and_then(|value| usize::try_from(value).ok())
-                .ok_or("Native fault backend index is invalid")?;
+                .ok_or("Fault backend index is invalid")?;
             let statement_run_token = parameters
                 .get("statement_run_token")
                 .and_then(|value| value.as_str())
-                .ok_or("Native fault statement run token is missing")?
+                .ok_or("Fault statement run token is missing")?
                 .to_owned();
-            novarocks_failpoint::native_registry_hold_socket_path(&statement_run_token)?;
+            novarocks_failpoint::registry_hold_socket_path(&statement_run_token)?;
             if faults.iter().any(|grant: &FaultGrant| {
                 grant.kind == kind
                     && grant.backend_index == backend_index
                     && grant.statement_run_token == statement_run_token
             }) {
-                return Err("duplicate Native fault action target".into());
+                return Err("duplicate Fault action target".into());
             }
             faults.push(FaultGrant {
                 handle,
@@ -665,7 +665,7 @@ impl NativeTestControls {
         let mut frozen = self
             .nominations
             .lock()
-            .map_err(|_| "Native first nomination lock failed")?;
+            .map_err(|_| "First backend nomination lock failed")?;
         let matching = self
             .faults
             .iter()
@@ -681,7 +681,7 @@ impl NativeTestControls {
                 .as_ref()
                 .is_some_and(|original| original != input)
             {
-                return Err("Native original statement input replacement refused".into());
+                return Err("Original statement input replacement refused".into());
             }
         }
         for (index, _) in matching {
@@ -697,13 +697,13 @@ impl NativeTestControls {
     ) -> Result<(), String> {
         let cancellation = grant.handle.cancellation();
         if !cancellation.is_active() {
-            return Err("Native first nomination session is closed".into());
+            return Err("First backend nomination session is closed".into());
         }
         if cancellation.process() != ProcessBinding::Frontend(frontend)
             || cancellation.session_id() != input.target_session_id
             || cancellation.launch_id() != input.target_launch_id
         {
-            return Err("Native nomination belongs to another frontend role session".into());
+            return Err("Nomination belongs to another frontend role session".into());
         }
         Ok(())
     }
@@ -724,7 +724,7 @@ impl NativeTestControls {
         let mut frozen = self
             .nominations
             .lock()
-            .map_err(|_| "Native first nomination lock failed")?;
+            .map_err(|_| "First backend nomination lock failed")?;
         let matching = self
             .faults
             .iter()
@@ -737,9 +737,9 @@ impl NativeTestControls {
             Self::validate_input_owner(grant, input, frontend)?;
             match frozen[*index].input.as_ref() {
                 Some(original) if original == input => {}
-                Some(_) => return Err("Native original statement input replacement refused".into()),
+                Some(_) => return Err("Original statement input replacement refused".into()),
                 None => {
-                    return Err("Native statement input was not pinned before nomination".into());
+                    return Err("backend statement input was not pinned before nomination".into());
                 }
             }
             if frozen[*index]
@@ -747,7 +747,7 @@ impl NativeTestControls {
                 .as_ref()
                 .is_some_and(|original| original != nomination)
             {
-                return Err("Native first statement nomination replacement refused".into());
+                return Err("first statement nomination replacement refused".into());
             }
         }
         for (index, _) in matching {
@@ -768,7 +768,7 @@ impl NativeTestControls {
         let frozen = self
             .nominations
             .lock()
-            .map_err(|_| "Native first nomination lock failed")?;
+            .map_err(|_| "First backend nomination lock failed")?;
         for (index, grant) in self.faults.iter().enumerate().filter(|(_, grant)| {
             grant.bind && grant.statement_run_token == nomination.statement_run_token
         }) {
@@ -776,17 +776,16 @@ impl NativeTestControls {
             if cancellation.process() != ProcessBinding::Frontend(frontend)
                 || cancellation.session_id() != nomination.target_session_id
             {
-                return Err("Native nomination belongs to another frontend role session".into());
+                return Err("Nomination belongs to another frontend role session".into());
             }
             match frozen[index].statement.as_ref() {
                 Some(original) if original == nomination => {}
                 Some(_) => {
                     return Err(
-                        "Native execution does not match the frozen first statement nomination"
-                            .into(),
+                        "Execution does not match the frozen first statement nomination".into(),
                     );
                 }
-                None => return Err("Native statement was not nominated before execution".into()),
+                None => return Err("backend statement was not nominated before execution".into()),
             }
         }
         Ok(())
@@ -811,7 +810,7 @@ impl NativeTestControls {
         let pins = self
             .nominations
             .lock()
-            .map_err(|_| "Native first nomination lock failed")?;
+            .map_err(|_| "First backend nomination lock failed")?;
         Ok(self.faults.iter().enumerate().any(|(index, grant)| {
             grant.bind
                 && grant.remote_writer_sender
@@ -845,7 +844,7 @@ impl NativeTestControls {
         let pins = self
             .nominations
             .lock()
-            .map_err(|_| "Native first nomination lock failed")?;
+            .map_err(|_| "First backend nomination lock failed")?;
         Ok(self.faults.iter().enumerate().any(|(index, grant)| {
             grant.bind
                 && grant.left_mark_build
@@ -882,7 +881,7 @@ impl NativeTestControls {
         let mut published_once = self
             .published_once
             .lock()
-            .map_err(|_| "Native nomination state lock failed")?;
+            .map_err(|_| "Nomination state lock failed")?;
         for (index, grant) in self.faults.iter().enumerate().filter(|(_, grant)| {
             grant.bind
                 && grant.remote_writer_sender == selected.is_some()
@@ -899,14 +898,14 @@ impl NativeTestControls {
                 grant
                     .target_process_receipt
                     .as_ref()
-                    .ok_or("Native bind grant has no exact process receipt")?,
+                    .ok_or("statement bind grant has no exact process receipt")?,
             )
-            .map_err(|error| format!("read exact Native target process receipt: {error}"))?;
+            .map_err(|error| format!("read exact Target process receipt: {error}"))?;
             if receipt.session_id != grant.target_session_id {
-                return Err("Native target receipt belongs to another session".into());
+                return Err("Target receipt belongs to another session".into());
             }
             let target = receipt.backend_process().map_err(|error| {
-                format!("Native target receipt is not an authenticated backend: {error}")
+                format!("Target receipt is not an authenticated backend: {error}")
             })?;
             if target != process {
                 continue;
@@ -929,7 +928,7 @@ impl NativeTestControls {
                 let mut pins = self
                     .nominations
                     .lock()
-                    .map_err(|_| "Native first nomination lock failed")?;
+                    .map_err(|_| "First backend nomination lock failed")?;
                 let same_selection = |candidate: &FaultGrant| {
                     candidate.bind
                         && candidate.remote_writer_sender
@@ -985,13 +984,13 @@ impl NativeTestControls {
                 )
                 .map_err(|error| error.to_string())?
                 .write_private(&path.with_extension("task.json"))
-                .map_err(|error| format!("publish exact Native Task selection: {error}"))?;
+                .map_err(|error| format!("publish exact Task selection: {error}"))?;
             }
             // The existing execution binding becomes visible only after its
             // complete narrowing record, so BE cannot consume a wider grant.
             binding
                 .write_private(&path)
-                .map_err(|error| format!("publish nominated Native fault: {error}"))?;
+                .map_err(|error| format!("publish nominated Fault: {error}"))?;
             permission.record_hit().map_err(|error| error.to_string())?;
             published_once.insert(index);
             published += 1;
@@ -1002,16 +1001,13 @@ impl NativeTestControls {
     pub fn reserve_task_update_replay_target(
         self: &Arc<Self>,
         request: &novarocks_execution_contract::UpdateTask,
-    ) -> Result<Option<NativeReplayTargetReservation>, String> {
+    ) -> Result<Option<RpcReplayTargetReservation>, String> {
         let identity = request.identity();
         let execution = identity.query_execution_id();
         let process = identity.backend_process_id();
         let kind = QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop;
         // A replay uses the original gate. It never reserves or claims another.
-        let claimed = self
-            .claimed
-            .lock()
-            .map_err(|_| "Native fault claim lock failed")?;
+        let claimed = self.claimed.lock().map_err(|_| "Fault claim lock failed")?;
         if claimed.contains_key(&(kind, execution)) {
             return Ok(None);
         }
@@ -1065,12 +1061,12 @@ impl NativeTestControls {
             let mut reservations = self
                 .replay_reservations
                 .lock()
-                .map_err(|_| "Native replay reservation lock failed")?;
+                .map_err(|_| "Replay reservation lock failed")?;
             if reservations.contains_key(&execution) {
                 return Err("the selected replay gate already has an in-flight reservation".into());
             }
             reservations.insert(execution, (identity, request.envelope().operation_id()));
-            return Ok(Some(NativeReplayTargetReservation {
+            return Ok(Some(RpcReplayTargetReservation {
                 controls: Arc::clone(self),
                 identity,
                 operation: request.envelope().operation_id(),
@@ -1083,10 +1079,10 @@ impl NativeTestControls {
     pub(crate) fn claimed_task_update_replay(
         &self,
         identity: TaskIdentity,
-    ) -> Result<NativeFaultClaim, String> {
+    ) -> Result<RpcFaultClaim, String> {
         self.claimed
             .lock()
-            .map_err(|_| "Native fault claim lock failed")?
+            .map_err(|_| "Fault claim lock failed")?
             .get(&(
                 QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
                 identity.query_execution_id(),
@@ -1102,7 +1098,7 @@ impl NativeTestControls {
         execution: QueryExecutionId,
         process: BackendProcessId,
         persistent: bool,
-    ) -> Result<Option<NativeFaultClaim>, String> {
+    ) -> Result<Option<RpcFaultClaim>, String> {
         self.claim_inner(kind, execution, process, persistent, false, None)
     }
 
@@ -1113,7 +1109,7 @@ impl NativeTestControls {
         &self,
         execution: QueryExecutionId,
         process: BackendProcessId,
-    ) -> Result<Option<NativeFaultClaim>, String> {
+    ) -> Result<Option<RpcFaultClaim>, String> {
         self.claim_inner(
             QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
             execution,
@@ -1128,21 +1124,19 @@ impl NativeTestControls {
     /// A missing, ended or cancelled activation is not permission to fail.
     pub(crate) fn after_visible_prefix_enabled(
         &self,
-        claim: &NativeFaultClaim,
+        claim: &RpcFaultClaim,
     ) -> Result<bool, String> {
         if claim.inner.kind != QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix {
-            return Err("visible-prefix activation requires its own Native action".into());
+            return Err("visible-prefix activation requires its own Action".into());
         }
         let same_owner = self
             .claimed
             .lock()
-            .map_err(|_| "Native fault claim lock failed")?
+            .map_err(|_| "Fault claim lock failed")?
             .get(&(claim.inner.kind, claim.execution_id))
             .is_some_and(|owned| Arc::ptr_eq(&owned.inner, &claim.inner));
         if !same_owner {
-            return Err(
-                "visible-prefix activation requires the original Native claim owner".into(),
-            );
+            return Err("visible-prefix activation requires the original claim owner".into());
         }
         if !claim.cancellation().is_active() || claim.action_ended()? {
             return Ok(false);
@@ -1155,7 +1149,7 @@ impl NativeTestControls {
         kind: QueryLifecycleFaultKind,
         identity: TaskIdentity,
         persistent: bool,
-    ) -> Result<Option<NativeFaultClaim>, String> {
+    ) -> Result<Option<RpcFaultClaim>, String> {
         self.claim_inner(
             kind,
             identity.query_execution_id(),
@@ -1174,16 +1168,13 @@ impl NativeTestControls {
         persistent: bool,
         allow_dormant_visible_prefix: bool,
         task: Option<TaskIdentity>,
-    ) -> Result<Option<NativeFaultClaim>, String> {
+    ) -> Result<Option<RpcFaultClaim>, String> {
         if allow_dormant_visible_prefix
             && kind != QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix
         {
-            return Err("dormant Native claim is restricted to the visible-prefix action".into());
+            return Err("dormant backend claim is restricted to the visible-prefix action".into());
         }
-        let mut claimed = self
-            .claimed
-            .lock()
-            .map_err(|_| "Native fault claim lock failed")?;
+        let mut claimed = self.claimed.lock().map_err(|_| "Fault claim lock failed")?;
         if let Some(scope) = claimed.get(&(kind, execution)) {
             if !persistent
                 || scope.inner.selected_task.is_some_and(|selected| {
@@ -1233,7 +1224,7 @@ impl NativeTestControls {
             )) {
                 Ok(binding) => binding,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(format!("read nominated Native fault: {error}")),
+                Err(error) => return Err(format!("read nominated Fault: {error}")),
             };
             if grant.bind
                 || binding.target_session_id != grant.target_session_id
@@ -1268,7 +1259,7 @@ impl NativeTestControls {
                 ) {
                     Ok(selected) => selected,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(format!("read exact Native Task selection: {error}")),
+                    Err(error) => return Err(format!("read exact Task selection: {error}")),
                 };
                 if selected.statement != binding
                     || selected.stage_id != task.stage_id().get()
@@ -1292,7 +1283,7 @@ impl NativeTestControls {
                 .handle
                 .claim_once(ProcessBinding::Backend(process))
                 .map_err(|error| error.to_string())?;
-            let scope = NativeFaultClaim {
+            let scope = RpcFaultClaim {
                 inner: Arc::new(Claimed {
                     replay_barrier: grant.replay_barrier,
                     scope,
@@ -1315,7 +1306,7 @@ impl NativeTestControls {
         &self,
         kind: QueryLifecycleFaultKind,
         execution: QueryExecutionId,
-    ) -> Result<Option<NativeFaultClaim>, String> {
+    ) -> Result<Option<RpcFaultClaim>, String> {
         let Some(process) = self
             .faults
             .iter()
@@ -1334,14 +1325,14 @@ impl NativeTestControls {
         action: &str,
         participation: ParticipationRef,
         requested_token: Option<&str>,
-    ) -> Result<Option<NativeHoldClaim>, String> {
+    ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(action, participation, requested_token, None)
     }
     pub(crate) fn claim_participation_owner_panic(
         &self,
         participation: ParticipationRef,
         operation: novarocks_execution_contract::TaskOperationId,
-    ) -> Result<Option<NativeHoldClaim>, String> {
+    ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
             "participation-owner-panic-on-renew",
             participation,
@@ -1355,11 +1346,11 @@ impl NativeTestControls {
         participation: ParticipationRef,
         requested_token: Option<&str>,
         operation: Option<novarocks_execution_contract::TaskOperationId>,
-    ) -> Result<Option<NativeHoldClaim>, String> {
+    ) -> Result<Option<RpcHoldClaim>, String> {
         let mut held_once = self
             .held_once
             .lock()
-            .map_err(|_| "Native hold claim lock failed")?;
+            .map_err(|_| "Hold claim lock failed")?;
         for (index, grant) in self.holds.iter().enumerate() {
             if held_once.contains(&index)
                 || grant.action != action
@@ -1378,7 +1369,7 @@ impl NativeTestControls {
                 .claim_once(ProcessBinding::Backend(participation.backend_process_id()))
                 .map_err(|error| error.to_string())?;
             held_once.insert(index);
-            return Ok(Some(NativeHoldClaim {
+            return Ok(Some(RpcHoldClaim {
                 token: grant.token.clone(),
                 backend_index: grant.backend_index,
                 process_id: participation.backend_process_id(),
@@ -1390,24 +1381,24 @@ impl NativeTestControls {
     pub fn claim_preparation_hold(
         &self,
         identity: TaskIdentity,
-    ) -> Result<Option<NativeHoldClaim>, String> {
+    ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_task_hold("preparation-hold", identity)
     }
     pub(crate) fn claim_prepared_failure_exit_hold(
         &self,
         identity: TaskIdentity,
-    ) -> Result<Option<NativeHoldClaim>, String> {
+    ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_task_hold("prepared-failure-exit-hold", identity)
     }
     fn claim_task_hold(
         &self,
         action: &str,
         identity: TaskIdentity,
-    ) -> Result<Option<NativeHoldClaim>, String> {
+    ) -> Result<Option<RpcHoldClaim>, String> {
         let mut held_once = self
             .held_once
             .lock()
-            .map_err(|_| "Native hold claim lock failed")?;
+            .map_err(|_| "Hold claim lock failed")?;
         for (index, grant) in self.holds.iter().enumerate() {
             if held_once.contains(&index)
                 || grant.action != action
@@ -1424,7 +1415,7 @@ impl NativeTestControls {
                 .claim_once(ProcessBinding::Backend(identity.backend_process_id()))
                 .map_err(|error| error.to_string())?;
             held_once.insert(index);
-            return Ok(Some(NativeHoldClaim {
+            return Ok(Some(RpcHoldClaim {
                 token: grant.token.clone(),
                 backend_index: grant.backend_index,
                 process_id: identity.backend_process_id(),
@@ -1436,7 +1427,7 @@ impl NativeTestControls {
     pub(crate) fn arm_restart(
         &self,
         participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
-        claim: NativeFaultClaim,
+        claim: RpcFaultClaim,
     ) {
         self.restart
             .lock()
@@ -1446,7 +1437,7 @@ impl NativeTestControls {
     pub(crate) fn restart_claim(
         &self,
         participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
-    ) -> Option<NativeFaultClaim> {
+    ) -> Option<RpcFaultClaim> {
         self.restart
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1492,17 +1483,17 @@ fn grant_retired(
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("open Native grant retirement: {error}")),
+        Err(error) => return Err(format!("open Grant retirement: {error}")),
     };
     let metadata = file.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() > 4096 {
-        return Err("Native grant retirement must be a bounded regular file".into());
+        return Err("Grant retirement must be a bounded regular file".into());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if metadata.permissions().mode() & 0o077 != 0 {
-            return Err("Native grant retirement must be private".into());
+            return Err("Grant retirement must be private".into());
         }
     }
     let mut bytes = Vec::new();
@@ -1510,10 +1501,10 @@ fn grant_retired(
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     if bytes.len() > 4096 {
-        return Err("Native grant retirement exceeds byte bound".into());
+        return Err("Grant retirement exceeds byte bound".into());
     }
     let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("decode Native grant retirement: {error}"))?;
+        .map_err(|error| format!("decode Grant retirement: {error}"))?;
     let keys = [
         "schema_version",
         "event",
@@ -1527,7 +1518,7 @@ fn grant_retired(
     ];
     let object = value
         .as_object()
-        .ok_or("Native grant retirement must be an object")?;
+        .ok_or("Grant retirement must be an object")?;
     if object.len() != keys.len()
         || object.keys().any(|key| !keys.contains(&key.as_str()))
         || value["schema_version"] != 1
@@ -1540,7 +1531,7 @@ fn grant_retired(
         || value["backend_index"] != index
         || value["backend_process_id"] != process.to_string()
     {
-        return Err("Native grant retirement names another finite role/action/token target".into());
+        return Err("Grant retirement names another finite role/action/token target".into());
     }
     ended.store(true, Ordering::Release);
     Ok(true)
@@ -1565,10 +1556,10 @@ fn action_ended(
     let record = match StatementExecutionBinding::read_private(&path) {
         Ok(record) => record,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("read exact Native action end: {error}")),
+        Err(error) => return Err(format!("read exact Action end: {error}")),
     };
     if record != *binding {
-        return Err("Native action end names another session/process/statement/execution".into());
+        return Err("Action end names another session/process/statement/execution".into());
     }
     // Ending a finite action is irreversible even if its transport disappears.
     // It releases injection only; the normal Worker still decides its request.
@@ -1590,10 +1581,10 @@ fn visible_prefix_activation(
     let enabled = match StatementExecutionBinding::read_private(&path) {
         Ok(enabled) => enabled,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("read deferred Native action activation: {error}")),
+        Err(error) => return Err(format!("read deferred Action activation: {error}")),
     };
     if enabled != *binding {
-        return Err("deferred Native action activation names a foreign execution".into());
+        return Err("deferred Action activation names a foreign execution".into());
     }
     Ok(true)
 }
@@ -1605,7 +1596,7 @@ pub fn fault_binding_path(
     run_token: &str,
 ) -> PathBuf {
     root.join(format!(
-        "be-{backend_index}.native-fault-{}.{}.execution.json",
+        "be-{backend_index}.rpc-fault-{}.{}.execution.json",
         kind.as_str(),
         run_token
     ))
@@ -1638,7 +1629,7 @@ pub(crate) mod tests {
         pub directory: tempfile::TempDir,
         pub runner: RunnerSession,
         pub role: RoleSessionOwner,
-        pub controls: Arc<NativeTestControls>,
+        pub controls: Arc<RpcTestControls>,
         pub process: BackendProcessId,
         pub frontend: FrontendProcessId,
         pub execution: QueryExecutionId,
@@ -1667,7 +1658,7 @@ pub(crate) mod tests {
         remote_writer_sender: bool,
     ) -> Controlled {
         let directory = tempfile::Builder::new()
-            .prefix("g2-native-")
+            .prefix("g2-rpc-")
             .tempdir_in("/tmp")
             .unwrap();
         let process = BackendProcessId::new_v7();
@@ -1680,7 +1671,7 @@ pub(crate) mod tests {
         } else if matches!(action, "preparation-hold" | "prepared-failure-exit-hold") {
             serde_json::json!({"action":action,"token":token,"backend_index":0,"query_id_hi":71,"query_id_lo":73,"attempt_id":1,"stage_id":1,"task_id":2})
         } else {
-            serde_json::json!({"action":action,"root":directory.path(),"backend_index":0,"statement_run_token":token,"target_session_id":"native-tests"})
+            serde_json::json!({"action":action,"root":directory.path(),"backend_index":0,"statement_run_token":token,"target_session_id":"rpc-tests"})
         };
         if remote_writer_sender {
             parameters["task_selector"] = serde_json::json!("remote-writer-sender");
@@ -1720,7 +1711,7 @@ pub(crate) mod tests {
         }
         let declaration = SessionDeclaration {
             schema_version: 1,
-            session_id: "native-tests".into(),
+            session_id: "rpc-tests".into(),
             launch_id: process.to_string(),
             role: SessionRole::Be,
             lifetime_millis,
@@ -1736,7 +1727,7 @@ pub(crate) mod tests {
             .bind(ProcessBinding::Backend(process))
             .unwrap();
         let controls =
-            Arc::new(NativeTestControls::from_grants(role.scope().grants_for("native")).unwrap());
+            Arc::new(RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap());
         Controlled {
             directory,
             runner,
@@ -1778,7 +1769,7 @@ pub(crate) mod tests {
         token: &str,
     ) -> StatementExecutionBinding {
         let binding = StatementExecutionBinding::new(
-            "native-tests".into(),
+            "rpc-tests".into(),
             token.to_owned(),
             0,
             fixture.process,
@@ -1878,7 +1869,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .bind(ProcessBinding::Backend(process))
                 .unwrap();
-            let controls = NativeTestControls::from_grants(role.scope().grants_for("native"));
+            let controls = RpcTestControls::from_grants(role.scope().grants_for("native"));
             if selected {
                 let controls = controls.unwrap();
                 let execution =
@@ -1994,7 +1985,7 @@ pub(crate) mod tests {
         let next_token = format!("{}-next", fixture.token);
         let next_path = fault_binding_path(fixture.directory.path(), kind, 0, &next_token);
         StatementExecutionBinding::new(
-            "native-tests".into(),
+            "rpc-tests".into(),
             next_token.clone(),
             0,
             fixture.process,
@@ -2076,7 +2067,7 @@ pub(crate) mod tests {
             domain_grants: vec![DomainGrant {
                 domain: "native".into(),
                 grant_id: "exact-bind".into(),
-                parameters: serde_json::json!({"action":format!("bind-{}", kind.as_str()),"root":fixture.directory.path(),"backend_index":0,"statement_run_token":fixture.token,"target_session_id":"native-tests","target_process_receipt":fixture.runner.process_receipt_path()}),
+                parameters: serde_json::json!({"action":format!("bind-{}", kind.as_str()),"root":fixture.directory.path(),"backend_index":0,"statement_run_token":fixture.token,"target_session_id":"rpc-tests","target_process_receipt":fixture.runner.process_receipt_path()}),
             }],
         };
         let path = fixture.directory.path().join("retire-fe.json");
@@ -2087,7 +2078,7 @@ pub(crate) mod tests {
             .bind(ProcessBinding::Frontend(fixture.frontend))
             .unwrap();
         let grants = role.scope().grants_for("native");
-        let controls = NativeTestControls::from_grants(grants.clone()).unwrap();
+        let controls = RpcTestControls::from_grants(grants.clone()).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "retirement-fe".into(),
             statement_run_token: fixture.token.clone(),
@@ -2156,7 +2147,7 @@ pub(crate) mod tests {
         assert!(!target.exists());
         assert!(!target.with_extension("hit.json").exists());
         // The common once permission is still unspent. This direct mechanism
-        // probe does not run the Native action, which remains retired.
+        // probe does not run the RPC action, which remains retired.
         grants[0]
             .claim_once(ProcessBinding::Frontend(fixture.frontend))
             .unwrap();
@@ -2179,7 +2170,7 @@ pub(crate) mod tests {
             ("backend_index", serde_json::json!(1)),
             ("schema_version", serde_json::json!(2)),
             ("event", serde_json::json!("hit")),
-            ("domain", serde_json::json!("native-observation")),
+            ("domain", serde_json::json!("execution-observation")),
             ("extra", serde_json::json!("not-allowed")),
         ] {
             let fixture = controlled(kind.as_str());
@@ -2300,7 +2291,7 @@ pub(crate) mod tests {
         // Fail the atomic publication after the complete private staging write.
         std::fs::create_dir(&hit).unwrap();
         let first = claim.record_hit().unwrap_err();
-        assert!(first.contains("publish completed Native action hit"));
+        assert!(first.contains("publish completed Action hit"));
         assert!(hit.is_dir());
         assert!(staging.is_file());
         std::fs::remove_dir(&hit).unwrap();
@@ -2333,7 +2324,7 @@ pub(crate) mod tests {
         let next_execution =
             QueryExecutionId::new(QueryId::new(71, 74), AttemptId::new(1).unwrap()).unwrap();
         let next_binding = StatementExecutionBinding::new(
-            "native-tests".into(),
+            "rpc-tests".into(),
             next_token.clone(),
             0,
             fixture.process,
@@ -2469,11 +2460,11 @@ pub(crate) mod tests {
         );
     }
     #[test]
-    fn scoped_native_fault_matches_exact_statement_execution_process_and_claims_once() {
+    fn scoped_rpc_fault_matches_exact_statement_execution_process_and_claims_once() {
         let fixture = controlled("create-task-ack-drop");
         let kind = QueryLifecycleFaultKind::CreateTaskAckDrop;
         StatementExecutionBinding::new(
-            "native-tests".into(),
+            "rpc-tests".into(),
             fixture.token.clone(),
             0,
             fixture.process,
@@ -2546,7 +2537,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn fault_transport_from_another_session_or_statement_does_not_consume_permission() {
-        for (session, wrong_token) in [("old-session", false), ("native-tests", true)] {
+        for (session, wrong_token) in [("old-session", false), ("rpc-tests", true)] {
             let fixture = controlled("create-task-ack-drop");
             let kind = QueryLifecycleFaultKind::CreateTaskAckDrop;
             StatementExecutionBinding::new(
@@ -2589,7 +2580,7 @@ pub(crate) mod tests {
             domain: "native".into(), grant_id: format!("bind-{i}"),
             parameters: serde_json::json!({"action":format!("bind-{}",kind.as_str()),
                 "root":fixture.directory.path(),"backend_index":0,"statement_run_token":fixture.token,
-                "target_session_id":"native-tests","target_process_receipt":fixture.runner.process_receipt_path(),
+                "target_session_id":"rpc-tests","target_process_receipt":fixture.runner.process_receipt_path(),
                 "task_selector":"remote-writer-sender"}),
         }).collect();
         let declaration = SessionDeclaration {
@@ -2609,7 +2600,7 @@ pub(crate) mod tests {
             .unwrap()
             .bind(ProcessBinding::Frontend(fixture.frontend))
             .unwrap();
-        let controls = NativeTestControls::from_grants(role.scope().grants_for("native")).unwrap();
+        let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "frontend-selected-writer".into(),
             statement_run_token: fixture.token.clone(),
@@ -2859,7 +2850,7 @@ pub(crate) mod tests {
     #[test]
     fn nomination_uses_authenticated_receipt_and_own_label_and_never_redirects_a_spent_grant() {
         let fixture = controlled("create-task-ack-drop");
-        let parameters = serde_json::json!({"action":"bind-create-task-ack-drop","root":fixture.directory.path(),"backend_index":23,"statement_run_token":fixture.token,"target_session_id":"native-tests","target_process_receipt":fixture.runner.process_receipt_path()});
+        let parameters = serde_json::json!({"action":"bind-create-task-ack-drop","root":fixture.directory.path(),"backend_index":23,"statement_run_token":fixture.token,"target_session_id":"rpc-tests","target_process_receipt":fixture.runner.process_receipt_path()});
         let declaration = SessionDeclaration {
             schema_version: 1,
             session_id: "frontend-bind".into(),
@@ -2876,7 +2867,7 @@ pub(crate) mod tests {
                 },
                 DomainGrant {
                     domain: "wrong-domain".into(),
-                    grant_id: "not-native".into(),
+                    grant_id: "not-rpc".into(),
                     parameters,
                 },
             ],
@@ -2888,8 +2879,8 @@ pub(crate) mod tests {
             .unwrap()
             .bind(ProcessBinding::Frontend(fixture.frontend))
             .unwrap();
-        assert!(NativeTestControls::from_grants(role.scope().grants_for("wrong-domain")).is_err());
-        let controls = NativeTestControls::from_grants(role.scope().grants_for("native")).unwrap();
+        assert!(RpcTestControls::from_grants(role.scope().grants_for("wrong-domain")).is_err());
+        let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "frontend-bind".into(),
             statement_run_token: fixture.token.clone(),
@@ -2979,7 +2970,7 @@ pub(crate) mod tests {
             .unwrap()
             .bind(ProcessBinding::Frontend(frontend))
             .unwrap();
-        let controls = NativeTestControls::from_grants(role.scope().grants_for("native")).unwrap();
+        let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let a = StatementWorkNomination {
             target_session_id: "first-fe".into(),
             statement_run_token: token.into(),
@@ -3077,7 +3068,7 @@ pub(crate) mod tests {
             domain_grants: vec![DomainGrant {
                 domain: "native".into(),
                 grant_id: "must-read-exact".into(),
-                parameters: serde_json::json!({"action":"bind-create-task-ack-drop","root":fixture.directory.path(),"backend_index":41,"statement_run_token":fixture.token,"target_session_id":"native-tests","target_process_receipt":fixture.directory.path().join("missing-receipt.json")}),
+                parameters: serde_json::json!({"action":"bind-create-task-ack-drop","root":fixture.directory.path(),"backend_index":41,"statement_run_token":fixture.token,"target_session_id":"rpc-tests","target_process_receipt":fixture.directory.path().join("missing-receipt.json")}),
             }],
         };
         let path = fixture.directory.path().join("missing-fe.json");
@@ -3087,7 +3078,7 @@ pub(crate) mod tests {
             .unwrap()
             .bind(ProcessBinding::Frontend(fixture.frontend))
             .unwrap();
-        let controls = NativeTestControls::from_grants(role.scope().grants_for("native")).unwrap();
+        let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "missing-receipt-fe".into(),
             statement_run_token: fixture.token.clone(),
@@ -3117,12 +3108,12 @@ pub(crate) mod tests {
         role.close_and_join().unwrap();
     }
     #[test]
-    fn native_controls_cannot_combine_two_actual_backend_launches() {
+    fn rpc_controls_cannot_combine_two_actual_backend_launches() {
         let first = controlled("create-task-ack-drop");
         let second = controlled("create-task-ack-drop");
         let mut grants = first.role.scope().grants_for("native");
         grants.extend(second.role.scope().grants_for("native"));
-        assert!(NativeTestControls::from_grants(grants).is_err());
+        assert!(RpcTestControls::from_grants(grants).is_err());
         assert!(first.role.scope().observations().is_empty());
         assert!(second.role.scope().observations().is_empty());
     }
@@ -3431,7 +3422,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn role_end_disables_unclaimed_native_action() {
+    fn role_end_disables_unclaimed_backend_action() {
         let mut fixture = controlled("registry-hold");
         fixture.runner.end_and_join().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -3482,7 +3473,7 @@ pub(crate) mod tests {
             .unwrap()
             .bind(ProcessBinding::Frontend(frontend))
             .unwrap();
-        let controls = NativeTestControls::from_grants(role.scope().grants_for("native")).unwrap();
+        let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "placement-fe".into(),
             statement_run_token: "selected-work".into(),
@@ -3582,7 +3573,7 @@ pub(crate) mod tests {
             .unwrap()
             .bind(ProcessBinding::Frontend(frontend))
             .unwrap();
-        let controls = NativeTestControls::from_grants(role.scope().grants_for("native")).unwrap();
+        let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: role.scope().session_id().into(),
             statement_run_token: "original-input".into(),

@@ -105,13 +105,16 @@ fn list_same_json_domain_survives_nullability_merge() {
 #[test]
 fn legacy_text_carriers_cannot_author_json_during_merge() {
     let old = list(logical("item", DataType::Utf8, false, LogicalType::Json));
-    let native = list(logical(
+    let current_type = list(logical(
         "item",
         DataType::LargeBinary,
         true,
         LogicalType::Json,
     ));
-    for merged in [wider_type(&old, &native), wider_type(&native, &old)] {
+    for merged in [
+        wider_type(&old, &current_type),
+        wider_type(&current_type, &old),
+    ] {
         assert!(item(&merged).is_nullable());
         assert_eq!(item(&merged).metadata()[NR_LOGICAL_TYPE_KEY], "invalid");
     }

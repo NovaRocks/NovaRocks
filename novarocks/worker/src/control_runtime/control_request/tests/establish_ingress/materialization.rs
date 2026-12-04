@@ -31,7 +31,7 @@ use crate::{
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
 };
 use novarocks_execution_contract::ParticipationState;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     lease::LeaseBounds,
     participation::{ParticipationConfig, ParticipationCore},
 };

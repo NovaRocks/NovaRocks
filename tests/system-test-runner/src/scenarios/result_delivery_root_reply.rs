@@ -15,18 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native FE semantic refusal after one bounded authenticated Root reply fault.
-//! Public Trino errors and rows are observed independently of the Native actor.
+//! FE semantic refusal after one bounded authenticated Root reply fault.
+//! Public Trino errors and rows are observed independently of the RPC actor.
 
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
 use super::result_delivery::root_census;
 use super::result_delivery_root_protocol::parse_created_task_candidates;
 use super::result_delivery_support::await_idle;
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue, single_integer};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::native_root_reply_fault::{
+use novarocks_cluster_harness::rpc_root_reply_fault::{
     RootReplyFaultBounds, RootReplyFaultObservation, RootReplyMutation,
 };
 use novarocks_cluster_harness::{
@@ -90,7 +90,7 @@ impl Case {
         }
     }
 }
-struct NativeRootReplyRefusal {
+struct RootReplyRefusal {
     case: Case,
     intent: SqlIntentOwner,
 }
@@ -107,8 +107,10 @@ struct Freeze {
     capture_millis: u64,
     maximum_target_attempts: u64,
     forward_millis: u64,
-    expected_native_body_bytes: usize,
-    expected_native_body_sha256: String,
+    #[serde(rename = "expected_native_body_bytes")]
+    expected_body_bytes: usize,
+    #[serde(rename = "expected_native_body_sha256")]
+    expected_body_sha256: String,
     expected_value_length: usize,
     trino_error_code: i64,
     trino_error_name: String,
@@ -126,7 +128,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     [Case::Profile, Case::Kind, Case::Prefix, Case::PrefixSuffix]
         .into_iter()
         .map(|case| {
-            Box::new(NativeRootReplyRefusal {
+            Box::new(RootReplyRefusal {
                 case,
                 intent: SqlIntentOwner::default(),
             }) as Box<dyn Scenario>
@@ -159,11 +161,11 @@ struct NegativeStats {
 fn check_negative_page(page: &NegativePage, query_id: &str) -> Result<()> {
     ensure!(
         page.id == query_id && page.update_type.is_none() && page.update_count.is_none(),
-        "native refusal lost its original query or became a command completion"
+        "refusal lost its original query or became a command completion"
     );
     ensure!(
         page.data.as_ref().is_none_or(Vec::is_empty),
-        "native malformed response published a client row before refusal"
+        "malformed RPC response published a client row before refusal"
     );
     if let Some(columns) = &page.columns {
         check_payload_columns(columns)?;
@@ -171,12 +173,12 @@ fn check_negative_page(page: &NegativePage, query_id: &str) -> Result<()> {
     if page.error.is_some() {
         ensure!(
             page.next_uri.is_none() && page.stats.state == "FAILED",
-            "native refusal is not the actual terminal failed Trino page"
+            "refusal is not the actual terminal failed Trino page"
         );
     } else {
         ensure!(
             page.next_uri.is_some(),
-            "native fault unexpectedly completed successfully"
+            "fault unexpectedly completed successfully"
         );
     }
     Ok(())
@@ -194,7 +196,7 @@ fn negative_client(
         let raw = actor.get(&uri)?;
         ensure!(
             raw.status == 200,
-            "native refusal returned HTTP {} instead of a typed SQL error",
+            "refusal returned HTTP {} instead of a typed SQL error",
             raw.status
         );
         let page: NegativePage = serde_json::from_slice(&raw.body)?;
@@ -212,7 +214,7 @@ fn negative_client(
             if let Some(previous) = &columns {
                 ensure!(
                     previous == &actual,
-                    "native refusal metadata changed between pages"
+                    "refusal metadata changed between pages"
                 );
             }
             columns = Some(actual);
@@ -240,7 +242,7 @@ fn check_payload_columns(columns: &[Column]) -> Result<()> {
             && columns[0].type_name == "varchar"
             && columns[0].type_signature.raw_type == "varchar"
             && columns[0].type_signature.arguments == [TypeArgument::Long(2_147_483_647)],
-        "native query lost its independent VARCHAR payload declaration"
+        "query lost its independent VARCHAR payload declaration"
     );
     Ok(())
 }
@@ -302,7 +304,7 @@ impl std::error::Error for RootReplyCleanupFailure {
     }
 }
 
-impl Scenario for NativeRootReplyRefusal {
+impl Scenario for RootReplyRefusal {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "result_delivery_root_reply",
@@ -313,12 +315,10 @@ impl Scenario for NativeRootReplyRefusal {
 
     fn name(&self) -> &'static str {
         match self.case {
-            Case::Profile => "result-delivery/native-root-reply-profile-refusal",
-            Case::Kind => "result-delivery/native-root-reply-kind-refusal",
-            Case::Prefix => "result-delivery/native-root-reply-prefix-only-refusal",
-            Case::PrefixSuffix => {
-                "result-delivery/native-root-reply-valid-row-prefix-suffix-refusal"
-            }
+            Case::Profile => "result-delivery/root-reply-profile-refusal",
+            Case::Kind => "result-delivery/root-reply-kind-refusal",
+            Case::Prefix => "result-delivery/root-reply-prefix-only-refusal",
+            Case::PrefixSuffix => "result-delivery/root-reply-valid-row-prefix-suffix-refusal",
         }
     }
     fn is_explicit_stage(&self) -> bool {
@@ -327,7 +327,7 @@ impl Scenario for NativeRootReplyRefusal {
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,
-            "native reply refusal requires task observation FaultScenario profile"
+            "reply refusal requires task observation FaultScenario profile"
         );
         Ok(())
     }
@@ -355,12 +355,12 @@ impl Scenario for NativeRootReplyRefusal {
         // Select the bounded RootReply actor explicitly for these scenarios.
         // Ordinary scenarios keep the existing TCP forwarding path.
         Ok(ScenarioLaunchConfig {
-            native_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
+            rpc_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
             }),
             // Existing Control TCP path remains in Forward state with its usual cap.
-            native_fault_proxies: novarocks_cluster_harness::CrossProcessNativeFaultProxyConfig {
+            fault_proxies: novarocks_cluster_harness::CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: (0..3).map(|i| (i, 1024 * 1024)).collect(),
             },
             ..ScenarioLaunchConfig::default()
@@ -369,7 +369,7 @@ impl Scenario for NativeRootReplyRefusal {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "native root reply refusal requires 1FE+3BE"
+            "root reply refusal requires 1FE+3BE"
         );
         let freeze: Freeze = serde_json::from_str(self.case.freeze())?;
         ensure!(
@@ -382,7 +382,7 @@ impl Scenario for NativeRootReplyRefusal {
                 && freeze.capture_millis == 5000
                 && freeze.maximum_target_attempts == 32
                 && freeze.forward_millis == 20000
-                && freeze.expected_native_body_bytes == 72
+                && freeze.expected_body_bytes == 72
                 && freeze.expected_value_length == 64
                 && freeze.health_sql == HEALTH
                 && freeze.health_type == "bigint"
@@ -391,16 +391,16 @@ impl Scenario for NativeRootReplyRefusal {
         );
         validate_suffix_freeze(&freeze, self.case)?;
         for backend in 0..3 {
-            context.handle().native_exchange_fault(backend)?;
+            context.handle().rpc_exchange_fault(backend)?;
         }
-        let control = context.handle().native_root_reply_fault(0)?;
+        let control = context.handle().rpc_root_reply_fault(0)?;
         let epoch = Instant::now();
         let mut job = None;
         let mut observation = None;
         let mut cancel_actor = None::<TrinoClient>;
         let live = Arc::new(Mutex::new(None::<String>));
         let mut evidence = json!({"schema_version":2,"scenario":self.name(),"input":serde_json::from_str::<Value>(self.case.freeze())?,
-            "scope":"same Native semantic refusal and independent logical Trino metadata/values; MySQL packet ordering and historical wire hashes retired"});
+            "scope":"same root-reply semantic refusal and independent logical Trino metadata/values; MySQL packet ordering and historical wire hashes retired"});
         let primary = (|| -> Result<()> {
             check_effective(context, &mut evidence)?;
             context.recheck_live_process_launch_identities()?;
@@ -411,7 +411,7 @@ impl Scenario for NativeRootReplyRefusal {
             ensure!(
                 baseline.is_result_set()
                     && baseline.rows == [vec![TrinoValue::Text("x".repeat(64))]],
-                "same-SQL native baseline differs from independent logical scalar input"
+                "same-SQL baseline differs from independent logical scalar input"
             );
             let [TrinoValue::Text(value)] = baseline.rows[0].as_slice() else {
                 anyhow::bail!("baseline has no actual String value");
@@ -450,7 +450,7 @@ impl Scenario for NativeRootReplyRefusal {
             check_negative_page(&pending_page, &pending_page.id)?;
             ensure!(
                 pending_page.error.is_none() && pending_page.stats.state == "QUEUED",
-                "Native statement executed before its exact Trino arm"
+                "The statement executed before its exact Trino arm"
             );
             let query_id = pending_page.id;
             let uri = pending_page
@@ -470,7 +470,7 @@ impl Scenario for NativeRootReplyRefusal {
             let original_query_id = query_id.clone();
             job = Some(
                 std::thread::Builder::new()
-                    .name("native-refusal-trino".into())
+                    .name("rpc-refusal-trino".into())
                     .spawn(move || negative_client(actor, original_query_id, uri, original_live))?,
             );
             let installed = context
@@ -480,13 +480,13 @@ impl Scenario for NativeRootReplyRefusal {
             loop {
                 ensure!(
                     Instant::now() < deadline && snapshots.len() < 51,
-                    "exact Native refusal proof exceeded original capture clock"
+                    "exact Refusal proof exceeded original capture clock"
                 );
                 ensure!(
                     !job.as_ref()
                         .context("missing original Trino reader")?
                         .is_finished(),
-                    "original Trino reader exited before exact Native mutation arm"
+                    "original Trino reader exited before exact root-reply mutation arm"
                 );
                 let roots = census(context, deadline)?;
                 snapshots.push(json!({"epoch_micros":epoch.elapsed().as_micros(),"roots":roots}));
@@ -535,7 +535,7 @@ impl Scenario for NativeRootReplyRefusal {
                                         && candidate.read.root_task() == task
                                         && candidate.read.profile().get() == 1
                                         && candidate.read.kind()
-                                            == novarocks_result_contract::RootOutputKind::ClientRows
+                                            == novarocks_result_types::RootOutputKind::ClientRows
                                         && candidate.read.consumed() == 0
                                         && candidate.read.wanted().map(|n| n.get()) == Some(1),
                                     "candidate differs from original Installed Task/frontend/root"
@@ -581,7 +581,7 @@ impl Scenario for NativeRootReplyRefusal {
                     && health.columns[0].type_signature.raw_type == "bigint"
                     && health.columns[0].type_signature.arguments.is_empty()
                     && health.rows == [vec![TrinoValue::Integer(5050)]],
-                "ordinary Native Trino query failed after exact fault closed"
+                "ordinary Trino query failed after exact fault closed"
             );
             evidence["healthy_trino"] = json!({"columns":health.columns,"rows":health.rows.len(),"actual_total":single_integer(&health)?,"pages":health.pages});
             await_idle(context, "root-reply", "after-health", epoch)?;
@@ -651,7 +651,7 @@ impl Scenario for NativeRootReplyRefusal {
         let recorded = std::fs::write(
             context
                 .scenario_root()
-                .join("native-root-reply-observations.json"),
+                .join("backend-root-reply-observations.json"),
             serde_json::to_vec_pretty(&evidence)?,
         )
         .map_err(anyhow::Error::from);
@@ -669,7 +669,7 @@ impl Scenario for NativeRootReplyRefusal {
             joined,
         );
         with_cleanup(result, recorded)?;
-        context.action("verified exact Native RootReply semantic refusal, zero public rows/target ACK, real reader/actor Join and Native Trino recovery");
+        context.action("verified exact RootReply semantic refusal, zero public rows/target ACK, real reader/actor Join and Trino query recovery");
         Ok(())
     }
 }
@@ -685,9 +685,9 @@ fn validate_suffix_freeze(freeze: &Freeze, case: Case) -> Result<()> {
     let mut body = payload_literal();
     ensure!(
         body.len() == 72
-            && freeze.expected_native_body_bytes == 72
-            && format!("{:x}", Sha256::digest(&body)) == freeze.expected_native_body_sha256,
-        "independent Trino Native input does not match its literal"
+            && freeze.expected_body_bytes == 72
+            && format!("{:x}", Sha256::digest(&body)) == freeze.expected_body_sha256,
+        "independent Trino Input does not match its literal"
     );
     let (code, name, kind, message) = match case {
         Case::Profile | Case::Kind => (
@@ -745,7 +745,7 @@ fn positive_query(context: &mut ScenarioContext, sql: &str) -> Result<StatementR
             .zip(&after)
             .all(|(a, b)| a.is_finite() && b.is_finite() && *a >= 0.0 && b >= a)
             && before.iter().zip(&after).any(|(a, b)| b > a),
-        "ordinary Trino query never created a Native Task"
+        "ordinary Trino query never created a Task"
     );
     Ok(observed)
 }
@@ -760,7 +760,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
             && !obs.failure_overflow
             && obs.first_failure.is_none()
             && obs.overflow_failures == 0,
-        "native fault incomplete, overflowed, failed, or target result acknowledged"
+        "fault incomplete, overflowed, failed, or target result acknowledged"
     );
     let old = obs
         .original
@@ -776,13 +776,13 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
             && old["sequence"] == 1
             && old["accepted_consumed"] == 0
             && old["body_bytes"] == 72
-            && old["body_sha256"] == freeze.expected_native_body_sha256
+            && old["body_sha256"] == freeze.expected_body_sha256
             && new["mutation"] == format!("{:?}", case.mutation())
             && new["task"] == old["task"]
             && new["sequence"] == old["sequence"]
             && new["accepted_consumed"] == old["accepted_consumed"]
             && new["end_after_data"] == old["end_after_data"],
-        "native mutation lost frozen immutable reply facts"
+        "the mutation lost frozen immutable reply facts"
     );
     if !old["end_after_data"].is_null() {
         ensure!(
@@ -1470,12 +1470,12 @@ mod root_reply_predicate_tests {
     }
 
     // These immutable observations test the runner predicate only. They do
-    // not assert that a real FE consumed native bytes or establish identity.
+    // not assert that a real FE consumed the RPC payload bytes or establish identity.
     fn data_fixture(end: Value, freeze: &Freeze) -> RootReplyFaultObservation {
         let original = json!({"task":"test-only-task","profile":1,"kind":"ClientRows","sequence":1,
-            "accepted_consumed":0,"body_bytes":72,"body_sha256":freeze.expected_native_body_sha256,"end_after_data":end});
+            "accepted_consumed":0,"body_bytes":72,"body_sha256":freeze.expected_body_sha256,"end_after_data":end});
         let mutated = json!({"task":"test-only-task","profile":2,"output_kind":"Some(ClientRows(true))","sequence":1,
-            "accepted_consumed":0,"mutation":"ProfileTwo","body_sha256":freeze.expected_native_body_sha256,
+            "accepted_consumed":0,"mutation":"ProfileTwo","body_sha256":freeze.expected_body_sha256,
             "end_after_data":original["end_after_data"]});
         RootReplyFaultObservation {
             active_listeners: 3,
@@ -1531,7 +1531,7 @@ mod root_reply_predicate_tests {
         let mut literal = payload_literal();
         assert_eq!(
             format!("{:x}", Sha256::digest(&literal)),
-            freeze.expected_native_body_sha256
+            freeze.expected_body_sha256
         );
         literal.extend_from_slice(&[1, 0, 0, 0]);
         let digest = format!("{:x}", Sha256::digest(&literal));
@@ -1549,8 +1549,7 @@ mod root_reply_predicate_tests {
             mutated["body_bytes"] = json!(76);
             mutated["body_sha256"] = json!(digest);
             check_fault(&observed, &freeze, Case::PrefixSuffix).unwrap();
-            observed.mutated.as_mut().unwrap()["body_sha256"] =
-                json!(freeze.expected_native_body_sha256);
+            observed.mutated.as_mut().unwrap()["body_sha256"] = json!(freeze.expected_body_sha256);
             assert!(check_fault(&observed, &freeze, Case::PrefixSuffix).is_err());
         }
         let mut changed: Freeze = serde_json::from_str(Case::PrefixSuffix.freeze()).unwrap();

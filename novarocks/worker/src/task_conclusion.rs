@@ -110,11 +110,11 @@ impl PreparedTaskConclusion {
     pub(crate) fn into_protocol(
         self,
     ) -> (
-        novarocks_worker_protocol::proposal_summary::Proposal,
+        novarocks_worker_decisions::proposal_summary::Proposal,
         Option<ExecutionFailure>,
     ) {
         let diagnostic = self.late_diagnostic.as_ref().map(|record| {
-            novarocks_worker_protocol::proposal_summary::Diagnostic {
+            novarocks_worker_decisions::proposal_summary::Diagnostic {
                 phase: record.phase(),
                 fact: record.fact(),
                 detail: novarocks_execution_contract::SafeDetail::truncating(record.detail()),
@@ -122,7 +122,7 @@ impl PreparedTaskConclusion {
             }
         });
         (
-            novarocks_worker_protocol::proposal_summary::Proposal {
+            novarocks_worker_decisions::proposal_summary::Proposal {
                 conclusion: self.conclusion,
                 evidence: self.reported_evidence,
                 source: None,

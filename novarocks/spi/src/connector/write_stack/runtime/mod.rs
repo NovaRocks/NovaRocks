@@ -28,7 +28,7 @@
 //!
 //! * [`ConnectorWriteCommitSession`] never leaves the frontend. It is not
 //!   `Clone`, has no codec facet, and is borrowed rather than moved by every
-//!   terminal call, so it structurally cannot be duplicated into a native
+//!   terminal call, so it structurally cannot be duplicated into a
 //!   fragment, a state store, a result row, or a backend binding.
 //! * [`ConnectorWriterHandle`] is an immutable logical write recipe. It *is*
 //!   `Clone`, because one logical target is copied to every physical writer

@@ -21,7 +21,7 @@
 //! materializer is selected from the backend's startup-sealed provider set and
 //! may combine that contribution with local credentials, clients, and resource
 //! limits.  Neither those local facts nor a process-local runtime identity
-//! travel over the native query wire.
+//! travel over the query wire.
 
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ use super::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorProviderI
 /// One exact backend-local catalog materialization.
 ///
 /// The trait intentionally exposes only immutable identity.  Provider-owned
-/// execution capabilities remain behind the runtime until their native
+/// execution capabilities remain behind the runtime until their
 /// read/write callers have resolved this exact handle through the query lease.
 pub trait CatalogRuntime: Send + Sync {
     fn handle(&self) -> &CatalogHandle;

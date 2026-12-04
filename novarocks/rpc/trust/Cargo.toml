@@ -1,0 +1,43 @@
+[package]
+name = "novarocks-rpc-trust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+novarocks-resource-contract.workspace = true
+url.workspace = true
+novarocks-transport-io.workspace = true
+base64.workspace = true
+bytes.workspace = true
+ed25519-dalek = { version = "2", features = ["pkcs8"] }
+h2.workspace = true
+hmac.workspace = true
+http.workspace = true
+hyper-util = { workspace = true, features = ["tokio"] }
+novarocks-secret.workspace = true
+novarocks-types.workspace = true
+rcgen.workspace = true
+rustls = { workspace = true, features = ["ring"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tonic = { workspace = true, features = ["transport"] }
+tower.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+http.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

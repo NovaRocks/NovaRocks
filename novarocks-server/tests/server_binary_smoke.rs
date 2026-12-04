@@ -60,9 +60,9 @@ fn write_config(
     name: &str,
     coordinator: bool,
     http: u16,
-    native: u16,
+    rpc: u16,
     secondary: u16,
-    fe_native: u16,
+    fe_rpc: u16,
     extra_public: &str,
     extra_sidecar: &str,
 ) -> TempDir {
@@ -84,12 +84,12 @@ fn write_config(
         )
     } else {
         format!(
-            "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=127.0.0.1:{fe_native}"
+            "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=127.0.0.1:{fe_rpc}"
         )
     };
     std::fs::write(
         root.path().join("novarocks.properties"),
-        format!("novarocks.native.port={native}\n{settings}\n{extra_sidecar}"),
+        format!("novarocks.native.port={rpc}\n{settings}\n{extra_sidecar}"),
     )
     .expect("write sidecar");
     root
@@ -292,16 +292,16 @@ fn scrape_metrics(port: u16) -> String {
     body.to_string()
 }
 
-fn assert_native_rejects_management(port: u16, path: &str) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect native listener");
+fn assert_rejects_management(port: u16, path: &str) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect RPC listener");
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("set native listener read timeout");
+        .expect("set RPC listener read timeout");
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
     )
-    .expect("write unauthenticated native request");
+    .expect("write unauthenticated request");
     let mut response = Vec::new();
     match stream.read_to_end(&mut response) {
         Ok(_) => {
@@ -316,19 +316,19 @@ fn assert_native_rejects_management(port: u16, path: &str) {
             let response_text = String::from_utf8_lossy(&response);
             assert!(
                 response_text.contains("grpc-status: 16") || is_http2_settings,
-                "native response must be an unauthenticated gRPC rejection or an HTTP/2 SETTINGS preface: {response_text}"
+                "response must be an unauthenticated gRPC rejection or an HTTP/2 SETTINGS preface: {response_text}"
             );
             assert!(
                 !response
                     .windows(b"novarocks_".len())
                     .any(|window| window == b"novarocks_"),
-                "native listener must not render management data: {response_text}"
+                "RPC listener must not render management data: {response_text}"
             );
         }
         Err(error) => assert_eq!(
             error.kind(),
             std::io::ErrorKind::ConnectionReset,
-            "native listener must reject unauthenticated HTTP/1 traffic: {error}"
+            "RPC listener must reject unauthenticated HTTP/1 traffic: {error}"
         ),
     }
 }
@@ -366,10 +366,10 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
     for port in [pair.fe_trino_port, pair.fe_http_port, pair.be_http_port] {
         assert!(http_request(port, "HEAD", "/metrics").starts_with("HTTP/1.1 401"));
     }
-    assert_native_rejects_management(pair.fe_grpc_port, "/metrics");
-    assert_native_rejects_management(pair.be_grpc_port, "/metrics");
-    assert_native_rejects_management(pair.be_control_grpc_port, "/metrics");
-    assert_native_rejects_management(pair.fe_grpc_port, LIFECYCLE_DEBUG_PATH);
+    assert_rejects_management(pair.fe_grpc_port, "/metrics");
+    assert_rejects_management(pair.be_grpc_port, "/metrics");
+    assert_rejects_management(pair.be_control_grpc_port, "/metrics");
+    assert_rejects_management(pair.fe_grpc_port, LIFECYCLE_DEBUG_PATH);
 
     let fe_metrics = scrape_metrics(pair.fe_http_port);
     assert!(
@@ -673,7 +673,7 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
     assert!(!state_store.exists(), "preflight created StateStore");
     assert!(!log_dir.exists(), "preflight created log directory");
     let rebound = TcpListener::bind(("127.0.0.1", conflict_port))
-        .expect("preflight must not start conflicting native listener");
+        .expect("preflight must not start conflicting RPC listener");
     drop(rebound);
 }
 
@@ -681,10 +681,10 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
 fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     let _lock = lock_server_binary_smoke();
     let pair = ConfigPair::new();
-    let native = reserve_port();
+    let rpc = reserve_port();
     let primary = reserve_port();
     let local_occupied = reserve_port();
-    let native_port = native.port();
+    let rpc_port = rpc.port();
     let primary_port = primary.port();
     let blocked_local = local_occupied.port();
     let configured = write_config(
@@ -692,13 +692,13 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "loopback-failure",
         true,
         primary_port,
-        native_port,
+        rpc_port,
         blocked_local,
-        native_port,
+        rpc_port,
         "",
         "",
     );
-    drop(native);
+    drop(rpc);
     drop(primary);
     let result = run_binary(&[
         "standalone",
@@ -714,8 +714,8 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         TcpListener::bind(("127.0.0.1", primary_port)).expect("primary must have actually exited"),
     );
     drop(
-        TcpListener::bind(("127.0.0.1", native_port))
-            .expect("Native report must have actually exited"),
+        TcpListener::bind(("127.0.0.1", rpc_port))
+            .expect("coordination report must have actually exited"),
     );
     drop(local_occupied);
 
@@ -724,9 +724,9 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "ephemeral-fe",
         true,
         0,
-        native_port,
+        rpc_port,
         0,
-        native_port,
+        rpc_port,
         "",
         "",
     );
@@ -757,7 +757,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     frontend
         .interrupt_and_wait(Duration::from_secs(10))
         .unwrap();
-    for port in [primary, sql, native_port] {
+    for port in [primary, sql, rpc_port] {
         drop(TcpListener::bind(("127.0.0.1", port)).expect("bound port must be released"));
     }
     frontend.release_diagnostics().unwrap();
@@ -765,7 +765,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn insufficient_native_fd_baseline_refuses_before_role_startup_side_effects() {
+fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
     use std::os::unix::process::CommandExt;
 
     let _lock = lock_server_binary_smoke();
@@ -808,7 +808,7 @@ fn insufficient_native_fd_baseline_refuses_before_role_startup_side_effects() {
         assert!(!output.status.success());
         let diagnostic = String::from_utf8_lossy(&output.stderr);
         assert!(
-            diagnostic.contains("Native descriptor baseline"),
+            diagnostic.contains("RPC file descriptor baseline"),
             "{diagnostic}"
         );
         assert!(!String::from_utf8_lossy(&output.stdout).contains("NOVAROCKS_READY"));

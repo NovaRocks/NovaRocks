@@ -2032,7 +2032,7 @@ async fn assert_keyed_unknown_retains_artifacts(fixture: Fixture, prepared: Prep
 
 #[tokio::test]
 async fn keyed_full_refresh_conflict_with_zero_retries_cleans_owned_files() {
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureProjection, connector_reason::COMMIT_TRANSACTION_CONFLICT,
     };
 

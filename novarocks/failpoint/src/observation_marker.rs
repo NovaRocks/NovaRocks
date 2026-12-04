@@ -20,9 +20,9 @@
 //! Constants keep producers and Rust consumers on one vocabulary. Metadata
 //! selects observation requests; it never grants a role session or permission.
 //! Domain owners still decide when a real event may be emitted. Markers without
-//! a Native observation action retain their existing fixture or control gates.
+//! an observation action retain their existing fixture or control gates.
 
-/// A Native observation requested by the SQL runner and bound by the role owner.
+/// A observation requested by the SQL runner and bound by the role owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ObservationAction {
     TaskProtocol,
@@ -67,7 +67,7 @@ pub enum MarkerFamily {
 pub enum MarkerActivation {
     Observation(ObservationAction),
     FaultInjection,
-    /// No Native observation request; the original producer's gates still apply.
+    /// No observation request; the original producer's gates still apply.
     Unconditional,
 }
 
@@ -106,7 +106,7 @@ marker_registry! {
     ROLE_TERMINATION_OBSERVED => ("NOVAROCKS_ROLE_TERMINATION_OBSERVED", Process, Unconditional, ["pid"]),
     WORKER_DRAIN_ACQUIRE_REFUSED => ("NOVAROCKS_WORKER_DRAIN_ACQUIRE_REFUSED", Process, FaultInjection, ["process_id", "operation_id", "cause"]),
     WORKER_DRAIN_ESTABLISH_DELIVERY => ("NOVAROCKS_WORKER_DRAIN_ESTABLISH_DELIVERY", Process, FaultInjection, ["process_id", "execution_id", "operation_id", "outcome"]),
-    TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
+    TST_G9B3_BACKEND_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_BACKEND_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
     MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),
     MEM_1_M07_HELD_LIVE_LOG_OWNER => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_LOG_OWNER", Fixture, Unconditional, ["role", "dev", "ino"]),
     QUERY_WORK_RETIREMENT => ("NOVAROCKS_QUERY_WORK_RETIREMENT", Participation, Unconditional, ["account", "attempt", "backend", "committed_bytes", "limit_bytes", "peak_committed_bytes", "query"]),

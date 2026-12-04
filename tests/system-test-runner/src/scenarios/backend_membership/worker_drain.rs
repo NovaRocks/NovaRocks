@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Native work admission and the original response during one BE SIGTERM.
+//! Worker admission and the original response during one BE SIGTERM.
 
 use super::{
     MembershipActor, REQUIRED_BACKENDS, RestartAfterEstablishRendezvous, membership_cleanup,
@@ -8,14 +8,14 @@ use super::{
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
-use crate::scenarios::native_creation::receipt_verdict;
-use crate::scenarios::native_rpc::{
+use crate::scenarios::role_startup::RoleRendezvous;
+use crate::scenarios::rpc::{
     HEARTBEAT_PATH, authorization_header, only_successful_receipt, raw_acquire_admission_ticket,
     raw_apply_task_operations_until, raw_participation, raw_unary,
 };
-use crate::scenarios::native_sql_controls::SqlIntentOwner;
-use crate::scenarios::role_startup::RoleRendezvous;
+use crate::scenarios::sql_execution_controls::SqlIntentOwner;
 use crate::scenarios::static_catalog_placement::new_catalog;
+use crate::scenarios::task_creation::receipt_verdict;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
@@ -24,7 +24,7 @@ use novarocks_execution_contract::{AdmissionEpochCapability, TaskOperationId};
 use novarocks_failpoint::observation_marker::{
     ObservationAction, WORKER_DRAIN_ACQUIRE_REFUSED, WORKER_DRAIN_ESTABLISH_DELIVERY,
 };
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use prost::Message;
 use serde_json::{Value, json};
 use std::fs;
@@ -103,7 +103,7 @@ impl Scenario for WorkerDrainShutdown {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == REQUIRED_BACKENDS,
-            "expected native 1FE+3BE"
+            "expected 1FE+3BE"
         );
         let deadline = context.deadline();
         let initial_ids = (0..REQUIRED_BACKENDS)
@@ -145,14 +145,14 @@ impl Scenario for WorkerDrainShutdown {
             "BE primary HTTP reported another installation or phase: {initial}"
         );
 
-        let mode = context.handle().native_trust_mode();
-        let endpoint = context.handle().native_be_endpoint(BACKEND)?;
-        let connector = context.handle().native_probe_connector(endpoint, mode)?;
-        let control_endpoint = context.handle().native_be_control_endpoint(BACKEND)?;
+        let mode = context.handle().rpc_trust_mode();
+        let endpoint = context.handle().rpc_be_endpoint(BACKEND)?;
+        let connector = context.handle().rpc_probe_connector(endpoint, mode)?;
+        let control_endpoint = context.handle().rpc_be_control_endpoint(BACKEND)?;
         let control_connector = context
             .handle()
-            .native_probe_connector(control_endpoint, mode)?;
-        let trust = context.handle().native_probe_trust()?;
+            .rpc_probe_connector(control_endpoint, mode)?;
+        let trust = context.handle().rpc_probe_trust()?;
         let authorization = authorization_header(&trust)?;
         let heartbeat_request = proto::HeartbeatRequest {
             expected_process_id: Some(proto::BackendProcessId {
@@ -180,7 +180,7 @@ impl Scenario for WorkerDrainShutdown {
             .frontend_backend_topology()?
             .into_iter()
             .find(|row| row.process_id == backend.to_string() && row.is_eligible_live())
-            .context("target is not eligible from its original Native observations")?;
+            .context("target is not eligible from its original RPC observations")?;
         let epoch = initial_heartbeat
             .admission_epoch_capability
             .clone()
@@ -251,7 +251,7 @@ impl Scenario for WorkerDrainShutdown {
             let pending_receipt = establish.wait_for_trigger(deadline)?;
             let selected_attempt = context
                 .handle()
-                .selected_native_observation_binding(
+                .selected_execution_observation_binding(
                     BACKEND,
                     ObservationAction::TaskProtocol.as_str(),
                     &selected.token,
@@ -281,8 +281,8 @@ impl Scenario for WorkerDrainShutdown {
                 "fresh primary connection did not observe the exact BE's successful local drain: {during}"
             );
 
-            let endpoint = context.handle().native_be_control_endpoint(BACKEND)?;
-            let connector_control = context.handle().native_probe_connector(endpoint, mode)?;
+            let endpoint = context.handle().rpc_be_control_endpoint(BACKEND)?;
+            let connector_control = context.handle().rpc_probe_connector(endpoint, mode)?;
             let draining: proto::HeartbeatResponse = raw_unary(
                 connector_control,
                 HEARTBEAT_PATH,
@@ -293,11 +293,11 @@ impl Scenario for WorkerDrainShutdown {
             retain_heartbeat(context, "after", &draining)?;
             ensure!(
                 draining.descriptor == initial_heartbeat.descriptor,
-                "the still-connected Native Control endpoint changed its exact descriptor"
+                "the still-connected Control endpoint changed its exact descriptor"
             );
             ensure!(
                 draining.reported_state == proto::BackendReportedState::Draining as i32,
-                "the still-connected exact Native Control endpoint did not attest the same Worker drain"
+                "the still-connected exact Control endpoint did not attest the same Worker drain"
             );
             let draining_epoch = draining
                 .admission_epoch_capability
@@ -415,7 +415,7 @@ impl Scenario for WorkerDrainShutdown {
                 replacement_info["nodeId"] == initial["nodeId"]
                     && replacement_info["state"] == "ACTIVE"
                     && replacement_info["starting"] == false,
-                "new native process must restart the same installation: {replacement_info}"
+                "new BE process must restart the same installation: {replacement_info}"
             );
             let replacement_ids = [vec![replacement], live.to_vec()].concat();
             ensure!(

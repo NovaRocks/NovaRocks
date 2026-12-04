@@ -25,13 +25,13 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use novarocks_parser::ERROR_CODE_DESCRIPTORS as PARSER_ERROR_CODE_DESCRIPTORS;
-use novarocks_query_application::sql::dml_admission::DML_ADMISSION_ERROR_CODE_DESCRIPTORS;
-use novarocks_query_application::sql::property_admit::DDL_PROPERTY_ERROR_CODE_DESCRIPTORS;
-use novarocks_query_application::sql::session_admit::SESSION_ERROR_CODE_DESCRIPTORS;
-use novarocks_query_application::sql::table_procedure::TABLE_PROCEDURE_ERROR_CODE_DESCRIPTORS;
-use novarocks_query_application::sql::trino_admission::TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS;
+use novarocks_query::sql::dml_admission::DML_ADMISSION_ERROR_CODE_DESCRIPTORS;
+use novarocks_query::sql::property_admit::DDL_PROPERTY_ERROR_CODE_DESCRIPTORS;
+use novarocks_query::sql::session_admit::SESSION_ERROR_CODE_DESCRIPTORS;
+use novarocks_query::sql::table_procedure::TABLE_PROCEDURE_ERROR_CODE_DESCRIPTORS;
+use novarocks_query::sql::trino_admission::TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS;
 use novarocks_sql::analyze_error::ERROR_CODE_DESCRIPTORS as ANALYZE_ERROR_CODE_DESCRIPTORS;
+use novarocks_sql_parser::ERROR_CODE_DESCRIPTORS as PARSER_ERROR_CODE_DESCRIPTORS;
 use novarocks_user_error::{ErrorCodeDescriptor, ErrorCodeStatus, ErrorPhase};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -79,9 +79,8 @@ fn normalized_descriptors() -> Result<Vec<ErrorCodeDescriptor>, String> {
     descriptors.extend_from_slice(TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS);
     descriptors.extend_from_slice(DDL_PROPERTY_ERROR_CODE_DESCRIPTORS);
     descriptors.extend_from_slice(TABLE_PROCEDURE_ERROR_CODE_DESCRIPTORS);
-    descriptors.extend_from_slice(
-        novarocks_query_application::execution_error::EXECUTION_ERROR_CODE_DESCRIPTORS,
-    );
+    descriptors
+        .extend_from_slice(novarocks_query::execution_error::EXECUTION_ERROR_CODE_DESCRIPTORS);
     descriptors.sort_by_key(|descriptor| descriptor.code);
 
     let mut codes = HashSet::new();
@@ -101,7 +100,7 @@ fn normalized_descriptors() -> Result<Vec<ErrorCodeDescriptor>, String> {
 // historical EngineErrorCode spelling into the descriptor manifest. Ordinary
 // SQL code syntax and all other CamelCase identities remain unchanged.
 fn is_descriptor_identity(code: &str, phase: ErrorPhase) -> bool {
-    use novarocks_query_application::execution_error::{
+    use novarocks_query::execution_error::{
         UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR, execution_descriptor_for_code,
     };
     is_code(code)
@@ -289,7 +288,10 @@ fn parse_ledger(path: &Path) -> Result<BTreeMap<String, LedgerEntry>, String> {
         let extra = fields.next().is_some();
         if extra
             || (!is_code(code)
-                && code != novarocks_query_application::execution_error::UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR.code.as_str())
+                && code
+                    != novarocks_query::execution_error::UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR
+                        .code
+                        .as_str())
         {
             return Err(format!("invalid baseline ledger entry: {line}"));
         }
@@ -335,7 +337,7 @@ mod tests {
 
     #[test]
     fn only_registered_compiled_identity_bridges_manifest_and_ledger_syntax() {
-        use novarocks_query_application::execution_error::UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR;
+        use novarocks_query::execution_error::UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR;
         let code = UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR.code.as_str();
         assert_eq!(code, "UnsupportedCompiledShape");
         assert!(!is_code(code));

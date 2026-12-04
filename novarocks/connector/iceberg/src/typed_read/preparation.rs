@@ -98,9 +98,9 @@ impl std::fmt::Display for PreparationWatcherExitFailure {
     }
 }
 impl std::error::Error for PreparationWatcherExitFailure {}
-impl novarocks_failure_contract::FailureProjection for PreparationWatcherExitFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for PreparationWatcherExitFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
             Self::Join => 184,
             Self::Spawn => 185,
@@ -1515,7 +1515,7 @@ mod tests {
 
     #[tokio::test]
     async fn watcher_join_panic_is_nominal_cleanup_and_does_not_hide_later_work_failure() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         use novarocks_spi::connector::read_stack::{
             ConnectorOperationExit, ConnectorSourceExitProof, ConnectorSourceFailureEvent,
         };
@@ -1660,7 +1660,7 @@ mod tests {
     }
     #[tokio::test]
     async fn watcher_spawn_roles_publish_known_work_before_unknown_source_retirement_once() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         use novarocks_spi::connector::read_stack::{
             ConnectorSourceExitProof, ConnectorSourceFailureEvent,
         };

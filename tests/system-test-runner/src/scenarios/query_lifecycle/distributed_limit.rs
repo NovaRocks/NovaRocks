@@ -15,8 +15,8 @@
 
 use super::limit_zero::{FAULT, QueryRead, release_observed_then_clear};
 use super::*;
-use crate::scenarios::native_create_hold::{HeldCreate, HoldListener};
 use crate::scenarios::paimon::scan_statement_actor::combine;
+use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_SNAPSHOT, FE_FROZEN_LIMIT, ObservationAction, TASK_PREPARED_DOP, TASK_PREPARED_LIMIT,
     TASK_SPLIT_ASSIGNMENT_ACCEPTED,

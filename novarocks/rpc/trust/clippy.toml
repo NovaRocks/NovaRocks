@@ -1,0 +1,139 @@
+# Design: ADR-0218 (docs/adr/ADR-0218-work-credentials-and-credentialed-entries.md)
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+disallowed-methods = [
+    { path = "tokio::runtime::LocalRuntime::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+  # The Server resolves configuration sources before injecting trust material.
+  { path = "std::env::var", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::var_os", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::vars", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::vars_os", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::args", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::args_os", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::set_var", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::remove_var", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::current_dir", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::set_current_dir", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::current_exe", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::temp_dir", reason = "RPC trust receives Server-resolved material" },
+  { path = "std::env::home_dir", reason = "RPC trust receives Server-resolved material" },
+  # RPC trust owns no filesystem input or output.
+  { path = "std::fs::canonicalize", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::copy", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::create_dir", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::create_dir_all", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::DirBuilder::create", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::exists", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::hard_link", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::metadata", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::read", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::read_dir", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::read_link", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::read_to_string", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::remove_dir", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::remove_dir_all", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::remove_file", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::rename", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::set_permissions", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::symlink_metadata", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::write", reason = "RPC trust owns no filesystem input or output" },
+  # Tokio filesystem APIs are feature/platform gated; resolved calls stay denied.
+  { path = "tokio::fs::canonicalize", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::copy", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::create_dir", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::create_dir_all", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::DirBuilder::create", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::hard_link", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::metadata", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::read", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::read_dir", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::read_link", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::read_to_string", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::remove_dir", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::remove_dir_all", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::remove_file", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::rename", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::set_permissions", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::symlink", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::symlink_dir", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::symlink_file", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::symlink_metadata", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::try_exists", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::write", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  # RpcEndpointConnector owns connection establishment and trust policy.
+  { path = "tonic::transport::Endpoint::connect", reason = "use RpcEndpointConnector" },
+  { path = "tonic::transport::Endpoint::connect_lazy", reason = "use RpcEndpointConnector" },
+    { path = "tokio::task::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::runtime::Handle::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::runtime::Handle::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::runtime::Runtime::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::runtime::Runtime::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::runtime::LocalRuntime::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_blocking_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::JoinSet::spawn_local_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::LocalSet::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_blocking_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio::task::Builder::spawn_local_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_blocking_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::TaskTracker::spawn_local_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_blocking_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinMap::spawn_local_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_blocking_on", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::JoinQueue::spawn_local", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::LocalPoolHandle::spawn_pinned", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "tokio_util::task::LocalPoolHandle::spawn_pinned_by_idx", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "std::thread::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218." },
+    { path = "std::thread::Builder::spawn", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218." },
+    { path = "std::thread::Builder::spawn_unchecked", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218." },
+    { path = "hyper::rt::Executor::execute", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+    { path = "opendal::Execute::execute", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+]
+
+disallowed-types = [
+  { path = "std::fs::DirBuilder", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::File", reason = "RPC trust owns no filesystem input or output" },
+  { path = "std::fs::OpenOptions", reason = "RPC trust owns no filesystem input or output" },
+  { path = "tokio::fs::DirBuilder", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::File", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+  { path = "tokio::fs::OpenOptions", reason = "RPC trust owns no filesystem input or output", allow-invalid = true },
+    { path = "tokio::task::LocalSet", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
+]
+
+# Copy of the repository root threshold; Clippy reads only the nearest config.
+too-many-arguments-threshold = 10

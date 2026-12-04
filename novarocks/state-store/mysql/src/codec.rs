@@ -19,7 +19,7 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use novarocks_state_store_api::{AttemptId, Key, StateStoreError, StateStoreErrorKind};
+use novarocks_state_store::{AttemptId, Key, StateStoreError, StateStoreErrorKind};
 
 use crate::{MYSQL_MAX_ATTEMPT_ID_BYTES, MYSQL_MAX_KEY_BYTES, MYSQL_SCHEMA_VERSION};
 
@@ -193,10 +193,10 @@ mod tests {
         DurableCommitState, MYSQL_MAX_ATTEMPT_ID_BYTES, MYSQL_SCHEMA_VERSION, MysqlCodec,
         encode_attempt_id, redacted_identity_hash,
     };
-    use novarocks_state_store_api::StateStoreErrorKind;
+    use novarocks_state_store::StateStoreErrorKind;
 
     fn assert_corruption<T: std::fmt::Debug>(
-        result: Result<T, novarocks_state_store_api::StateStoreError>,
+        result: Result<T, novarocks_state_store::StateStoreError>,
     ) {
         assert_eq!(
             result
@@ -278,7 +278,7 @@ mod tests {
     /// The ledger key is the contract's fixed-width form, not `Display`.
     #[test]
     fn mysql_attempt_ledger_key_is_fixed_width_and_fits_the_commits_column() {
-        use novarocks_state_store_api::{
+        use novarocks_state_store::{
             AttemptId, AttemptSupervisor, InDoubtAdjudicator, StateStoreError as ApiError,
         };
         use std::num::NonZeroUsize;
@@ -290,14 +290,14 @@ mod tests {
         impl InDoubtAdjudicator for NeverAsked {
             async fn adjudicate(
                 &self,
-                _: novarocks_state_store_api::AttemptId,
-            ) -> Result<novarocks_state_store_api::AttemptOutcome, ApiError> {
+                _: novarocks_state_store::AttemptId,
+            ) -> Result<novarocks_state_store::AttemptOutcome, ApiError> {
                 unreachable!("codec test never adjudicates")
             }
 
             async fn release_evidence(
                 &self,
-                _: novarocks_state_store_api::AttemptId,
+                _: novarocks_state_store::AttemptId,
             ) -> Result<(), ApiError> {
                 unreachable!("codec test never releases")
             }

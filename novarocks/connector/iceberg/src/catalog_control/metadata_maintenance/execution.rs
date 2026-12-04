@@ -18,7 +18,7 @@
 //! Stable physical execution custody in the original adapter's active map.
 
 use super::*;
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

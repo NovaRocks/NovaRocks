@@ -28,7 +28,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Key, OriginalWriteTransaction, Precondition, StateStore, StateStoreError,
     StateStoreExecutionFailure, StateStoreLimits, Value, WriteTransaction,
 };

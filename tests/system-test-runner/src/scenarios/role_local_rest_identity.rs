@@ -113,7 +113,7 @@ impl Scenario for RoleLocalRestIdentity {
             )?,
         ];
         let mut launch = ScenarioLaunchConfig {
-            native_trust_fixture: novarocks_cluster_harness::NativeTrustFixture::pem_ip(),
+            rpc_trust_fixture: novarocks_cluster_harness::RpcTrustFixture::pem_ip(),
             ..Default::default()
         };
         install_role_local_catalogs(root, &mut launch, &catalogs)?;
@@ -140,7 +140,7 @@ impl Scenario for RoleLocalRestIdentity {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "role-local REST identity requires native 1FE+3BE"
+            "role-local REST identity requires 1FE+3BE"
         );
         let baseline = super::connector::resource_baseline(context)?;
         let mut session =

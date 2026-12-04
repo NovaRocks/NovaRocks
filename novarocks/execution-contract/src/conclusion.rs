@@ -130,7 +130,7 @@ pub enum TaskConclusionProposal<C> {
 
 // Shared source nodes must retain their custody independently of any Execution
 // wrapper. The neutral marker lives with those nodes, below role contracts.
-pub use novarocks_failure_contract::SourceRetentionCapability;
+pub use novarocks_failure_types::SourceRetentionCapability;
 
 /// One original local source and its inseparable, already funded custody.
 /// This is deliberately not Clone and cannot yield a bare owned cause.

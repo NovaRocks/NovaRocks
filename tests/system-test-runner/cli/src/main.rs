@@ -22,7 +22,7 @@ fn main() {
             version: env!("CARGO_PKG_VERSION"),
             source_commit: env!("NOVAROCKS_BUILDINFO_SOURCE_COMMIT"),
             explicit_identity: env!("NOVAROCKS_BUILDINFO_EXPLICIT_IDENTITY"),
-            native_build_identity: env!("NOVAROCKS_BUILDINFO_NATIVE_IDENTITY"),
+            build_identity: env!("NOVAROCKS_BUILDINFO_BUILD_IDENTITY"),
             short_version: env!("NOVAROCKS_BUILDINFO_SHORT_VERSION"),
             full_version: env!("NOVAROCKS_BUILDINFO_FULL_VERSION"),
             opt_level: env!("NOVAROCKS_BUILDINFO_PACKAGE_OPT_LEVEL"),

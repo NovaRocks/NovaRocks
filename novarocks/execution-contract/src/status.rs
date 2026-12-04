@@ -32,7 +32,7 @@ use crate::task_execution::domain::DomainVersion;
 use crate::task_execution::identity::{IdentityMismatch, TaskIdentity};
 
 /// Largest human-readable detail carried by a failure or rejection.
-pub const SAFE_DETAIL_MAX_BYTES: usize = novarocks_failure_contract::DIAGNOSTIC_MAX_BYTES;
+pub const SAFE_DETAIL_MAX_BYTES: usize = novarocks_failure_types::DIAGNOSTIC_MAX_BYTES;
 
 /// Largest structured field path carried by a validation failure.
 pub const SAFE_FIELD_PATH_MAX_BYTES: usize = 256;
@@ -189,7 +189,7 @@ impl SafeDetail {
     /// Formats directly into the diagnostic bound, without first allocating
     /// an unbounded rendering of a provider error or panic payload.
     pub fn truncating_display(value: impl fmt::Display) -> Self {
-        Self(novarocks_failure_contract::BoundedDetail::truncating_display(value).into_string())
+        Self(novarocks_failure_types::BoundedDetail::truncating_display(value).into_string())
     }
 
     pub fn as_str(&self) -> &str {

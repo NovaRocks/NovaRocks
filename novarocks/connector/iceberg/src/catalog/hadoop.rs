@@ -120,7 +120,7 @@ impl NovaRocksCatalog for NovaRocksHadoopCatalog {
         request: &novarocks_spi::connector::ConnectorRequestContext,
     ) -> Result<bool, ConnectorError> {
         self.client
-            .supports_native_update_install(metadata_location, request)
+            .supports_update_install(metadata_location, request)
             .map_err(|error| map_bounded_read_error(&error))
     }
 

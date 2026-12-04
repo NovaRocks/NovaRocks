@@ -36,7 +36,7 @@ pub enum CompileControlError {
     ResourceExhausted,
     /// An unmaskable refusal authored by the original caller control. The
     /// pure compiler keeps its cause/facts without acquiring runtime services.
-    Source(novarocks_failure_contract::SharedFailureCause),
+    Source(novarocks_failure_types::SharedFailureCause),
 }
 /// Semantic provenance captured from an actual compile-control error. This
 /// owns no originating error tree and is suitable for process-local history.
@@ -45,11 +45,11 @@ pub enum CompileControlProvenance {
     Cancelled,
     DeadlineExceeded,
     ResourceExhausted,
-    Source(novarocks_failure_contract::FailureFact),
+    Source(novarocks_failure_types::FailureFact),
 }
 impl CompileControlError {
     pub fn provenance(&self) -> CompileControlProvenance {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         match self {
             Self::Cancelled => CompileControlProvenance::Cancelled,
             Self::DeadlineExceeded => CompileControlProvenance::DeadlineExceeded,
@@ -67,8 +67,8 @@ impl CompileControlError {
             Self::Source(cause) => cause.detail(),
         }
     }
-    pub fn from_domain<E: novarocks_failure_contract::OuterFailureProjection>(cause: E) -> Self {
-        Self::Source(novarocks_failure_contract::SharedFailureCause::new(cause))
+    pub fn from_domain<E: novarocks_failure_types::OuterFailureProjection>(cause: E) -> Self {
+        Self::Source(novarocks_failure_types::SharedFailureCause::new(cause))
     }
     /// Attach an already admitted guard to this owner's direct shared source
     /// node. Value-only refusals return the same guard for their caller's
@@ -76,8 +76,8 @@ impl CompileControlError {
     /// independently shared resources inside an opaque source payload.
     pub fn try_retain_source_lifetime(
         &self,
-        custody: Box<dyn novarocks_failure_contract::SourceRetentionCapability>,
-    ) -> Result<(), Box<dyn novarocks_failure_contract::SourceRetentionCapability>> {
+        custody: Box<dyn novarocks_failure_types::SourceRetentionCapability>,
+    ) -> Result<(), Box<dyn novarocks_failure_types::SourceRetentionCapability>> {
         match self {
             Self::Source(source) => {
                 source.retain_source_lifetime(custody);
@@ -100,7 +100,7 @@ impl std::error::Error for CompileControlError {
         }
     }
 }
-impl novarocks_failure_contract::OuterFailureProjection for CompileControlError {}
+impl novarocks_failure_types::OuterFailureProjection for CompileControlError {}
 
 pub trait PureCompileControl: Send + Sync {
     /// `work_units` accounts completed bounded operations since the previous
@@ -358,7 +358,7 @@ mod tests {
 mod source_tests {
     use super::*;
     use crate::owned_resources::layout::LayoutResourceError;
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct SourceOwner {
         failure: CompileControlError,
@@ -518,7 +518,7 @@ mod first_cause_tests {
 #[cfg(test)]
 mod source_retention_tests {
     use super::CompileControlError;
-    use novarocks_failure_contract::{
+    use novarocks_failure_types::{
         FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause,
         SourceRetentionCapability, domain,
     };

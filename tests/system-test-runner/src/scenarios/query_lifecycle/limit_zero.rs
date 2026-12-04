@@ -14,7 +14,7 @@
 // under the License.
 
 use super::*;
-use crate::scenarios::native_create_hold::{HeldCreate, HoldListener};
+use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use std::time::Instant;
 
 pub(super) const FAULT: &str = "create-task-before-worker-hold";
@@ -51,7 +51,7 @@ impl Scenario for LimitZeroUnknownSender {
 
     fn launch_config(&self, _: &std::path::Path) -> Result<crate::scenario::ScenarioLaunchConfig> {
         Ok(crate::scenario::ScenarioLaunchConfig {
-            native_fault_proxies: CrossProcessNativeFaultProxyConfig {
+            fault_proxies: CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: (0..REQUIRED_BACKENDS)
                     .map(|index| (index, 64 * 1024))
                     .collect(),
@@ -218,7 +218,7 @@ fn run_fixture(
             "held Create process differs from frozen backend: {}",
             held[target_index].payload
         );
-        let proxy = context.handle().native_fault_proxy(target)?;
+        let proxy = context.handle().rpc_fault_proxy(target)?;
         proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Drop);
         proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Drop);
         proxy.disconnect_all();
@@ -456,7 +456,7 @@ impl Drop for QueryRead {
     }
 }
 
-struct RestoreProxy(novarocks_cluster_harness::native_fault_proxy::NativeFaultProxyControl);
+struct RestoreProxy(novarocks_cluster_harness::rpc_fault_proxy::RpcFaultProxyControl);
 impl Drop for RestoreProxy {
     fn drop(&mut self) {
         self.0

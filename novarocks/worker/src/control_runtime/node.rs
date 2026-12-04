@@ -40,7 +40,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::{ActorId, Generation, ReservationId, Tick};
 use novarocks_execution_contract::{ParticipationRef, ParticipationState, TaskOperationId};
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::{ControlCore, ControlEffect, ControlInput},
     lease::MonotonicInstant,
     participation::{ParticipationConfig, ParticipationCore},
@@ -112,7 +112,7 @@ pub(crate) enum NodeTaskReadHandle {
 pub(crate) enum NodeCancelHandle {
     Task(super::participation_host::TaskRequestHandle),
     Participation(super::participation_host::ParticipationRequestHandle),
-    Refused(novarocks_worker_protocol::participation::TaskControlRefusal),
+    Refused(novarocks_worker_decisions::participation::TaskControlRefusal),
 }
 pub(crate) enum NodeCreateHandle {
     Participation(super::participation_host::ParticipationRequestHandle),
@@ -212,7 +212,7 @@ impl NodeHostRefusal {
         }
     }
 }
-/// The original pre-R admission error after its rich input and Native
+/// The original pre-R admission error after its rich input and runtime
 /// responsibility have moved to the existing paid Root cleanup owner.
 /// This value contains no opaque capture, partial R or ingress responsibility.
 #[derive(Debug)]
@@ -327,7 +327,7 @@ impl WorkerNodeHost {
         participation: ParticipationRef,
         task: novarocks_execution_contract::TaskIdentity,
     ) -> Option<(
-        novarocks_worker_protocol::creation::PayloadId,
+        novarocks_worker_decisions::creation::PayloadId,
         Generation,
         bool,
         bool,
@@ -532,7 +532,7 @@ impl WorkerNodeHost {
         participation: ParticipationRef,
         work: novarocks_control_runtime_core::identity::ScopedWorkRef,
     ) -> Option<(
-        novarocks_worker_protocol::creation::RequestReplyTag,
+        novarocks_worker_decisions::creation::RequestReplyTag,
         novarocks_execution_contract::TaskIdentity,
         bool,
         bool,
@@ -547,8 +547,8 @@ impl WorkerNodeHost {
         self.actor_ids.next()
     }
 
-    pub(crate) fn next_payload(&self) -> novarocks_worker_protocol::creation::PayloadId {
-        novarocks_worker_protocol::creation::PayloadId(self.actor_ids.next().get())
+    pub(crate) fn next_payload(&self) -> novarocks_worker_decisions::creation::PayloadId {
+        novarocks_worker_decisions::creation::PayloadId(self.actor_ids.next().get())
     }
 
     pub(crate) fn admission_epoch_capability(
@@ -611,9 +611,9 @@ impl WorkerNodeHost {
         participation: ParticipationRef,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_protocol::participation::ParticipationCommand,
+        command: novarocks_worker_decisions::participation::ParticipationCommand,
     ) -> Result<NodeTaskReadHandle, NodeHostRefusal> {
-        use novarocks_worker_protocol::participation::ParticipationCommand;
+        use novarocks_worker_decisions::participation::ParticipationCommand;
         if !matches!(
             &command,
             ParticipationCommand::GetFinalInfo { .. }
@@ -707,7 +707,7 @@ impl WorkerNodeHost {
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> NodeRequestRefusal {
         // The caller releases its Participation guard before this Root handoff.
-        // Only the admitted original payload and Native responsibility move;
+        // Only the admitted original payload and runtime responsibility move;
         // no Root RPC, reply cell, or second R is created.
         match self
             .control
@@ -731,7 +731,7 @@ impl WorkerNodeHost {
         use super::participation_host::requests::ParticipationRequestError;
         // No Participation R exists on this exact permission refusal. Do not revive
         // admission or project OwnerFailed: only the paid process cleanup
-        // adopts the original rich input and Native arrival responsibility.
+        // adopts the original rich input and runtime arrival responsibility.
         if admission.partial.is_some()
             || !matches!(admission.error, ParticipationRequestError::AdmissionClosed)
         {
@@ -1111,7 +1111,7 @@ impl WorkerNodeHost {
         deadline: MonotonicInstant,
     ) -> Result<NodeCancelHandle, NodeRequestRefusal> {
         use super::participation_host::requests::ParticipationRequestError;
-        use novarocks_worker_protocol::participation::{ParticipationCommand, TaskControlRefusal};
+        use novarocks_worker_decisions::participation::{ParticipationCommand, TaskControlRefusal};
         let task = request.identity();
         let Some(participation) = self.directory.task_participation(task) else {
             return Ok(NodeCancelHandle::Refused(TaskControlRefusal::NotOwned));
@@ -1213,9 +1213,9 @@ impl WorkerNodeHost {
         participation: ParticipationRef,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_protocol::participation::ParticipationCommand,
+        command: novarocks_worker_decisions::participation::ParticipationCommand,
     ) -> Result<super::participation_host::TaskRequestHandle, NodeHostRefusal> {
-        use novarocks_worker_protocol::participation::ParticipationCommand;
+        use novarocks_worker_decisions::participation::ParticipationCommand;
         if !matches!(
             &command,
             ParticipationCommand::Cancel { .. }
@@ -1481,7 +1481,7 @@ impl WorkerNodeHost {
         operation: TaskOperationId,
         deadline: MonotonicInstant,
         generation: u64,
-        position: novarocks_worker_protocol::observation::CoveredSubscriptionRequest,
+        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
     ) -> Result<
         super::participation_host::requests::observation::ParticipationObservationStream,
         NodeHostRefusal,
@@ -1524,7 +1524,7 @@ impl WorkerNodeHost {
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_protocol::participation::ParticipationCommand,
+        command: novarocks_worker_decisions::participation::ParticipationCommand,
     ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
         self.submit_participation_selected(
             participation,
@@ -1542,11 +1542,11 @@ impl WorkerNodeHost {
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_protocol::participation::ParticipationCommand,
+        command: novarocks_worker_decisions::participation::ParticipationCommand,
     ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
         if !matches!(
             &command,
-            novarocks_worker_protocol::participation::ParticipationCommand::Renew { .. }
+            novarocks_worker_decisions::participation::ParticipationCommand::Renew { .. }
         ) {
             return Err(NodeHostRefusal::new(
                 "declared owner panic requires its original Renew",
@@ -1569,10 +1569,10 @@ impl WorkerNodeHost {
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_protocol::participation::ParticipationCommand,
+        command: novarocks_worker_decisions::participation::ParticipationCommand,
         _panic_on_renew: bool,
     ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
-        use novarocks_worker_protocol::participation::ParticipationCommand;
+        use novarocks_worker_decisions::participation::ParticipationCommand;
         if !matches!(
             &command,
             ParticipationCommand::Renew { .. }
@@ -1722,7 +1722,7 @@ impl WorkerNodeHost {
             );
             return match inspection {
                 Ok(handle) => {
-                    // The actual Native caller still owns this unadmitted
+                    // The actual RPC caller still owns this unadmitted
                     // carrier. Its foreign Drop runs after the owner unlocks.
                     drop(host);
                     drop(payload);
@@ -1915,7 +1915,7 @@ impl WorkerNodeHost {
         operation: TaskOperationId,
         deadline: MonotonicInstant,
         raw: novarocks_execution_contract::EstablishParticipation,
-        payload: novarocks_worker_protocol::creation::PayloadId,
+        payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<ControlRequestHandle, NodeHostRefusal> {
         let mut root = self.control.lock();
         let (input, handle) = match root.admit_establish_request(source, operation, deadline) {
@@ -2881,7 +2881,7 @@ pub(crate) struct PreparationFixtureInventory {
     pub lifecycle_ids: Vec<(
         crate::control_runtime_policy::TaskLifecycleInputKind,
         novarocks_control_runtime_core::identity::ScopedWorkRef,
-        novarocks_worker_protocol::proposal_summary::CutId,
+        novarocks_worker_decisions::proposal_summary::CutId,
         novarocks_control_runtime::exit_custody::ExitCustodyPhase,
     )>,
     pub settlement_work: Option<novarocks_control_runtime_core::identity::ScopedWorkRef>,

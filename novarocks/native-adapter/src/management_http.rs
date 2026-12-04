@@ -227,7 +227,7 @@ impl MetricsHttpServer {
     }
 
     fn close(&self) {
-        self.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+        self.begin_stop(crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT);
         self.work.close();
         self.shutdown_tx.send_modify(|state| state.closing = true);
     }

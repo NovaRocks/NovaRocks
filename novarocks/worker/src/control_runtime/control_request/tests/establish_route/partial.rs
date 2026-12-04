@@ -16,7 +16,7 @@
 // under the License.
 
 //! Paid metadata fixtures exercise actual partial route retirement. They do
-//! not stand in for Native materialization or a credential comparison source.
+//! not stand in for materialization or a credential comparison source.
 
 use super::*;
 use crate::control_runtime::establish_route::EstablishRouteError;

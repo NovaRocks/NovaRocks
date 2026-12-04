@@ -16,7 +16,7 @@
 // under the License.
 
 //! Existing scan SQL actors with an explicit statement submission gate.
-use super::super::native_sql_controls::SelectedStatement;
+use super::super::sql_execution_controls::SelectedStatement;
 use crate::{
     actors::sql::{SqlSession, StatementFailure, StatementResult},
     scenario::ScenarioContext,

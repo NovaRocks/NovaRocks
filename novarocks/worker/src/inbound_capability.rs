@@ -142,7 +142,7 @@ pub struct TaskInboundCapabilities {
     state: Mutex<TaskInboundCapabilityState>,
 }
 
-use novarocks_worker_protocol::inbound_cost::RetainedInboundRecord;
+use novarocks_worker_decisions::inbound_cost::RetainedInboundRecord;
 
 /// Exact record count and documented structural estimate, never actual heap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

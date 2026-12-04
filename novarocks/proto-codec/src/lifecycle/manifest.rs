@@ -1,4 +1,4 @@
-//! Validated, role-neutral values a native query addresses a backend with.
+//! Validated, role-neutral values a query addresses a backend with.
 //!
 //! `QueryControlEndpoint` is the endpoint half of a backend descriptor;
 //! `RuntimeFilterContribution` is the runtime-filter installation a query
@@ -6,7 +6,7 @@
 //! named for.
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueryControlEndpoint {
@@ -101,7 +101,7 @@ fn invalid(path: FieldPath, detail: impl Into<String>) -> ProtocolError {
 mod tests {
     use super::{QueryControlEndpoint, RuntimeFilterContribution};
     use crate::ProtocolErrorKind;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
 
     #[test]
     fn endpoint_rejects_every_unaddressable_value() {

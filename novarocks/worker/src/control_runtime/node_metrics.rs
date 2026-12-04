@@ -35,8 +35,8 @@ pub use novarocks_control_runtime_core::mailbox::InputClass as WorkerRuntimeInpu
 pub(crate) struct ControlAdmissionProjection {
     pub epoch: novarocks_execution_contract::AdmissionEpochCapability,
     pub logical_live_grants: usize,
-    pub admission_retention: novarocks_worker_protocol::admission::AdmissionRetentionInventory,
-    pub control_retention: novarocks_worker_protocol::control::ControlRetentionInventory,
+    pub admission_retention: novarocks_worker_decisions::admission::AdmissionRetentionInventory,
+    pub control_retention: novarocks_worker_decisions::control::ControlRetentionInventory,
 }
 
 /// Issued/redeemed grants remain logical-live until Core commits their terminal
@@ -241,6 +241,6 @@ impl WorkerParticipationRetentionSnapshot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkerProtocolRetentionSnapshot {
     pub participations: WorkerParticipationRetentionSnapshot,
-    pub admission: novarocks_worker_protocol::admission::AdmissionRetentionInventory,
-    pub control: novarocks_worker_protocol::control::ControlRetentionInventory,
+    pub admission: novarocks_worker_decisions::admission::AdmissionRetentionInventory,
+    pub control: novarocks_worker_decisions::control::ControlRetentionInventory,
 }

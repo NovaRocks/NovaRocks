@@ -1,0 +1,21 @@
+[package]
+name = "novarocks-table-maintenance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-failure-types.workspace = true
+novarocks-type-contract.workspace = true
+novarocks-coordination-types.workspace = true
+novarocks-query.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

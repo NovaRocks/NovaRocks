@@ -39,15 +39,15 @@ use novarocks_execution::runtime::task::io::{
     RootProducerState, RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoError,
     TaskIoErrorKind, TaskIoOperation,
 };
-use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+use novarocks_execution_contract::result_support::ResultSupportGeometry;
 use novarocks_execution_contract::root_lifetime::RootRetentionClose;
 use novarocks_memory::LaneShards;
-use novarocks_result_contract::{
-    BorrowedScalarLeaf, DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain,
-    RootContractError, RootOutputKind, RootProfileV1, ScalarLeafCursor,
-};
 use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderTurn, RenderTurnStatus,
+};
+use novarocks_result_types::{
+    BorrowedScalarLeaf, DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain,
+    RootContractError, RootOutputKind, RootProfileV1, ScalarLeafCursor,
 };
 use novarocks_worker::root_result_channel::{
     RootMetadataReservation, RootProducerExit, RootResultChannel, RootSegmentBuilder,
@@ -61,8 +61,8 @@ use crate::root_producer_pool::{
 };
 pub use crate::root_producer_pool::{RootProducerLimits, RootProducerPool};
 
-use crate::root_scalar_container_codec::{NativeScalarContainerEncoder, is_container};
-use crate::root_scalar_leaf_codec::{NativeScalarLeafEncoder, ScalarSchemaOwner};
+use crate::root_scalar_container_codec::{RpcScalarContainerEncoder, is_container};
+use crate::root_scalar_leaf_codec::{RpcScalarLeafEncoder, ScalarSchemaOwner};
 use crate::root_statistics_codec::{
     StatisticsArtifactEncoder, StatisticsCodecStatus, StatisticsCodecTotals,
 };
@@ -155,7 +155,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RootSessionFai
         };
         let fact = FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         );
         if matches!(
             self,
@@ -189,8 +189,8 @@ enum InputEncoder {
     Statistics(Box<StatisticsArtifactEncoder>),
     WriteCommit(Box<WriteCommitEncoder>),
     DeleteVerification([u8; DeleteVerificationCounts::RECEIPT_BYTES]),
-    ScalarLeaf(Box<NativeScalarLeafEncoder>),
-    ScalarContainer(Box<NativeScalarContainerEncoder>),
+    ScalarLeaf(Box<RpcScalarLeafEncoder>),
+    ScalarContainer(Box<RpcScalarContainerEncoder>),
     /// A schema-validated empty container batch: no record, no row.
     ScalarEmpty,
 }
@@ -625,7 +625,7 @@ struct RootSessionState {
     after_cleanup_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     _metadata: Arc<RootMetadataReservation>,
 }
-pub struct NativeRootResultSession {
+pub struct RpcRootResultSession {
     shared: Arc<RootSessionState>,
     _registration: RootProducerRegistration,
     _wake_subscription: ObserverSubscription,
@@ -635,7 +635,7 @@ pub struct NativeRootResultSession {
 
 // The pool owns this work independently of the externally retained facade.
 // The facade's guard only requests cancellation; it never publishes exit.
-struct NativeRootWork {
+struct RpcRootWork {
     shared: Arc<RootSessionState>,
     observation: LaneShards,
 }
@@ -719,14 +719,14 @@ pub(crate) fn turn_has_published_end(turn: RootProducerTurn, end_sequence: Optio
     turn == RootProducerTurn::Complete && end_sequence.is_some()
 }
 
-struct NativeRootPreparationChild {
+struct RpcRootPreparationChild {
     authority: RootInputAuthority,
     observation: RootProducerExitObservation,
     preparation_cleared: AtomicBool,
     wake: RootProducerWake,
     readiness: std::task::Waker,
 }
-impl novarocks_worker::TaskPreparationChild for NativeRootPreparationChild {
+impl novarocks_worker::TaskPreparationChild for RpcRootPreparationChild {
     fn request_rollback(&self) {
         let _ = self.wake.request_cancel();
     }
@@ -764,13 +764,13 @@ impl novarocks_worker::TaskPreparationChild for NativeRootPreparationChild {
         }
     }
 }
-impl NativeRootResultSession {
+impl RpcRootResultSession {
     pub(crate) fn try_open_prepared(
         channel: Arc<RootResultChannel>,
         pool: &Arc<RootProducerPool>,
         preparation: &novarocks_worker::TaskPreparationContext,
         preparation_child: &Arc<
-            crate::backend_task_execution::prepared_owner::NativePreparationChild,
+            crate::backend_task_execution::prepared_owner::BackendPreparationChild,
         >,
         observation: &LaneShards,
     ) -> Result<Arc<Self>, TaskIoError> {
@@ -797,7 +797,7 @@ impl NativeRootResultSession {
         channel: Arc<RootResultChannel>,
         pool: &Arc<RootProducerPool>,
         failure_reporter: RootFailureReporter,
-        preparation: &Arc<crate::backend_task_execution::prepared_owner::NativePreparationChild>,
+        preparation: &Arc<crate::backend_task_execution::prepared_owner::BackendPreparationChild>,
         readiness: std::task::Waker,
         observation: &LaneShards,
     ) -> Result<Arc<Self>, TaskIoError> {
@@ -822,8 +822,8 @@ impl NativeRootResultSession {
         }
         let metadata_bytes = arc::<Self>()
             + arc::<RootSessionState>()
-            + arc::<NativeRootWork>()
-            + arc::<NativeRootPreparationChild>()
+            + arc::<RpcRootWork>()
+            + arc::<RpcRootPreparationChild>()
             + root_exit_metadata_bytes(ROOT_CLEANUP).map_err(|source| {
                 io_error(RootProducerReserveFailure::Layout {
                     steps: ROOT_CLEANUP_PHASES.len(),
@@ -831,7 +831,7 @@ impl NativeRootResultSession {
                 })
             })?
             + novarocks_execution::exec::operators::RootResultSinkFactory::metadata_capacity_bytes(
-                NativeResultSupportGeometry::V1.root_maximum_root_drivers as usize,
+                ResultSupportGeometry::V1.root_maximum_root_drivers as usize,
             )
             .map_err(io_error)?
             + RootInputAuthority::initial_backing_bytes()
@@ -863,7 +863,7 @@ impl NativeRootResultSession {
             )?;
             {
                 let mut child: Option<Arc<dyn novarocks_worker::TaskPreparationChild>> =
-                    Some(Arc::new(NativeRootPreparationChild {
+                    Some(Arc::new(RpcRootPreparationChild {
                         authority: authority.clone(),
                         observation: exit.clone(),
                         preparation_cleared: AtomicBool::new(false),
@@ -874,7 +874,7 @@ impl NativeRootResultSession {
             }
             let exit_observable = Arc::new(
                 Observable::try_bounded_retained(
-                    NativeResultSupportGeometry::V1.root_maximum_root_drivers as usize,
+                    ResultSupportGeometry::V1.root_maximum_root_drivers as usize,
                     Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
                 )
                 .map_err(io_error)?,
@@ -930,7 +930,7 @@ impl NativeRootResultSession {
                     Arc::clone(&shared._metadata) as Arc<dyn std::any::Any + Send + Sync>,
                 )
                 .map_err(io_error)?;
-            let work = Arc::new(NativeRootWork {
+            let work = Arc::new(RpcRootWork {
                 shared: shared.clone(),
                 observation: observation.clone(),
             }) as Arc<dyn RootProducerJob>;
@@ -1234,7 +1234,7 @@ impl RootSessionState {
                 return Ok(RootProducerTurn::Yielded);
             }
             if input.encoder.is_none() {
-                let capacity = NativeResultSupportGeometry::V1.root_scratch_capacity_bytes as usize;
+                let capacity = ResultSupportGeometry::V1.root_scratch_capacity_bytes as usize;
                 let credit = match self.channel.try_reserve(capacity) {
                     Ok(ResultWriteAdmission::Granted(credit)) => credit,
                     Ok(ResultWriteAdmission::Blocked) => return Ok(RootProducerTurn::Blocked),
@@ -1413,10 +1413,10 @@ impl RootSessionState {
                     .run_precredited(|| {
                         if is_container(schema.field()) {
                             if rows == 0 {
-                                NativeScalarContainerEncoder::validate_empty(input.chunk(), schema)
+                                RpcScalarContainerEncoder::validate_empty(input.chunk(), schema)
                                     .map(|()| InputEncoder::ScalarEmpty)
                             } else {
-                                NativeScalarContainerEncoder::try_encode(
+                                RpcScalarContainerEncoder::try_encode(
                                     input.chunk(),
                                     schema,
                                     capacity,
@@ -1427,13 +1427,13 @@ impl RootSessionState {
                             ScalarSchemaOwner::try_from_contract(Arc::clone(&self.spec().contract))
                                 .and_then(|owner| {
                                     if rows == 0 {
-                                        NativeScalarLeafEncoder::try_validate_empty(
+                                        RpcScalarLeafEncoder::try_validate_empty(
                                             input.chunk(),
                                             owner,
                                             capacity,
                                         )
                                     } else {
-                                        NativeScalarLeafEncoder::try_begin(
+                                        RpcScalarLeafEncoder::try_begin(
                                             input.chunk(),
                                             owner,
                                             capacity,
@@ -1572,7 +1572,7 @@ impl RootSessionState {
         Ok(RootProducerTurn::Complete)
     }
 }
-impl RootResultSession for NativeRootResultSession {
+impl RootResultSession for RpcRootResultSession {
     fn precredited_observation(&self) -> Option<&LaneShards> {
         self.shared.channel.precredited_observation()
     }
@@ -1649,7 +1649,7 @@ impl RootResultSession for NativeRootResultSession {
         {
             novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
         } else {
-            NativeResultSupportGeometry::V1.root_original_input_backing_capacity_bytes as usize
+            ResultSupportGeometry::V1.root_original_input_backing_capacity_bytes as usize
         };
         if let Err(error) = borrowed_root_chunk_storage(
             original.chunk(),
@@ -1744,7 +1744,7 @@ impl RootResultSession for NativeRootResultSession {
         let _ = self.shared.wake.request_cancel();
     }
 }
-impl RootProducerJob for NativeRootWork {
+impl RootProducerJob for RpcRootWork {
     fn memory_observation(&self) -> &LaneShards {
         &self.observation
     }
@@ -1913,7 +1913,7 @@ impl RootSessionState {
                     {
                         let _removed = removed;
                     }
-                    // The permit receipt precedes reopening this Native slot.
+                    // The permit receipt precedes reopening this RPC slot.
                     self.authority.notify_readiness();
                 }
                 RootCleanupProgress::Exited
@@ -2082,7 +2082,7 @@ pub(crate) mod terminal_observation_tests {
     use arrow::datatypes::DataType;
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
     use novarocks_execution_contract::TaskIdentity;
-    use novarocks_result_contract::{RootOutputContract, RootProfileId};
+    use novarocks_result_types::{RootOutputContract, RootProfileId};
     use novarocks_types::arrow_metadata_owner::{
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
     };
@@ -2095,7 +2095,7 @@ pub(crate) mod terminal_observation_tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     use crate::backend_task_execution::tests::node_fixture::{
-        NativeNodeFixture, await_original, factory_from_host,
+        RpcNodeFixture, await_original, factory_from_host,
     };
     use novarocks_execution::runtime::task_control::TaskExecutionControl;
     use novarocks_execution_contract::{
@@ -2138,7 +2138,7 @@ pub(crate) mod terminal_observation_tests {
             use novarocks_execution_contract::failure::*;
             FailureFact::new(
                 FailureClass::Control,
-                FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(60046).unwrap()),
+                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60046).unwrap()),
             )
         }
     }
@@ -2208,7 +2208,7 @@ pub(crate) mod terminal_observation_tests {
         }
     }
     pub(crate) struct OriginalRootNode {
-        node: Mutex<Option<NativeNodeFixture>>,
+        node: Mutex<Option<RpcNodeFixture>>,
         participation: ParticipationRef,
         task: TaskIdentity,
         release: Arc<(Mutex<bool>, Condvar)>,
@@ -2287,7 +2287,7 @@ pub(crate) mod terminal_observation_tests {
             novarocks_types::FrontendProcessId::new_v7(),
             task.backend_process_id(),
         );
-        let node = NativeNodeFixture::start(
+        let node = RpcNodeFixture::start(
             task.backend_process_id(),
             factory_from_host(Arc::new(RootParticipationHost)),
             execution,
@@ -2347,7 +2347,7 @@ pub(crate) mod terminal_observation_tests {
         limits: WorkerResultRetainedLimits,
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
         observation: &LaneShards,
-    ) -> Result<Arc<NativeRootResultSession>, TaskIoError> {
+    ) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
         open_root_in_preparation_with_work(
             preparation,
             pool,
@@ -2370,9 +2370,9 @@ pub(crate) mod terminal_observation_tests {
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
         observation: &LaneShards,
         binding: Option<&novarocks_execution::runtime::query_memory::QueryMemoryBinding>,
-    ) -> Result<Arc<NativeRootResultSession>, TaskIoError> {
+    ) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
         let child =
-            crate::backend_task_execution::prepared_owner::NativePreparationChild::register(
+            crate::backend_task_execution::prepared_owner::BackendPreparationChild::register(
                 preparation,
                 health.clone(),
             )
@@ -2381,7 +2381,7 @@ pub(crate) mod terminal_observation_tests {
         let open = || {
             let channel = match RootResultChannel::try_open_with_work(
             spec, budget, limits, health,
-            crate::backend_task_execution::prepared_owner::NativePreparationChild::root_birth_metadata_bytes(),
+            crate::backend_task_execution::prepared_owner::BackendPreparationChild::root_birth_metadata_bytes(),
                 crate::root_result_reader::precredited_root_send_metadata_bytes(),
             binding,
         ) {
@@ -2392,7 +2392,7 @@ pub(crate) mod terminal_observation_tests {
             channel
                 .bind_preparation_exit_waker(preparation.readiness_waker())
                 .unwrap_or_else(|_| panic!("one original Root exit waker"));
-            let result = NativeRootResultSession::try_open_prepared(
+            let result = RpcRootResultSession::try_open_prepared(
                 channel.clone(),
                 pool,
                 preparation,
@@ -2407,7 +2407,7 @@ pub(crate) mod terminal_observation_tests {
         let Some(work) = binding.and_then(|binding| binding.delivery_account()) else {
             return open();
         };
-        // Native preparation enters the Work scope. Root's fixed layout
+        // RPC preparation enters the Work scope. Root's fixed layout
         // allocation still uses its explicitly funded backing inside it.
         let result = work.run_work_scope(open).unwrap();
         if result.is_ok() {
@@ -2476,7 +2476,7 @@ pub(crate) mod terminal_observation_tests {
         }
     }
 
-    // Occupies the one real CPU worker. The native session still owns its
+    // Occupies the one real CPU worker. The RPC session still owns its
     // admitted input and producer guard; its turn cannot exit until release.
     struct GatedTurn {
         state: Mutex<(bool, bool)>,
@@ -2527,7 +2527,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     struct Fixture {
-        session: Arc<NativeRootResultSession>,
+        session: Arc<RpcRootResultSession>,
         pool: Arc<RootProducerPool>,
         blocker: Option<(Arc<GatedTurn>, RootProducerRegistration)>,
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
@@ -2613,7 +2613,7 @@ pub(crate) mod terminal_observation_tests {
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "native Root did not reach its real exit; observed={observed:?}"
+                    "Root did not reach its real exit; observed={observed:?}"
                 );
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -2644,7 +2644,7 @@ pub(crate) mod terminal_observation_tests {
                     .unwrap();
             let RootInputAdmission::Granted(permit) = self.session.try_acquire_input().unwrap()
             else {
-                panic!("the actual native Root must admit its original input");
+                panic!("the actual Root must admit its original input");
             };
             {
                 let mut submitted = Some(
@@ -2693,7 +2693,7 @@ pub(crate) mod terminal_observation_tests {
         )
     }
     fn root_control_lifetime(
-        session: &NativeRootResultSession,
+        session: &RpcRootResultSession,
     ) -> Weak<novarocks_execution::runtime::task_control::TaskExecutionControl> {
         Arc::downgrade(
             session
@@ -2778,7 +2778,7 @@ pub(crate) mod terminal_observation_tests {
         }
     }
 
-    // Runtime-origin reentry is covered by the actual adopted Native scalar
+    // Runtime-origin reentry is covered by the actual adopted scalar
     // codec case in execution_host::tests. A paused preparation has not yet
     // produced the real runtime/finisher cut that adjudicates that origin.
 
@@ -2832,12 +2832,12 @@ pub(crate) mod terminal_observation_tests {
                 channel.spec().task
             );
             let child =
-                crate::backend_task_execution::prepared_owner::NativePreparationChild::register(
+                crate::backend_task_execution::prepared_owner::BackendPreparationChild::register(
                     preparation,
                     pool.execution_health(),
                 )
                 .unwrap();
-            let error = NativeRootResultSession::try_open_prepared(
+            let error = RpcRootResultSession::try_open_prepared(
                 channel,
                 &pool,
                 preparation,
@@ -2958,7 +2958,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_finish_wakes_before_a_queued_worker_can_retire_registration() {
+    fn rpc_root_finish_wakes_before_a_queued_worker_can_retire_registration() {
         let fixture = Fixture::new(true);
         fixture.submit();
         let entry = Arc::new(GatedTurn {
@@ -3026,7 +3026,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_finish_preserves_a_real_pool_shutdown_error() {
+    fn rpc_root_finish_preserves_a_real_pool_shutdown_error() {
         let fixture = Fixture::new(true);
         fixture.submit();
         let pool = Arc::downgrade(&fixture.pool);
@@ -3060,7 +3060,7 @@ pub(crate) mod terminal_observation_tests {
         assert_eq!(error.failure_fact().class(), FailureClass::Control);
         assert_eq!(
             error.failure_fact().reason().domain(),
-            novarocks_execution_contract::failure::domain::NATIVE.get()
+            novarocks_execution_contract::failure::domain::RPC.get()
         );
         assert_eq!(error.failure_fact().reason().code(), 601);
         let mut source = std::error::Error::source(&error);
@@ -3081,7 +3081,7 @@ pub(crate) mod terminal_observation_tests {
         assert_eq!(
             fixture.session.producer_exit_progress(),
             RootWorkExitProgress::Pending,
-            "the admitted native work cannot exit behind the blocked real worker"
+            "the admitted work cannot exit behind the blocked real worker"
         );
         // Shutdown only requests cancellation. The one worker is still in
         // this fixture's turn and cannot execute that request until released.
@@ -3099,7 +3099,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_normal_end_observes_once_after_exit_and_late_abort_cannot_replace_it() {
+    fn rpc_root_normal_end_observes_once_after_exit_and_late_abort_cannot_replace_it() {
         let fixture = Fixture::new(false);
         fixture.submit();
         fixture.session.finish_input().unwrap();
@@ -3139,7 +3139,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_published_end_wakeup_panic_keeps_normal_end_and_channel_metadata_custody() {
+    fn rpc_root_published_end_wakeup_panic_keeps_normal_end_and_channel_metadata_custody() {
         if !crate::root_unknown_test::enter() {
             return;
         }
@@ -3239,7 +3239,7 @@ pub(crate) mod terminal_observation_tests {
         );
         assert!(
             state.cleanup_failure.is_none(),
-            "channel metadata health is not a fabricated Native cleanup failure"
+            "channel metadata health is not a fabricated Cleanup failure"
         );
         assert!(state.input.is_none());
         assert!(state.builder.is_none());
@@ -3273,7 +3273,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_cold_installed_runtime_cancel_observes_exactly_one_abort() {
+    fn rpc_root_cold_installed_runtime_cancel_observes_exactly_one_abort() {
         let fixture = Fixture::new(false);
         assert!(fixture.session.state().producer.is_none());
         assert_eq!(
@@ -3320,7 +3320,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_live_cancel_or_failure_observes_only_after_real_pool_exit() {
+    fn rpc_root_live_cancel_or_failure_observes_only_after_real_pool_exit() {
         for reason in [
             ResultAbort::Cancelled("live root deadline".into()),
             ResultAbort::Failed("live root failure".into()),
@@ -3384,7 +3384,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_prepare_rollback_and_never_started_do_not_publish_runtime_terminal() {
+    fn rpc_root_prepare_rollback_and_never_started_do_not_publish_runtime_terminal() {
         for reason in [ResultAbort::PrepareRollback, ResultAbort::NeverStarted] {
             let fixture = Fixture::new(false);
             fixture.session.abort(reason);
@@ -3447,7 +3447,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_root_real_hook_capture_drop_failure_is_unresolved_after_independent_cleanup() {
+    fn rpc_root_real_hook_capture_drop_failure_is_unresolved_after_independent_cleanup() {
         if !crate::root_unknown_test::enter() {
             return;
         }
@@ -3512,7 +3512,7 @@ pub(crate) mod terminal_observation_tests {
         crate::root_unknown_test::complete_and_abort();
     }
     // Insert these items inside terminal_observation_tests. The existing Fixture,
-    // GatedTurn and real NativeRootResultSession/RootProducerPool are reused.
+    // GatedTurn and real RpcRootResultSession/RootProducerPool are reused.
 
     struct InputBacking {
         values: Box<[i64]>,
@@ -3716,7 +3716,7 @@ pub(crate) mod terminal_observation_tests {
         fixture: &Fixture,
         budget: &Arc<ResultRetainedBudget>,
         limits: WorkerResultRetainedLimits,
-    ) -> Arc<NativeRootResultSession> {
+    ) -> Arc<RpcRootResultSession> {
         let task = root_task();
         let pool = fixture.pool.clone();
         let budget = budget.clone();
@@ -3783,18 +3783,18 @@ pub(crate) mod terminal_observation_tests {
         while !observed() {
             assert!(
                 Instant::now() < deadline,
-                "actual Native input resource fact did not arrive"
+                "actual Input resource fact did not arrive"
             );
             std::thread::yield_now();
         }
     }
 
     #[tokio::test]
-    async fn native_client_root_preserves_the_explicit_frozen_trino_presentation() {
+    async fn rpc_client_root_preserves_the_explicit_frozen_trino_presentation() {
         use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
-        use novarocks_result_contract::{
-            ClientPresentationFamily, ClientRenderSchema, NativeRenderType, RenderColumn,
-            RenderField, RenderPresentation,
+        use novarocks_result_types::{
+            ClientPresentationFamily, ClientRenderSchema, RenderColumn, RenderField,
+            RenderPresentation, RenderType,
         };
         for (family, presentation, expected) in [(
             ClientPresentationFamily::TrinoJson(Default::default()),
@@ -3809,7 +3809,7 @@ pub(crate) mod terminal_observation_tests {
                         source_slot: Some(1),
                         name: "value".into(),
                         field: RenderField {
-                            native_type: NativeRenderType::SignedInteger(64),
+                            render_type: RenderType::SignedInteger(64),
                             presentation,
                             nullable: false,
                         },
@@ -3860,21 +3860,21 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_chunk_unknown_exit_keeps_funding_and_allows_accepted_sibling_exit() {
+    fn rpc_chunk_unknown_exit_keeps_funding_and_allows_accepted_sibling_exit() {
         if !crate::root_unknown_test::enter() {
             return;
         }
 
-        use novarocks_result_contract::{
-            ClientRenderSchema, NativeRenderType, RenderColumn, RenderField, RenderPresentation,
+        use novarocks_result_types::{
+            ClientRenderSchema, RenderColumn, RenderField, RenderPresentation, RenderType,
         };
         let mut unknown_owners = Vec::new();
         for client in [false, true] {
             let output = if client {
                 FrozenRootOutput::ClientRows(
                     ClientRenderSchema::try_new(
-                        novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                            novarocks_result_contract::TrinoJsonFacts {
+                        novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                            novarocks_result_types::TrinoJsonFacts {
                                 parametric_datetime: true,
                                 parametric_interval: false,
                                 variant: true,
@@ -3887,7 +3887,7 @@ pub(crate) mod terminal_observation_tests {
                             source_slot: Some(1),
                             name: "value".into(),
                             field: RenderField {
-                                native_type: NativeRenderType::SignedInteger(64),
+                                render_type: RenderType::SignedInteger(64),
                                 presentation: RenderPresentation::TrinoValue,
                                 nullable: false,
                             },
@@ -3918,7 +3918,7 @@ pub(crate) mod terminal_observation_tests {
             fixture.session.submit_input(&mut submitted).unwrap();
             assert!(
                 submitted.is_none(),
-                "the Native work accepted the original named slot"
+                "the Work accepted the original named slot"
             );
             allocation.armed.store(true, Ordering::SeqCst);
             safe.finish_input().unwrap();
@@ -4006,7 +4006,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[test]
-    fn native_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants() {
+    fn rpc_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants() {
         use novarocks_execution_contract::failure::{FailureFact, FailureProjection};
         enum Reentry {
             Blocked(bool),
@@ -4307,7 +4307,7 @@ pub(crate) mod terminal_observation_tests {
         let should_panic = Arc::clone(&armed);
         let payload_drops = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::clone(&payload_drops);
-        // Native already owns the other bounded channel callback. This one
+        // RPC already owns the other bounded channel callback. This one
         // faults the channel notification nested in real credit retirement.
         // Its opaque custody is independent of the original input grant.
         let subscription = fixture

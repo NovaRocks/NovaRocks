@@ -20,7 +20,7 @@
 
 use super::{DataSizeProperty, ExtraPropertyWrite};
 use crate::iceberg::spec::{DataFileFormat, TableProperties};
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPropertyChange,
     DdlPropertyChange, DdlPropertyValue,

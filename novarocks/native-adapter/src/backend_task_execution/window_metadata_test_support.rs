@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Capture actual original Window schemas through the sealed Native host.
+//! Capture actual original Window schemas through the sealed RPC host.
 //! Each record is one real builder occurrence, not the production last journal.
 use super::{
     CompiledTaskProgram,
@@ -79,14 +79,11 @@ impl CompiledSchemaPreparationScope for Capture<'_, '_> {
         layout: &StaticLayout,
         body: &mut dyn FnMut() -> ExecutionResult<()>,
     ) -> ExecutionResult<()> {
-        let source =
-            self.prepared
-                .native_metadata_loan()
-                .ok_or(PreparationMetadataFailure::Request(
-                    MetadataRequestError::SourceModel(
-                        "Window GLOBAL fixture requires the actual native interpreter output",
-                    ),
-                ))?;
+        let source = self.prepared.rpc_metadata_loan().ok_or(
+            PreparationMetadataFailure::Request(MetadataRequestError::SourceModel(
+                "Window GLOBAL fixture requires the actual compiled package interpreter output",
+            )),
+        )?;
         let mut journal = ProjectMetadataJournal::default();
         CompiledProjectMetadataHost::new(
             source,

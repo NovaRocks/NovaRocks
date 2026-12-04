@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Independent Trino literals over the unchanged Native Root protocol.
+//! Independent Trino literals over the unchanged Root protocol.
 //! The caller supplies an independently installed exact Root and retains the
 //! actual held original response/actor under this same capture deadline.
 use super::result_delivery::root_census;
@@ -24,8 +24,8 @@ use super::result_delivery_root_protocol::probe;
 use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
 use novarocks_execution_contract::{TaskIdentity, root_result::RootReadOutcome};
-use novarocks_proto_models::{novarocks as proto, result as result_proto};
-use novarocks_result_contract::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
+use novarocks_proto::{novarocks as proto, result as result_proto};
+use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,12 +219,7 @@ pub(super) fn installed_root_protocol(
                 && census["sealed"] == 0
                 && census["ends_acknowledged"] == u64::from(retired)
                 && census["data_positions"] == if retired { 0 } else { 2 }
-                && census["payload_bytes"]
-                    == if retired {
-                        0
-                    } else {
-                        shape.native_bytes() as u64
-                    },
+                && census["payload_bytes"] == if retired { 0 } else { shape.bytes() as u64 },
             "Root ownership changed outside its proven ACK frontier"
         );
         std::fs::write(

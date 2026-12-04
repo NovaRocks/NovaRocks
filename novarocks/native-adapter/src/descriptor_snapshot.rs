@@ -23,14 +23,14 @@ use novarocks_types::SlotId;
 
 #[allow(
     dead_code,
-    reason = "Descriptor snapshots are consumed by native plan decode targets outside the backend lib test configuration."
+    reason = "Descriptor snapshots are consumed by compiled plan decode targets outside the backend lib test configuration."
 )]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct IcebergTableLocationMap(HashMap<i64, String>);
 
 #[allow(
     dead_code,
-    reason = "Descriptor snapshots are consumed by native plan decode targets outside the backend lib test configuration."
+    reason = "Descriptor snapshots are consumed by compiled plan decode targets outside the backend lib test configuration."
 )]
 impl IcebergTableLocationMap {
     pub fn from_snapshot(snapshot: &DescriptorSnapshot) -> Self {
@@ -53,7 +53,7 @@ impl IcebergTableLocationMap {
 
 #[allow(
     dead_code,
-    reason = "Logical descriptor types are retained for native plan decode targets outside the backend lib test configuration."
+    reason = "Logical descriptor types are retained for compiled plan decode targets outside the backend lib test configuration."
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DescriptorLogicalType {
@@ -84,7 +84,7 @@ pub enum DescriptorLogicalType {
 
 #[allow(
     dead_code,
-    reason = "Logical descriptor helpers are retained for native plan decode targets outside the backend lib test configuration."
+    reason = "Logical descriptor helpers are retained for compiled plan decode targets outside the backend lib test configuration."
 )]
 impl DescriptorLogicalType {
     #[allow(dead_code)]
@@ -110,7 +110,7 @@ impl DescriptorLogicalType {
 
 #[allow(
     dead_code,
-    reason = "Descriptor slots are retained for native plan decode targets outside the backend lib test configuration."
+    reason = "Descriptor slots are retained for compiled plan decode targets outside the backend lib test configuration."
 )]
 #[derive(Clone, Debug)]
 pub struct DescriptorSlot {
@@ -137,7 +137,7 @@ pub struct DescriptorIcebergSchema {
 
 #[allow(
     dead_code,
-    reason = "Descriptor table kinds are retained for native plan decode targets outside the backend lib test configuration."
+    reason = "Descriptor table kinds are retained for compiled plan decode targets outside the backend lib test configuration."
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DescriptorTableKind {
@@ -148,7 +148,7 @@ pub enum DescriptorTableKind {
 
 #[allow(
     dead_code,
-    reason = "Descriptor table metadata is retained for native plan decode targets outside the backend lib test configuration."
+    reason = "Descriptor table metadata is retained for compiled plan decode targets outside the backend lib test configuration."
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DescriptorTable {
@@ -160,7 +160,7 @@ pub struct DescriptorTable {
 
 #[allow(
     dead_code,
-    reason = "Descriptor snapshots are consumed by native plan decode targets outside the backend lib test configuration."
+    reason = "Descriptor snapshots are consumed by compiled plan decode targets outside the backend lib test configuration."
 )]
 #[derive(Clone, Debug, Default)]
 pub struct DescriptorSnapshot {
@@ -172,7 +172,7 @@ pub struct DescriptorSnapshot {
 
 #[allow(
     dead_code,
-    reason = "Descriptor snapshot helpers are consumed by native plan decode targets outside the backend lib test configuration."
+    reason = "Descriptor snapshot helpers are consumed by compiled plan decode targets outside the backend lib test configuration."
 )]
 impl DescriptorSnapshot {
     pub fn new(

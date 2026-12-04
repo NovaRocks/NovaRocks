@@ -181,7 +181,7 @@ impl TaskLifetime {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_worker_protocol::participation::ParticipationCommand;
+    use novarocks_worker_decisions::participation::ParticipationCommand;
     mod reporter;
     use super::super::actors::{WorkerAction, WorkerActor};
     use super::super::task_publication::commit_task_projection;
@@ -219,8 +219,8 @@ mod tests {
     use novarocks_types::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
-    use novarocks_worker_protocol::participation::{ParticipationEffect, PhysicalFact};
-    use novarocks_worker_protocol::{
+    use novarocks_worker_decisions::participation::{ParticipationEffect, PhysicalFact};
+    use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
         lease::{LeaseBounds, MonotonicInstant},
         participation::{ParticipationConfig, ParticipationCore, ParticipationInput},
@@ -547,7 +547,7 @@ mod tests {
                         ..
                     }) => {
                         // This unit observes the Core's real preparation Work;
-                        // it does not invoke a Native loader or execution host.
+                        // it does not invoke a loader or execution host.
                         let (mut work, capacity) = self
                             .runtime
                             .take_step_reservation(&ticket, *reservation)

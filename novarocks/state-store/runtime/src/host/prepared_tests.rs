@@ -18,7 +18,7 @@
 //! Pure receiver custody tests; physical queue/exit is the enclosing owner's test.
 use super::*;
 use crate::StateStoreProviderRegistration;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     InstanceScope, StateStoreBlockingOriginal, StateStoreBlockingSlot, StateStoreExecutionPort,
 };
 use novarocks_state_store_testkit::testing::InMemoryStateStore;
@@ -43,38 +43,38 @@ fn vocabulary() -> StateStoreBlockingSourceVocabulary {
 // A vocabulary witness only. These receiver tests execute no physical phase.
 struct NoPhysicalSource;
 impl StateStoreBlockingOriginal for NoPhysicalSource {
-    fn origin(&self) -> novarocks_state_store_api::StateStoreBlockingOrigin {
+    fn origin(&self) -> novarocks_state_store::StateStoreBlockingOrigin {
         unreachable!("pure receiver has no physical origin")
     }
-    fn requested(&self) -> Option<novarocks_state_store_api::StateStoreBlockingRequest> {
+    fn requested(&self) -> Option<novarocks_state_store::StateStoreBlockingRequest> {
         unreachable!("pure receiver has no physical request")
     }
     fn publication_refusal(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
+        _: novarocks_state_store::StateStoreBlockingRequest,
     ) -> Option<StateStoreExecutionFailure> {
         unreachable!("pure receiver has no physical publication")
     }
-    fn run_original_phase(&self, _: novarocks_state_store_api::StateStoreBlockingRequest) {
+    fn run_original_phase(&self, _: novarocks_state_store::StateStoreBlockingRequest) {
         unreachable!("pure receiver has no physical work")
     }
     fn before_publish(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
+        _: novarocks_state_store::StateStoreBlockingRequest,
     ) -> Result<(), StateStoreExecutionFailure> {
         unreachable!("pure receiver has no physical publication")
     }
     fn receive_result(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
+        _: novarocks_state_store::StateStoreBlockingRequest,
         _: Result<(), StateStoreExecutionFailure>,
     ) {
         unreachable!("pure receiver has no physical result")
     }
     fn receive_exit(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
-        _: Result<novarocks_state_store_api::StateStoreBlockingExit, StateStoreExecutionFailure>,
+        _: novarocks_state_store::StateStoreBlockingRequest,
+        _: Result<novarocks_state_store::StateStoreBlockingExit, StateStoreExecutionFailure>,
     ) {
         unreachable!("pure receiver has no physical footer")
     }
@@ -100,7 +100,7 @@ fn input() -> StateStoreHostInput {
     }
 }
 struct Instance {
-    dependencies: Option<Vec<novarocks_state_store_api::SharedDependency>>,
+    dependencies: Option<Vec<novarocks_state_store::SharedDependency>>,
     descriptor: StateStoreProviderDescriptor,
     scope: InstanceScope,
     store: Arc<dyn StateStore>,
@@ -116,9 +116,7 @@ impl StateStoreProviderInstance for Instance {
     fn descriptor(&self) -> &StateStoreProviderDescriptor {
         &self.descriptor
     }
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store_api::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         self.dependencies.clone()
     }
     fn blocking_source_vocabulary(&self) -> Option<StateStoreBlockingSourceVocabulary> {
@@ -154,7 +152,7 @@ impl StateStoreOriginalOpen for Original {
     }
 }
 struct Factory {
-    dependencies: Option<Vec<novarocks_state_store_api::SharedDependency>>,
+    dependencies: Option<Vec<novarocks_state_store::SharedDependency>>,
     original: Mutex<Option<Original>>,
 }
 #[async_trait::async_trait]
@@ -162,9 +160,7 @@ impl StateStoreProviderFactory for Factory {
     fn descriptor(&self) -> &StateStoreProviderDescriptor {
         &DESCRIPTOR
     }
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store_api::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         self.dependencies.clone()
     }
     fn blocking_source_vocabulary(&self) -> Option<StateStoreBlockingSourceVocabulary> {
@@ -209,8 +205,8 @@ fn prepared(mismatch: bool, drops: Arc<AtomicUsize>) -> PreparedStateStoreHost {
 fn prepared_with_facts(
     mismatch: bool,
     drops: Arc<AtomicUsize>,
-    factory_facts: Option<Vec<novarocks_state_store_api::SharedDependency>>,
-    instance_facts: Option<Vec<novarocks_state_store_api::SharedDependency>>,
+    factory_facts: Option<Vec<novarocks_state_store::SharedDependency>>,
+    instance_facts: Option<Vec<novarocks_state_store::SharedDependency>>,
 ) -> Result<PreparedStateStoreHost, StateStoreHostError> {
     let instance = Box::new(Instance {
         dependencies: instance_facts,

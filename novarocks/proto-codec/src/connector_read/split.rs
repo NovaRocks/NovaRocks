@@ -21,7 +21,7 @@
 //! The category message contains one opaque `ReadSplit` envelope; its concrete
 //! meaning is validated by the selected provider codec.
 
-use novarocks_proto_models::connector_read as dto;
+use novarocks_proto::connector_read as dto;
 use novarocks_spi::connector::read_stack::{ConnectorReadSplitFacts, HostAddress, SplitWeight};
 use novarocks_spi::connector::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use prost::Message;

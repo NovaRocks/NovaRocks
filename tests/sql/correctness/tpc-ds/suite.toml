@@ -1,13 +1,13 @@
 explicit_only = true
 fixture_catalogs = ["ice_tpcds"]
-heavy = { reason = "dataset", detail = "Requires a READY scale 1GB TPC-DS dataset, native 1FE+3BE, serial execution and a clean performance launch." }
+heavy = { reason = "dataset", detail = "Requires a READY scale 1GB TPC-DS dataset, 1FE+3BE, serial execution and a clean performance launch." }
 
 [prepared_dataset]
 dataset = "tpc-ds"
 scale = "1GB"
 
 [impact]
-paths = ["novarocks/sql/**", "novarocks/execution/**"]
+paths = ["novarocks/sql/planner/**", "novarocks/sql/testkit/**", "novarocks/execution/kernel/**"]
 
 [reuse]
 scope = "suite"

@@ -20,24 +20,24 @@
 
 use super::connector::{create_catalog, create_warehouse, with_cleanup};
 use super::exchange_flow::{await_fault_exit, await_flow_idle, capture_healthy};
-use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, TrinoValue};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::native_root_reply_fault::{
+use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultSelector, RootReplyFaultBounds,
     RootReplyFaultControl,
 };
 use novarocks_cluster_harness::{
-    CrossProcessNativeFaultProxyConfig, CrossProcessRootReplyFaultConfig, LaunchProfile,
+    CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
     QueryLifecycleStatementObservation, TestClusterOwner,
 };
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_GRANT_ONLY_PROBE, EXCHANGE_SNAPSHOT, ObservationAction, TASK_CONSTANT_IPC_RECORD,
     TASK_TERMINAL_RETAINED, TASK_VALUES_CAST_SOURCE, TASK_VALUES_SOURCE,
 };
-use novarocks_result_contract::RootProfileV1;
+use novarocks_result_types::RootProfileV1;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -55,7 +55,7 @@ const JSON_PATH_SQL: &str = r#"WITH documents AS (
     FROM (
         SELECT n, JSON_QUERY(concat('{"doc":{"v":', CAST(n AS VARCHAR), '}}'),
                              'strict $.doc' RETURNING JSON ERROR ON ERROR) AS doc
-        FROM native_json_output.fixture.numbers
+        FROM json_value_output.fixture.numbers
     ) AS source_rows
 ), ranked AS (
     SELECT n, payload, row_number() OVER (PARTITION BY bucket ORDER BY n) AS pick
@@ -115,11 +115,11 @@ impl Scenario for TypedLayout {
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = ScenarioLaunchConfig::default();
         if self.observe.load(Ordering::Relaxed) {
-            config.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
+            config.rpc_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
             });
-            config.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
+            config.fault_proxies = CrossProcessRpcFaultProxyConfig {
                 // The existing separate Control proxy budget used by exchange/control-liveness.
                 backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
             };
@@ -164,14 +164,14 @@ impl Scenario for TypedLayout {
         require_three_backends(context)?;
         let fault = if context.launch_profile() == LaunchProfile::FaultScenario {
             context.recheck_live_process_launch_identities()?;
-            Some(context.handle().native_exchange_fault(0)?)
+            Some(context.handle().rpc_exchange_fault(0)?)
         } else {
             None
         };
         let baseline = context
             .handle()
             .query_execution_resource_snapshot()?
-            .context("native query-output resource baseline missing")?;
+            .context("query-output resource baseline missing")?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         let result = session.execute(TWO_ROW_QUERY)?;
@@ -221,10 +221,10 @@ impl Scenario for TypedLayout {
         let result = with_number_files(
             context,
             &mut session,
-            "native_json_output",
-            "native-json-output",
+            "json_value_output",
+            "json-value-output",
             |context, session, table| {
-                native_json_pages(context, session, table)?;
+                json_value_pages(context, session, table)?;
                 if let Some(fault) = &fault {
                     json_path_exchange(
                         context,
@@ -324,12 +324,12 @@ fn with_number_files(
     with_cleanup(result, cleanup)
 }
 
-fn native_json_pages(
+fn json_value_pages(
     context: &mut ScenarioContext,
     session: &mut SqlSession,
     table: &str,
 ) -> Result<()> {
-    // The document itself makes the row exceed a Native root segment.
+    // The document itself makes the row exceed a Root segment.
     let wide = RootProfileV1::SEGMENT_BYTES;
     let sql = format!(
         r#"WITH source AS (
@@ -349,7 +349,7 @@ fn native_json_pages(
            SELECT bucket, documents[1] AS direct, documents AS nested
            FROM grouped ORDER BY bucket"#
     );
-    let root = context.scenario_root().join("native-json-http");
+    let root = context.scenario_root().join("json-value-http");
     let client = TrinoClient::new(
         context.trino_port(),
         context.sql_user(),
@@ -362,7 +362,7 @@ fn native_json_pages(
     let mut plan_text = String::new();
     for row in &plan.rows {
         let [TrinoValue::Text(line)] = row.as_slice() else {
-            anyhow::bail!("unexpected native JSON EXPLAIN row: {row:?}");
+            anyhow::bail!("unexpected JSON value EXPLAIN row: {row:?}");
         };
         plan_text.push_str(line);
         plan_text.push('\n');
@@ -370,19 +370,19 @@ fn native_json_pages(
     std::fs::write(root.join("source-plan.txt"), &plan_text)?;
     ensure!(
         plan_text.contains("EDGE GRAPH"),
-        "native JSON source plan has no Exchange"
+        "JSON value source plan has no Exchange"
     );
-    let before = native_json_exchange_metrics(context, &root, "before")?;
+    let before = json_value_exchange_metrics(context, &root, "before")?;
     let pages = client.execute(&sql)?;
-    let after = native_json_exchange_metrics(context, &root, "after")?;
-    let (columns, rows) = read_typed_pages(&pages, "native JSON")?;
+    let after = json_value_exchange_metrics(context, &root, "after")?;
+    let (columns, rows) = read_typed_pages(&pages, "JSON value")?;
     ensure!(
         columns[1]["type"] == "json"
             && columns[1]["typeSignature"] == json!({"rawType":"json", "arguments":[]})
             && columns[2]["type"] == "array(json)"
             && columns[2]["typeSignature"]["arguments"][0]
                 == json!({"kind":"TYPE", "value":{"rawType":"json", "arguments":[]}}),
-        "unexpected native JSON column declarations: {columns}"
+        "unexpected JSON value column declarations: {columns}"
     );
     let object = |n| format!(r#"{{"b":{n},"a":1,"a":2}}"#);
     let depth = format!("{}3{}", "[".repeat(1024), "]".repeat(1024));
@@ -394,7 +394,7 @@ fn native_json_pages(
     ];
     ensure!(
         rows == expected,
-        "native JSON values differ across direct and aggregate array fields (expected three ordered buckets)"
+        "JSON value values differ across direct and aggregate array fields (expected three ordered buckets)"
     );
     let senders = before
         .iter()
@@ -403,13 +403,13 @@ fn native_json_pages(
         .count();
     ensure!(
         senders >= 2,
-        "native JSON query lacks observed distributed Task and exchange receipts: {before:?} -> {after:?}"
+        "JSON value query lacks observed distributed Task and exchange receipts: {before:?} -> {after:?}"
     );
-    context.action("verified native JSON text, SQL NULL and JSON null through actual distributed Tasks and exchange");
+    context.action("verified JSON value text, SQL NULL and JSON null through actual distributed Tasks and exchange");
     Ok(())
 }
 
-fn native_json_exchange_metrics(
+fn json_value_exchange_metrics(
     context: &mut ScenarioContext,
     root: &std::path::Path,
     phase: &str,
@@ -789,7 +789,7 @@ fn json_path_binding(
 ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
     let handle = context.handle();
     let read = |action: ObservationAction| {
-        handle.selected_native_observation_binding(index, action.as_str(), &selected.token, None)
+        handle.selected_execution_observation_binding(index, action.as_str(), &selected.token, None)
     };
     let [Some(task), Some(exchange)] = [read(ROUTE_OBSERVATIONS[0])?, read(ROUTE_OBSERVATIONS[1])?]
     else {
@@ -1180,7 +1180,7 @@ impl Scenario for DeepWideTypes {
         let baseline = context
             .handle()
             .query_execution_resource_snapshot()?
-            .context("native deep-type resource baseline missing")?;
+            .context("deep-type resource baseline missing")?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         let selected = if context.launch_profile() == LaunchProfile::FaultScenario {
@@ -1542,7 +1542,7 @@ fn verify_ordered_input_routes(
         let mut receivers = std::collections::BTreeMap::<_, BTreeSet<_>>::new();
         for index in 0..context.handle().be_count() {
             let handle = context.handle();
-            let Some(binding) = handle.selected_native_observation_binding(
+            let Some(binding) = handle.selected_execution_observation_binding(
                 index,
                 ObservationAction::ExchangeSnapshot.as_str(),
                 &selected.token,
@@ -1840,7 +1840,7 @@ fn observe_statement(
     let initial = client.submit(query)?;
     let next = initial
         .next_uri()?
-        .context("missing original native continuation")?;
+        .context("missing original continuation")?;
     let first = initial.json()?;
     let query_id = first["id"]
         .as_str()
@@ -1877,7 +1877,7 @@ fn verify_deep_type_observations(
         let mut consumed_routes = BTreeSet::new();
         for index in 0..context.handle().be_count() {
             let handle = context.handle();
-            let binding = handle.selected_native_observation_binding(
+            let binding = handle.selected_execution_observation_binding(
                 index,
                 ObservationAction::TaskProtocol.as_str(),
                 &selected.token,
@@ -1971,7 +1971,7 @@ fn verify_deep_type_observations(
                 }
             }
             std::fs::write(
-                artifact_root.join(format!("be-{index}-native-observation.log")),
+                artifact_root.join(format!("be-{index}-execution-observation.log")),
                 scoped.join("\n"),
             )?;
         }
@@ -1982,7 +1982,7 @@ fn verify_deep_type_observations(
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(
             !remaining.is_zero(),
-            "missing native deep-type observations: values={accepted_values:?}/{pool_references:?}, exchange={accepted_route}"
+            "missing deep-type observations: values={accepted_values:?}/{pool_references:?}, exchange={accepted_route}"
         );
         std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
     }
@@ -2057,7 +2057,7 @@ impl Scenario for SingleStatementEffects {
         let baseline = context
             .handle()
             .query_execution_resource_snapshot()?
-            .context("native query-output resource baseline missing")?;
+            .context("query-output resource baseline missing")?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         let completion = session.execute("SET SESSION query_timeout = 61")?;
@@ -2154,7 +2154,7 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let actual = context.handle().be_count();
     ensure!(
         actual == 3,
-        "{} requires native 1FE+3BE, got 1FE+{actual}BE",
+        "{} requires 1FE+3BE, got 1FE+{actual}BE",
         context.name()
     );
     Ok(())

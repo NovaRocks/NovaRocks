@@ -15,21 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native wire adapter for one Backend process heartbeat.
+//! RPC wire adapter for one Backend process heartbeat.
 //!
 //! Worker owns drain and admission-epoch facts. This adapter validates the
-//! native request and projects those facts into the generated heartbeat DTO;
+//! RPC request and projects those facts into the generated heartbeat DTO;
 //! it does not decide membership or task admission.
 
 use std::sync::Arc;
 
 use novarocks_execution_contract::BackendProcessDescriptor;
+use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::membership::BackendProcessId;
-use novarocks_proto_models::novarocks as proto;
 use novarocks_types::BackendProcessId as DomainBackendProcessId;
 use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerDrainState, WorkerServingState};
 
-/// The Native response adapter for one immutable Backend process identity.
+/// The RPC response adapter for one immutable Backend process identity.
 #[derive(Clone)]
 pub struct BackendHeartbeatResponder {
     process_id: DomainBackendProcessId,
@@ -120,7 +120,7 @@ mod tests {
 
     use super::BackendHeartbeatResponder;
     use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
-    use novarocks_proto_models::novarocks as proto;
+    use novarocks_proto::novarocks as proto;
     use novarocks_types::BackendProcessId;
     use novarocks_worker::{
         AdmissionEpochCapability, WorkerAdmissionEpochAuthority, WorkerDrainState,

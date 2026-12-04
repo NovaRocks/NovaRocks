@@ -23,9 +23,7 @@ use crate::{
     FunctionValueType, IntervalField, IntervalQualifier, TemporalPrecision, TemporalType,
     TemporalTypeError, ValueKind, ValueLogicalType, ValueTypeRef,
 };
-use novarocks_result_contract::{
-    NativeRenderType, RenderField, RenderIntervalField, RenderTemporalType,
-};
+use novarocks_result_types::{RenderField, RenderIntervalField, RenderTemporalType, RenderType};
 
 impl From<TemporalType> for RenderTemporalType {
     fn from(value: TemporalType) -> Self {
@@ -104,8 +102,8 @@ pub fn render_field_matches_declaration(
 }
 
 fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -> bool {
-    use NativeRenderType as R;
-    match (&render.native_type, value.kind()) {
+    use RenderType as R;
+    match (&render.render_type, value.kind()) {
         (R::Json, ValueKind::Nominal(ValueLogicalType::Json)) => true,
         (R::Json, _) | (_, ValueKind::Nominal(ValueLogicalType::Json)) => false,
         (R::Uuid, ValueKind::Nominal(ValueLogicalType::Uuid)) => true,
@@ -130,19 +128,19 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
 }
 
 pub fn render_field_matches_storage(
-    render: &novarocks_result_contract::RenderField,
+    render: &novarocks_result_types::RenderField,
     data_type: &arrow_schema::DataType,
     nullable: bool,
 ) -> bool {
-    render.nullable == nullable && render_carrier_matches(&render.native_type, data_type)
+    render.nullable == nullable && render_carrier_matches(&render.render_type, data_type)
 }
 
 fn render_carrier_matches(
-    render: &novarocks_result_contract::NativeRenderType,
+    render: &novarocks_result_types::RenderType,
     carrier: &arrow_schema::DataType,
 ) -> bool {
     use arrow_schema::{DataType as D, TimeUnit as U};
-    use novarocks_result_contract::{NativeRenderType as R, RenderTimeUnit as T};
+    use novarocks_result_types::{RenderTimeUnit as T, RenderType as R};
     let time_matches = |render: &T, carrier: &U| {
         matches!(
             (render, carrier),
@@ -152,10 +150,10 @@ fn render_carrier_matches(
                 | (T::Nanosecond, U::Nanosecond)
         )
     };
-    let field_matches = |render: &novarocks_result_contract::RenderField,
+    let field_matches = |render: &novarocks_result_types::RenderField,
                          carrier: &arrow_schema::Field| {
         render.nullable == carrier.is_nullable()
-            && render_carrier_matches(&render.native_type, carrier.data_type())
+            && render_carrier_matches(&render.render_type, carrier.data_type())
     };
     match (render, carrier) {
         (R::Null, D::Null)
@@ -221,34 +219,32 @@ fn render_carrier_matches(
 mod tests {
     use super::*;
     use arrow_schema::{DataType as D, Field};
-    use novarocks_result_contract::{OpaqueRenderType, RenderPresentation};
+    use novarocks_result_types::{OpaqueRenderType, RenderPresentation};
     use std::sync::Arc;
 
     #[test]
     fn render_occurrences_accept_ordinary_views_and_keep_opaque_storage_exact() {
-        let field = |native_type| RenderField {
+        let field = |render_type| RenderField {
             presentation: RenderPresentation::TrinoValue,
-            native_type,
+            render_type,
             nullable: true,
         };
         assert!(render_field_matches_declaration(
-            &field(NativeRenderType::String),
+            &field(RenderType::String),
             &FunctionValueType::new(D::Utf8View, true),
         ));
         assert!(render_field_matches_declaration(
-            &field(NativeRenderType::Binary),
+            &field(RenderType::Binary),
             &FunctionValueType::new(D::BinaryView, true),
         ));
         assert!(render_field_matches_declaration(
-            &field(NativeRenderType::List(Box::new(field(
-                NativeRenderType::String
-            )))),
+            &field(RenderType::List(Box::new(field(RenderType::String)))),
             &FunctionValueType::new(
                 D::List(Arc::new(Field::new("item", D::Utf8View, true))),
                 true
             ),
         ));
-        let opaque = field(NativeRenderType::Opaque(OpaqueRenderType::Bitmap));
+        let opaque = field(RenderType::Opaque(OpaqueRenderType::Bitmap));
         assert!(render_field_matches_storage(&opaque, &D::Binary, true));
         assert!(!render_field_matches_storage(&opaque, &D::BinaryView, true));
     }

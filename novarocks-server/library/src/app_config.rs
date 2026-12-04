@@ -35,17 +35,15 @@ use crate::state_store_config::StateStoreAppConfig;
 use crate::state_store_config::StateStoreConfig;
 #[cfg(test)]
 use crate::state_store_limits::StateStoreLimitOverrides;
-use novarocks_attempt_protocol::config::{
-    DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget,
-};
+use novarocks_attempt::config::{DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget};
 use novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits;
 use novarocks_execution_contract::{LeaseValidFor, MaxWait};
 use novarocks_memory::{AuthorityConfig, ConfigError as MemoryConfigError};
 use novarocks_native_adapter::FrontendTaskTransportBudget;
-use novarocks_native_trust::NativeTransportMode;
+use novarocks_rpc_trust::RpcTransportMode;
 use novarocks_secret::SecretValue;
 use novarocks_state_store_runtime::StateStoreRunPolicy;
-use novarocks_types::{ClusterRole, NativeEndpoint};
+use novarocks_types::{ClusterRole, RpcEndpoint};
 use novarocks_worker::LeaseBounds;
 
 pub use crate::memory_limit::DEFAULT_MEM_LIMIT_SPEC;
@@ -189,7 +187,7 @@ fn deserialize_state_store<'de, D: Deserializer<'de>>(
 #[serde(default, deny_unknown_fields)]
 pub struct ClusterConfig {
     pub role: ClusterRole,
-    /// Exact logical FE native endpoint used by a BE to announce itself.
+    /// Exact logical FE RPC endpoint used by a BE to announce itself.
     /// FE membership is self-registration only; no role accepts a BE seed list.
     pub frontend_endpoint: Option<String>,
     pub advertise_host: String,
@@ -281,7 +279,7 @@ impl ClusterConfig {
                         "role=be requires [cluster].frontend_endpoint for authenticated self-registration"
                             .to_string()
                     })?
-                    .parse::<NativeEndpoint>()
+                    .parse::<RpcEndpoint>()
                     .map_err(|error| {
                         format!("invalid [cluster].frontend_endpoint: {error}")
                     })?;
@@ -450,9 +448,9 @@ pub struct NovaRocksConfig {
 
     #[cfg_attr(
         test,
-        serde(default, deserialize_with = "deserialize_native_trust_config")
+        serde(default, deserialize_with = "deserialize_rpc_trust_config")
     )]
-    pub native_trust: Option<NativeTrustConfig>,
+    pub native_trust: Option<RpcTrustConfig>,
 }
 
 impl NovaRocksConfig {
@@ -471,15 +469,15 @@ impl NovaRocksConfig {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeTrustConfig {
+pub struct RpcTrustConfig {
     pub deployment_id: String,
     pub shared_secret: SecretValue,
-    pub transport: NativeTrustTransportConfig,
+    pub transport: RpcTrustTransportConfig,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeTrustTransportConfig {
-    pub mode: NativeTransportMode,
+pub struct RpcTrustTransportConfig {
+    pub mode: RpcTransportMode,
     pub certificate_chain_path: Option<PathBuf>,
     pub private_key_path: Option<PathBuf>,
     pub trust_roots_path: Option<PathBuf>,
@@ -488,18 +486,18 @@ pub struct NativeTrustTransportConfig {
 #[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NativeTrustConfigWire {
+struct RpcTrustConfigWire {
     deployment_id: String,
     shared_secret: String,
     #[serde(default)]
-    transport: NativeTrustTransportConfigWire,
+    transport: RpcTrustTransportConfigWire,
 }
 
 #[cfg(test)]
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
-struct NativeTrustTransportConfigWire {
+struct RpcTrustTransportConfigWire {
     mode: Option<String>,
     certificate_chain_path: Option<PathBuf>,
     private_key_path: Option<PathBuf>,
@@ -507,21 +505,21 @@ struct NativeTrustTransportConfigWire {
 }
 
 #[cfg(test)]
-fn deserialize_native_trust_config<'de, D>(
+fn deserialize_rpc_trust_config<'de, D>(
     deserializer: D,
-) -> std::result::Result<Option<NativeTrustConfig>, D::Error>
+) -> std::result::Result<Option<RpcTrustConfig>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let wire = Option::<NativeTrustConfigWire>::deserialize(deserializer)?;
+    let wire = Option::<RpcTrustConfigWire>::deserialize(deserializer)?;
     wire.map(|wire| {
         let mode = match wire.transport.mode.as_deref().unwrap_or("disabled") {
-            "disabled" => NativeTransportMode::Disabled,
-            "automatic" => NativeTransportMode::Automatic,
-            "pem" => NativeTransportMode::Pem,
+            "disabled" => RpcTransportMode::Disabled,
+            "automatic" => RpcTransportMode::Automatic,
+            "pem" => RpcTransportMode::Pem,
             _ => return Err(serde::de::Error::custom("native_trust.transport.mode must be disabled, automatic, or pem")),
         };
-        let transport = NativeTrustTransportConfig {
+        let transport = RpcTrustTransportConfig {
             mode,
             certificate_chain_path: wire.transport.certificate_chain_path,
             private_key_path: wire.transport.private_key_path,
@@ -530,7 +528,7 @@ where
         let has_pem_paths = transport.certificate_chain_path.is_some()
             || transport.private_key_path.is_some()
             || transport.trust_roots_path.is_some();
-        if mode == NativeTransportMode::Pem {
+        if mode == RpcTransportMode::Pem {
             if transport.certificate_chain_path.is_none()
                 || transport.private_key_path.is_none()
                 || transport.trust_roots_path.is_none()
@@ -540,7 +538,7 @@ where
         } else if has_pem_paths {
             return Err(serde::de::Error::custom("native_trust PEM paths are only valid when transport.mode=pem"));
         }
-        Ok(NativeTrustConfig {
+        Ok(RpcTrustConfig {
             deployment_id: wire.deployment_id,
             shared_secret: SecretValue::new(wire.shared_secret),
             transport,
@@ -814,7 +812,7 @@ pub struct StandaloneServerConfig {
     #[serde(default = "default_trino_client_timeout_ms")]
     pub trino_client_timeout_ms: u64,
     #[serde(default)]
-    pub trino_query_max_length: novarocks_trino_adapter::QueryTextLimit,
+    pub trino_query_max_length: novarocks_trino_http::QueryTextLimit,
     #[serde(default = "default_standalone_server_user")]
     pub user: String,
     #[serde(default = "default_standalone_mv_refresh_max_touched_groups")]
@@ -867,7 +865,7 @@ impl Default for StandaloneServerConfig {
             trino_port: default_trino_port(),
             trino_default_time_zone: default_trino_time_zone(),
             trino_client_timeout_ms: default_trino_client_timeout_ms(),
-            trino_query_max_length: novarocks_trino_adapter::QueryTextLimit::default(),
+            trino_query_max_length: novarocks_trino_http::QueryTextLimit::default(),
             user: default_standalone_server_user(),
             mv_refresh_max_touched_groups: default_standalone_mv_refresh_max_touched_groups(),
             mv_refresh_max_affected_partitions:
@@ -888,18 +886,16 @@ pub struct FrontendQueryHistoryRuntimeConfig {
 impl FrontendQueryHistoryRuntimeConfig {
     pub(crate) fn client_query_history(
         &self,
-    ) -> anyhow::Result<novarocks_query_application::query_control::ClientQueryHistoryConfig> {
+    ) -> anyhow::Result<novarocks_query::query_control::ClientQueryHistoryConfig> {
         let max_age = std::time::Duration::from_millis(self.max_age_ms.get());
         anyhow::ensure!(
             std::time::Instant::now().checked_add(max_age).is_some(),
             "runtime.frontend_workload.query_history.max_age_ms exceeds the monotonic clock range"
         );
-        Ok(
-            novarocks_query_application::query_control::ClientQueryHistoryConfig {
-                max_bytes: self.max_bytes.get(),
-                max_age,
-            },
-        )
+        Ok(novarocks_query::query_control::ClientQueryHistoryConfig {
+            max_bytes: self.max_bytes.get(),
+            max_age,
+        })
     }
 }
 
@@ -1076,7 +1072,7 @@ pub struct RuntimeConfig {
     /// Joint Arrow-input plus encoded-output memory allowed per root stream.
     #[serde(default = "default_result_retained_bytes_per_root")]
     pub result_retained_bytes_per_root: usize,
-    /// Joint root input/output and producer capacity across the BE. Native
+    /// Joint root input/output and producer capacity across the BE. RPC
     /// connections are bounded by transport admission positions, not by this budget.
     #[serde(default = "default_result_retained_bytes_per_process")]
     pub result_retained_bytes_per_process: usize,
@@ -1157,7 +1153,7 @@ pub struct RuntimeConfig {
     /// deployable roles. FE uses the runtime settings; BE also uses the task
     /// ingress settings.
     #[serde(default)]
-    pub native_ingress: NativeIngressRuntimeConfig,
+    pub native_ingress: RpcIngressRuntimeConfig,
     /// Fixed FE workers for synchronous query command edges. `0` derives the
     /// configured execution parallelism.
     #[serde(default = "default_query_blocking_worker_threads")]
@@ -1188,20 +1184,18 @@ pub struct RuntimeConfig {
     pub execution_services: ExecutionServicesConfig,
 }
 
-/// Validates a Native transport geometry before any role runtime starts.
+/// Validates a RPC transport geometry before any role runtime starts.
 ///
 /// Connection, stream, queue and handshake counts and the per-item HTTP/2
 /// sizes must be consistent, multiply without overflow, carry the supported
 /// root peak on the result lane and fit the role descriptor baselines. The
-/// returned report carries the count part of `E_native_transport`; its
+/// returned report carries the count part of `E_rpc_transport`; its
 /// per-object coefficients are `None` until P00b freezes them.
-pub fn validate_native_transport_geometry(
-    geometry: &novarocks_execution_contract::native_result_support::NativeResultSupportGeometry,
-) -> Result<novarocks_native_adapter::native_transport_geometry::NativeTransportGeometryReport> {
-    novarocks_native_adapter::native_transport_geometry::validate_native_transport_geometry(
-        geometry,
-    )
-    .map_err(|error| anyhow::anyhow!("{error}"))
+pub fn validate_rpc_transport_geometry(
+    geometry: &novarocks_execution_contract::result_support::ResultSupportGeometry,
+) -> Result<novarocks_native_adapter::rpc_transport_geometry::RpcTransportGeometryReport> {
+    novarocks_native_adapter::rpc_transport_geometry::validate_rpc_transport_geometry(geometry)
+        .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 /// `[runtime.native_ingress]` is shared by FE and BE role configuration.
@@ -1209,33 +1203,33 @@ pub fn validate_native_transport_geometry(
 /// to the BE listener. Waiting slots are finite and may be zero.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeIngressRuntimeConfig {
-    #[serde(default = "default_native_worker_threads")]
+pub struct RpcIngressRuntimeConfig {
+    #[serde(default = "default_worker_threads")]
     pub worker_threads: usize,
-    #[serde(default = "default_native_max_blocking_threads")]
+    #[serde(default = "default_max_blocking_threads")]
     pub max_blocking_threads: usize,
-    #[serde(default = "default_native_ordinary_running")]
+    #[serde(default = "default_ordinary_running")]
     pub ordinary_running: usize,
-    #[serde(default = "default_native_ordinary_waiting")]
+    #[serde(default = "default_ordinary_waiting")]
     pub ordinary_waiting: usize,
-    #[serde(default = "default_native_control_worker_threads")]
+    #[serde(default = "default_control_worker_threads")]
     pub control_worker_threads: usize,
-    #[serde(default = "default_native_control_running")]
+    #[serde(default = "default_control_running")]
     pub control_running: usize,
-    #[serde(default = "default_native_control_waiting")]
+    #[serde(default = "default_control_waiting")]
     pub control_waiting: usize,
-    #[serde(default = "default_native_ordinary_message_max_bytes")]
+    #[serde(default = "default_ordinary_message_max_bytes")]
     pub ordinary_request_max_bytes: usize,
-    #[serde(default = "default_native_ordinary_message_max_bytes")]
+    #[serde(default = "default_ordinary_message_max_bytes")]
     pub ordinary_response_max_bytes: usize,
-    #[serde(default = "default_native_control_request_max_bytes")]
+    #[serde(default = "default_control_request_max_bytes")]
     pub control_request_max_bytes: usize,
-    #[serde(default = "default_native_ordinary_message_max_bytes")]
+    #[serde(default = "default_ordinary_message_max_bytes")]
     pub control_response_max_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeIngressFrameEnvelope {
+pub struct RpcIngressFrameEnvelope {
     /// Configured holder count times request and response message caps. This
     /// is a sizing input, not a hard process RSS limit or a measured peak.
     pub ordinary_bytes: usize,
@@ -1243,7 +1237,7 @@ pub struct NativeIngressFrameEnvelope {
     pub combined_bytes: usize,
 }
 
-impl NativeIngressRuntimeConfig {
+impl RpcIngressRuntimeConfig {
     pub fn message_limits(&self) -> novarocks_native_adapter::TransportMessageLimits {
         novarocks_native_adapter::TransportMessageLimits {
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
@@ -1253,10 +1247,8 @@ impl NativeIngressRuntimeConfig {
         }
     }
 
-    pub fn to_adapter_config(
-        &self,
-    ) -> novarocks_native_adapter::native_server::NativeIngressConfig {
-        novarocks_native_adapter::native_server::NativeIngressConfig {
+    pub fn to_adapter_config(&self) -> novarocks_native_adapter::rpc_server::RpcIngressConfig {
+        novarocks_native_adapter::rpc_server::RpcIngressConfig {
             worker_threads: self.worker_threads,
             max_blocking_threads: self.max_blocking_threads,
             ordinary_running: self.ordinary_running,
@@ -1271,7 +1263,7 @@ impl NativeIngressRuntimeConfig {
         }
     }
 
-    pub fn frame_envelope(&self) -> Result<NativeIngressFrameEnvelope> {
+    pub fn frame_envelope(&self) -> Result<RpcIngressFrameEnvelope> {
         fn category(
             name: &str,
             running: usize,
@@ -1306,14 +1298,14 @@ impl NativeIngressRuntimeConfig {
         let combined_bytes = ordinary_bytes.checked_add(control_bytes).ok_or_else(|| {
             anyhow::anyhow!("runtime.native_ingress combined frame envelope overflows")
         })?;
-        Ok(NativeIngressFrameEnvelope {
+        Ok(RpcIngressFrameEnvelope {
             ordinary_bytes,
             control_bytes,
             combined_bytes,
         })
     }
 
-    pub fn validate(&self) -> Result<NativeIngressFrameEnvelope> {
+    pub fn validate(&self) -> Result<RpcIngressFrameEnvelope> {
         for (field, value) in [
             ("worker_threads", self.worker_threads),
             ("max_blocking_threads", self.max_blocking_threads),
@@ -1363,49 +1355,49 @@ impl NativeIngressRuntimeConfig {
     }
 }
 
-impl Default for NativeIngressRuntimeConfig {
+impl Default for RpcIngressRuntimeConfig {
     fn default() -> Self {
         Self {
-            worker_threads: default_native_worker_threads(),
-            max_blocking_threads: default_native_max_blocking_threads(),
-            ordinary_running: default_native_ordinary_running(),
-            ordinary_waiting: default_native_ordinary_waiting(),
-            control_worker_threads: default_native_control_worker_threads(),
-            control_running: default_native_control_running(),
-            control_waiting: default_native_control_waiting(),
-            ordinary_request_max_bytes: default_native_ordinary_message_max_bytes(),
-            ordinary_response_max_bytes: default_native_ordinary_message_max_bytes(),
-            control_request_max_bytes: default_native_control_request_max_bytes(),
-            control_response_max_bytes: default_native_ordinary_message_max_bytes(),
+            worker_threads: default_worker_threads(),
+            max_blocking_threads: default_max_blocking_threads(),
+            ordinary_running: default_ordinary_running(),
+            ordinary_waiting: default_ordinary_waiting(),
+            control_worker_threads: default_control_worker_threads(),
+            control_running: default_control_running(),
+            control_waiting: default_control_waiting(),
+            ordinary_request_max_bytes: default_ordinary_message_max_bytes(),
+            ordinary_response_max_bytes: default_ordinary_message_max_bytes(),
+            control_request_max_bytes: default_control_request_max_bytes(),
+            control_response_max_bytes: default_ordinary_message_max_bytes(),
         }
     }
 }
 
-fn default_native_worker_threads() -> usize {
+fn default_worker_threads() -> usize {
     8
 }
-fn default_native_max_blocking_threads() -> usize {
+fn default_max_blocking_threads() -> usize {
     64
 }
-fn default_native_ordinary_running() -> usize {
+fn default_ordinary_running() -> usize {
     8
 }
-fn default_native_ordinary_waiting() -> usize {
+fn default_ordinary_waiting() -> usize {
     8
 }
-fn default_native_control_worker_threads() -> usize {
+fn default_control_worker_threads() -> usize {
     4
 }
-fn default_native_control_running() -> usize {
+fn default_control_running() -> usize {
     4
 }
-fn default_native_control_waiting() -> usize {
+fn default_control_waiting() -> usize {
     4
 }
-fn default_native_ordinary_message_max_bytes() -> usize {
+fn default_ordinary_message_max_bytes() -> usize {
     64 * 1024 * 1024
 }
-fn default_native_control_request_max_bytes() -> usize {
+fn default_control_request_max_bytes() -> usize {
     1024 * 1024
 }
 
@@ -1913,7 +1905,7 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
         Duration::from_millis(runtime.task_operation_queue_residence_ms),
     )
     .ok_or_else(|| anyhow::anyhow!("invalid runtime task transport policy"))?;
-    novarocks_frontend_application::NativeRequestWindows::for_transport(transport.into_codec())
+    novarocks_frontend::RequestWindows::for_transport(transport.into_codec())
         .map_err(|error| anyhow::anyhow!("runtime.task_backend_max_queued_bytes / runtime.task_query_backend_max_queued_bytes: {error}"))?;
     let wait_ceiling = duration_millis(MaxWait::MAX_REPRESENTABLE);
     if runtime.task_operation_create_wait_cap_ms > wait_ceiling
@@ -1944,7 +1936,7 @@ fn validate_result_retained_config(runtime: &RuntimeConfig) -> Result<()> {
         runtime.result_retained_bytes_per_process,
     )
     .map_err(anyhow::Error::msg)
-    .context("validate native result retained-byte limits")?;
+    .context("validate result retained-byte limits")?;
     Ok(())
 }
 
@@ -2086,10 +2078,10 @@ fn default_result_retained_bytes_per_root() -> usize {
 
 fn default_result_retained_bytes_per_process() -> usize {
     usize::try_from(
-        novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
+        novarocks_execution_contract::result_support::ResultSupportGeometry::V1
             .root_joint_retained_bytes_per_process,
     )
-    .expect("the frozen Native process capacity requires a 64-bit target")
+    .expect("the frozen Process capacity requires a 64-bit target")
 }
 
 fn default_pipeline_exec_thread_pool_thread_num() -> usize {
@@ -2327,7 +2319,7 @@ impl Default for RuntimeConfig {
             prefetch_pause_release_ms: default_prefetch_pause_release_ms(),
             prefetch_rearm_ms: default_prefetch_rearm_ms(),
             prefetch_progress_bucket_ms: default_prefetch_progress_bucket_ms(),
-            native_ingress: NativeIngressRuntimeConfig::default(),
+            native_ingress: RpcIngressRuntimeConfig::default(),
             query_blocking_worker_threads: default_query_blocking_worker_threads(),
             query_blocking_queue_capacity: default_query_blocking_queue_capacity(),
             profile_report_interval: default_profile_report_interval(),
@@ -2662,7 +2654,7 @@ impl Default for CacheConfig {
 mod tests {
     use super::{
         DEFAULT_MEM_LIMIT_SPEC, DispatchBudget, LeaseBounds, LeaseValidFor, MaxWait,
-        NativeIngressRuntimeConfig, NovaRocksConfig, RETIRED_STARROCKS_CONFIG_ERROR, RuntimeConfig,
+        NovaRocksConfig, RETIRED_STARROCKS_CONFIG_ERROR, RpcIngressRuntimeConfig, RuntimeConfig,
         RuntimeMemoryConfig, StandaloneServerConfig, validate_query_blocking_config,
         validate_query_control_config, validate_result_retained_config,
         validate_root_producer_config, validate_task_execution_config,
@@ -2819,7 +2811,7 @@ mod tests {
         let envelope = novarocks_native_adapter::max_delivery_non_payload_bytes();
         assert_eq!(
             resolved.max_unit_payload_bytes(),
-            novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES
+            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                 - envelope
         );
         assert_ne!(
@@ -3371,7 +3363,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
         assert!(runtime.task_status_subscription_error_budget > 0);
         validate_task_execution_config(&runtime).expect("the frozen defaults are valid");
         validate_result_retained_config(&runtime)
-            .expect("the default native result retained-byte hierarchy is valid");
+            .expect("the default result retained-byte hierarchy is valid");
     }
 
     #[test]
@@ -3873,7 +3865,7 @@ grpc_port = 19080
                 trino_port: 8080,
                 trino_default_time_zone: "UTC".to_owned(),
                 trino_client_timeout_ms: 300_000,
-                trino_query_max_length: novarocks_trino_adapter::QueryTextLimit::default(),
+                trino_query_max_length: novarocks_trino_http::QueryTextLimit::default(),
                 user: "root".to_string(),
                 mv_refresh_max_touched_groups: 100_000,
                 mv_refresh_max_affected_partitions: 4_096,
@@ -4106,15 +4098,13 @@ prefetch_progress_bucket_ms = 100
     }
 
     #[test]
-    fn native_ingress_capacity_defaults_and_override_are_checked_together() {
-        let defaults = NativeIngressRuntimeConfig::default();
+    fn rpc_ingress_capacity_defaults_and_override_are_checked_together() {
+        let defaults = RpcIngressRuntimeConfig::default();
         assert_eq!(
             defaults.to_adapter_config(),
-            novarocks_native_adapter::native_server::NativeIngressConfig::default()
+            novarocks_native_adapter::rpc_server::RpcIngressConfig::default()
         );
-        let envelope = defaults
-            .validate()
-            .expect("default native ingress capacity");
+        let envelope = defaults.validate().expect("default RPC ingress capacity");
         assert_eq!(envelope.ordinary_bytes, 16 * 128 * 1024 * 1024);
         assert_eq!(envelope.control_bytes, 8 * 65 * 1024 * 1024);
         assert_eq!(
@@ -4135,7 +4125,7 @@ control_waiting = 1
 control_request_max_bytes = 524288
 "#,
         )
-        .expect("parse native ingress config");
+        .expect("parse RPC ingress config");
         assert_eq!(cfg.runtime.native_ingress.worker_threads, 12);
         assert_eq!(cfg.runtime.native_ingress.ordinary_waiting, 0);
         assert_eq!(
@@ -4149,8 +4139,8 @@ control_request_max_bytes = 524288
     }
 
     #[test]
-    fn native_ingress_capacity_rejects_invalid_relations_and_overflow() {
-        let mut cfg = NativeIngressRuntimeConfig::default();
+    fn rpc_ingress_capacity_rejects_invalid_relations_and_overflow() {
+        let mut cfg = RpcIngressRuntimeConfig::default();
         cfg.ordinary_running = cfg.max_blocking_threads + 1;
         assert!(
             cfg.validate()
@@ -4159,7 +4149,7 @@ control_request_max_bytes = 524288
                 .contains("ordinary_running")
         );
 
-        let mut cfg = NativeIngressRuntimeConfig::default();
+        let mut cfg = RpcIngressRuntimeConfig::default();
         cfg.control_running = cfg.control_worker_threads + 1;
         assert!(
             cfg.validate()
@@ -4168,9 +4158,9 @@ control_request_max_bytes = 524288
                 .contains("control_running")
         );
 
-        let cfg = NativeIngressRuntimeConfig {
+        let cfg = RpcIngressRuntimeConfig {
             worker_threads: 0,
-            ..NativeIngressRuntimeConfig::default()
+            ..RpcIngressRuntimeConfig::default()
         };
         assert!(
             cfg.validate()
@@ -4179,9 +4169,9 @@ control_request_max_bytes = 524288
                 .contains("worker_threads")
         );
 
-        let cfg = NativeIngressRuntimeConfig {
+        let cfg = RpcIngressRuntimeConfig {
             ordinary_waiting: usize::MAX,
-            ..NativeIngressRuntimeConfig::default()
+            ..RpcIngressRuntimeConfig::default()
         };
         assert!(
             cfg.validate()
@@ -4190,10 +4180,10 @@ control_request_max_bytes = 524288
                 .contains("holder count overflows")
         );
 
-        let cfg = NativeIngressRuntimeConfig {
+        let cfg = RpcIngressRuntimeConfig {
             control_response_max_bytes: usize::MAX,
             ordinary_response_max_bytes: usize::MAX,
-            ..NativeIngressRuntimeConfig::default()
+            ..RpcIngressRuntimeConfig::default()
         };
         assert!(
             cfg.validate()
@@ -4209,9 +4199,9 @@ control_request_max_bytes = 524288
                 .contains("message caps overflow")
         );
 
-        let cfg = NativeIngressRuntimeConfig {
+        let cfg = RpcIngressRuntimeConfig {
             ordinary_waiting: usize::MAX / (128 * 1024 * 1024),
-            ..NativeIngressRuntimeConfig::default()
+            ..RpcIngressRuntimeConfig::default()
         };
         assert!(
             cfg.frame_envelope()
@@ -4222,18 +4212,18 @@ control_request_max_bytes = 524288
     }
 
     #[test]
-    fn native_ingress_accepts_message_lengths_above_the_old_ceiling() {
-        let config = NativeIngressRuntimeConfig {
+    fn rpc_ingress_accepts_message_lengths_above_the_old_ceiling() {
+        let config = RpcIngressRuntimeConfig {
             ordinary_request_max_bytes: 64 * 1024 * 1024 + 1,
             ordinary_response_max_bytes: 128 * 1024 * 1024,
-            ..NativeIngressRuntimeConfig::default()
+            ..RpcIngressRuntimeConfig::default()
         };
         assert!(config.validate().is_ok());
         assert_eq!(
             config.to_adapter_config().ordinary_request_max_bytes,
             64 * 1024 * 1024 + 1
         );
-        let unrepresentable = NativeIngressRuntimeConfig {
+        let unrepresentable = RpcIngressRuntimeConfig {
             ordinary_request_max_bytes: u32::MAX as usize + 1,
             ..config
         };
@@ -4241,7 +4231,7 @@ control_request_max_bytes = 524288
     }
 
     #[test]
-    fn native_ingress_invalid_combination_is_rejected_during_config_load() -> anyhow::Result<()> {
+    fn rpc_ingress_invalid_combination_is_rejected_during_config_load() -> anyhow::Result<()> {
         let temp = tempfile::NamedTempFile::new()?;
         std::fs::write(
             temp.path(),
@@ -4249,7 +4239,7 @@ control_request_max_bytes = 524288
         )?;
         let error = NovaRocksConfig::load_from_file(temp.path())
             .err()
-            .expect("invalid Native capacity must fail before role startup");
+            .expect("invalid RPC ingress capacity must fail before role startup");
         assert!(error.to_string().contains("ordinary_running"), "{error}");
         Ok(())
     }
@@ -4457,10 +4447,9 @@ role = "leader"
     }
 
     #[test]
-    fn frozen_native_transport_geometry_is_accepted_with_its_count_envelope() {
-        let geometry =
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1;
-        let report = super::validate_native_transport_geometry(&geometry).unwrap();
+    fn frozen_rpc_transport_geometry_is_accepted_with_its_count_envelope() {
+        let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let report = super::validate_rpc_transport_geometry(&geometry).unwrap();
         assert!(report.backend.structural_bytes > 0);
         assert!(report.frontend.structural_bytes > 0);
         assert_eq!(report.backend.coefficients, None);
@@ -4468,23 +4457,20 @@ role = "leader"
     }
 
     #[test]
-    fn native_transport_geometry_overflow_and_inconsistency_are_refused_at_startup() {
-        let mut overflow =
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1;
+    fn rpc_transport_geometry_overflow_and_inconsistency_are_refused_at_startup() {
+        let mut overflow = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
         overflow.transport_maximum_live_backends = u64::MAX;
-        let mut windows =
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1;
+        let mut windows = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
         windows.transport_h2_stream_receive_window_bytes =
             windows.transport_h2_connection_receive_window_bytes + 1;
-        let mut carrying =
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1;
+        let mut carrying = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
         carrying.transport_streams_per_connection = 64;
         for geometry in [overflow, windows, carrying] {
-            let error = super::validate_native_transport_geometry(&geometry)
+            let error = super::validate_rpc_transport_geometry(&geometry)
                 .unwrap_err()
                 .to_string();
             assert!(
-                error.contains("inconsistent Native transport geometry"),
+                error.contains("inconsistent RPC transport geometry"),
                 "{error}"
             );
         }
@@ -4537,7 +4523,7 @@ mod frontend_constant_policy_tests {
 mod frontend_workload_runtime_config_tests {
     use super::*;
     #[test]
-    fn actual_global_scope_and_native_queue_configuration_are_preserved() {
+    fn actual_global_scope_and_queue_configuration_are_preserved() {
         let configured: RuntimeConfig=toml::from_str("task_backend_max_queued_bytes = 268435456\n[frontend_workload]\nscope_records_limit = 5000\n").unwrap();
         assert_eq!(configured.task_backend_max_queued_bytes, 256 * 1024 * 1024);
         assert_eq!(configured.frontend_workload.scope_records_limit, 5000);

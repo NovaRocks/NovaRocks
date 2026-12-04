@@ -16,7 +16,7 @@
 // under the License.
 
 // The Java writers establish the v2 physical inputs before the v3 upgrade.
-// The checker observes the native mutation through a fresh Java table load.
+// The checker observes the mutation through a fresh Java table load.
 object DeleteMaterializationFixture {
   import DeleteApplicabilityFixture._
 
@@ -83,7 +83,7 @@ object DeleteMaterializationFixture {
 
   def check(): Unit = {
     val t = Spark3Util.loadIcebergTable(DeleteApplicabilityFixture.spark, s"ice_rest.$namespace.${prefix}_$name")
-    require(ownedLocation(t.location()), "native result table is outside the original run range")
+    require(ownedLocation(t.location()), "result table is outside the original run range")
     capture(t, "materialization_after", rows(Seq(3L,4L,6L,10L,12L,13L,14L)))
   }
 }

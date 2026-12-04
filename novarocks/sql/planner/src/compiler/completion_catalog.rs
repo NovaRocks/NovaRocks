@@ -1,0 +1,2333 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Owned catalog completion state and its fact-only analyzer catalog.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_sql_parser::ast::{self, Visit};
+use novarocks_types::naming::{TableIdentity, normalize_identifier, resolve_catalog_table_name};
+
+use super::completion::{
+    CatalogLookupTarget, CatalogRelationFact, CatalogRelationNeed, CatalogRelationOutcome,
+    CatalogTableSelection, CompileNeedId,
+};
+use super::{CatalogQualifications, SqlCompileError};
+use crate::catalog::{
+    IcebergMetadataTableProvider, PlannerTableProvider, ResolvedAnalyzerTable, TableLookupMode,
+};
+use crate::planner::table::{ScanSource, SqlMetadataTableKind, SqlScanKind};
+
+/// The move-only catalog phase of one SQL compilation.
+///
+/// The query has already passed SQL-owned pre-analysis, including recursive
+/// CTE unrolling. The state owns every value needed to resume analysis and
+/// contains no application catalog, callback, or provider object.
+pub(super) struct CatalogCompletionState {
+    query: Box<ast::Query>,
+    qualifications: CatalogQualifications,
+    current_catalog: Option<Box<str>>,
+    current_database: Box<str>,
+    lookup_mode: TableLookupMode,
+    needs: Box<[CatalogRelationNeed]>,
+    all_needs: Vec<CatalogRelationNeed>,
+    keys: HashSet<CatalogFactKey>,
+    facts: Vec<CatalogRelationFact>,
+    discovered_views: HashMap<TableIdentity, std::sync::Arc<crate::catalog::SqlViewDefinition>>,
+    root_local_view_shadow: bool,
+    definition_target: Option<TableIdentity>,
+    discovery_round: bool,
+    exchange_budget: Option<super::completion::CatalogExchangeBudget>,
+    next_need_ordinal: u32,
+}
+
+impl CatalogCompletionState {
+    #[cfg(test)]
+    pub(super) fn try_new(
+        query: ast::Query,
+        current_catalog: Option<&str>,
+        current_database: &str,
+        lookup_mode: TableLookupMode,
+        first_need_ordinal: u32,
+    ) -> Result<Self, SqlCompileError> {
+        Self::try_new_with_additional_queries(
+            query,
+            &[],
+            &[],
+            current_catalog,
+            current_database,
+            lookup_mode,
+            first_need_ordinal,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_new_with_semantics(
+        query: ast::Query,
+        current_catalog: Option<&str>,
+        current_database: &str,
+        lookup_mode: TableLookupMode,
+        first_need_ordinal: u32,
+        semantics: &crate::sql_mode::SqlSemanticSettings,
+    ) -> Result<Self, SqlCompileError> {
+        Self::try_new_with_additional_queries_and_semantics(
+            query,
+            &[],
+            &[],
+            current_catalog,
+            current_database,
+            lookup_mode,
+            first_need_ordinal,
+            semantics,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_new_with_additional_queries(
+        query: ast::Query,
+        additional_queries: &[ast::Query],
+        additional_relations: &[TableIdentity],
+        current_catalog: Option<&str>,
+        current_database: &str,
+        lookup_mode: TableLookupMode,
+        first_need_ordinal: u32,
+    ) -> Result<Self, SqlCompileError> {
+        Self::try_new_with_additional_queries_and_semantics(
+            query,
+            additional_queries,
+            additional_relations,
+            current_catalog,
+            current_database,
+            lookup_mode,
+            first_need_ordinal,
+            &crate::sql_mode::SqlSemanticSettings::default(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_new_with_additional_queries_and_semantics(
+        query: ast::Query,
+        additional_queries: &[ast::Query],
+        additional_relations: &[TableIdentity],
+        current_catalog: Option<&str>,
+        current_database: &str,
+        lookup_mode: TableLookupMode,
+        first_need_ordinal: u32,
+        semantics: &crate::sql_mode::SqlSemanticSettings,
+    ) -> Result<Self, SqlCompileError> {
+        Self::try_new_with_qualifications(
+            query,
+            additional_queries,
+            additional_relations,
+            current_catalog,
+            current_database,
+            lookup_mode,
+            first_need_ordinal,
+            semantics,
+            CatalogQualifications::default(),
+        )
+    }
+
+    pub(super) fn try_new_with_qualifications(
+        query: ast::Query,
+        additional_queries: &[ast::Query],
+        additional_relations: &[TableIdentity],
+        current_catalog: Option<&str>,
+        current_database: &str,
+        lookup_mode: TableLookupMode,
+        first_need_ordinal: u32,
+        semantics: &crate::sql_mode::SqlSemanticSettings,
+        qualifications: CatalogQualifications,
+    ) -> Result<Self, SqlCompileError> {
+        Self::try_new_with_qualifications_and_statement_relation(
+            query,
+            additional_queries,
+            additional_relations,
+            current_catalog,
+            current_database,
+            lookup_mode,
+            first_need_ordinal,
+            semantics,
+            qualifications,
+            false,
+        )
+    }
+
+    pub(super) fn try_new_with_qualifications_and_statement_relation(
+        query: ast::Query,
+        additional_queries: &[ast::Query],
+        additional_relations: &[TableIdentity],
+        current_catalog: Option<&str>,
+        current_database: &str,
+        lookup_mode: TableLookupMode,
+        first_need_ordinal: u32,
+        semantics: &crate::sql_mode::SqlSemanticSettings,
+        qualifications: CatalogQualifications,
+        statement_relation: bool,
+    ) -> Result<Self, SqlCompileError> {
+        let query = crate::analyzer::query_prepass::preanalyze_with_semantics(query, semantics)
+            .map_err(SqlCompileError::Analyze)?;
+        let current_catalog = current_catalog
+            .map(normalize_identifier)
+            .transpose()
+            .map_err(SqlCompileError::Compilation)?
+            .map(String::into_boxed_str);
+        let current_database = normalize_identifier(current_database)
+            .map_err(SqlCompileError::Compilation)?
+            .into_boxed_str();
+        let mut collector = CatalogNeedCollector::new(
+            current_catalog.as_deref(),
+            &current_database,
+            lookup_mode,
+            first_need_ordinal,
+        );
+        collector.qualifications = Some(&qualifications);
+        if statement_relation {
+            collector.statement_relation = Some(super::statement_system_relation_site(&query)?);
+        }
+        collector.collect_query(&query, &CteScope::default())?;
+        for additional in additional_queries {
+            // Optional definitions do not acquire the root query's session depth.
+            let additional = crate::analyzer::query_prepass::preanalyze(additional.clone())
+                .map_err(SqlCompileError::Analyze)?;
+            collector.collect_query(&additional, &CteScope::default())?;
+        }
+        for relation in additional_relations {
+            collector.add_need(
+                relation.clone(),
+                CatalogLookupTarget::Table { mode: lookup_mode },
+            )?;
+        }
+        let (needs, next_need_ordinal) = collector.finish()?;
+        Ok(Self {
+            query: Box::new(query),
+            qualifications,
+            current_catalog,
+            current_database,
+            lookup_mode,
+            keys: needs.iter().map(CatalogFactKey::from_need).collect(),
+            all_needs: needs.to_vec(),
+            facts: Vec::new(),
+            discovered_views: HashMap::new(),
+            root_local_view_shadow: true,
+            definition_target: None,
+            discovery_round: false,
+            exchange_budget: None,
+            needs,
+            next_need_ordinal,
+        })
+    }
+
+    pub(super) fn allow_fresh_mv_storage(&mut self) {
+        for need in self.needs.iter_mut().chain(&mut self.all_needs) {
+            *need = need.clone().with_fresh_mv_storage();
+        }
+    }
+
+    pub(super) fn query(&self) -> &ast::Query {
+        &self.query
+    }
+
+    pub(super) fn needs(&self) -> &[CatalogRelationNeed] {
+        &self.needs
+    }
+
+    pub(super) const fn next_need_ordinal(&self) -> u32 {
+        self.next_need_ordinal
+    }
+
+    pub(super) fn definition_database(&self) -> Result<&str, SqlCompileError> {
+        if self.root_local_view_shadow {
+            return Err(SqlCompileError::InvalidRequest(
+                "view definition analysis requires its frozen exact catalog context".into(),
+            ));
+        }
+        Ok(&self.current_database)
+    }
+
+    pub(super) fn with_exchange_budget(
+        mut self,
+        limits: super::CompletionLimits,
+    ) -> Result<Self, SqlCompileError> {
+        let mut budget = super::completion::CatalogExchangeBudget::new(limits);
+        budget.reserve(&self.needs, false)?;
+        self.exchange_budget = Some(budget);
+        Ok(self)
+    }
+
+    pub(super) fn with_definition_context(
+        mut self,
+        target: Option<TableIdentity>,
+        control: &super::SqlCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        if !self.facts.is_empty() || self.exchange_budget.is_some() {
+            return Err(SqlCompileError::InvalidRequest(
+                "definition context must be frozen before catalog needs are published".into(),
+            ));
+        }
+        let first = self
+            .all_needs
+            .first()
+            .map_or(self.next_need_ordinal, |need| need.id().get());
+        let mut collector = CatalogNeedCollector::new(
+            self.current_catalog.as_deref(),
+            &self.current_database,
+            self.lookup_mode,
+            first,
+        )
+        .observed(control)?;
+        collector.qualifications = Some(&self.qualifications);
+        collector.exact_catalog = true;
+        collector.collect_query(&self.query, &CteScope::default())?;
+        let (needs, next) = collector.finish()?;
+        self.keys = needs.iter().map(CatalogFactKey::from_need).collect();
+        self.all_needs = needs.to_vec();
+        self.needs = needs;
+        self.next_need_ordinal = next;
+        self.root_local_view_shadow = false;
+        self.definition_target = target;
+        Ok(self)
+    }
+
+    pub(super) const fn is_discovery_round(&self) -> bool {
+        self.discovery_round
+    }
+
+    pub(super) fn accept_facts(
+        &mut self,
+        facts: Box<[CatalogRelationFact]>,
+        control: &super::SqlCompileControl,
+    ) -> Result<(), SqlCompileError> {
+        control.check()?;
+        if self.needs.is_empty() {
+            return Err(SqlCompileError::InvalidRequest(
+                "catalog continuation has no outstanding needs".into(),
+            ));
+        }
+        let facts = match &mut self.exchange_budget {
+            Some(budget) => budget.receive(&self.needs, facts)?,
+            None => facts,
+        };
+        // Validate only the outstanding batch before retaining any of it.
+        FactBackedCatalog::try_new(
+            self.current_catalog.as_deref(),
+            &self.current_database,
+            self.lookup_mode,
+            &self.needs,
+            &facts,
+        )?;
+        let mut collector = CatalogNeedCollector::new(
+            self.current_catalog.as_deref(),
+            &self.current_database,
+            self.lookup_mode,
+            self.next_need_ordinal,
+        )
+        .observed(control)?;
+        collector.keys = std::mem::take(&mut self.keys);
+        for fact in facts.iter() {
+            let CatalogRelationOutcome::View(view) = fact.outcome() else {
+                continue;
+            };
+            control.check()?;
+            let key = view.identity.clone();
+            if let Some(previous) = self.discovered_views.get(&key) {
+                if previous.version != view.version {
+                    return Err(SqlCompileError::Compilation(
+                        "one statement observed different versions of the same stored view".into(),
+                    ));
+                }
+                if !same_view_version(previous, view, control)? {
+                    return Err(SqlCompileError::Compilation(
+                        "one stored-view version returned conflicting definition facts".into(),
+                    ));
+                }
+                continue;
+            }
+            self.discovered_views.insert(key, view.clone());
+            if self.definition_target.as_ref() == Some(&view.identity) {
+                continue;
+            }
+            // Invalid stored syntax belongs to the actual view-reference
+            // analysis boundary, where its caller span is still available.
+            let Ok(query) = novarocks_sql_parser::parser::parse_query(&view.raw_sql) else {
+                continue;
+            };
+            // Stored definitions keep their original replay boundary. Their saved
+            // SQL/context has no session-depth snapshot, so discovery must agree
+            // with the view analyzer's default prepass rather than the caller's
+            // recursive-depth override.
+            let Ok(query) = crate::analyzer::query_prepass::preanalyze(query) else {
+                continue;
+            };
+            if let Some(qualifications) = fact.view_qualifications() {
+                let candidates = quoted_metadata_catalogs_in_context(
+                    &query,
+                    Some(&view.default_catalog),
+                    &view.default_database,
+                    control,
+                    true,
+                    false,
+                )?;
+                if !qualifications
+                    .entries()
+                    .map(|(name, _)| name)
+                    .eq(candidates.iter())
+                {
+                    return Err(SqlCompileError::InvalidRequest(
+                        "catalog facts do not match the saved view's quoted metadata dependencies"
+                            .into(),
+                    ));
+                }
+                self.qualifications.merge(qualifications)?;
+            }
+            let mut child = CatalogNeedCollector::new(
+                Some(&view.default_catalog),
+                &view.default_database,
+                self.lookup_mode,
+                collector.next_need_ordinal,
+            )
+            .observed(control)?;
+            child.exact_catalog = true;
+            child.qualifications = Some(&self.qualifications);
+            child.keys = std::mem::take(&mut collector.keys);
+            // Invalid saved syntax is diagnosed by the view analyzer. The
+            // same collector still captures every other legal dependency.
+            child.defer_semantic_refusals = true;
+            child.collect_query(&query, &CteScope::default())?;
+            let keys = std::mem::take(&mut child.keys);
+            let (needs, next) = child.finish()?;
+            collector.keys = keys;
+            collector.next_need_ordinal = next;
+            collector.needs.extend(needs);
+        }
+        let keys = std::mem::take(&mut collector.keys);
+        let (needs, next) = collector.finish()?;
+        self.keys = keys;
+        self.facts.extend(facts);
+        self.discovery_round = !needs.is_empty();
+        self.all_needs.extend(needs.iter().cloned());
+        self.needs = needs;
+        if let Some(budget) = &mut self.exchange_budget {
+            budget.reserve(&self.needs, self.discovery_round)?;
+        }
+        self.next_need_ordinal = next;
+        control.check()?;
+        Ok(())
+    }
+
+    pub(super) fn completed_catalog(&self) -> Result<FactBackedCatalog, SqlCompileError> {
+        if !self.needs.is_empty() {
+            return Err(SqlCompileError::InvalidRequest(
+                "catalog dependency closure still has unanswered exact needs".into(),
+            ));
+        }
+        let mut catalog = FactBackedCatalog::try_new(
+            self.current_catalog.as_deref(),
+            &self.current_database,
+            self.lookup_mode,
+            &self.all_needs,
+            &self.facts,
+        )?;
+        catalog.qualifications = self.qualifications.clone();
+        catalog.root_local_view_shadow = self.root_local_view_shadow;
+        catalog.definition_target = self.definition_target.clone();
+        Ok(catalog)
+    }
+
+    pub(super) fn fact_catalog(
+        &self,
+        facts: &[CatalogRelationFact],
+    ) -> Result<FactBackedCatalog, SqlCompileError> {
+        if !self.facts.is_empty() || self.needs.is_empty() {
+            if !facts.is_empty() {
+                return Err(SqlCompileError::InvalidRequest(
+                    "catalog facts were supplied after the closure response was retained".into(),
+                ));
+            }
+            return self.completed_catalog();
+        }
+        if let Some(budget) = &self.exchange_budget {
+            budget.validate_borrowed_bytes(facts)?;
+        }
+        // Legacy one-round callers cannot silently analyze an incomplete view
+        // closure. Their application owners are migrated to accept_facts.
+        let mut catalog = FactBackedCatalog::try_new(
+            self.current_catalog.as_deref(),
+            &self.current_database,
+            self.lookup_mode,
+            &self.needs,
+            facts,
+        )?;
+        catalog.qualifications = self.qualifications.clone();
+        catalog.root_local_view_shadow = self.root_local_view_shadow;
+        catalog.definition_target = self.definition_target.clone();
+        if facts
+            .iter()
+            .any(|fact| matches!(fact.outcome(), CatalogRelationOutcome::View(_)))
+        {
+            return Err(SqlCompileError::InvalidRequest(
+                "stored-view facts require the catalog dependency closure protocol".into(),
+            ));
+        }
+        Ok(catalog)
+    }
+}
+
+fn same_view_version(
+    left: &crate::catalog::SqlViewDefinition,
+    right: &crate::catalog::SqlViewDefinition,
+    control: &super::SqlCompileControl,
+) -> Result<bool, SqlCompileError> {
+    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+    work.flush()?;
+    if left.origin != right.origin
+        || left.dialect != right.dialect
+        || left.raw_sql != right.raw_sql
+        || left.default_catalog != right.default_catalog
+        || left.default_database != right.default_database
+        || left.columns.len() != right.columns.len()
+    {
+        return Ok(false);
+    }
+    for (left, right) in left.columns.iter().zip(right.columns.iter()) {
+        work.step()?;
+        if left.name != right.name {
+            return Ok(false);
+        }
+        let equal = left
+            .value_type
+            .exactly_equals_observed::<novarocks_functions::FunctionBindingError>(
+                &right.value_type,
+                || {
+                    work.step()
+                        .map_err(novarocks_functions::FunctionBindingError::from)
+                },
+            )?;
+        if !equal {
+            return Ok(false);
+        }
+    }
+    work.finish()?;
+    Ok(true)
+}
+
+#[derive(Clone, Default)]
+struct CteScope {
+    visible: HashSet<String>,
+    pending: HashSet<String>,
+}
+
+struct CatalogNeedCollector<'a> {
+    current_catalog: Option<&'a str>,
+    current_database: &'a str,
+    lookup_mode: TableLookupMode,
+    exact_catalog: bool,
+    defer_semantic_refusals: bool,
+    work: Option<novarocks_type_contract::CompileCheckpoints<'a>>,
+    next_need_ordinal: u32,
+    keys: HashSet<CatalogFactKey>,
+    needs: Vec<CatalogRelationNeed>,
+    qualification_requests: Option<BTreeSet<ConnectorInstanceId>>,
+    qualifications: Option<&'a CatalogQualifications>,
+    statement_relation: Option<&'a ast::Table>,
+}
+
+impl<'a> CatalogNeedCollector<'a> {
+    fn new(
+        current_catalog: Option<&'a str>,
+        current_database: &'a str,
+        lookup_mode: TableLookupMode,
+        first_need_ordinal: u32,
+    ) -> Self {
+        Self {
+            current_catalog,
+            current_database,
+            lookup_mode,
+            exact_catalog: false,
+            defer_semantic_refusals: false,
+            work: None,
+            next_need_ordinal: first_need_ordinal,
+            keys: HashSet::new(),
+            needs: Vec::new(),
+            qualification_requests: None,
+            qualifications: None,
+            statement_relation: None,
+        }
+    }
+
+    fn observed(mut self, control: &'a super::SqlCompileControl) -> Result<Self, SqlCompileError> {
+        self.work = Some(novarocks_type_contract::CompileCheckpoints::try_new(
+            control,
+            novarocks_type_contract::CompilePhase::Validate,
+        )?);
+        Ok(self)
+    }
+    fn step(&mut self) -> Result<(), SqlCompileError> {
+        if let Some(work) = &mut self.work {
+            work.step()?;
+        }
+        Ok(())
+    }
+    fn finish(self) -> Result<(Box<[CatalogRelationNeed]>, u32), SqlCompileError> {
+        if let Some(work) = self.work {
+            work.finish()?;
+        }
+        Ok((self.needs.into_boxed_slice(), self.next_need_ordinal))
+    }
+
+    fn collect_query(
+        &mut self,
+        query: &ast::Query,
+        outer_scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        self.step()?;
+        for property in &query.session_properties {
+            self.collect_expr(&property.value, outer_scope)?;
+        }
+        let mut body_scope = outer_scope.clone();
+        if let Some(with) = &query.with {
+            let local_names = with
+                .ctes
+                .iter()
+                .map(|cte| cte.name.value.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            for name in &local_names {
+                body_scope.pending.insert(name.clone());
+            }
+            for cte in &with.ctes {
+                let name = cte.name.value.to_ascii_lowercase();
+                body_scope.pending.remove(&name);
+                self.collect_query(&cte.query, &body_scope)?;
+                body_scope.visible.insert(name);
+            }
+        }
+
+        self.collect_set_expr(&query.body, &body_scope)?;
+        self.collect_modifiers(&query.modifiers, &body_scope)?;
+        Ok(())
+    }
+
+    fn collect_modifiers(
+        &mut self,
+        modifiers: &ast::QueryModifiers,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        for order in modifiers.order_by.iter().flat_map(|order| &order.items) {
+            self.collect_expr(&order.sort_key, scope)?;
+        }
+        if let Some(ast::QueryLimit::Limit(limit)) = &modifiers.limit {
+            self.collect_expr(&limit.row_count, scope)?;
+        }
+        if let Some(offset) = &modifiers.offset {
+            self.collect_expr(&offset.row_count, scope)?;
+        }
+        if let Some(ast::QueryLimit::FetchFirst(fetch)) = &modifiers.limit
+            && let Some(row_count) = &fetch.row_count
+        {
+            self.collect_expr(row_count, scope)?;
+        }
+        Ok(())
+    }
+
+    fn collect_set_expr(
+        &mut self,
+        expression: &ast::SetExpr,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        self.step()?;
+        match expression {
+            ast::SetExpr::Select(select) => self.collect_select(select, scope),
+            ast::SetExpr::Values(values) => {
+                for row in &values.rows {
+                    self.collect_expr(row, scope)?;
+                }
+                Ok(())
+            }
+            ast::SetExpr::Query(query) => self.collect_query(&query.query, scope),
+            ast::SetExpr::Table(table) => self.collect_table_node(table, scope),
+            ast::SetExpr::SetOperation(operation) => {
+                for input in &operation.inputs {
+                    self.collect_set_expr(input, scope)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn collect_select(
+        &mut self,
+        select: &ast::Select,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        self.step()?;
+        for item in &select.projection {
+            match item {
+                ast::SelectItem::SingleColumn(column) => {
+                    self.collect_expr(&column.expression, scope)?
+                }
+                ast::SelectItem::AllColumns(columns) => {
+                    if let Some(target) = &columns.target {
+                        self.collect_expr(target, scope)?;
+                    }
+                }
+            }
+        }
+        if let Some(relation) = &select.from {
+            self.collect_relation(relation, scope)?;
+        }
+        if let Some(selection) = &select.selection {
+            self.collect_expr(selection, scope)?;
+        }
+        self.collect_group_by(&select.group_by, scope)?;
+        if let Some(having) = &select.having {
+            self.collect_expr(having, scope)?;
+        }
+        for window in &select.windows {
+            self.collect_window_spec(&window.specification, scope)?;
+        }
+        self.collect_modifiers(&select.modifiers, scope)?;
+        Ok(())
+    }
+
+    fn collect_group_by(
+        &mut self,
+        group_by: &Option<ast::GroupBy>,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        let Some(group_by) = group_by else {
+            return Ok(());
+        };
+        for element in &group_by.elements {
+            match element {
+                ast::GroupingElement::Simple(simple) => {
+                    for expression in &simple.columns {
+                        self.collect_expr(expression, scope)?;
+                    }
+                }
+                ast::GroupingElement::Sets(sets) => {
+                    for group in &sets.sets {
+                        for expression in group {
+                            self.collect_expr(expression, scope)?;
+                        }
+                    }
+                }
+                ast::GroupingElement::Auto(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_window_spec(
+        &mut self,
+        window: &ast::WindowSpecification,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        for expression in &window.partition_by {
+            self.collect_expr(expression, scope)?;
+        }
+        for order in window.order_by.iter().flat_map(|order| &order.items) {
+            self.collect_expr(&order.sort_key, scope)?;
+        }
+        if let Some(frame) = &window.window_frame {
+            self.collect_window_bound(&frame.start_bound, scope)?;
+            if let Some(end) = &frame.end_bound {
+                self.collect_window_bound(end, scope)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_window_bound(
+        &mut self,
+        bound: &ast::WindowFrameBound,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        match bound {
+            ast::WindowFrameBound::CurrentRow(_) => Ok(()),
+            ast::WindowFrameBound::Preceding(expression, _)
+            | ast::WindowFrameBound::Following(expression, _) => {
+                if let Some(expression) = expression {
+                    self.collect_expr(expression, scope)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    #[recursive::recursive]
+    fn collect_relation(
+        &mut self,
+        relation: &ast::Relation,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        self.step()?;
+        match relation {
+            ast::Relation::Aliased(node) => self.collect_relation(&node.relation, scope),
+            ast::Relation::Join(node) => {
+                self.collect_relation(&node.left, scope)?;
+                self.collect_relation(&node.right, scope)?;
+                if let Some(ast::JoinCriteria::On(on)) = &node.criteria {
+                    self.collect_expr(&on.expression, scope)?;
+                }
+                Ok(())
+            }
+            ast::Relation::Table(node) => self.collect_table_node(node, scope),
+            ast::Relation::TableSubquery(node) => self.collect_query(&node.query, scope),
+            ast::Relation::Lateral(node) => self.collect_query(&node.query, scope),
+            ast::Relation::TableFunction(invocation) => {
+                self.collect_typed_internal_table_function_need(invocation)?;
+                for argument in &invocation.arguments {
+                    match &argument.value {
+                        ast::TableFunctionArgumentValue::Expression(expr) => {
+                            self.collect_expr(expr, scope)?
+                        }
+                        ast::TableFunctionArgumentValue::Table(_)
+                        | ast::TableFunctionArgumentValue::Descriptor(_) => {
+                            return Err(
+                                crate::analyze_error::AnalyzeError::unsupported_expression(
+                                    "table and descriptor function arguments are not supported",
+                                    argument.span,
+                                )
+                                .into(),
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ast::Relation::Unnest(node) => {
+                for expression in &node.expressions {
+                    self.collect_expr(expression, scope)?;
+                }
+                Ok(())
+            }
+            ast::Relation::JsonTable(_) => {
+                Err(crate::analyze_error::AnalyzeError::unsupported_expression(
+                    "JSON_TABLE is not supported",
+                    relation.span(),
+                )
+                .into())
+            }
+            ast::Relation::PatternRecognition(_)
+            | ast::Relation::Sampled(_)
+            | ast::Relation::Pivot(_)
+            | ast::Relation::Nearest(_) => {
+                Err(crate::analyze_error::AnalyzeError::unsupported_expression(
+                    "relation profile is not supported",
+                    relation.span(),
+                )
+                .into())
+            }
+        }
+    }
+
+    fn collect_table_node(
+        &mut self,
+        node: &ast::Table,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        if self
+            .statement_relation
+            .is_some_and(|table| std::ptr::eq(table, node))
+        {
+            return Ok(());
+        }
+        let name = &node.name;
+        let version = node.query_period.as_ref();
+        if node.branch.is_some() {
+            return Err(crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                "table branches in FROM are not supported",
+                node.span,
+            )
+            .into());
+        }
+        let view = crate::analyzer::TableNameView::new(name);
+        let metadata = view.metadata;
+        if metadata.is_none() && name.parts.len() == 1 {
+            let name = name.parts[0].value.to_ascii_lowercase();
+            if scope.pending.contains(&name) {
+                if self.defer_semantic_refusals {
+                    return Ok(());
+                }
+                return Err(SqlCompileError::Compilation(format!(
+                    "forward CTE reference is not supported: {name}"
+                )));
+            }
+            if scope.visible.contains(&name) {
+                self.collect_table_decorations(version, scope)?;
+                return Ok(());
+            }
+        }
+        if let Some(catalogs) = &mut self.qualification_requests {
+            if let Some(instance) = super::quoted_metadata_catalog_candidate(
+                name,
+                self.current_catalog,
+                self.current_database,
+            ) {
+                catalogs.insert(instance);
+            }
+            return self.collect_table_decorations(version, scope);
+        }
+        if let Some(qualified) = self.qualifications.and_then(|catalogs| {
+            catalogs.classify(name, self.current_catalog, self.current_database)
+        }) {
+            if let Some(version) = version {
+                if self.defer_semantic_refusals {
+                    return self.collect_table_decorations(Some(version), scope);
+                }
+                return Err(crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                    "time travel is not supported on metadata relations",
+                    version.span,
+                )
+                .into());
+            }
+            return self.add_need_qualified(
+                qualified.relation,
+                CatalogLookupTarget::IcebergMetadata {
+                    kind: qualified.kind.provider_kind(),
+                },
+                false,
+                None,
+                Some(qualified.binding.clone()),
+            );
+        }
+        let relation = match self.resolve_name_parts(view.parts()) {
+            Ok(relation) => relation,
+            Err(SqlCompileError::Compilation(_)) if self.defer_semantic_refusals => {
+                return self.collect_table_decorations(version, scope);
+            }
+            Err(error) => return Err(error),
+        };
+        let system_table =
+            crate::system_table::is_system_table_name(&relation.catalog, &relation.namespace);
+        if system_table && (version.is_some() || metadata.is_some()) {
+            if self.defer_semantic_refusals {
+                return self.collect_table_decorations(version, scope);
+            }
+            return Err(crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                "system tables do not support time travel or metadata suffixes",
+                name.span,
+            )
+            .into());
+        }
+        let target = match metadata {
+            Some(metadata) => {
+                let kind = match SqlMetadataTableKind::parse(metadata.value) {
+                    Ok(kind) => kind,
+                    Err(_) if self.defer_semantic_refusals => {
+                        return self.collect_table_decorations(version, scope);
+                    }
+                    Err(error) => return Err(SqlCompileError::Compilation(error)),
+                };
+                // The analyzer expands the partitions view over this exact
+                // Files fact; it must not request a provider Partitions read.
+                CatalogLookupTarget::IcebergMetadata {
+                    kind: kind.provider_kind(),
+                }
+            }
+            None if system_table => CatalogLookupTarget::SystemTable,
+            None => CatalogLookupTarget::Table {
+                mode: self.lookup_mode,
+            },
+        };
+        let selection = match version {
+            Some(version) if metadata.is_some() => {
+                if self.defer_semantic_refusals {
+                    return self.collect_table_decorations(Some(version), scope);
+                }
+                return Err(crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                    "time travel is not supported on metadata relations",
+                    version.span,
+                )
+                .into());
+            }
+            Some(version) => match CatalogTableSelection::try_new(version.clone(), &relation) {
+                Ok(selection) => Some(selection),
+                Err(_) if self.defer_semantic_refusals => {
+                    return self.collect_table_decorations(Some(version), scope);
+                }
+                Err(error) => return Err(error.into()),
+            },
+            None => None,
+        };
+        self.add_need_qualified(
+            relation,
+            target,
+            !system_table
+                && !self.exact_catalog
+                && metadata.is_none()
+                && version.is_none()
+                && name.parts.len() < 3,
+            selection,
+            None,
+        )?;
+        self.collect_table_decorations(version, scope)
+    }
+
+    fn collect_table_decorations(
+        &mut self,
+        version: Option<&ast::QueryPeriod>,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        if let Some(version) = version {
+            if let Some(start) = &version.start {
+                self.collect_expr(start, scope)?;
+            }
+            if let Some(end) = &version.end {
+                self.collect_expr(end, scope)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_expr(
+        &mut self,
+        expression: &ast::Expr,
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        let mut visitor = ExpressionQueryCollector {
+            collector: self,
+            scope,
+            error: None,
+        };
+        visitor.visit_expr(expression);
+        match visitor.error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn collect_internal_table_identity(&mut self, identity: &str) -> Result<(), SqlCompileError> {
+        let parts = identity
+            .split('.')
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>();
+        let relation = match resolve_catalog_table_name(
+            &parts,
+            Some(novarocks_types::naming::DEFAULT_CATALOG),
+            self.current_database,
+        ) {
+            Ok(relation) => relation,
+            Err(_) if self.defer_semantic_refusals => return Ok(()),
+            Err(error) => return Err(SqlCompileError::Compilation(error)),
+        };
+        self.add_need(
+            relation,
+            CatalogLookupTarget::Table {
+                mode: self.lookup_mode,
+            },
+        )
+    }
+
+    fn collect_typed_internal_table_function_need(
+        &mut self,
+        invocation: &ast::TableFunctionInvocation,
+    ) -> Result<(), SqlCompileError> {
+        let Some(name) = invocation.name.parts.last() else {
+            return Ok(());
+        };
+        if !name.value.eq_ignore_ascii_case("__nr_ivm_delta")
+            || !invocation.copartitioning.is_empty()
+            || invocation
+                .arguments
+                .iter()
+                .any(|argument| argument.name.is_some())
+        {
+            return Ok(());
+        }
+        let Some(ast::TableFunctionArgument {
+            value:
+                ast::TableFunctionArgumentValue::Expression(ast::Expr::Literal(ast::Literal {
+                    kind: ast::LiteralKind::String(identity),
+                    ..
+                })),
+            ..
+        }) = invocation.arguments.first()
+        else {
+            return Ok(());
+        };
+        self.collect_internal_table_identity(identity)
+    }
+
+    fn resolve_name_parts<'n>(
+        &self,
+        parts: impl Iterator<Item = &'n str>,
+    ) -> Result<TableIdentity, SqlCompileError> {
+        let parts = parts.map(str::to_owned).collect::<Vec<_>>();
+        // A name with no catalog of its own is in the session's current
+        // catalog, or in the default one when the session has set none.
+        // Whether the table is there is what the lookup answers; a name that
+        // resolves to nothing is an unknown table, not a malformed name.
+        resolve_catalog_table_name(
+            &parts,
+            Some(
+                self.current_catalog
+                    .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG),
+            ),
+            self.current_database,
+        )
+        .map_err(SqlCompileError::Compilation)
+    }
+
+    fn add_need(
+        &mut self,
+        relation: TableIdentity,
+        target: CatalogLookupTarget,
+    ) -> Result<(), SqlCompileError> {
+        self.add_need_qualified(relation, target, false, None, None)
+    }
+
+    fn add_need_qualified(
+        &mut self,
+        relation: TableIdentity,
+        target: CatalogLookupTarget,
+        local_view_shadow: bool,
+        selection: Option<CatalogTableSelection>,
+        binding: Option<ConnectorProviderBindingKey>,
+    ) -> Result<(), SqlCompileError> {
+        self.step()?;
+        if self.qualification_requests.is_some() {
+            return Ok(());
+        }
+        let mut key = CatalogFactKey::new(relation.clone(), target);
+        key.local_view_shadow = local_view_shadow;
+        key.definition_context =
+            self.exact_catalog && matches!(target, CatalogLookupTarget::Table { .. });
+        key.selection = selection.as_ref().map(|selection| selection.key().clone());
+        key.quoted_metadata_binding = binding.clone();
+        if !self.keys.insert(key) {
+            return Ok(());
+        }
+        let id = CompileNeedId::new(self.next_need_ordinal);
+        self.next_need_ordinal = self.next_need_ordinal.checked_add(1).ok_or_else(|| {
+            SqlCompileError::InvalidRequest("catalog completion need identity overflow".to_string())
+        })?;
+        let need = CatalogRelationNeed::try_new(id, relation, target)
+            .map_err(|error| SqlCompileError::InvalidRequest(error.to_string()))?
+            .with_selection(selection)
+            .with_quoted_metadata_binding(binding);
+        let need = if self.exact_catalog {
+            need.in_definition_context()
+        } else {
+            need
+        };
+        self.needs.push(if local_view_shadow {
+            need.with_local_view_shadow()
+        } else {
+            need
+        });
+        Ok(())
+    }
+}
+
+/// Find the catalog observations needed before ordinary dependency discovery.
+/// The original dependency collector owns scope and diagnostic sequencing.
+pub fn quoted_metadata_catalogs(
+    query: &ast::Query,
+    current_catalog: Option<&str>,
+    current_database: &str,
+    control: &super::SqlCompileControl,
+) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+    quoted_metadata_catalogs_in_context(
+        query,
+        current_catalog,
+        current_database,
+        control,
+        false,
+        false,
+    )
+}
+
+pub(super) fn quoted_metadata_catalogs_with_statement_relation(
+    query: &ast::Query,
+    current_catalog: Option<&str>,
+    current_database: &str,
+    control: &super::SqlCompileControl,
+) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+    quoted_metadata_catalogs_in_context(
+        query,
+        current_catalog,
+        current_database,
+        control,
+        false,
+        true,
+    )
+}
+
+pub fn quoted_metadata_catalogs_for_view(
+    definition: &crate::catalog::SqlViewDefinition,
+    control: &super::SqlCompileControl,
+) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+    let Ok(query) = novarocks_sql_parser::parser::parse_query(&definition.raw_sql) else {
+        return Ok(Vec::new());
+    };
+    let Ok(query) = crate::analyzer::query_prepass::preanalyze(query) else {
+        return Ok(Vec::new());
+    };
+    quoted_metadata_catalogs_in_context(
+        &query,
+        Some(&definition.default_catalog),
+        &definition.default_database,
+        control,
+        true,
+        false,
+    )
+}
+
+fn quoted_metadata_catalogs_in_context(
+    query: &ast::Query,
+    current_catalog: Option<&str>,
+    current_database: &str,
+    control: &super::SqlCompileControl,
+    saved_definition: bool,
+    statement_relation: bool,
+) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+    let mut collector = CatalogNeedCollector::new(
+        current_catalog,
+        current_database,
+        TableLookupMode::SchemaOnly,
+        0,
+    )
+    .observed(control)?;
+    collector.defer_semantic_refusals = saved_definition;
+    collector.exact_catalog = saved_definition;
+    collector.qualification_requests = Some(BTreeSet::new());
+    if statement_relation {
+        collector.statement_relation = Some(super::statement_system_relation_site(query)?);
+    }
+    match collector.collect_query(query, &CteScope::default()) {
+        Ok(()) | Err(SqlCompileError::Analyze(_) | SqlCompileError::Compilation(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let catalogs = collector
+        .qualification_requests
+        .take()
+        .expect("qualification discovery");
+    collector.finish()?;
+    Ok(catalogs.into_iter().collect())
+}
+
+struct ExpressionQueryCollector<'collector, 'scope, 'context> {
+    collector: &'collector mut CatalogNeedCollector<'context>,
+    scope: &'scope CteScope,
+    error: Option<SqlCompileError>,
+}
+
+impl Visit for ExpressionQueryCollector<'_, '_, '_> {
+    fn visit_expr(&mut self, expression: &ast::Expr) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Err(error) = self.collector.step() {
+            self.error = Some(error);
+            return;
+        }
+        ast::walk_expr(self, expression);
+    }
+
+    fn visit_query(&mut self, query: &ast::Query) {
+        if self.error.is_none()
+            && let Err(error) = self.collector.collect_query(query, self.scope)
+        {
+            self.error = Some(error);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct CatalogFactKey {
+    relation: TableIdentity,
+    target: CatalogTargetKey,
+    local_view_shadow: bool,
+    definition_context: bool,
+    selection: Option<crate::planning::catalog::SqlTimeTravelSelection>,
+    quoted_metadata_binding: Option<ConnectorProviderBindingKey>,
+}
+
+impl CatalogFactKey {
+    fn from_need(need: &CatalogRelationNeed) -> Self {
+        let mut key = Self::new(need.relation().clone(), need.target());
+        key.local_view_shadow = need.allows_local_view_shadow();
+        key.definition_context = need.is_definition_context();
+        key.selection = need.selection_key().cloned();
+        key.quoted_metadata_binding = need.quoted_metadata_binding().cloned();
+        key
+    }
+    fn from_fact(fact: &CatalogRelationFact) -> Self {
+        let mut key = Self::new(fact.relation().clone(), fact.target());
+        key.local_view_shadow = fact.allows_local_view_shadow();
+        key.definition_context = fact.is_definition_context();
+        key.selection = fact.selection_key().cloned();
+        key.quoted_metadata_binding = fact.quoted_metadata_binding().cloned();
+        key
+    }
+
+    fn new(relation: TableIdentity, target: CatalogLookupTarget) -> Self {
+        Self {
+            relation,
+            target: CatalogTargetKey::from(target),
+            local_view_shadow: false,
+            definition_context: false,
+            selection: None,
+            quoted_metadata_binding: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum CatalogTargetKey {
+    SystemTable,
+    TableSchemaOnly,
+    TableExplainStats,
+    IcebergMetadata(SqlMetadataTableKind),
+}
+
+impl From<CatalogLookupTarget> for CatalogTargetKey {
+    fn from(value: CatalogLookupTarget) -> Self {
+        match value {
+            CatalogLookupTarget::SystemTable => Self::SystemTable,
+            CatalogLookupTarget::Table {
+                mode: TableLookupMode::SchemaOnly,
+            } => Self::TableSchemaOnly,
+            CatalogLookupTarget::Table {
+                mode: TableLookupMode::ExplainStats,
+            } => Self::TableExplainStats,
+            CatalogLookupTarget::IcebergMetadata { kind } => Self::IcebergMetadata(kind),
+        }
+    }
+}
+
+enum CatalogEntry {
+    SystemTable(
+        Result<
+            std::sync::Arc<crate::system_table::SystemTableDeclaration>,
+            crate::system_table::SystemTableLookupError,
+        >,
+    ),
+    Resolved(Box<ResolvedAnalyzerTable>),
+    View(std::sync::Arc<crate::catalog::SqlViewDefinition>),
+    Missing(Box<str>),
+    SelectionRefused(Box<crate::analyze_error::AnalyzeError>),
+}
+
+/// Analyzer catalog backed solely by one exact completion answer batch.
+pub(super) struct FactBackedCatalog {
+    current_catalog: Option<Box<str>>,
+    current_database: Box<str>,
+    lookup_mode: TableLookupMode,
+    root_local_view_shadow: bool,
+    definition_target: Option<TableIdentity>,
+    entries: HashMap<CatalogFactKey, CatalogEntry>,
+    qualifications: CatalogQualifications,
+}
+
+impl FactBackedCatalog {
+    fn try_new(
+        current_catalog: Option<&str>,
+        current_database: &str,
+        lookup_mode: TableLookupMode,
+        needs: &[CatalogRelationNeed],
+        facts: &[CatalogRelationFact],
+    ) -> Result<Self, SqlCompileError> {
+        let needs_by_id = needs
+            .iter()
+            .map(|need| (need.id(), need))
+            .collect::<HashMap<_, _>>();
+        let mut entries = HashMap::with_capacity(facts.len());
+        for fact in facts {
+            let need = needs_by_id.get(&fact.id()).ok_or_else(|| {
+                SqlCompileError::Compilation(format!(
+                    "catalog completion returned unexpected need {}",
+                    fact.id().get()
+                ))
+            })?;
+            if fact.relation() != need.relation()
+                || fact.target() != need.target()
+                || fact.allows_local_view_shadow() != need.allows_local_view_shadow()
+                || fact.is_definition_context() != need.is_definition_context()
+                || fact.selection_key() != need.selection_key()
+                || fact.quoted_metadata_binding() != need.quoted_metadata_binding()
+            {
+                return Err(SqlCompileError::Compilation(format!(
+                    "catalog completion fact {} does not match its exact request",
+                    fact.id().get()
+                )));
+            }
+            let key = CatalogFactKey::from_fact(fact);
+            let entry = match fact.outcome() {
+                CatalogRelationOutcome::SystemTable(result) => {
+                    CatalogEntry::SystemTable(result.clone())
+                }
+                CatalogRelationOutcome::Resolved(table) => {
+                    validate_resolved_target(fact, table)?;
+                    CatalogEntry::Resolved(table.clone())
+                }
+                CatalogRelationOutcome::View(view) => CatalogEntry::View(view.clone()),
+                CatalogRelationOutcome::Missing { reason } => CatalogEntry::Missing(reason.clone()),
+                CatalogRelationOutcome::SelectionRefused(error) => {
+                    CatalogEntry::SelectionRefused(error.clone())
+                }
+            };
+            if entries.insert(key, entry).is_some() {
+                return Err(SqlCompileError::Compilation(format!(
+                    "catalog completion repeats lookup for `{}`",
+                    fact.relation().fqn()
+                )));
+            }
+        }
+        if entries.len() != needs.len() {
+            return Err(SqlCompileError::Compilation(
+                "catalog completion did not answer every exact request".to_string(),
+            ));
+        }
+        Ok(Self {
+            current_catalog: current_catalog.map(Into::into),
+            current_database: current_database.into(),
+            lookup_mode,
+            root_local_view_shadow: true,
+            definition_target: None,
+            entries,
+            qualifications: CatalogQualifications::default(),
+        })
+    }
+
+    fn entry_selected_in_context(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        target: CatalogLookupTarget,
+        selection: Option<&crate::planning::catalog::SqlTimeTravelSelection>,
+        definition_context: bool,
+    ) -> Result<&CatalogEntry, String> {
+        let parts = match catalog {
+            Some(catalog) => vec![catalog.to_string(), database.to_string(), table.to_string()],
+            None => vec![database.to_string(), table.to_string()],
+        };
+        // Same reading as when the need was collected: with no current
+        // catalog the name is in the default one, and the answer to whether
+        // the relation is there is below.
+        let identity = resolve_catalog_table_name(
+            &parts,
+            Some(
+                self.current_catalog
+                    .as_deref()
+                    .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG),
+            ),
+            &self.current_database,
+        )?;
+        let mut key = CatalogFactKey::new(identity.clone(), target);
+        key.local_view_shadow = !definition_context
+            && self.root_local_view_shadow
+            && catalog.is_none()
+            && selection.is_none()
+            && matches!(target, CatalogLookupTarget::Table { .. });
+        key.definition_context =
+            definition_context && matches!(target, CatalogLookupTarget::Table { .. });
+        key.selection = selection.cloned();
+        self.entries.get(&key).ok_or_else(|| {
+            format!(
+                "catalog relation '{}' was not requested for {target:?}",
+                identity.fqn()
+            )
+        })
+    }
+
+    fn resolve(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        target: CatalogLookupTarget,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        self.resolve_in_context(
+            catalog,
+            database,
+            table,
+            target,
+            !self.root_local_view_shadow,
+        )
+    }
+
+    fn resolve_in_context(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        target: CatalogLookupTarget,
+        definition_context: bool,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        match self.entry_selected_in_context(
+            catalog,
+            database,
+            table,
+            target,
+            None,
+            definition_context,
+        )? {
+            CatalogEntry::Resolved(table) => Ok(table.as_ref().clone()),
+            CatalogEntry::Missing(reason) => {
+                Err(format!("catalog relation '{table}' is missing: {reason}"))
+            }
+            CatalogEntry::View(_) => Err(format!(
+                "catalog relation '{table}' requires stored-view declaration analysis"
+            )),
+            CatalogEntry::SystemTable(_) => Err(format!(
+                "catalog relation '{table}' requires system table declaration analysis"
+            )),
+            CatalogEntry::SelectionRefused(_) => {
+                Err("historical selection cannot answer a Current lookup".into())
+            }
+        }
+    }
+    fn resolve_table_version_for_analysis_in_context(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        version: &ast::QueryPeriod,
+        definition_context: bool,
+    ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
+        use crate::analyze_error::AnalyzeError;
+        let selection = crate::planning::catalog::parse_time_travel_selection(version, table)?;
+        for name in catalog.into_iter().chain([database, table]) {
+            normalize_identifier(name)
+                .map_err(AnalyzeError::unsupported_expression_without_span)?;
+        }
+        match self
+            .entry_selected_in_context(
+                catalog,
+                database,
+                table,
+                CatalogLookupTarget::Table {
+                    mode: self.lookup_mode,
+                },
+                Some(&selection),
+                definition_context,
+            )
+            .map_err(AnalyzeError::internal)?
+        {
+            CatalogEntry::Resolved(table) => Ok(table.as_ref().clone()),
+            CatalogEntry::Missing(reason) => Err(AnalyzeError::unknown_table(
+                reason.to_string(),
+                version.span,
+            )),
+            CatalogEntry::View(_) | CatalogEntry::SystemTable(_) => {
+                Err(AnalyzeError::unsupported_query_shape(
+                    "time travel is not supported on a stored view",
+                    version.span,
+                ))
+            }
+            CatalogEntry::SelectionRefused(error) => {
+                Err(error.as_ref().clone().at_catalog_selection_reference(
+                    crate::analyzer::iceberg_ref::query_period_end(version)?.span(),
+                ))
+            }
+        }
+    }
+
+    fn resolve_view_for_analysis_in_context(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        view: &str,
+        definition_context: bool,
+    ) -> Result<Option<&crate::catalog::SqlViewDefinition>, crate::analyze_error::AnalyzeError>
+    {
+        // These names came from SQL syntax, unlike an absent fact for a
+        // valid need. Preserve the naming author's capability refusal rather
+        // than turning an unsupported quoted identifier into a protocol bug.
+        for name in catalog.into_iter().chain([database, view]) {
+            normalize_identifier(name)
+                .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
+        }
+        let entry = self
+            .entry_selected_in_context(
+                catalog,
+                database,
+                view,
+                CatalogLookupTarget::Table {
+                    mode: self.lookup_mode,
+                },
+                None,
+                definition_context,
+            )
+            .map_err(crate::analyze_error::AnalyzeError::internal)?;
+        Ok(match entry {
+            CatalogEntry::View(view) => Some(view.as_ref()),
+            CatalogEntry::Resolved(_) | CatalogEntry::Missing(_) | CatalogEntry::SystemTable(_) => {
+                None
+            }
+            CatalogEntry::SelectionRefused(_) => {
+                return Err(crate::analyze_error::AnalyzeError::internal(
+                    "historical selection cannot answer a Current view lookup",
+                ));
+            }
+        })
+    }
+
+    fn system_table_in_context(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        version: Option<&novarocks_sql_parser::ast::QueryPeriod>,
+    ) -> Result<
+        Option<&std::sync::Arc<crate::system_table::SystemTableDeclaration>>,
+        crate::analyze_error::AnalyzeError,
+    > {
+        let catalog_name = catalog
+            .or(self.current_catalog.as_deref())
+            .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG);
+        if !crate::system_table::is_system_table_name(catalog_name, database) {
+            return Ok(None);
+        }
+        if let Some(version) = version {
+            return Err(crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                "time travel is not supported on a system table",
+                version.span,
+            ));
+        }
+        let entry = self
+            .entry_selected_in_context(
+                Some(catalog_name),
+                database,
+                table,
+                CatalogLookupTarget::SystemTable,
+                None,
+                false,
+            )
+            .map_err(crate::analyze_error::AnalyzeError::internal)?;
+        match entry {
+            CatalogEntry::SystemTable(Ok(declaration)) => Ok(Some(declaration)),
+            CatalogEntry::SystemTable(Err(failure)) => {
+                Err(crate::analyze_error::AnalyzeError::system_table_lookup(
+                    *failure,
+                    catalog_name,
+                    database,
+                    table,
+                ))
+            }
+            _ => Err(crate::analyze_error::AnalyzeError::internal(
+                "system table lookup returned another fact kind",
+            )),
+        }
+    }
+}
+
+impl PlannerTableProvider for FactBackedCatalog {
+    fn resolve_table_version_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        version: &ast::QueryPeriod,
+    ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
+        self.resolve_table_version_for_analysis_in_context(
+            catalog,
+            database,
+            table,
+            version,
+            !self.root_local_view_shadow,
+        )
+    }
+
+    fn resolve_table_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        self.resolve(
+            catalog,
+            database,
+            table,
+            CatalogLookupTarget::Table {
+                mode: self.lookup_mode,
+            },
+        )
+    }
+
+    fn view_definition_target(&self) -> Option<&TableIdentity> {
+        self.definition_target.as_ref()
+    }
+
+    fn resolve_view_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        view: &str,
+    ) -> Result<Option<&crate::catalog::SqlViewDefinition>, crate::analyze_error::AnalyzeError>
+    {
+        self.resolve_view_for_analysis_in_context(
+            catalog,
+            database,
+            view,
+            !self.root_local_view_shadow,
+        )
+    }
+
+    fn resolve_definition_table_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        self.resolve_in_context(
+            catalog,
+            database,
+            table,
+            CatalogLookupTarget::Table {
+                mode: self.lookup_mode,
+            },
+            true,
+        )
+    }
+    fn resolve_definition_table_version_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        version: &ast::QueryPeriod,
+    ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
+        self.resolve_table_version_for_analysis_in_context(catalog, database, table, version, true)
+    }
+    fn resolve_definition_view_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        view: &str,
+    ) -> Result<Option<&crate::catalog::SqlViewDefinition>, crate::analyze_error::AnalyzeError>
+    {
+        self.resolve_view_for_analysis_in_context(catalog, database, view, true)
+    }
+    fn resolve_system_table_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        version: Option<&novarocks_sql_parser::ast::QueryPeriod>,
+    ) -> Result<
+        Option<&std::sync::Arc<crate::system_table::SystemTableDeclaration>>,
+        crate::analyze_error::AnalyzeError,
+    > {
+        self.system_table_in_context(catalog, database, table, version)
+    }
+
+    fn resolve_quoted_iceberg_metadata(
+        &self,
+        name: &ast::ObjectName,
+        catalog: Option<&str>,
+        database: &str,
+    ) -> Option<crate::catalog::QuotedMetadataTable> {
+        let found = self.qualifications.classify(
+            name,
+            catalog.or(self.current_catalog.as_deref()),
+            database,
+        )?;
+        let mut key = CatalogFactKey::new(
+            found.relation.clone(),
+            CatalogLookupTarget::IcebergMetadata {
+                kind: found.kind.provider_kind(),
+            },
+        );
+        key.quoted_metadata_binding = Some(found.binding.clone());
+        let resolved = match self.entries.get(&key) {
+            Some(CatalogEntry::Resolved(table)) => Ok(table.as_ref().clone()),
+            Some(CatalogEntry::Missing(reason)) => Err(reason.to_string()),
+            _ => Err(format!(
+                "metadata facts missing for `{}`",
+                found.authored.value
+            )),
+        };
+        Some(crate::catalog::QuotedMetadataTable {
+            relation: found.relation,
+            kind: found.kind,
+            resolved,
+        })
+    }
+
+    fn iceberg_metadata_provider(&self) -> Option<&dyn IcebergMetadataTableProvider> {
+        Some(self)
+    }
+}
+
+impl IcebergMetadataTableProvider for FactBackedCatalog {
+    fn get_iceberg_metadata_table(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        metadata_table_type: SqlMetadataTableKind,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        self.resolve(
+            catalog,
+            database,
+            table,
+            CatalogLookupTarget::IcebergMetadata {
+                kind: metadata_table_type,
+            },
+        )
+    }
+}
+
+fn validate_resolved_target(
+    fact: &CatalogRelationFact,
+    table: &ResolvedAnalyzerTable,
+) -> Result<(), SqlCompileError> {
+    if table.catalog.identity != *fact.relation() {
+        return Err(SqlCompileError::Compilation(format!(
+            "catalog completion fact {} resolved `{}` instead of `{}`",
+            fact.id().get(),
+            table.catalog.identity.fqn(),
+            fact.relation().fqn()
+        )));
+    }
+    let ScanSource::Sql(source) = &table.planner.source;
+    if let Some(expected) = fact.selected_snapshot()
+        && !matches!(&source.kind, SqlScanKind::Data {
+            version: crate::planner::table::SqlTableVersionSelector::Snapshot(actual), ..
+        } | SqlScanKind::FrozenInputSet {
+            version: crate::planner::table::SqlTableVersionSelector::Snapshot(actual), ..
+        } if *actual == expected)
+    {
+        return Err(SqlCompileError::Compilation(
+            "catalog selected fact carries another snapshot or Current".into(),
+        ));
+    }
+    let relation_identity = source
+        .mv_view
+        .as_ref()
+        .map_or(&source.table, |view| &view.identity);
+    if relation_identity.catalog != fact.relation().catalog
+        || relation_identity.namespace != fact.relation().namespace
+        || relation_identity.table != fact.relation().table
+    {
+        return Err(SqlCompileError::Compilation(format!(
+            "catalog completion fact {} carries a mismatched planner source identity",
+            fact.id().get()
+        )));
+    }
+    let matches_target = match (fact.target(), &source.kind) {
+        (CatalogLookupTarget::Table { .. }, SqlScanKind::Metadata { .. }) => false,
+        (CatalogLookupTarget::Table { .. }, _) => true,
+        (
+            CatalogLookupTarget::IcebergMetadata { kind: expected },
+            SqlScanKind::Metadata { kind: actual, .. },
+        ) => expected == *actual,
+        (CatalogLookupTarget::IcebergMetadata { .. } | CatalogLookupTarget::SystemTable, _) => {
+            false
+        }
+    };
+    if !matches_target {
+        return Err(SqlCompileError::Compilation(format!(
+            "catalog completion fact {} carries a planner source incompatible with {:?}",
+            fact.id().get(),
+            fact.target()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "quoted_metadata_completion_tests.rs"]
+mod quoted_metadata_completion_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binding::SqlTableBindingId;
+    use crate::planner::table::{
+        SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
+    };
+
+    fn parse_query(sql: &str) -> ast::Query {
+        novarocks_sql_parser::parser::parse_query(sql).expect("query must parse")
+    }
+
+    fn state(sql: &str) -> CatalogCompletionState {
+        CatalogCompletionState::try_new(
+            parse_query(sql),
+            Some("session_catalog"),
+            "session_db",
+            TableLookupMode::SchemaOnly,
+            10,
+        )
+        .expect("catalog needs must collect")
+    }
+
+    fn quoted_metadata_state(sql: &str, catalog: &str) -> CatalogCompletionState {
+        use super::quoted_metadata_completion_tests::{observations, ready};
+        let qualifications = observations(catalog, ready("iceberg", catalog, 2));
+        CatalogCompletionState::try_new_with_qualifications(
+            novarocks_sql_parser::parser::parse_query(sql).unwrap(),
+            &[],
+            &[],
+            Some("session_catalog"),
+            "session_db",
+            TableLookupMode::SchemaOnly,
+            10,
+            &crate::sql_mode::SqlSemanticSettings::default(),
+            qualifications,
+        )
+        .expect("catalog needs must collect with the admitted Iceberg qualification")
+    }
+
+    #[test]
+    fn inline_function_rejection_precedes_catalog_needs() {
+        use novarocks_sql_parser::{SYNTHETIC, build};
+        let mut query = parse_query("SELECT f() FROM missing_table");
+        query.functions.push(ast::FunctionSpecification {
+            name: build::object_name(vec![build::ident("f", false)]).unwrap(),
+            parameters: vec![],
+            returns: build::simple_type("bigint"),
+            characteristics: vec![],
+            body: ast::RoutineBody::Sql(ast::ControlStatement::Return(ast::ReturnStatement {
+                value: build::integer(1),
+                span: SYNTHETIC,
+            })),
+            span: SYNTHETIC,
+        });
+        let error = match CatalogCompletionState::try_new(
+            query,
+            Some("catalog"),
+            "schema",
+            TableLookupMode::SchemaOnly,
+            0,
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("unsupported definitions must not emit catalog needs"),
+        };
+        let SqlCompileError::Analyze(error) = error else {
+            panic!("expected typed capability rejection: {error}");
+        };
+        assert_eq!(
+            error.kind(),
+            crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
+        );
+        assert!(error.to_string().contains("Inline functions"));
+    }
+
+    #[test]
+    fn catalog_prepass_keeps_the_session_depth_before_analysis() {
+        fn branch_count(body: &ast::SetExpr) -> usize {
+            match body {
+                ast::SetExpr::SetOperation(operation) => {
+                    operation.inputs.iter().map(branch_count).sum()
+                }
+                _ => 1,
+            }
+        }
+        let sql = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+        let hinted = "WITH SESSION recursive_cte_max_depth = 4 WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+        let semantics =
+            crate::sql_mode::SqlSemanticSettings::default().with_recursive_cte_max_depth(2);
+        for (source, expected) in [(sql, 2), (hinted, 4)] {
+            let state = CatalogCompletionState::try_new_with_semantics(
+                parse_query(source),
+                Some("session_catalog"),
+                "session_db",
+                TableLookupMode::SchemaOnly,
+                0,
+                &semantics,
+            )
+            .expect("session-aware catalog prepass");
+            assert!(state.needs().is_empty(), "recursive names remain local");
+            let with = state.query().with.as_ref().expect("WITH must remain");
+            assert_eq!(branch_count(&with.ctes[0].query.body), expected);
+        }
+    }
+
+    fn keys(state: &CatalogCompletionState) -> HashSet<CatalogFactKey> {
+        state
+            .needs()
+            .iter()
+            .map(CatalogFactKey::from_need)
+            .collect()
+    }
+
+    fn key(
+        catalog: &str,
+        namespace: &str,
+        table: &str,
+        target: CatalogLookupTarget,
+    ) -> CatalogFactKey {
+        CatalogFactKey::new(TableIdentity::new(catalog, namespace, table), target)
+    }
+
+    fn implicit_key(
+        catalog: &str,
+        namespace: &str,
+        table: &str,
+        target: CatalogLookupTarget,
+    ) -> CatalogFactKey {
+        let mut key = key(catalog, namespace, table, target);
+        key.local_view_shadow = true;
+        key
+    }
+
+    fn resolved_table(identity: &TableIdentity, kind: SqlScanKind) -> ResolvedAnalyzerTable {
+        let planner = TableDef {
+            name: identity.table.clone(),
+            columns: Vec::new(),
+            iceberg_row_lineage_metadata_columns: Vec::new(),
+            source: ScanSource::Sql(SqlScanSource::new(
+                SqlTableBindingId::new_for_test(1),
+                SqlTableIdentity::try_new(
+                    identity.catalog.clone(),
+                    identity.namespace.clone(),
+                    identity.table.clone(),
+                )
+                .expect("identity must be valid"),
+                kind,
+            )),
+        };
+        ResolvedAnalyzerTable::from_planner(Some(&identity.catalog), &identity.namespace, planner)
+    }
+
+    #[test]
+    fn collects_all_relations_in_one_batch_with_exact_name_resolution() {
+        let state = state(
+            "SELECT * FROM local_table l \
+             JOIN other_db.orders o ON l.id = o.id \
+             JOIN remote_catalog.sales.orders r ON o.id = r.id",
+        );
+        let expected = HashSet::from([
+            implicit_key(
+                "session_catalog",
+                "session_db",
+                "local_table",
+                CatalogLookupTarget::Table {
+                    mode: TableLookupMode::SchemaOnly,
+                },
+            ),
+            implicit_key(
+                "session_catalog",
+                "other_db",
+                "orders",
+                CatalogLookupTarget::Table {
+                    mode: TableLookupMode::SchemaOnly,
+                },
+            ),
+            key(
+                "remote_catalog",
+                "sales",
+                "orders",
+                CatalogLookupTarget::Table {
+                    mode: TableLookupMode::SchemaOnly,
+                },
+            ),
+        ]);
+        assert_eq!(keys(&state), expected);
+        assert_eq!(state.next_need_ordinal(), 13);
+    }
+
+    #[test]
+    fn cte_shadowing_and_nested_queries_do_not_issue_catalog_needs_for_ctes() {
+        let state = state(
+            "WITH orders AS (SELECT * FROM source_catalog.raw.orders), \
+                  nested AS (WITH orders AS (SELECT * FROM source_catalog.raw.inner_orders) \
+                             SELECT * FROM orders) \
+             SELECT * FROM orders \
+             JOIN nested ON 1 = 1 \
+             JOIN source_catalog.audit.orders a ON 1 = 1 \
+             WHERE EXISTS (SELECT 1 FROM source_catalog.audit.events)",
+        );
+        let table_target = CatalogLookupTarget::Table {
+            mode: TableLookupMode::SchemaOnly,
+        };
+        assert_eq!(
+            keys(&state),
+            HashSet::from([
+                key("source_catalog", "raw", "orders", table_target),
+                key("source_catalog", "raw", "inner_orders", table_target),
+                key("source_catalog", "audit", "orders", table_target),
+                key("source_catalog", "audit", "events", table_target),
+            ])
+        );
+    }
+
+    #[test]
+    fn additional_mv_queries_and_targets_share_one_exact_catalog_batch() {
+        let main = parse_query("SELECT * FROM iceberg.prod.orders");
+        let candidates = [
+            parse_query("SELECT * FROM iceberg.prod.orders"),
+            parse_query("SELECT * FROM iceberg.raw.lineitem"),
+        ];
+        let targets = [TableIdentity::new("iceberg", "mv", "orders_rollup")];
+        let state = CatalogCompletionState::try_new_with_additional_queries(
+            main,
+            &candidates,
+            &targets,
+            Some("iceberg"),
+            "prod",
+            TableLookupMode::SchemaOnly,
+            10,
+        )
+        .expect("combined catalog batch");
+        let target = CatalogLookupTarget::Table {
+            mode: TableLookupMode::SchemaOnly,
+        };
+        assert_eq!(
+            keys(&state),
+            HashSet::from([
+                key("iceberg", "prod", "orders", target),
+                key("iceberg", "raw", "lineitem", target),
+                key("iceberg", "mv", "orders_rollup", target),
+            ])
+        );
+        assert_eq!(state.next_need_ordinal(), 13);
+    }
+
+    #[test]
+    fn recursive_cte_is_preanalyzed_before_catalog_collection() {
+        let state = state(
+            "WITH RECURSIVE seq(n) AS (\
+                 SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2\
+             ) SELECT * FROM seq",
+        );
+        assert!(state.needs().is_empty());
+    }
+
+    #[test]
+    fn metadata_and_ordinary_lookups_are_distinct_and_each_is_deduplicated() {
+        let state = quoted_metadata_state(
+            "SELECT * FROM iceberg.prod.\"orders$files\" f1 JOIN iceberg.prod.\"orders$files\" f2 ON 1 = 1 JOIN iceberg.prod.orders o ON 1 = 1",
+            "iceberg",
+        );
+        let identity = TableIdentity::new("iceberg", "prod", "orders");
+        assert_eq!(state.needs().len(), 2);
+        assert!(state.needs().iter().any(|need| {
+            need.relation() == &identity
+                && need.quoted_metadata_binding().is_some()
+                && need.target()
+                    == (CatalogLookupTarget::IcebergMetadata {
+                        kind: SqlMetadataTableKind::Files,
+                    })
+        }));
+        assert!(keys(&state).contains(&CatalogFactKey::new(
+            identity,
+            CatalogLookupTarget::Table {
+                mode: TableLookupMode::SchemaOnly,
+            },
+        )));
+    }
+
+    #[test]
+    fn partitions_view_and_files_share_one_exact_frozen_catalog_fact() {
+        let state = quoted_metadata_state(
+            "WITH orders AS (SELECT 1 AS content) SELECT * FROM \"orders$partitions\" p JOIN session_catalog.session_db.\"orders$files\" f ON 1 = 1",
+            "session_catalog",
+        );
+        assert_eq!(state.needs().len(), 1);
+        let need = &state.needs()[0];
+        assert_eq!(
+            need.relation(),
+            &TableIdentity::new("session_catalog", "session_db", "orders")
+        );
+        assert!(matches!(
+            need.target(),
+            CatalogLookupTarget::IcebergMetadata {
+                kind: SqlMetadataTableKind::Files
+            }
+        ));
+        let table = resolved_table(
+            need.relation(),
+            SqlScanKind::Metadata {
+                kind: SqlMetadataTableKind::Files,
+                version: SqlTableVersionSelector::Current,
+            },
+        );
+        let ScanSource::Sql(original_binding) = table.planner.source.clone();
+        let fact = CatalogRelationFact::resolved(need, table).expect("exact Files fact");
+        let catalog = state.fact_catalog(&[fact]).expect("frozen catalog");
+        for source in [
+            r#"TABLE "orders$partitions""#,
+            r#"TABLE session_catalog.session_db."orders$files""#,
+        ] {
+            let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
+            let ast::SetExpr::Table(table) = query.body.as_ref() else {
+                panic!("expected table query")
+            };
+            let resolved = catalog
+                .resolve_quoted_iceberg_metadata(&table.name, Some("session_catalog"), "session_db")
+                .expect("the authored name has an admitted Iceberg binding")
+                .resolved
+                .expect("the view consumes its frozen Files fact");
+            let ScanSource::Sql(resolved_source) = resolved.planner.source;
+            assert_eq!(resolved_source, original_binding);
+        }
+        assert!(
+            catalog
+                .get_iceberg_metadata_table(
+                    None,
+                    "session_db",
+                    "orders",
+                    SqlMetadataTableKind::Partitions,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn same_table_name_in_different_namespaces_remains_distinct() {
+        let state = state(
+            "SELECT * FROM iceberg.sales.orders s \
+             JOIN iceberg.audit.orders a ON s.id = a.id",
+        );
+        let target = CatalogLookupTarget::Table {
+            mode: TableLookupMode::SchemaOnly,
+        };
+        assert_eq!(state.needs().len(), 2);
+        assert!(keys(&state).contains(&key("iceberg", "sales", "orders", target)));
+        assert!(keys(&state).contains(&key("iceberg", "audit", "orders", target)));
+    }
+
+    #[test]
+    fn internal_delta_table_function_collects_its_explicit_base_identity() {
+        let state =
+            state("SELECT * FROM TABLE(__nr_ivm_delta('iceberg.raw.events', 10, 20)) AS delta");
+        assert_eq!(
+            keys(&state),
+            HashSet::from([key(
+                "iceberg",
+                "raw",
+                "events",
+                CatalogLookupTarget::Table {
+                    mode: TableLookupMode::SchemaOnly,
+                },
+            )])
+        );
+    }
+
+    #[test]
+    fn absent_current_catalog_reads_an_unqualified_relation_in_the_default_one() {
+        let state = CatalogCompletionState::try_new(
+            parse_query("SELECT * FROM orders"),
+            None,
+            "db",
+            TableLookupMode::SchemaOnly,
+            1,
+        )
+        .expect("an unqualified relation is in the default catalog");
+        let relations = state
+            .needs()
+            .iter()
+            .map(|need| need.relation().fqn())
+            .collect::<Vec<_>>();
+        assert_eq!(relations, vec!["default_catalog.db.orders".to_string()]);
+    }
+
+    #[test]
+    fn fact_catalog_returns_exact_missing_fact_and_never_uses_another_namespace() {
+        let state = state(
+            "SELECT * FROM iceberg.sales.orders s \
+             JOIN iceberg.audit.orders a ON 1 = 1",
+        );
+        let facts = state
+            .needs()
+            .iter()
+            .map(|need| {
+                CatalogRelationFact::missing(need, format!("missing {}", need.relation().fqn()))
+                    .expect("missing fact must be valid")
+            })
+            .collect::<Vec<_>>();
+        let catalog = state.fact_catalog(&facts).expect("facts must bind exactly");
+        let error = catalog
+            .resolve_table_for_analysis(Some("iceberg"), "sales", "orders")
+            .expect_err("missing fact must fail closed");
+        assert!(error.contains("iceberg.sales.orders"));
+        assert!(!error.contains("iceberg.audit.orders"));
+        assert!(
+            catalog
+                .resolve_table_for_analysis(Some("iceberg"), "unknown", "orders")
+                .expect_err("an unrequested namespace must fail closed")
+                .contains("was not requested")
+        );
+    }
+
+    #[test]
+    fn resolved_fact_must_match_ordinary_vs_metadata_scan_kind() {
+        let metadata_state =
+            quoted_metadata_state("SELECT * FROM iceberg.prod.\"orders$entries\"", "iceberg");
+        let metadata_need = &metadata_state.needs()[0];
+        let ordinary = resolved_table(
+            metadata_need.relation(),
+            SqlScanKind::Data {
+                version: SqlTableVersionSelector::Current,
+            },
+        );
+        assert!(CatalogRelationFact::resolved(metadata_need, ordinary).is_err());
+
+        let ordinary_state = state("SELECT * FROM iceberg.prod.orders");
+        let ordinary_need = &ordinary_state.needs()[0];
+        let metadata = resolved_table(
+            ordinary_need.relation(),
+            SqlScanKind::Metadata {
+                kind: SqlMetadataTableKind::Files,
+                version: SqlTableVersionSelector::Current,
+            },
+        );
+        assert!(CatalogRelationFact::resolved(ordinary_need, metadata).is_err());
+    }
+
+    #[test]
+    fn metadata_fact_must_match_the_exact_requested_kind() {
+        let state =
+            quoted_metadata_state("SELECT * FROM iceberg.prod.\"orders$entries\"", "iceberg");
+        let need = &state.needs()[0];
+        let wrong_kind = resolved_table(
+            need.relation(),
+            SqlScanKind::Metadata {
+                kind: SqlMetadataTableKind::Files,
+                version: SqlTableVersionSelector::Current,
+            },
+        );
+        assert!(CatalogRelationFact::resolved(need, wrong_kind).is_err());
+    }
+
+    #[test]
+    fn fact_catalog_rejects_mismatched_inner_planner_source_identity() {
+        let state = state("SELECT * FROM iceberg.prod.orders");
+        let need = &state.needs()[0];
+        let wrong_identity = TableIdentity::new("iceberg", "other", "orders");
+        let planner = resolved_table(
+            &wrong_identity,
+            SqlScanKind::Data {
+                version: SqlTableVersionSelector::Current,
+            },
+        )
+        .planner;
+        let table = ResolvedAnalyzerTable {
+            catalog: novarocks_types::schema::CatalogTable {
+                identity: need.relation().clone(),
+                columns: Vec::new(),
+                hidden_columns: Vec::new(),
+            },
+            planner,
+            derived_view: None,
+        };
+        assert!(matches!(
+            CatalogRelationFact::resolved(need, table),
+            Err(
+                super::super::completion::CompletionProtocolError::CatalogLookupTargetMismatch { .. }
+            )
+        ));
+    }
+}

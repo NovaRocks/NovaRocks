@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native gRPC sender for runtime-filter envelopes.
+//! GRPC sender for runtime-filter envelopes.
 //!
 //! The sender owns only bounded unary delivery. Route authority belongs to the
 //! Worker participant domain and canonical contribution/artifact semantics
@@ -30,14 +30,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
 use tracing::warn;
 
-use novarocks_proto_models::filter::RuntimeFilterEnvelopeResponse;
+use novarocks_proto::filter::RuntimeFilterEnvelopeResponse;
 
 use crate::runtime_filter_rpc::{
-    BackendNativeRouteIdentity, BackendNativeRuntimeFilterEnvelope,
-    decode_runtime_filter_envelope_response, encode_runtime_filter_envelope,
-    runtime_filter_envelope_encoded_len,
+    BackendRpcRouteIdentity, BackendRuntimeFilterEnvelope, decode_runtime_filter_envelope_response,
+    encode_runtime_filter_envelope, runtime_filter_envelope_encoded_len,
 };
-use crate::{BackendDataRuntime, NativeRpcClient};
+use crate::{BackendDataRuntime, RpcClient};
 use novarocks_worker::runtime_filter::domain::{BackendAcceptStatus, BackendRemoteRoute};
 use novarocks_worker::{
     ReliableTransportFailOpenReason, ReliableTransportFailureOutcome, ReliableTransportPolicy,
@@ -49,8 +48,8 @@ const LIVE_COMPLETION_CAPACITY: usize = 1024;
 
 #[cfg(test)]
 fn test_backend_data_runtime() -> BackendDataRuntime {
-    use novarocks_native_trust::{
-        DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
+    use novarocks_rpc_trust::{
+        DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
 
@@ -60,18 +59,18 @@ fn test_backend_data_runtime() -> BackendDataRuntime {
                 .enable_all()
                 .worker_threads(1)
                 .build()
-                .expect("build Native Adapter test data runtime");
-            let trust = Arc::new(NativeTrust::new(
-                DeploymentId::parse("native-adapter-test").expect("valid deployment"),
+                .expect("build RPC adapter test data runtime");
+            let trust = Arc::new(RpcTrust::new(
+                DeploymentId::parse("rpc-adapter-test").expect("valid deployment"),
                 ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                     .expect("valid secret"),
-                NativeCallerSubject::parse("be@127.0.0.1:9070").expect("valid subject"),
-                NativeTransportMode::Disabled,
+                RpcCallerSubject::parse("be@127.0.0.1:9070").expect("valid subject"),
+                RpcTransportMode::Disabled,
             ));
             let adapter = BackendDataRuntime::new(
                 runtime.handle().clone(),
                 trust,
-                crate::BackendNativeTransport::Plaintext,
+                crate::BackendRpcTransport::Plaintext,
                 crate::TransportMessageLimits::DEFAULT,
             );
             (runtime, adapter)
@@ -81,19 +80,19 @@ fn test_backend_data_runtime() -> BackendDataRuntime {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendRuntimeFilterUnaryAck {
-    identity: BackendNativeRouteIdentity,
+    identity: BackendRpcRouteIdentity,
     status: BackendAcceptStatus,
 }
 
 impl BackendRuntimeFilterUnaryAck {
     pub(crate) const fn new(
-        identity: BackendNativeRouteIdentity,
+        identity: BackendRpcRouteIdentity,
         status: BackendAcceptStatus,
     ) -> Self {
         Self { identity, status }
     }
 
-    pub(crate) const fn identity(&self) -> BackendNativeRouteIdentity {
+    pub(crate) const fn identity(&self) -> BackendRpcRouteIdentity {
         self.identity
     }
 
@@ -118,7 +117,7 @@ impl BackendRuntimeFilterUnaryError {
     }
 }
 
-/// Frozen per-query policy for native runtime-filter unary delivery.
+/// Frozen per-query policy for RPC runtime-filter unary delivery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BackendRuntimeFilterRetryPolicy {
     retry_interval: Duration,
@@ -179,14 +178,14 @@ impl ReliableTransportPolicy for BackendRuntimeFilterRetryPolicy {
 }
 
 #[derive(Clone, Debug)]
-pub struct BackendNativeRuntimeFilterTransportEnvelope {
-    envelope: Arc<BackendNativeRuntimeFilterEnvelope>,
+pub struct BackendRpcRuntimeFilterTransportEnvelope {
+    envelope: Arc<BackendRuntimeFilterEnvelope>,
     policy: BackendRuntimeFilterRetryPolicy,
 }
 
-impl BackendNativeRuntimeFilterTransportEnvelope {
+impl BackendRpcRuntimeFilterTransportEnvelope {
     pub fn new(
-        envelope: Arc<BackendNativeRuntimeFilterEnvelope>,
+        envelope: Arc<BackendRuntimeFilterEnvelope>,
         policy: BackendRuntimeFilterRetryPolicy,
     ) -> Result<Self, BackendRuntimeFilterUnaryError> {
         Ok(Self { envelope, policy })
@@ -195,7 +194,7 @@ impl BackendNativeRuntimeFilterTransportEnvelope {
     pub fn into_parts(
         self,
     ) -> (
-        Arc<BackendNativeRuntimeFilterEnvelope>,
+        Arc<BackendRuntimeFilterEnvelope>,
         BackendRuntimeFilterRetryPolicy,
     ) {
         (self.envelope, self.policy)
@@ -211,10 +210,10 @@ pub enum BackendRuntimeFilterSinkSubmitOutcome {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BackendRuntimeFilterSinkCompletion {
-    Ack(BackendNativeRouteIdentity, BackendAcceptStatus),
-    Retried(BackendNativeRouteIdentity),
+    Ack(BackendRpcRouteIdentity, BackendAcceptStatus),
+    Retried(BackendRpcRouteIdentity),
     TransportFailure(
-        BackendNativeRouteIdentity,
+        BackendRpcRouteIdentity,
         BackendRuntimeFilterUnaryError,
         BackendRuntimeFilterTransportFailureReason,
     ),
@@ -227,14 +226,14 @@ pub enum BackendRuntimeFilterTransportFailureReason {
     ContractRejected,
 }
 
-/// Backend-native sink contract. It deliberately does not expose the old Core
+/// Backend-rpc sink contract. It deliberately does not expose the old Core
 /// router transport types; the Backend reliable transport integrates through
 /// this port once it owns the physical route session.
 pub trait BackendRuntimeFilterEnvelopeSink: Send + Sync {
     fn try_send(
         &self,
         route: BackendRemoteRoute,
-        envelope: BackendNativeRuntimeFilterTransportEnvelope,
+        envelope: BackendRpcRuntimeFilterTransportEnvelope,
     ) -> BackendRuntimeFilterSinkSubmitOutcome;
 
     fn try_recv_completion(&self) -> Option<BackendRuntimeFilterSinkCompletion>;
@@ -247,7 +246,7 @@ pub trait BackendRuntimeFilterEnvelopeUnaryClient: Send + Sync + 'static {
     async fn transmit(
         &self,
         route: BackendRemoteRoute,
-        envelope: Arc<BackendNativeRuntimeFilterEnvelope>,
+        envelope: Arc<BackendRuntimeFilterEnvelope>,
         deadline: Duration,
     ) -> Result<BackendRuntimeFilterUnaryAck, BackendRuntimeFilterUnaryError>;
 }
@@ -261,12 +260,12 @@ impl BackendRuntimeFilterEnvelopeUnaryClient for LiveRuntimeFilterEnvelopeUnaryC
     async fn transmit(
         &self,
         route: BackendRemoteRoute,
-        envelope: Arc<BackendNativeRuntimeFilterEnvelope>,
+        envelope: Arc<BackendRuntimeFilterEnvelope>,
         deadline: Duration,
     ) -> Result<BackendRuntimeFilterUnaryAck, BackendRuntimeFilterUnaryError> {
-        let client = NativeRpcClient::new_backend_endpoint(
+        let client = RpcClient::new_backend_endpoint(
             self.runtime.clone(),
-            route.endpoint().native_endpoint().clone(),
+            route.endpoint().rpc_endpoint().clone(),
             route.backend_process_id(),
         );
         let response = client
@@ -311,7 +310,7 @@ fn decode_runtime_filter_unary_ack(
 
 struct SinkRequest {
     route: BackendRemoteRoute,
-    envelope: BackendNativeRuntimeFilterTransportEnvelope,
+    envelope: BackendRpcRuntimeFilterTransportEnvelope,
 }
 
 pub struct GrpcRuntimeFilterEnvelopeSink {
@@ -351,7 +350,7 @@ impl PreparedRuntimeFilterTransport {
 
 #[allow(
     dead_code,
-    reason = "Retained for target-specific native integration and regression coverage."
+    reason = "Retained for target-specific integration and regression coverage."
 )]
 impl GrpcRuntimeFilterEnvelopeSink {
     pub fn new(
@@ -420,7 +419,7 @@ impl BackendRuntimeFilterEnvelopeSink for GrpcRuntimeFilterEnvelopeSink {
     fn try_send(
         &self,
         route: BackendRemoteRoute,
-        envelope: BackendNativeRuntimeFilterTransportEnvelope,
+        envelope: BackendRpcRuntimeFilterTransportEnvelope,
     ) -> BackendRuntimeFilterSinkSubmitOutcome {
         if self.shutdown.load(Ordering::Acquire) {
             return BackendRuntimeFilterSinkSubmitOutcome::Shutdown;
@@ -639,11 +638,11 @@ async fn process_request(
 
 fn fail_open_completion(
     state: &mut ReliableTransportState<
-        BackendNativeRouteIdentity,
-        Arc<BackendNativeRuntimeFilterEnvelope>,
+        BackendRpcRouteIdentity,
+        Arc<BackendRuntimeFilterEnvelope>,
         BackendRuntimeFilterRetryPolicy,
     >,
-    identity: BackendNativeRouteIdentity,
+    identity: BackendRpcRouteIdentity,
     reason: ReliableTransportFailOpenReason,
 ) -> BackendRuntimeFilterSinkCompletion {
     let _ = state.transport_failed(identity, Instant::now());
@@ -680,7 +679,7 @@ const fn failure_reason(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_proto_models::filter::{
+    use novarocks_proto::filter::{
         RuntimeFilterAcceptStatus, RuntimeFilterContributionRouteIdentity,
         RuntimeFilterEnvelopeResponse, RuntimeFilterRouteIdentity,
         runtime_filter_route_identity::Value,
@@ -695,7 +694,7 @@ mod tests {
             value: Some(Value::Contribution(
                 RuntimeFilterContributionRouteIdentity {
                     producer_binding_id: 17,
-                    task_key: Some(novarocks_proto_models::common::UniqueId { hi: 18, lo: 19 }),
+                    task_key: Some(novarocks_proto::common::UniqueId { hi: 18, lo: 19 }),
                     partition_id: 0,
                     sequence: 0,
                 },
@@ -704,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn unary_ack_decode_retains_native_route_and_strict_status() {
+    fn unary_ack_decode_retains_rpc_route_and_strict_status() {
         let ack = decode_runtime_filter_unary_ack(RuntimeFilterEnvelopeResponse {
             acked_route_identity: Some(contribution_route()),
             accept_status: RuntimeFilterAcceptStatus::Duplicate as i32,
@@ -768,7 +767,7 @@ mod tests {
         async fn transmit(
             &self,
             _: BackendRemoteRoute,
-            envelope: Arc<BackendNativeRuntimeFilterEnvelope>,
+            envelope: Arc<BackendRuntimeFilterEnvelope>,
             _: Duration,
         ) -> Result<BackendRuntimeFilterUnaryAck, BackendRuntimeFilterUnaryError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -828,12 +827,12 @@ mod tests {
             )
             .unwrap();
         let contribution = fixture.membership_contribution();
-        let envelope = BackendNativeRuntimeFilterEnvelope::new(
+        let envelope = BackendRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Contribution,
             fixture.identity(),
             producer.channel_id(),
-            BackendNativeRouteIdentity::contribution(
-                crate::runtime_filter_rpc::BackendNativeContributionRouteIdentity::new(
+            BackendRpcRouteIdentity::contribution(
+                crate::runtime_filter_rpc::BackendRpcContributionRouteIdentity::new(
                     producer.binding_id(),
                     task,
                     novarocks_execution::runtime_filter::PartitionId::new(0),
@@ -848,7 +847,7 @@ mod tests {
         .unwrap();
         SinkRequest {
             route: decision.remote_routes()[0].clone(),
-            envelope: BackendNativeRuntimeFilterTransportEnvelope::new(
+            envelope: BackendRpcRuntimeFilterTransportEnvelope::new(
                 Arc::new(envelope),
                 BackendRuntimeFilterRetryPolicy::new(
                     Duration::from_millis(1),

@@ -105,7 +105,7 @@ pub fn sql_source_with_single_field(
     )
 }
 /// Same SQL semantics, with a real admitted optimizer setting preserving a
-/// Core ScanResidual. This is not the original native default plan/site.
+/// Core ScanResidual. This is not the original default plan/site.
 pub fn sql_source_with_single_field_and_core_residuals(
     sql: &str,
     field: Field,

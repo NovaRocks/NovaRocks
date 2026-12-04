@@ -5,12 +5,12 @@
 //! a fragment-addressed compatibility fetch path.
 
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_proto_models as proto;
+use novarocks_proto as proto;
 
 /// Emits only after the exact result owner settled the read.
 #[cfg(novarocks_dev_controls)]
 pub fn emit_task_fetch_marker(
-    controls: Option<&crate::test_observation_controls::NativeObservationControls>,
+    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
     identity: TaskIdentity,
     status: proto::novarocks::fetch_result_response::Status,
     packet_seq: i64,
@@ -43,7 +43,7 @@ pub fn emit_task_fetch_marker(
 /// Preserves first-Data and EOS observations from the settled typed root read.
 #[cfg(novarocks_dev_controls)]
 pub fn emit_root_read_marker(
-    controls: Option<&crate::test_observation_controls::NativeObservationControls>,
+    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
     identity: TaskIdentity,
     outcome: &novarocks_execution_contract::root_result::RootReadOutcome,
 ) -> Result<(), String> {

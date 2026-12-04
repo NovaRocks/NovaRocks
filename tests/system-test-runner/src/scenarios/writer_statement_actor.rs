@@ -16,7 +16,7 @@
 // under the License.
 
 //! SQL actor with an exact statement nomination gate and joined failure cleanup.
-use super::native_sql_controls::SelectedStatement;
+use super::sql_execution_controls::SelectedStatement;
 use crate::{
     actors::sql::{self, PendingStatement, SqlSession, StatementFailure, StatementResult},
     scenario::ScenarioContext,

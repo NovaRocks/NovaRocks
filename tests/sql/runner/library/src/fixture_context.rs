@@ -26,7 +26,7 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::{
     FixturePolicy, FixtureRunContext, RunBudget, RunStorageScope, ScratchIdentity, rejected,
 };
-use novarocks_parser::ast::{Literal, LiteralKind};
+use novarocks_sql_parser::ast::{Literal, LiteralKind};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -678,10 +678,7 @@ pub(crate) fn filter_selected_sources(
                     let definition =
                         crate::parser::extract_case_source_definition(&source, meta_re, marker_re)?;
                     ensure!(
-                        definition
-                            .steps
-                            .iter()
-                            .any(|step| !step.native_sql.is_empty()),
+                        definition.steps.iter().any(|step| !step.sql.is_empty()),
                         "SQL case contains no executable steps"
                     );
                     Ok(())
@@ -718,7 +715,7 @@ pub(crate) fn case_owned_schemas(
     default_catalog: Option<&str>,
     automatic_schemas: &[String],
 ) -> BTreeSet<(String, String)> {
-    use novarocks_parser::{ast::TrinoStatement, parser};
+    use novarocks_sql_parser::{ast::TrinoStatement, parser};
     let names = case
         .namespace_rewrites
         .values()

@@ -60,7 +60,7 @@ use tokio::time::Instant;
 use self::commit::MysqlEvidence;
 use self::metrics::StateStoreMetrics;
 use self::runtime::MysqlProviderPermit;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptSupervisor, DEFAULT_MAX_OUTSTANDING_ATTEMPTS, InDoubtAdjudicator, ReadTransaction,
     StateStore, StateStoreError, StateStoreErrorKind, StateStoreLimits, StateStoreProviderId,
     StoreIdentity, WriteAttempt, WriteTransaction,
@@ -70,15 +70,15 @@ pub const MYSQL_STATE_STORE_PROVIDER_ID: StateStoreProviderId = StateStoreProvid
 pub const MYSQL_MAX_KEY_BYTES: usize = 3072;
 /// MEDIUMBLOB payload width in the existing state_store_kv schema.
 pub const MYSQL_MAX_VALUE_BYTES: usize = 16_777_215;
-pub const MYSQL_STATE_STORE_CAPACITY: novarocks_state_store_api::StateStoreCapacity =
-    novarocks_state_store_api::StateStoreCapacity::new(
+pub const MYSQL_STATE_STORE_CAPACITY: novarocks_state_store::StateStoreCapacity =
+    novarocks_state_store::StateStoreCapacity::new(
         MYSQL_MAX_KEY_BYTES,
         MYSQL_MAX_VALUE_BYTES,
         usize::MAX,
         usize::MAX,
     );
-pub const MYSQL_STATE_STORE_DESCRIPTOR: novarocks_state_store_api::StateStoreProviderDescriptor =
-    novarocks_state_store_api::StateStoreProviderDescriptor::new(
+pub const MYSQL_STATE_STORE_DESCRIPTOR: novarocks_state_store::StateStoreProviderDescriptor =
+    novarocks_state_store::StateStoreProviderDescriptor::new(
         MYSQL_STATE_STORE_PROVIDER_ID,
         MYSQL_STATE_STORE_CAPACITY,
     );

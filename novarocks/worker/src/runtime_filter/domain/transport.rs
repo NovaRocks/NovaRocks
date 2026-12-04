@@ -17,8 +17,8 @@
 
 //! Worker-owned runtime-filter envelope and bounded retry primitives.
 //!
-//! These values retain the native envelope's route and byte semantics but do
-//! not own RPC encoding.  The native adapter is responsible for translating a
+//! These values retain the RPC envelope's route and byte semantics but do
+//! not own RPC encoding.  The RPC adapter is responsible for translating a
 //! validated [`BackendRuntimeFilterEnvelope`] to the unchanged wire DTO.
 
 use std::fmt;
@@ -821,7 +821,7 @@ impl BackendReliableTransport {
     pub fn drive(&mut self, now: Instant) -> BackendRetryTick {
         // The legacy domain owner has no per-attempt I/O callback. Its query
         // tick therefore treats every unacknowledged frame as retry-eligible;
-        // native callers instead mark only observed transport failures.
+        // RPC callers instead mark only observed transport failures.
         self.state.schedule_all_pending_retries();
         let tick = self.state.drive(now);
         let retried = tick

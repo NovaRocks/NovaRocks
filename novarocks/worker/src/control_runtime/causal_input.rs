@@ -29,7 +29,7 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::{completion::Consumption, identity::ConsumerId};
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity, failure::FailureFact};
-use novarocks_worker_protocol::{participation::ParticipationInput, proposal_summary::CutId};
+use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::CutId};
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct CausalInputBinding {
@@ -407,7 +407,7 @@ impl InputAuthor {
     pub(crate) fn publish_close(
         mut self,
         generation: novarocks_control_runtime_core::identity::Generation,
-        intent: novarocks_worker_protocol::participation::TaskCloseIntent,
+        intent: novarocks_worker_decisions::participation::TaskCloseIntent,
     ) -> Result<(), CausalInputError> {
         if let Err(error) = self.take_sender().send_close(generation, intent) {
             *self
@@ -462,7 +462,7 @@ impl Drop for InputAuthor {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_worker_protocol::participation::ParticipationCommand;
+    use novarocks_worker_decisions::participation::ParticipationCommand;
     mod generic_negative;
     mod terminal_observation;
     use super::*;
@@ -496,7 +496,7 @@ mod tests {
     use novarocks_types::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
-    use novarocks_worker_protocol::{
+    use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
         lease::{LeaseBounds, MonotonicInstant},
         participation::{
@@ -787,7 +787,7 @@ mod tests {
                     }
                     if let WorkerAction::Control {
                         effect:
-                            novarocks_worker_protocol::control::ControlEffect::RetireReservation(id),
+                            novarocks_worker_decisions::control::ControlEffect::RetireReservation(id),
                         ..
                     } = &ticket.effect
                     {

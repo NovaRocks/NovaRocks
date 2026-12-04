@@ -20,7 +20,7 @@ under the License.
 # statistics
 
 本 suite 覆盖统计与原低基数 companion suite 的 128 位 `LARGEINT` 回归。runner
-启动原生 `1FE+3BE`、SQLite StateStore；本地 MinIO 模式为本次调用启动独有的 Iceberg REST
+启动 `1FE+3BE`、SQLite StateStore；本地 MinIO 模式为本次调用启动独有的 Iceberg REST
 和 MinIO fixture，node-local 模式保留原 publication 与能力检查。表与种子数据由 suite 自己创建，不依赖共享预置数据。`ANALYZE` 因而沿原语句
 Root 和 query permit 验证分布式采集、发布及实际资源退出。
 
@@ -35,7 +35,7 @@ and plan visibility, not aggregate or low-cardinality runtime behavior.
 
 `iceberg_statistics_puffin_read_by_spark.sql` is the bidirectional Iceberg
 interop acceptance: Spark creates a REST-catalog table, NovaRocks publishes
-statistics through native `ANALYZE`, then Spark's Iceberg `Table` API reads the
+statistics with NovaRocks `ANALYZE`, then Spark's Iceberg `Table` API reads the
 published `StatisticsFile` and verifies standard Apache DataSketches Theta
 Puffin metadata.
 

@@ -156,7 +156,7 @@ fn expired() -> ConnectorError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_failure_contract::{FailureEvidence, FailureProjection};
+    use novarocks_failure_types::{FailureEvidence, FailureProjection};
     use novarocks_spi::connector::ConnectorStopOwner;
     use std::pin::Pin;
     use std::sync::Mutex as TestMutex;

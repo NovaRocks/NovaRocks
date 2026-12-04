@@ -1,4 +1,4 @@
-//! Validated native backend membership wire values.
+//! Validated backend membership wire values.
 //!
 //! The generated protobuf messages remain the stored representation. This
 //! module is the sole structural validation boundary for process identity,
@@ -11,7 +11,7 @@ use novarocks_execution_contract::{
     BackendProcessDescriptor as ContractBackendProcessDescriptor, CATALOG_MANIFEST_ROOT_BYTES,
     CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, RuntimeEndpoint,
 };
-use novarocks_proto_models::{catalog, novarocks};
+use novarocks_proto::{catalog, novarocks};
 use novarocks_types::{BackendProcessId as DomainBackendProcessId, BackendProcessIdentityError};
 
 const MAX_SAFE_DETAIL_BYTES: usize = 512;
@@ -628,7 +628,7 @@ fn prefix_path(prefix: FieldPath, error: ProtocolError) -> ProtocolError {
 }
 
 fn encode_bounded_root_support(
-    value: &novarocks_execution_contract::native_result_support::BoundedRootSupport,
+    value: &novarocks_execution_contract::result_support::BoundedRootSupport,
 ) -> novarocks::BoundedRootSupport {
     novarocks::BoundedRootSupport {
         control_endpoint: Some(
@@ -647,24 +647,23 @@ fn encode_bounded_root_support(
 fn decode_bounded_root_support(
     value: &novarocks::BoundedRootSupport,
     path: FieldPath,
-) -> Result<novarocks_execution_contract::native_result_support::BoundedRootSupport, ProtocolError>
-{
+) -> Result<novarocks_execution_contract::result_support::BoundedRootSupport, ProtocolError> {
     let profile =
         crate::root_result::decode_profile(value.profile_id, path.clone().field("profile_id"))?;
     let geometry = value.geometry.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("geometry"),
-            "complete Native support geometry is required",
+            "complete result support geometry is required",
         )
     })?;
     if geometry
         != &encode_support_geometry(
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1,
+            novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
         )
     {
         return Err(invalid(
             path.clone().field("geometry"),
-            "Native support geometry does not match the frozen profile",
+            "result support geometry does not match the frozen profile",
         ));
     }
     let control =
@@ -676,16 +675,12 @@ fn decode_bounded_root_support(
         })?)?;
     let control = RuntimeEndpoint::new(control.host(), i32::from(control.port()))
         .map_err(|error| invalid(path.field("control_endpoint"), error.to_string()))?;
-    Ok(
-        novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
-            control, profile,
-        ),
-    )
+    Ok(novarocks_execution_contract::result_support::BoundedRootSupport::new(control, profile))
 }
 fn encode_support_geometry(
-    value: novarocks_execution_contract::native_result_support::NativeResultSupportGeometry,
-) -> novarocks::NativeResultSupportGeometry {
-    novarocks::NativeResultSupportGeometry {
+    value: novarocks_execution_contract::result_support::ResultSupportGeometry,
+) -> novarocks::ResultSupportGeometry {
+    novarocks::ResultSupportGeometry {
         frontend_client_compute_positions: value.frontend_client_compute_positions,
         frontend_short_tail_positions: value.frontend_short_tail_positions,
         frontend_client_window_positions: value.frontend_client_window_positions,
@@ -734,8 +729,7 @@ fn encode_support_geometry(
         transport_nonroot_decoded_expanded_bytes: value.transport_nonroot_decoded_expanded_bytes,
         transport_nonroot_wire_logical_bytes: value.transport_nonroot_wire_logical_bytes,
         transport_nonroot_compression: value.transport_nonroot_compression,
-        transport_frontend_native_additional_bytes: value
-            .transport_frontend_native_additional_bytes,
+        transport_frontend_rpc_additional_bytes: value.transport_frontend_rpc_additional_bytes,
         transport_data_handshake_positions: value.transport_data_handshake_positions,
         transport_control_handshake_positions: value.transport_control_handshake_positions,
         transport_exchange_connections_per_peer: value.transport_exchange_connections_per_peer,
@@ -794,7 +788,7 @@ mod tests {
     use novarocks_execution_contract::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
-    use novarocks_proto_models::{catalog, novarocks};
+    use novarocks_proto::{catalog, novarocks};
     use novarocks_types::BackendProcessId as DomainBackendProcessId;
 
     fn descriptor() -> BackendProcessDescriptor {
@@ -1045,10 +1039,8 @@ mod tests {
 
     #[test]
     fn bounded_root_support_is_preserved_in_membership_and_requires_exact_geometry() {
-        use novarocks_execution_contract::{
-            RuntimeEndpoint, native_result_support::BoundedRootSupport,
-        };
-        use novarocks_result_contract::RootProfileId;
+        use novarocks_execution_contract::{RuntimeEndpoint, result_support::BoundedRootSupport};
+        use novarocks_result_types::RootProfileId;
 
         let legacy = descriptor().to_contract().unwrap();
         assert!(legacy.require_bounded_root_support().is_err());

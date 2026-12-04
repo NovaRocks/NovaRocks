@@ -22,7 +22,7 @@ use std::{error::Error, fmt};
 use crate::commit::commit_failure::{CommitFailureKind, commit_failure};
 use crate::commit::model::CommitOperation;
 
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection,
     connector_reason::{ICEBERG_COMMIT_ERROR, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA},
 };

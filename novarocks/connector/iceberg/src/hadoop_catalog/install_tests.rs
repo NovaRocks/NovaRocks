@@ -312,7 +312,7 @@ fn ambiguous_install_errors_only_accept_exact_positive_readback_for_create_and_u
 
 #[test]
 fn ambiguous_install_and_readback_failures_preserve_original_unsupported_reason() {
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
     use novarocks_spi::connector::ConnectorErrorKind;
     with_install(|fixture| async move {
         fixture
@@ -383,7 +383,7 @@ fn failure_before_conditional_dispatch_keeps_target_absent() {
 
 #[test]
 fn same_storage_failure_before_and_after_dispatch_keeps_fact_but_changes_evidence() {
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
     let expected = ConnectorError::from(FileError::new(FileErrorKind::Unsupported, "expected"));
     for after_dispatch in [false, true] {
         let expected = expected.failure_fact();

@@ -317,7 +317,7 @@ pub(super) fn verify(
                 .filter(|line| line.contains(MV_AGGREGATE_SCOPE_RESOLVED))
                 .collect::<Vec<_>>();
             let [resolution] = scope.as_slice() else {
-                bail!("expected one required native sketch scope: {scope:?}")
+                bail!("expected one required sketch scope: {scope:?}")
             };
             ensure!(
                 strict_replay_marker_field(resolution, "present") == Some("true")
@@ -379,7 +379,7 @@ pub(super) fn verify(
             .filter_map(|line| line.trim().strip_prefix("MV_HLL_STATE_PROVED "));
         ensure!(
             records.next() == Some(expected.as_str()) && records.next().is_none(),
-            "the external state codec oracle did not prove the native layout"
+            "the external state codec oracle did not prove the layout"
         );
         Ok(((), json!({"receipt":expected})))
     })?;
@@ -444,7 +444,7 @@ fn explain(context: &mut ScenarioContext, sql: &mut SqlSession, strategy: &str) 
         result
             .iter()
             .any(|(line,)| line == &format!("MV refresh: {strategy}")),
-        "the native candidate selected another maintenance branch: {result:?}"
+        "the candidate selected another maintenance branch: {result:?}"
     );
     Ok(())
 }

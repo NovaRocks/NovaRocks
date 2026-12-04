@@ -16,7 +16,7 @@
 // under the License.
 
 //! Primitive source custody tests borrow actual paid raw fields. The symbolic
-//! host reads metadata only; it claims no M admission or Native success.
+//! host reads metadata only; it claims no M admission or runtime success.
 
 use super::*;
 use std::{

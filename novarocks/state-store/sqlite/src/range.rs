@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use rusqlite::{Connection, params};
 
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Direction, Key, RangePage, RangeRequest, StateRecord, StateStoreError, StateStoreErrorKind,
 };
 

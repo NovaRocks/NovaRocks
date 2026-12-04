@@ -153,7 +153,7 @@ impl fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "native protocol error at {} ({}): {}",
+            "RPC protocol error at {} ({}): {}",
             self.path, self.kind, self.detail
         )
     }
@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(error.detail(), "root is required");
         assert_eq!(
             error.to_string(),
-            "native protocol error at plan_fragment.root (missing field): root is required"
+            "RPC protocol error at plan_fragment.root (missing field): root is required"
         );
     }
 

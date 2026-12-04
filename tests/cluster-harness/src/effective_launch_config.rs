@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{
-    CrossProcessNativeFaultProxyConfig, CrossProcessRootReplyFaultConfig, CrossProcessRuntime,
+    CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, CrossProcessRuntime,
     LaunchProfile,
 };
 use anyhow::{Context, Result, ensure};
@@ -89,8 +89,8 @@ pub(crate) struct EffectiveLaunchConfigInput<'a> {
     pub backend_configs: &'a [String],
     pub frontend_environment: &'a BTreeMap<String, String>,
     pub backend_environments: &'a [BTreeMap<String, String>],
-    pub native_proxy_config: &'a CrossProcessNativeFaultProxyConfig,
-    pub native_root_reply_fault: Option<&'a CrossProcessRootReplyFaultConfig>,
+    pub rpc_proxy_config: &'a CrossProcessRpcFaultProxyConfig,
+    pub rpc_root_reply_fault: Option<&'a CrossProcessRootReplyFaultConfig>,
     pub advertised_backend_grpc_ports: &'a [u16],
     pub advertised_backend_control_grpc_ports: &'a [u16],
 }
@@ -107,7 +107,7 @@ struct EffectiveLaunchConfigSemantics {
     cluster_size: usize,
     fixed_environment: BTreeMap<String, String>,
     child_environment: ChildEnvironmentContract,
-    native_proxy: NativeProxyContract,
+    native_proxy: RpcProxyContract,
     roles: Vec<RoleConfigSemantics>,
 }
 
@@ -132,14 +132,14 @@ enum EnvironmentClassification {
 }
 
 #[derive(Debug, Serialize)]
-struct NativeProxyContract {
-    backends: Vec<NativeProxyBackendContract>,
+struct RpcProxyContract {
+    backends: Vec<RpcProxyBackendContract>,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_reply_message_fault: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
-struct NativeProxyBackendContract {
+struct RpcProxyBackendContract {
     backend_index: usize,
     retained_byte_limit: u64,
 }
@@ -190,19 +190,19 @@ pub(crate) fn build_effective_launch_config_evidence(
             .map(|environment| environment_contract(input.launch_profile, environment))
             .collect::<Result<Vec<_>>>()?,
     };
-    let native_proxy = NativeProxyContract {
+    let native_proxy = RpcProxyContract {
         backends: input
-            .native_proxy_config
+            .rpc_proxy_config
             .backend_retained_byte_limits
             .iter()
             .map(
-                |(&backend_index, &retained_byte_limit)| NativeProxyBackendContract {
+                |(&backend_index, &retained_byte_limit)| RpcProxyBackendContract {
                     backend_index,
                     retained_byte_limit,
                 },
             )
             .collect(),
-        root_reply_message_fault: input.native_root_reply_fault.map(|root| {
+        root_reply_message_fault: input.rpc_root_reply_fault.map(|root| {
             serde_json::json!({
                 "backend_indices":root.backend_indices,
                 "controller":"shared-one-target-slot-global-connection-stream-owned-buffer-bounds",
@@ -373,7 +373,7 @@ fn normalize_role_config(
                 "$FE_GRPC_ENDPOINT",
             )?;
             let proxy_limit = input
-                .native_proxy_config
+                .rpc_proxy_config
                 .backend_retained_byte_limits
                 .get(&index);
             match proxy_limit {
@@ -420,16 +420,13 @@ fn normalize_role_config(
     for (name, token) in [
         (
             "certificate_chain_path",
-            "$RUNTIME/native-trust-material/leaf.pem",
+            "$RUNTIME/rpc-trust-material/leaf.pem",
         ),
         (
             "private_key_path",
-            "$RUNTIME/native-trust-material/leaf-key.pem",
+            "$RUNTIME/rpc-trust-material/leaf-key.pem",
         ),
-        (
-            "trust_roots_path",
-            "$RUNTIME/native-trust-material/roots.pem",
-        ),
+        ("trust_roots_path", "$RUNTIME/rpc-trust-material/roots.pem"),
     ] {
         normalize_optional_runtime_path(
             root,
@@ -758,7 +755,7 @@ mod tests {
         if let Some((name, value)) = additional_environment {
             environments.insert(name.to_string(), value.to_string());
         }
-        let native_proxy_config = CrossProcessNativeFaultProxyConfig {
+        let rpc_proxy_config = CrossProcessRpcFaultProxyConfig {
             backend_retained_byte_limits: proxy_limit
                 .map(|limit| BTreeMap::from([(0, limit)]))
                 .unwrap_or_default(),
@@ -773,8 +770,8 @@ mod tests {
             backend_configs: &[backend],
             frontend_environment: &environments,
             backend_environments: &[environments.clone()],
-            native_proxy_config: &native_proxy_config,
-            native_root_reply_fault: None,
+            rpc_proxy_config: &rpc_proxy_config,
+            rpc_root_reply_fault: None,
             advertised_backend_grpc_ports: &[advertised_port.unwrap_or(ports.4)],
             advertised_backend_control_grpc_ports: &[advertised_control_port.unwrap_or(ports.5)],
         })
@@ -1026,7 +1023,7 @@ mod tests {
             advertised_control_port: None,
         });
         let environment = BTreeMap::new();
-        let proxy = CrossProcessNativeFaultProxyConfig::default();
+        let proxy = CrossProcessRpcFaultProxyConfig::default();
         let input = EffectiveLaunchConfigInput {
             launch_profile: LaunchProfile::FaultScenario,
             cluster_size: 1,
@@ -1037,8 +1034,8 @@ mod tests {
             backend_configs: std::slice::from_ref(&backend),
             frontend_environment: &environment,
             backend_environments: std::slice::from_ref(&environment),
-            native_proxy_config: &proxy,
-            native_root_reply_fault: None,
+            rpc_proxy_config: &proxy,
+            rpc_root_reply_fault: None,
             advertised_backend_grpc_ports: &[1105],
             advertised_backend_control_grpc_ports: &[1205],
         };
@@ -1153,7 +1150,7 @@ mod tests {
             advertised_port: None,
             advertised_control_port: None,
         })];
-        let proxy = CrossProcessNativeFaultProxyConfig::default();
+        let proxy = CrossProcessRpcFaultProxyConfig::default();
         let input = EffectiveLaunchConfigInput {
             launch_profile: LaunchProfile::Performance,
             cluster_size: 1,
@@ -1164,8 +1161,8 @@ mod tests {
             backend_configs: &backend_configs,
             frontend_environment: &environments,
             backend_environments: std::slice::from_ref(&environments),
-            native_proxy_config: &proxy,
-            native_root_reply_fault: None,
+            rpc_proxy_config: &proxy,
+            rpc_root_reply_fault: None,
             advertised_backend_grpc_ports: &[1105],
             advertised_backend_control_grpc_ports: &[1205],
         };

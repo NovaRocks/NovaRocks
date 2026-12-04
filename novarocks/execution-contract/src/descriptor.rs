@@ -38,14 +38,14 @@ use std::sync::Arc;
 pub use novarocks_connector_contract::CatalogHandle;
 
 use novarocks_types::identity::BackendProcessId;
-use novarocks_types::{NativeEndpoint, UniqueId};
+use novarocks_types::{RpcEndpoint, UniqueId};
 
 use crate::failure::{FailureReason, domain};
 use crate::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
 
 /// The exact static catalog expected by admitted work is unavailable locally.
 pub const CATALOG_NOT_AVAILABLE_REASON: FailureReason =
-    FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(9023).unwrap());
+    FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9023).unwrap());
 use crate::task_execution::identity::TaskIdentity;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -113,7 +113,7 @@ impl DataStreamPartitionType {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct RuntimeEndpoint {
-    endpoint: NativeEndpoint,
+    endpoint: RpcEndpoint,
 }
 
 impl fmt::Display for RuntimeEndpoint {
@@ -135,12 +135,12 @@ impl RuntimeEndpoint {
         let host = host.into();
         if !(1..=i32::from(u16::MAX)).contains(&port) {
             return Err(format!(
-                "native runtime endpoint port {port} must be in 1..={}",
+                "runtime endpoint port {port} must be in 1..={}",
                 u16::MAX
             ));
         }
         Ok(Self {
-            endpoint: NativeEndpoint::from_host_port(&host, port as u16)?,
+            endpoint: RpcEndpoint::from_host_port(&host, port as u16)?,
         })
     }
 
@@ -158,14 +158,14 @@ impl RuntimeEndpoint {
 
     pub fn from_socket_addr(addr: SocketAddr) -> Self {
         Self {
-            endpoint: NativeEndpoint::from_socket_addr(addr),
+            endpoint: RpcEndpoint::from_socket_addr(addr),
         }
     }
 
     pub fn parse(src: &str) -> Result<Self, String> {
         let endpoint = src
-            .parse::<NativeEndpoint>()
-            .map_err(|error| format!("native runtime endpoint is invalid: {error}"))?;
+            .parse::<RpcEndpoint>()
+            .map_err(|error| format!("runtime endpoint is invalid: {error}"))?;
         Ok(Self { endpoint })
     }
 
@@ -173,7 +173,7 @@ impl RuntimeEndpoint {
         self.endpoint.as_host_port()
     }
 
-    pub fn native_endpoint(&self) -> &NativeEndpoint {
+    pub fn rpc_endpoint(&self) -> &RpcEndpoint {
         &self.endpoint
     }
 }

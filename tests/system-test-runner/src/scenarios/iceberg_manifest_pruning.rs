@@ -23,8 +23,8 @@ use super::connector::{await_resource_convergence, require_three_backends, resou
 use super::iceberg_delete_applicability::{
     delete_launch_config, produce_delete_receipt, table_name, with_cleanup,
 };
-use super::native_sql_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
 use super::paimon::scan_statement_actor::ScanActor;
+use super::sql_execution_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
@@ -481,7 +481,7 @@ fn execute_control(
     context: &mut ScenarioContext,
     proxy: &DelayedS3Proxy,
     control: &Control,
-    statement: super::native_sql_controls::SelectedStatement,
+    statement: super::sql_execution_controls::SelectedStatement,
 ) -> Result<()> {
     let root = &control.target.barrier_directory;
     let trigger = root.join(TRIGGER);

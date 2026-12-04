@@ -405,13 +405,13 @@ pub enum OrderedComparisonAlgorithm {
     /// integers, physical Date32 and Timestamp use their Arrow epoch values,
     /// and text compares by unsigned UTF-8 bytes. Ordered runtime filters
     /// consume nominal temporal relation keys. The key supplies NULL placement.
-    NativeScalarOrderV1,
+    ScalarOrderV1,
 }
 
 impl OrderedComparisonAlgorithm {
     pub const fn stable_name(self) -> &'static str {
         match self {
-            Self::NativeScalarOrderV1 => "novarocks.native-scalar-order.v1",
+            Self::ScalarOrderV1 => "novarocks.scalar-order.v1",
         }
     }
 
@@ -430,7 +430,7 @@ impl OrderedComparisonAlgorithm {
     /// its relation key. The declaration distinguishes same-width carriers.
     pub fn supports_runtime_filter_key(self, ty: &crate::FunctionValueType) -> bool {
         match (self, ty.value_type().temporal()) {
-            (Self::NativeScalarOrderV1, Some(temporal)) => temporal.carrier() == *ty.data_type(),
+            (Self::ScalarOrderV1, Some(temporal)) => temporal.carrier() == *ty.data_type(),
             (_, None) => self.supports_value_type(ty),
         }
     }
@@ -443,7 +443,7 @@ impl OrderedComparisonAlgorithm {
     /// likewise require a future explicit algorithm revision.
     pub fn supports_order_key(self, data_type: &DataType) -> bool {
         match self {
-            Self::NativeScalarOrderV1 => {
+            Self::ScalarOrderV1 => {
                 matches!(
                     data_type,
                     DataType::Boolean
@@ -558,9 +558,9 @@ mod tests {
     }
 
     #[test]
-    fn native_scalar_comparator_has_stable_identity_and_closed_domain() {
-        let algorithm = OrderedComparisonAlgorithm::NativeScalarOrderV1;
-        assert_eq!(algorithm.stable_name(), "novarocks.native-scalar-order.v1");
+    fn scalar_comparator_has_stable_identity_and_closed_domain() {
+        let algorithm = OrderedComparisonAlgorithm::ScalarOrderV1;
+        assert_eq!(algorithm.stable_name(), "novarocks.scalar-order.v1");
         assert!(algorithm.supports_order_key(&DataType::Int64));
         assert!(algorithm.supports_order_key(&DataType::Boolean));
         assert!(algorithm.supports_order_key(&DataType::Utf8));
@@ -590,7 +590,7 @@ mod tests {
             ValueTypeRef, ValueTypeStorageLifetime,
         };
 
-        let algorithm = OrderedComparisonAlgorithm::NativeScalarOrderV1;
+        let algorithm = OrderedComparisonAlgorithm::ScalarOrderV1;
         let storage = ValueTypeStorageLifetime::pure();
         for declaration in [
             TemporalType::Timestamp(TemporalPrecision::MICROSECONDS),

@@ -320,7 +320,7 @@ impl SourceCustody {
     ) -> Result<(), (ActorTurnError, AdoptedCleanupEffect)> {
         if cleanup.is_completed()
             || !matches!(cleanup.effect(), WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::DisposeSource { task, .. }
+                novarocks_worker_decisions::participation::ParticipationEffect::DisposeSource { task, .. }
             ) if *task == self.0.task)
         {
             return Err((ActorTurnError::PublicationTargetMismatch, cleanup));

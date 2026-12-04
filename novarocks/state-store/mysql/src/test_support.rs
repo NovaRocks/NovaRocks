@@ -16,10 +16,10 @@
 // under the License.
 
 #[cfg(feature = "state-store-test-hooks")]
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, CommitReceipt, Key, StateRecord, Value,
 };
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Precondition, StateStore, StateStoreError, StateStoreErrorKind, StateStoreOpenRequest,
 };
 
@@ -474,14 +474,11 @@ impl MysqlCommitTestApi {
         .await
     }
 
-    pub async fn auxiliary_native_error_rolls_back(
+    pub async fn auxiliary_error_rolls_back(
         runtime: &MysqlProviderTestHarness,
         database: &str,
     ) -> Result<(), StateStoreError> {
-        super::commit::auxiliary_native_error_rolls_back_for_test(
-            runtime.mysql_test_pool(database)?,
-        )
-        .await
+        super::commit::auxiliary_error_rolls_back_for_test(runtime.mysql_test_pool(database)?).await
     }
 
     pub fn arm_shared_post_dispatch(response_loss: bool) -> MysqlPostDispatchTestControl {
@@ -1072,8 +1069,8 @@ impl MysqlCommitTestApi {
 #[cfg(feature = "state-store-test-hooks")]
 struct LedgerProbe {
     id: AttemptId,
-    observation: novarocks_state_store_api::CommitObservation,
-    _attempt: novarocks_state_store_api::WriteAttempt,
+    observation: novarocks_state_store::CommitObservation,
+    _attempt: novarocks_state_store::WriteAttempt,
 }
 
 #[cfg(feature = "state-store-test-hooks")]

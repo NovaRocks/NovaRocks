@@ -19,14 +19,13 @@ under the License.
 
 # 部署NovaRocks
 
-本文介绍 NovaRocks 的 native 角色部署。application role 只有 `fe` 和 `be`；
+本文介绍 NovaRocks 的 FE/BE 角色部署。application role 只有 `fe` 和 `be`；
 `all-in-one` 是 Server 读取一对正常 FE/BE 配置后的本地 supervisor，不是单独的
 application role 或生产拓扑。
 
 - [分布式部署](distributed.md)：将 NovaRocks `fe` 与一个或多个 `be` 拆开运行。
-- [all-in-one 部署](standalone.md)：在一个进程中运行 native FE/BE application host，适合本地验证和功能测试。
-- [Native trust、JWT 与可选 TLS](native-trust.md)：所有 deployable role 的 mandatory
-  Native RPC caller authentication、TLS 1.3 选择、轮换与运维边界。
+- [all-in-one 部署](standalone.md)：在一个进程中运行 FE/BE application host，适合本地验证和功能测试。
+- [内部通信、JWT 与可选 TLS](internal-communication.md)：FE/BE 的调用方认证、TLS 1.3、密钥轮换与运维边界。
 - [Catalog 部署配置](catalogs.md)说明角色目录、凭据、开发模式和旧配置迁移。
 - [物化视图刷新、启动与升级](mv-management-continuation.md)说明显式触发、湖上状态与旧对象处置。
 
@@ -47,8 +46,8 @@ application role 或生产拓扑。
 
 | 部署模式 | 适用场景 | 编译重点 | SQL 入口 | 计算节点 | 主要配置 |
 | --- | --- | --- | --- | --- | --- |
-| 分布式部署 | 多节点执行、分布式查询验证、生产或准生产环境 | `cargo build --release -p novarocks-server`，将同一 native 二进制部署到 FE/BE 节点 | NovaRocks FE 的 Trino HTTP 端口 | 一个或多个 NovaRocks BE 进程 | 每个角色有自己的配置目录，`coordinator` 匹配启动角色 |
-| all-in-one 部署 | 单机开发、快速试用、SQL 回归测试 | `cargo build -p novarocks-server` 用于本地验证；部署建议 release | 当前进程 FE 的 Trino HTTP 端口 | 当前进程内的正常 native BE host | 一对普通 FE/BE 角色目录，命令显式传入 `--fe-etc-dir` 和 `--be-etc-dir` |
+| 分布式部署 | 多节点执行、分布式查询验证、生产或准生产环境 | `cargo build --release -p novarocks-server`，将同一 Server 二进制部署到 FE/BE 节点 | NovaRocks FE 的 Trino HTTP 端口 | 一个或多个 NovaRocks BE 进程 | 每个角色有自己的配置目录，`coordinator` 匹配启动角色 |
+| all-in-one 部署 | 单机开发、快速试用、SQL 回归测试 | `cargo build -p novarocks-server` 用于本地验证；部署建议 release | 当前进程 FE 的 Trino HTTP 端口 | 当前进程内的正常 BE host | 一对普通 FE/BE 角色目录，命令显式传入 `--fe-etc-dir` 和 `--be-etc-dir` |
 
 ## 分布式部署
 
@@ -58,7 +57,7 @@ application role 或生产拓扑。
 
 ## standalone部署
 
-all-in-one 部署使用单个 NovaRocks 进程并发运行完整 native FE/BE role runner。它适合快速验证 external Iceberg catalog、Paimon catalog 配置与投影、SQL 功能和本地测试环境；它不绕过 Native gRPC、StateStore、topology 或 listener 路径。
+all-in-one 部署使用单个 NovaRocks 进程并发运行完整 FE/BE role runner。它适合快速验证 external Iceberg catalog、Paimon catalog 配置与投影、SQL 功能和本地测试环境；它不绕过 gRPC、StateStore、topology 或 listener 路径。
 
 阅读：[standalone部署](standalone.md)
 

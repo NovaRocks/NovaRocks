@@ -22,7 +22,7 @@
 //! supplies the owners it starts, and the runtime rejects ambiguous prefixes.
 
 use bytes::Bytes;
-use novarocks_state_store_api::Key;
+use novarocks_state_store::Key;
 
 /// One application's immutable StateStore record family.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

@@ -16,37 +16,37 @@ use novarocks_execution_contract::{
 };
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_memory::MemoryAuthority;
-use novarocks_native_trust::{NativeProcessIdentity, NativeTrust};
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 use novarocks_spi::connector::{CatalogProperties, ConnectorExecutionRoleBindingFactory};
 #[cfg(test)]
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_types::{AdvertiseEndpoint, BackendProcessId, NativeEndpoint};
+use novarocks_types::{AdvertiseEndpoint, BackendProcessId, RpcEndpoint};
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
     WorkerAdmissionEpochAuthority, WorkerResultRetainedLimits,
 };
 
-// Native backend application composition and lifecycle owner.
+// backend application composition and lifecycle owner.
 
 use crate::backend_metrics::BackendMetricsRegistry;
 use crate::backend_rpc_service::BackendRpcService;
 use crate::backend_task_execution::{CompiledPackageCompiler, CompiledPackageInterpreter};
 use crate::management_http::{ManagementWork, MetricsHttpServer};
-use crate::native_transport_admission::{NativeTransportAdmission, TransportClass};
 use crate::role_stop::RoleStop;
 use crate::root_result_session::{RootProducerLimits, RootProducerPool};
-use crate::runtime_filter_ingress::native_runtime_filter_envelope_ingress;
-use crate::runtime_filter_participant::NativeRuntimeFilterParticipantFactory;
+use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
+use crate::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
+use crate::runtime_filter_participant::BackendRuntimeFilterParticipantFactory;
 use crate::static_package_admission::StaticPackageAdmission;
 use crate::task_execution_observation::backend_task_execution_ports;
-use crate::task_result_writer::native_result_writer;
+use crate::task_result_writer::rpc_result_writer;
 use crate::worker_node_ingress::WorkerNodeTaskIngress;
 use crate::{
-    BackendDataRuntime, BackendNativeTransport, NativeRpcListener,
+    BackendDataRuntime, BackendRpcTransport, RpcListener,
     backend_announce::BackendAnnounceSupervisor, backend_heartbeat::BackendHeartbeatResponder,
-    backend_readiness::wait_for_backend_native_endpoint_ready,
+    backend_readiness::wait_for_backend_rpc_endpoint_ready,
     runtime_filter_rpc::BackendRuntimeFilterEnvelopeIngress, task_protocol::TaskExecutionIngress,
 };
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
@@ -91,13 +91,13 @@ pub struct BackendServerConfig {
     pub metrics_access: novarocks_http_access::HttpAccess,
     pub installation_id: String,
     pub environment: String,
-    pub native_ingress: crate::native_server::NativeIngressConfig,
+    pub rpc_ingress: crate::rpc_server::RpcIngressConfig,
     pub advertise_endpoint: AdvertiseEndpoint,
     pub advertise_control_endpoint: AdvertiseEndpoint,
-    /// Server-resolved Native caller authentication and transport material.
+    /// Server-resolved RPC caller authentication and transport material.
     /// Backend receives this immutable capability and never reads trust source
     /// configuration or credentials itself.
-    pub native_trust: Arc<NativeTrust>,
+    pub native_trust: Arc<RpcTrust>,
     /// The Server's immutable release version advertised in membership.
     pub node_version: NodeVersion,
     /// Process-wide immutable engine function metadata and implementations.
@@ -109,13 +109,13 @@ pub struct BackendServerConfig {
     /// could mint its own would be governing a budget nobody else can see.
     pub memory_authority: Arc<MemoryAuthority>,
     pub query_work_limit: Option<std::num::NonZeroU64>,
-    pub native_transport: BackendNativeTransport,
-    /// Exact FE native ingress used exclusively for authenticated membership announce.
-    pub frontend_endpoint: NativeEndpoint,
+    pub rpc_transport: BackendRpcTransport,
+    /// Exact FE RPC ingress used exclusively for authenticated membership announce.
+    pub frontend_endpoint: RpcEndpoint,
     pub announce_interval: Duration,
     pub announce_initial_backoff: Duration,
     pub announce_max_backoff: Duration,
-    /// Server-validated hierarchy for retained native query results.
+    /// Server-validated hierarchy for retained query results.
     pub result_retained_limits: WorkerResultRetainedLimits,
     /// Independent finite CPU/installation/stack resources for root encoding.
     pub root_producer_limits: RootProducerLimits,
@@ -250,8 +250,8 @@ pub struct BackendApplicationHost {
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::backend_test_session::BackendTestSession>,
     ready_marker: String,
-    grpc_server: NativeRpcListener,
-    control_grpc_server: NativeRpcListener,
+    grpc_server: RpcListener,
+    control_grpc_server: RpcListener,
     execution_runtime: Arc<ExecutionRuntime>,
     root_producer_pool: Arc<RootProducerPool>,
     task_completion_supervisor: Arc<novarocks_worker::TaskCompletionSupervisor>,
@@ -290,12 +290,12 @@ struct BackendApplicationServices {
     /// The task substrate's runtime-filter participant owner. The RPC ingress
     /// needs it directly, for the same reason: an `EstablishParticipation`
     /// install is the only place a task-protocol query's participant exists.
-    participation_host: Arc<crate::backend_task_execution::NativeParticipationHost>,
+    participation_host: Arc<crate::backend_task_execution::RpcParticipationHost>,
 }
 
 /// What the two unrouted hosts below report.
 #[cfg(test)]
-const UNROUTED_DETAIL: &str = "the native task protocol has no execution binding in this process";
+const UNROUTED_DETAIL: &str = "the task protocol has no execution binding in this process";
 
 #[cfg(test)]
 #[derive(Debug)]
@@ -314,7 +314,7 @@ impl novarocks_execution_contract::failure::FailureProjection for UnroutedBindin
         use novarocks_execution_contract::failure::*;
         FailureFact::new(
             FailureClass::Dependency,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(60000).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60000).unwrap()),
         )
     }
 }
@@ -482,7 +482,7 @@ fn compose_backend_application_services(
     catalog_deployment: Option<BackendCatalogDeployment>,
     execution_role_binding_factories: &[Arc<dyn ConnectorExecutionRoleBindingFactory>],
     static_plan_interpreter: CompiledStaticPlan,
-    native_ingress: crate::native_server::NativeIngressConfig,
+    rpc_ingress: crate::rpc_server::RpcIngressConfig,
     #[cfg(novarocks_dev_controls)] test_session: Option<
         &crate::backend_test_session::BackendTestSession,
     >,
@@ -571,13 +571,13 @@ fn compose_backend_application_services(
     let catalog_manager = Arc::new(catalog_manager);
     // One task protocol owner per process, on this process's own identity and
     // its monotonic clock, routed to the real execution owners.
-    let runtime_filter_factory = NativeRuntimeFilterParticipantFactory::new(data_runtime.clone());
+    let runtime_filter_factory = BackendRuntimeFilterParticipantFactory::new(data_runtime.clone());
     let queries =
-        crate::native_query_context::NativeQueryContextRuntime::new(Arc::clone(&memory_authority))
+        crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::clone(&memory_authority))
             .with_query_work_limit(query_work_limit);
     #[cfg(novarocks_dev_controls)]
     let queries = match test_session {
-        Some(session) => queries.with_test_controls(Some(session.native.clone())),
+        Some(session) => queries.with_test_controls(Some(session.rpc_controls.clone())),
         None => queries,
     };
     #[cfg(novarocks_dev_controls)]
@@ -585,7 +585,7 @@ fn compose_backend_application_services(
         Some(observation) => queries.with_observation_controls(Some(observation.clone())),
         None => queries,
     };
-    let native_participation_host = crate::backend_task_execution::NativeParticipationHost::new(
+    let rpc_participation_host = crate::backend_task_execution::RpcParticipationHost::new(
         queries.clone(),
         Arc::clone(&catalog_manager),
         Arc::clone(&execution_role_binding_factories),
@@ -596,19 +596,21 @@ fn compose_backend_application_services(
     )
     .with_catalog_management_mode(catalog_manifest.as_ref().map(|(mode, _)| *mode));
     #[cfg(novarocks_dev_controls)]
-    let native_participation_host = match test_session {
-        Some(session) => native_participation_host.with_test_controls(Some(session.native.clone())),
-        None => native_participation_host,
+    let rpc_participation_host = match test_session {
+        Some(session) => {
+            rpc_participation_host.with_test_controls(Some(session.rpc_controls.clone()))
+        }
+        None => rpc_participation_host,
     };
     #[cfg(novarocks_dev_controls)]
-    let native_participation_host =
-        match test_session.and_then(|session| session.observation.as_ref()) {
-            Some(observation) => {
-                native_participation_host.with_observation_controls(Some(observation.clone()))
-            }
-            None => native_participation_host,
-        };
-    let native_participation_host = Arc::new(native_participation_host);
+    let rpc_participation_host = match test_session.and_then(|session| session.observation.as_ref())
+    {
+        Some(observation) => {
+            rpc_participation_host.with_observation_controls(Some(observation.clone()))
+        }
+        None => rpc_participation_host,
+    };
+    let rpc_participation_host = Arc::new(rpc_participation_host);
     let inbound_capabilities = novarocks_worker::TaskInboundCapabilities::new();
     let root_producer_pool = RootProducerPool::try_new(
         root_producer_limits.threads(),
@@ -637,10 +639,10 @@ fn compose_backend_application_services(
         compiler,
         admission,
     } = static_plan_interpreter;
-    let execution_host = crate::backend_task_execution::NativeTaskExecutionHost::new(
+    let execution_host = crate::backend_task_execution::RpcTaskExecutionHost::new(
         compiler,
         queries,
-        Arc::clone(&native_participation_host)
+        Arc::clone(&rpc_participation_host)
             as Arc<dyn crate::backend_task_execution::TaskParticipationFacts>,
         Arc::clone(&inbound_capabilities),
         novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -650,10 +652,10 @@ fn compose_backend_application_services(
             #[cfg(novarocks_dev_controls)]
             test_session.map(|session| crate::exchange_transmitter::ExchangeTestHooks {
                 observations: session.observation.clone(),
-                faults: Arc::clone(&session.native),
+                faults: Arc::clone(&session.rpc_controls),
             }),
         ),
-        native_result_writer(
+        rpc_result_writer(
             Arc::clone(&result_retained_budget),
             result_retained_limits.per_root(),
         ),
@@ -667,7 +669,7 @@ fn compose_backend_application_services(
     );
     #[cfg(novarocks_dev_controls)]
     let execution_host = match test_session {
-        Some(session) => execution_host.with_test_controls(session.native.clone()),
+        Some(session) => execution_host.with_test_controls(session.rpc_controls.clone()),
         None => execution_host,
     };
     let execution_host = Arc::new(execution_host);
@@ -680,17 +682,17 @@ fn compose_backend_application_services(
         })
     };
     let resolved = worker_node_config::ResolvedWorkerNodeConfig::try_new(
-        native_ingress,
+        rpc_ingress,
         preparation_limits,
         novarocks_worker::NodeWorkers {
             pollers: worker_count(1)?,
-            participation_materialization: worker_count(native_ingress.control_worker_threads)?,
-            participation_cleanup: worker_count(native_ingress.control_worker_threads)?,
-            establish_getters: worker_count(native_ingress.worker_threads)?,
-            establish_cleanup: worker_count(native_ingress.control_worker_threads)?,
+            participation_materialization: worker_count(rpc_ingress.control_worker_threads)?,
+            participation_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
+            establish_getters: worker_count(rpc_ingress.worker_threads)?,
+            establish_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
             loading: worker_count(preparation_limits.workers())?,
             preparation: worker_count(preparation_limits.workers())?,
-            lifecycle: worker_count(native_ingress.control_worker_threads)?,
+            lifecycle: worker_count(rpc_ingress.control_worker_threads)?,
         },
     )
     .map_err(|error| {
@@ -716,7 +718,7 @@ fn compose_backend_application_services(
         backend: backend_process_id,
         initial_admission_epoch,
         clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
-        participation_factory: native_participation_host.clone(),
+        participation_factory: rpc_participation_host.clone(),
         execution: execution_host,
         execution_ports: backend_task_execution_ports(
             execution_runtime.execution_health(),
@@ -743,7 +745,7 @@ fn compose_backend_application_services(
     if let Some(session) = test_session {
         task_execution_ingress
             .install_test_controls(
-                session.native.clone(),
+                session.rpc_controls.clone(),
                 test_update_host,
                 session
                     .scope()
@@ -770,7 +772,7 @@ fn compose_backend_application_services(
         task_completion_supervisor,
         task_execution_ingress,
         task_inbound_capabilities: inbound_capabilities,
-        participation_host: native_participation_host,
+        participation_host: rpc_participation_host,
     })
 }
 
@@ -790,11 +792,11 @@ impl BackendApplicationHost {
     /// Return the actual listener endpoint in a form a same-process frontend
     /// can dial.  A wildcard bind remains a listener concern; composition must
     /// use loopback rather than attempting to connect to `0.0.0.0` or `::`.
-    pub fn connectable_native_endpoint(&self) -> SocketAddr {
+    pub fn connectable_rpc_endpoint(&self) -> SocketAddr {
         Self::connectable_bound_address(self.grpc_server.bound_addr())
     }
 
-    pub fn connectable_control_native_endpoint(&self) -> SocketAddr {
+    pub fn connectable_control_rpc_endpoint(&self) -> SocketAddr {
         Self::connectable_bound_address(self.control_grpc_server.bound_addr())
     }
 
@@ -823,14 +825,14 @@ impl BackendApplicationHost {
         published
     }
 
-    /// The Worker first closes original new Work. HTTP and Native observers
+    /// The Worker first closes original new Work. HTTP and RPC observers
     /// read this same published fact; already admitted operations keep custody.
     pub fn begin_drain(
         &self,
         decided_at: std::time::Instant,
     ) -> Result<(), BackendApplicationError> {
         self.metrics_http_server
-            .begin_drain_at(decided_at, crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+            .begin_drain_at(decided_at, crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT);
         self.worker_node.begin_drain().map_err(|error| {
             BackendApplicationError::new(BackendApplicationErrorKind::Shutdown, error)
         })?;
@@ -908,7 +910,7 @@ impl BackendApplicationHost {
             .map_or(Ok(()), |session| session.close_role_and_join());
         let announce_result = self.announce_task.stop();
         observe_shutdown("announce_joined");
-        let listener_shutdown = close_native_ingress(
+        let listener_shutdown = close_rpc_ingress(
             Some(&mut self.grpc_server),
             Some(&mut self.control_grpc_server),
         );
@@ -955,7 +957,7 @@ impl BackendApplicationHost {
             metrics_access,
             installation_id,
             environment,
-            native_ingress,
+            rpc_ingress,
             advertise_endpoint,
             advertise_control_endpoint,
             native_trust,
@@ -963,7 +965,7 @@ impl BackendApplicationHost {
             function_set,
             memory_authority,
             query_work_limit,
-            native_transport,
+            rpc_transport,
             frontend_endpoint,
             announce_interval,
             announce_initial_backoff,
@@ -985,46 +987,46 @@ impl BackendApplicationHost {
         if control_grpc_port == 0 || grpc_port == 0 || control_grpc_port == grpc_port {
             return Err(BackendApplicationError::new(
                 BackendApplicationErrorKind::Configuration,
-                "backend Native data and Control ports must be distinct and nonzero",
+                "backend Data and Control ports must be distinct and nonzero",
             ));
         }
-        let readiness_endpoint = novarocks_types::NativeEndpoint::from_host_port(
+        let readiness_endpoint = novarocks_types::RpcEndpoint::from_host_port(
             &advertise_endpoint.host,
             advertise_endpoint.port,
         )
         .map_err(|error| {
             BackendApplicationError::new(
                 BackendApplicationErrorKind::Configuration,
-                format!("invalid advertised Native readiness endpoint: {error}"),
+                format!("invalid advertised RPC readiness endpoint: {error}"),
             )
         })?;
-        let control_readiness_endpoint = NativeEndpoint::from_host_port(
+        let control_readiness_endpoint = RpcEndpoint::from_host_port(
             &advertise_control_endpoint.host,
             advertise_control_endpoint.port,
         )
         .map_err(|error| {
             BackendApplicationError::new(
                 BackendApplicationErrorKind::Configuration,
-                format!("invalid advertised Native control readiness endpoint: {error}"),
+                format!("invalid advertised Control readiness endpoint: {error}"),
             )
         })?;
         if readiness_endpoint == control_readiness_endpoint {
             return Err(BackendApplicationError::new(
                 BackendApplicationErrorKind::Configuration,
-                "backend advertised Native control and data endpoints must be distinct",
+                "backend advertised Control and data endpoints must be distinct",
             ));
         }
-        crate::native_fd_capacity::verify_native_file_descriptor_capacity(
-            novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendData,
+        crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity(
+            novarocks_proto_codec::rpc::RpcEndpointDomain::BackendData,
         )
         .map_err(|error| {
             BackendApplicationError::new(
                 BackendApplicationErrorKind::Configuration,
-                format!("verify backend Native file descriptor baseline: {error}"),
+                format!("verify backend RPC file descriptor baseline: {error}"),
             )
         })?;
         let bounded_root_process_bytes = usize::try_from(
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
+            novarocks_execution_contract::result_support::ResultSupportGeometry::V1
                 .root_joint_retained_bytes_per_process,
         )
         .map_err(|_| {
@@ -1045,26 +1047,25 @@ impl BackendApplicationHost {
         // The frozen transport geometry is refused here if inconsistent; the
         // count part of its envelope is logged. Per-object coefficients are
         // frozen by P00b, so no byte bound is claimed before then.
-        let transport_geometry =
-            crate::native_transport_geometry::validate_native_transport_geometry(
-                &novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1,
+        let transport_geometry = crate::rpc_transport_geometry::validate_rpc_transport_geometry(
+            &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
+        )
+        .map_err(|error| {
+            BackendApplicationError::new(
+                BackendApplicationErrorKind::Configuration,
+                format!("validate RPC transport geometry: {error}"),
             )
-            .map_err(|error| {
-                BackendApplicationError::new(
-                    BackendApplicationErrorKind::Configuration,
-                    format!("validate Native transport geometry: {error}"),
-                )
-            })?;
-        // One process-wide Native connection admission: physical and handshake
+        })?;
+        // One process-wide RPC connection admission: physical and handshake
         // positions per transport class and served stream positions per lane,
         // held outside the HTTP/2 stack. Metrics only observe it.
-        let transport_admission = NativeTransportAdmission::backend(Some(
-            crate::backend_metrics::backend_native_transport_observer(),
+        let transport_admission = RpcTransportAdmission::backend(Some(
+            crate::backend_metrics::backend_rpc_transport_observer(),
         ))
         .map_err(|error| {
             BackendApplicationError::new(
                 BackendApplicationErrorKind::Configuration,
-                format!("compose Native transport admission: {error}"),
+                format!("compose RPC transport admission: {error}"),
             )
         })?;
         tracing::info!(
@@ -1075,14 +1076,14 @@ impl BackendApplicationHost {
             connections = transport_geometry.backend.connections,
             streams = transport_geometry.backend.streams,
             structural_bytes = transport_geometry.backend.structural_bytes,
-            native_sockets = transport_geometry.backend_socket_positions,
+            rpc_sockets = transport_geometry.backend_socket_positions,
             coefficients_frozen = transport_geometry.backend.coefficients.is_some(),
-            "Native transport admission composed; envelope count part only until P00b \
+            "RPC transport admission composed; envelope count part only until P00b \
              freezes per-object coefficients"
         );
         let root_ingress_limit = transport_admission.root_result_ingress_owner_limit();
         match transport_geometry.backend_root_encoding_report(
-            &novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1,
+            &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
             root_process_limit.get(),
             root_ingress_limit,
         ) {
@@ -1093,28 +1094,28 @@ impl BackendApplicationHost {
                 lane_structural_bytes = transport_geometry.backend.structural_bytes,
                 root_encoding_requested_bytes = report.encoding_requested_bytes,
                 known_structural_bytes = report.known_structural_bytes,
-                "BE Native transport known structural request bytes"
+                "BE RPC transport known structural request bytes"
             ),
             Err(error) => tracing::warn!(
                 %error,
                 root_process_limit_bytes = root_process_limit.get(),
                 root_ingress_owner_limit = root_ingress_limit,
-                "BE Native transport Root encoding request bound unavailable"
+                "BE RPC transport Root encoding request bound unavailable"
             ),
         }
-        // The same process identity signs Native calls and appears in the
+        // The same process identity signs RPC calls and appears in the
         // announce, heartbeat and local execution owners. Bind before channels
         // or role workers can issue an outbound RPC.
         let backend_process_id = BackendProcessId::new_v7();
-        let native_identity = NativeProcessIdentity::Backend(backend_process_id);
+        let identity = RpcProcessIdentity::Backend(backend_process_id);
         native_trust
-            .bind_process_identity(native_identity)
+            .bind_process_identity(identity)
             .map_err(|error| {
                 BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
             })?;
         data_runtime
             .native_trust()
-            .bind_process_identity(native_identity)
+            .bind_process_identity(identity)
             .map_err(|error| {
                 BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
             })?;
@@ -1123,7 +1124,7 @@ impl BackendApplicationHost {
             .map_err(|error| {
                 BackendApplicationError::new(
                     BackendApplicationErrorKind::Configuration,
-                    format!("compose Native channel cache: {error}"),
+                    format!("compose RPC channel cache: {error}"),
                 )
             })?;
         #[cfg(novarocks_dev_controls)]
@@ -1154,7 +1155,7 @@ impl BackendApplicationHost {
             catalog_deployment,
             &execution_role_binding_factories,
             static_plan_interpreter,
-            native_ingress,
+            rpc_ingress,
             #[cfg(novarocks_dev_controls)]
             test_session.as_ref(),
         )?;
@@ -1209,9 +1210,9 @@ impl BackendApplicationHost {
             // The composed host has installed all V1 domain producers and their
             // exact exit guards before this immutable descriptor can be announced.
             let root_support =
-                novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
+                novarocks_execution_contract::result_support::BoundedRootSupport::new(
                     process_descriptor.control_endpoint().clone(),
-                    novarocks_result_contract::RootProfileId::V1,
+                    novarocks_result_types::RootProfileId::V1,
                 );
             let process_descriptor = process_descriptor
                 .with_bounded_root_support(root_support)
@@ -1235,7 +1236,7 @@ impl BackendApplicationHost {
                         )
                     })?
                     .with_exchange_flow(Arc::clone(&services.execution_runtime))
-                    .with_native_query_resources({
+                    .with_rpc_query_resources({
                         let host = Arc::clone(&services.participation_host);
                         Arc::new(move || host.query_resource_snapshot())
                     })
@@ -1263,7 +1264,7 @@ impl BackendApplicationHost {
             let management_work = ManagementWork::default();
             let management_work = match role_stop {
                 Some(stop) => management_work
-                    .with_role_stop(stop, || crate::native_server::SHUTDOWN_DRAIN_TIMEOUT),
+                    .with_role_stop(stop, || crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT),
                 None => management_work,
             };
             metrics_http_server = Some(
@@ -1291,11 +1292,11 @@ impl BackendApplicationHost {
                 dyn crate::runtime_filter_ingress::BackendRuntimeFilterParticipantAuthority,
             > = services.participation_host.clone();
             let runtime_filter_ingress =
-                native_runtime_filter_envelope_ingress(runtime_filter_authority);
+                rpc_runtime_filter_envelope_ingress(runtime_filter_authority);
             #[cfg(novarocks_dev_controls)]
             if let Some(session) = &test_session {
                 runtime_filter_ingress
-                    .install_test_controls(session.native.clone())
+                    .install_test_controls(session.rpc_controls.clone())
                     .map_err(|error| {
                         BackendApplicationError::new(
                             BackendApplicationErrorKind::Configuration,
@@ -1336,33 +1337,37 @@ impl BackendApplicationHost {
             };
             #[cfg(novarocks_dev_controls)]
             let service = match &test_session {
-                Some(session) => service.with_test_controls(session.native.clone()),
+                Some(session) => service.with_test_controls(session.rpc_controls.clone()),
                 None => service,
             };
             let root_reader =
-                novarocks_native_adapter::root_result_reader::NativeRootResultReader::new(
+                novarocks_native_adapter::root_result_reader::RpcRootResultReader::new(
                     services.task_control.clone(),
                 );
             #[cfg(novarocks_dev_controls)]
             let root_reader = root_reader
-                .with_test_controls(test_session.as_ref().map(|session| session.native.clone()))
+                .with_test_controls(
+                    test_session
+                        .as_ref()
+                        .map(|session| session.rpc_controls.clone()),
+                )
                 .with_observation_controls(
                     test_session
                         .as_ref()
                         .and_then(|session| session.observation.clone()),
                 );
-            grpc_server = Some(NativeRpcListener::start_backend_observed(
+            grpc_server = Some(RpcListener::start_backend_observed(
                 &bind_host,
                 grpc_port,
                 service.clone(),
                 Arc::clone(&native_trust),
-                native_transport.incoming_adapter(),
+                rpc_transport.incoming_adapter(),
                 "backend",
-                novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendData,
-                "native-backend-grpc",
-                novarocks_native_adapter::backend_metrics::record_backend_native_authentication_failure,
-                novarocks_native_adapter::backend_metrics::record_backend_native_tls_handshake_failure,
-                native_ingress,
+                novarocks_proto_codec::rpc::RpcEndpointDomain::BackendData,
+                "rpc-backend-grpc",
+                novarocks_native_adapter::backend_metrics::record_backend_rpc_authentication_failure,
+                novarocks_native_adapter::backend_metrics::record_backend_rpc_tls_handshake_failure,
+                rpc_ingress,
                 transport_admission.clone(),
                 TransportClass::Data,
                 Some(Arc::new(root_reader)),
@@ -1370,22 +1375,22 @@ impl BackendApplicationHost {
             ).map_err(|error| {
                 BackendApplicationError::new(
                     BackendApplicationErrorKind::Start,
-                    format!("start native backend gRPC server on {bind_host}:{grpc_port}: {error}"),
+                    format!("start backend gRPC server on {bind_host}:{grpc_port}: {error}"),
                 )
             })?);
 
-            control_grpc_server = Some(NativeRpcListener::start_backend_observed(
+            control_grpc_server = Some(RpcListener::start_backend_observed(
                 &bind_host,
                 control_grpc_port,
                 service,
                 native_trust,
-                native_transport.incoming_adapter(),
+                rpc_transport.incoming_adapter(),
                 "backend-control",
-                novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendControl,
-                "native-backend-control-grpc",
-                novarocks_native_adapter::backend_metrics::record_backend_native_authentication_failure,
-                novarocks_native_adapter::backend_metrics::record_backend_native_tls_handshake_failure,
-                native_ingress,
+                novarocks_proto_codec::rpc::RpcEndpointDomain::BackendControl,
+                "rpc-backend-control-grpc",
+                novarocks_native_adapter::backend_metrics::record_backend_rpc_authentication_failure,
+                novarocks_native_adapter::backend_metrics::record_backend_rpc_tls_handshake_failure,
+                rpc_ingress,
                 transport_admission,
                 TransportClass::Control,
                 None,
@@ -1393,7 +1398,7 @@ impl BackendApplicationHost {
             ).map_err(|error| {
                 BackendApplicationError::new(
                     BackendApplicationErrorKind::Start,
-                    format!("start native backend control gRPC server on {bind_host}:{control_grpc_port}: {error}"),
+                    format!("start backend control gRPC server on {bind_host}:{control_grpc_port}: {error}"),
                 )
             })?);
 
@@ -1401,7 +1406,7 @@ impl BackendApplicationHost {
                 (readiness_endpoint, TransportClass::Data),
                 (control_readiness_endpoint, TransportClass::Control),
             ] {
-                wait_for_backend_native_endpoint_ready(
+                wait_for_backend_rpc_endpoint_ready(
                     &readiness_runtime,
                     endpoint,
                     class,
@@ -1448,7 +1453,7 @@ impl BackendApplicationHost {
             Ok(prepared) => prepared,
             Err(primary) => {
                 if let Some(http) = &metrics_http_server {
-                    http.begin_stop(crate::native_server::SHUTDOWN_DRAIN_TIMEOUT);
+                    http.begin_stop(crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT);
                 }
                 let admission = services.worker_node.begin_drain();
                 #[cfg(novarocks_dev_controls)]
@@ -1458,7 +1463,7 @@ impl BackendApplicationHost {
                 #[cfg(not(novarocks_dev_controls))]
                 let controls = Ok(());
                 let listeners =
-                    close_native_ingress(grpc_server.as_mut(), control_grpc_server.as_mut());
+                    close_rpc_ingress(grpc_server.as_mut(), control_grpc_server.as_mut());
                 require_worker_drain(admission, &listeners);
                 let workers = shutdown_worker(
                     services.worker_node,
@@ -1482,8 +1487,8 @@ impl BackendApplicationHost {
         };
 
         let metrics_http_server = metrics_http_server.expect("prepared management server");
-        let grpc_server = grpc_server.expect("prepared Native data server");
-        let control_grpc_server = control_grpc_server.expect("prepared Native control server");
+        let grpc_server = grpc_server.expect("prepared Data server");
+        let control_grpc_server = control_grpc_server.expect("prepared Control server");
         let main_http_port = metrics_http_server.bound_addr().port();
         Ok(Self {
             #[cfg(novarocks_dev_controls)]
@@ -1515,9 +1520,9 @@ fn observe_shutdown(stage: &'static str) {
     );
 }
 
-fn close_native_ingress(
-    mut data: Option<&mut NativeRpcListener>,
-    mut control: Option<&mut NativeRpcListener>,
+fn close_rpc_ingress(
+    mut data: Option<&mut RpcListener>,
+    mut control: Option<&mut RpcListener>,
 ) -> Result<(), String> {
     if let Some(data) = data.as_deref_mut() {
         data.begin_stop();
@@ -1525,9 +1530,9 @@ fn close_native_ingress(
     if let Some(control) = control.as_deref_mut() {
         control.begin_stop();
     }
-    let data = data.map_or(Ok(()), NativeRpcListener::stop);
+    let data = data.map_or(Ok(()), RpcListener::stop);
     observe_shutdown("data_listener_joined");
-    let control = control.map_or(Ok(()), NativeRpcListener::stop);
+    let control = control.map_or(Ok(()), RpcListener::stop);
     observe_shutdown("control_listener_joined");
     combine_shutdown_results(data, control)
 }
@@ -1539,7 +1544,7 @@ fn require_worker_drain<E: fmt::Display>(admission: Result<(), E>, ingress: &Res
     }
     if let Err(error) = ingress {
         // The original Node can end replay retention only after real closure.
-        tracing::error!(%error, "Native listener closure remains unproved");
+        tracing::error!(%error, "RPC listener closure remains unproved");
         std::process::abort();
     }
 }
@@ -1553,7 +1558,7 @@ fn shutdown_worker(
     worker_node
         .confirm_ingress_closed()
         .unwrap_or_else(|error| {
-            tracing::error!(%error, "Worker Node refused actual Native ingress closure");
+            tracing::error!(%error, "Worker Node refused actual RPC ingress closure");
             std::process::abort();
         });
     // All original input bodies have left; then join the producer/driver and
@@ -1651,12 +1656,12 @@ mod tests {
     use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
     use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
     use novarocks_execution_contract::membership::NodeVersion;
-    use novarocks_native_adapter::backend_test_support::test_backend_native_trust;
+    use novarocks_native_adapter::backend_test_support::test_backend_rpc_trust;
     use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
-    use novarocks_native_adapter::{BackendDataRuntime, BackendNativeTransport};
-    use novarocks_proto_models::novarocks as protocol;
-    use novarocks_proto_models::novarocks::{HeartbeatRequest, HeartbeatResponse};
-    use novarocks_types::{AdvertiseEndpoint, BackendProcessId, NativeEndpoint};
+    use novarocks_native_adapter::{BackendDataRuntime, BackendRpcTransport};
+    use novarocks_proto::novarocks as protocol;
+    use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
+    use novarocks_types::{AdvertiseEndpoint, BackendProcessId, RpcEndpoint};
     use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
 
     static LIVE_HOST_TEST: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -1703,7 +1708,7 @@ mod tests {
     #[test]
     fn the_production_timer_expires_the_original_admission_ticket() {
         use crate::backend_task_execution::tests::node_fixture::{
-            NativeNodeFixture, await_original, factory_from_host,
+            RpcNodeFixture, await_original, factory_from_host,
         };
         use novarocks_execution_contract::{
             AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor, TaskOperationId,
@@ -1712,7 +1717,7 @@ mod tests {
         use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerControlReplyBody};
 
         let backend = novarocks_types::BackendProcessId::new_v7();
-        let node = NativeNodeFixture::start(
+        let node = RpcNodeFixture::start(
             backend,
             factory_from_host(Arc::new(UnroutedParticipationHost)),
             Arc::new(UnroutedTaskExecutionHost),
@@ -1809,7 +1814,7 @@ mod tests {
             ),
             installation_id: "backend_test".into(),
             environment: "test".into(),
-            native_ingress: crate::native_server::NativeIngressConfig::default(),
+            rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
             advertise_endpoint: AdvertiseEndpoint {
                 host: "127.0.0.1".to_string(),
                 port: advertise_port,
@@ -1818,19 +1823,18 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port: control_grpc_port,
             },
-            native_trust: novarocks_native_adapter::backend_test_support::test_backend_native_trust(
-            ),
+            native_trust: novarocks_native_adapter::backend_test_support::test_backend_rpc_trust(),
             node_version: NodeVersion::try_new("novarocks-test").unwrap(),
             function_set: test_execution_function_set(),
-            native_transport: BackendNativeTransport::Plaintext,
-            frontend_endpoint: NativeEndpoint::from_host_port("127.0.0.1", unused_port())
+            rpc_transport: BackendRpcTransport::Plaintext,
+            frontend_endpoint: RpcEndpoint::from_host_port("127.0.0.1", unused_port())
                 .expect("valid frontend endpoint"),
             announce_interval: Duration::from_secs(60),
             announce_initial_backoff: Duration::from_millis(100),
             announce_max_backoff: Duration::from_secs(2),
             result_retained_limits: WorkerResultRetainedLimits::try_new(
                 16 * 1024 * 1024,
-                novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
+                novarocks_execution_contract::result_support::ResultSupportGeometry::V1
                     .root_joint_retained_bytes_per_process as usize,
             )
             .expect("valid test result retained-byte limits"),
@@ -1861,30 +1865,30 @@ mod tests {
     #[test]
     fn installing_transport_admission_creates_a_new_channel_cache_generation() {
         let original = test_data_runtime();
-        let admission = crate::native_transport_admission::NativeTransportAdmission::new().unwrap();
+        let admission = crate::rpc_transport_admission::RpcTransportAdmission::new().unwrap();
         let admitted = original.with_transport_admission(admission).unwrap();
         assert!(original.transport_admission().is_none());
         assert!(admitted.transport_admission().is_some());
         assert!(!original.channels().same_cache(admitted.channels()));
-        let endpoint = NativeEndpoint::from_host_port("127.0.0.1", unused_port()).unwrap();
-        let key = crate::native_client::NativeChannelKey::membership(endpoint);
+        let endpoint = RpcEndpoint::from_host_port("127.0.0.1", unused_port()).unwrap();
+        let key = crate::rpc_client::RpcChannelKey::membership(endpoint);
         admitted.block_on(async {
             assert!(matches!(
                 admitted
                     .channels()
                     .acquire(key.inline_identity().unwrap())
                     .await,
-                Ok(crate::native_channel_cache::Election::Leader(_))
+                Ok(crate::rpc_channel_cache::Election::Leader(_))
             ));
         });
     }
 
     async fn connect_live_channel(grpc_port: u16) -> tonic::transport::Channel {
         tonic::transport::Channel::from_shared(format!("http://127.0.0.1:{grpc_port}"))
-            .expect("construct native backend test endpoint")
+            .expect("construct backend test endpoint")
             .connect()
             .await
-            .expect("connect native backend gRPC")
+            .expect("connect backend gRPC")
     }
 
     /// Every cross-backend runtime-filter envelope arrives through the ingress
@@ -1900,7 +1904,7 @@ mod tests {
     /// simply waits out its whole wait cap and then scans unfiltered.
     #[test]
     fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
-        use crate::runtime_filter_ingress::native_runtime_filter_envelope_ingress;
+        use crate::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
         use novarocks_execution_contract::CredentialUpdate;
         use novarocks_execution_contract::task_execution::domain::{
             CodecOwnedContent, CredentialDomainId, CredentialEpoch,
@@ -1908,9 +1912,9 @@ mod tests {
         use novarocks_native_adapter::runtime_filter_test_support::{
             delivery_envelope_for_test, participant_execution_id,
         };
+        use novarocks_proto::filter;
         use novarocks_proto_codec::FieldPath;
         use novarocks_proto_codec::catalog::CatalogSet;
-        use novarocks_proto_models::filter;
         use novarocks_task_codec::domain::{WireContent, WireCredential};
         use novarocks_types::identity::FrontendProcessId;
         use novarocks_worker::SharedFactsRequest;
@@ -1920,19 +1924,18 @@ mod tests {
             ParticipationWorkTestOwner,
         };
 
-        let exchange_flow_limits =
-            super::ExchangeFlowLimits::try_new(
-                2,
-                5,
-                0,
-                3,
-                Duration::from_millis(71),
-                std::num::NonZeroUsize::new(
-                    novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
-                )
-                .expect("unit bound"),
+        let exchange_flow_limits = super::ExchangeFlowLimits::try_new(
+            2,
+            5,
+            0,
+            3,
+            Duration::from_millis(71),
+            std::num::NonZeroUsize::new(
+                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             )
-            .expect("explicit exchange configuration is valid");
+            .expect("unit bound"),
+        )
+        .expect("explicit exchange configuration is valid");
         let services = compose_backend_application_services(
             test_data_runtime(),
             BackendProcessId::new_v7(),
@@ -1965,7 +1968,7 @@ mod tests {
             None,
             &[],
             super::test_compiled_static_plan(),
-            crate::native_server::NativeIngressConfig::default(),
+            crate::rpc_server::RpcIngressConfig::default(),
             #[cfg(novarocks_dev_controls)]
             None,
         )
@@ -2038,7 +2041,7 @@ mod tests {
         let authority: Arc<
             dyn crate::runtime_filter_ingress::BackendRuntimeFilterParticipantAuthority,
         > = services.participation_host.clone();
-        let ingress = native_runtime_filter_envelope_ingress(authority);
+        let ingress = rpc_runtime_filter_envelope_ingress(authority);
         let reason = established.map(|()| {
             ingress
                 .accept(envelope)
@@ -2068,9 +2071,8 @@ mod tests {
         let mut config = backend_config(data_port, data_port);
         let control_port = config.control_grpc_port;
         let metrics_port = config.metrics_http_port;
-        let required =
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
-                .root_joint_retained_bytes_per_process as usize;
+        let required = novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+            .root_joint_retained_bytes_per_process as usize;
         config.result_retained_limits =
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
         let error = BackendApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
@@ -2086,7 +2088,7 @@ mod tests {
     }
 
     #[test]
-    fn native_port_validation_precedes_native_budget_and_all_listener_binds() {
+    fn rpc_port_validation_precedes_rpc_budget_and_all_listener_binds() {
         let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
         let reservations: [TcpListener; 3] =
             std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
@@ -2095,13 +2097,13 @@ mod tests {
             .map(|listener| listener.local_addr().unwrap().port());
         drop(reservations);
 
-        for (native_data, native_control) in
+        for (configured_data_port, configured_control_port) in
             [(0, control_port), (data_port, 0), (data_port, data_port)]
         {
             let mut config = backend_config(data_port, data_port);
             config.advertise_control_endpoint.port = control_port;
-            config.grpc_port = native_data;
-            config.control_grpc_port = native_control;
+            config.grpc_port = configured_data_port;
+            config.control_grpc_port = configured_control_port;
             config.metrics_http_port = metrics_port;
             // An insufficient retained budget exposes validation moved behind
             // the bounded root capacity check.
@@ -2114,8 +2116,8 @@ mod tests {
             assert!(
                 error
                     .to_string()
-                    .contains("Native data and Control ports must be distinct and nonzero"),
-                "data={native_data}, control={native_control}: {error}"
+                    .contains("Data and Control ports must be distinct and nonzero"),
+                "data={configured_data_port}, control={configured_control_port}: {error}"
             );
             let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
             let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
@@ -2138,7 +2140,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("start native backend control gRPC server")
+                .contains("start backend control gRPC server")
         );
         let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
         let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
@@ -2149,7 +2151,7 @@ mod tests {
     }
 
     #[test]
-    fn control_readiness_failure_joins_both_native_and_management_listeners() {
+    fn control_readiness_failure_joins_both_rpc_and_management_listeners() {
         let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
         let data_port = unused_port();
         let mut config = backend_config(data_port, data_port);
@@ -2297,14 +2299,14 @@ mod tests {
         clippy::await_holding_lock,
         reason = "The mutex serializes loopback backend tests that bind listeners and must remain held for the full test."
     )]
-    async fn application_authenticates_complete_native_route_set_before_domain_or_fallback() {
+    async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallback() {
         let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
         let grpc_port = unused_port();
         let metrics_port = unused_port();
         let mut config = backend_config(grpc_port, grpc_port);
         config.metrics_http_port = metrics_port;
         let host = BackendApplicationHost::prepare(config, test_data_runtime(), None)
-            .expect("native backend host starts");
+            .expect("backend host starts");
 
         let mut missing_auth = NovaRocksGrpcClient::new(connect_live_channel(grpc_port).await);
         let error = missing_auth
@@ -2318,12 +2320,12 @@ mod tests {
                 ),
             })
             .await
-            .expect_err("Native RPC without JWT must fail before domain validation");
+            .expect_err("RPC without JWT must fail before domain validation");
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
-        assert_eq!(error.message(), "native caller authentication failed");
+        assert_eq!(error.message(), "caller authentication failed");
         let mut wrong_data_domain = NovaRocksGrpcClient::with_interceptor(
             connect_live_channel(grpc_port).await,
-            test_backend_native_trust().client_interceptor(),
+            test_backend_rpc_trust().client_interceptor(),
         );
         let error = wrong_data_domain
             .heartbeat(HeartbeatRequest::default())
@@ -2331,8 +2333,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unimplemented);
         let mut wrong_control_domain = NovaRocksGrpcClient::with_interceptor(
-            connect_live_channel(host.connectable_control_native_endpoint().port()).await,
-            test_backend_native_trust().client_interceptor(),
+            connect_live_channel(host.connectable_control_rpc_endpoint().port()).await,
+            test_backend_rpc_trust().client_interceptor(),
         );
         let error = wrong_control_domain
             .apply_task_operations(protocol::ApplyTaskOperationsRequest::default())
@@ -2340,18 +2342,20 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unimplemented);
         let metrics = http_get(metrics_port, "/metrics").expect("read backend metrics");
-        assert!(metrics.contains(
-            "novarocks_native_authentication_failures_total{reason=\"authentication\"} 1"
-        ));
+        assert!(
+            metrics.contains(
+                "novarocks_rpc_authentication_failures_total{reason=\"authentication\"} 1"
+            )
+        );
 
-        let frontend_caller = test_backend_native_trust();
+        let frontend_caller = test_backend_rpc_trust();
         frontend_caller
-            .bind_process_identity(novarocks_native_trust::NativeProcessIdentity::Frontend(
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Frontend(
                 novarocks_types::FrontendProcessId::new_v7(),
             ))
             .unwrap();
         let mut authenticated = NovaRocksGrpcClient::with_interceptor(
-            connect_live_channel(host.connectable_control_native_endpoint().port()).await,
+            connect_live_channel(host.connectable_control_rpc_endpoint().port()).await,
             frontend_caller.client_interceptor(),
         );
         let exact_heartbeat = HeartbeatRequest {
@@ -2383,7 +2387,7 @@ mod tests {
         let channel = connect_live_channel(grpc_port).await;
         let service = tonic::service::interceptor::InterceptedService::new(
             channel,
-            test_backend_native_trust().client_interceptor(),
+            test_backend_rpc_trust().client_interceptor(),
         );
         let mut grpc = tonic::client::Grpc::new(service);
         grpc.ready()
@@ -2402,21 +2406,21 @@ mod tests {
                 }),
                 "/novarocks.NovaRocksGrpc/Unknown"
                     .parse()
-                    .expect("valid unknown native RPC path"),
+                    .expect("valid unknown RPC path"),
                 tonic::codec::ProstCodec::default(),
             )
             .await;
-        let error = result.expect_err("valid JWT must reach the Native fallback");
+        let error = result.expect_err("valid JWT must reach the RPC fallback");
         assert_eq!(error.code(), tonic::Code::Unimplemented);
 
-        host.shutdown().expect("native backend shutdown");
+        host.shutdown().expect("backend shutdown");
     }
 
     /// The probe is a family only the BE role registry holds, and one that
     /// renders before any query runs: `..._tasks_created_total` is a counter,
     /// so a freshly opened host already publishes it at zero. That makes an
     /// empty result on the management port a real failure rather than an idle
-    /// process, and its presence on the native port a real leak.
+    /// process, and its presence on the RPC port a real leak.
     #[test]
     fn application_exposes_metrics_only_on_the_management_listener() {
         const BACKEND_OWNED_FAMILY: &str = "novarocks_backend_task_execution_tasks_created_total";
@@ -2427,10 +2431,10 @@ mod tests {
         let mut config = backend_config(grpc_port, grpc_port);
         config.metrics_http_port = metrics_port;
         let host = BackendApplicationHost::prepare(config, test_data_runtime(), None)
-            .expect("native backend host starts");
+            .expect("backend host starts");
 
-        if let Ok(native_response) = http_get(grpc_port, "/metrics") {
-            assert!(!native_response.contains(BACKEND_OWNED_FAMILY));
+        if let Ok(rpc_response) = http_get(grpc_port, "/metrics") {
+            assert!(!rpc_response.contains(BACKEND_OWNED_FAMILY));
         }
 
         let management_response =
@@ -2453,7 +2457,7 @@ mod tests {
             "novarocks_backend_task_preparation{dimension=\"used\",resource=\"positions\"} 0"
         ));
 
-        host.shutdown().expect("native backend shutdown");
+        host.shutdown().expect("backend shutdown");
     }
 
     #[test]
@@ -2594,7 +2598,7 @@ mod tests {
             None,
             &[],
             plan,
-            crate::native_server::NativeIngressConfig::default(),
+            crate::rpc_server::RpcIngressConfig::default(),
             #[cfg(novarocks_dev_controls)]
             None,
         )
@@ -2620,7 +2624,7 @@ mod tests {
             participation: Some(encode_participation_ref(participation)),
             descriptor: Some(protocol::TaskDescriptor {
                 identity: Some(encode_task_identity(identity)),
-                task_key: Some(novarocks_proto_models::common::UniqueId { hi: 41, lo: 42 }),
+                task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
                 pipeline_dop: 1,
                 split_plan_nodes: Vec::new(),
                 topology: Some(protocol::TaskExchangeTopology::default()),
@@ -2632,7 +2636,7 @@ mod tests {
         let carrier = protocol::FrozenFragment {
             package: vec![0; 65].into(),
         };
-        // Exercise the composed decoder under an actual Native ingress permit
+        // Exercise the composed decoder under an actual RPC ingress permit
         // and its original arrival deadline, as the production handler does.
         use tower::ServiceExt;
         let raw = protocol::ApplyTaskOperationsRequest {
@@ -2659,8 +2663,8 @@ mod tests {
             async move {
                 let ownership = request
                     .extensions()
-                    .get::<Arc<crate::native_ingress::NativeIngressOwnership>>()
-                    .expect("the original Native gate supplied ownership")
+                    .get::<Arc<crate::rpc_ingress::RpcIngressOwnership>>()
+                    .expect("the original RPC gate supplied ownership")
                     .clone();
                 let timing = crate::task_protocol::TaskIngressTiming::new(
                     ownership.arrival(),
@@ -2675,23 +2679,23 @@ mod tests {
                 ))
             }
         });
-        let ingress = crate::native_ingress::NativeIngressService::new(
+        let ingress = crate::rpc_ingress::RpcIngressService::new(
             dispatch,
-            crate::native_server::NativeIngressConfig::default(),
+            crate::rpc_server::RpcIngressConfig::default(),
             "compiled-package-test",
             false,
-            novarocks_proto_codec::native_rpc::NativeEndpointDomain::BackendData,
+            novarocks_proto_codec::rpc::RpcEndpointDomain::BackendData,
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("the Native gate uses its actual Tokio deadline");
+            .expect("the RPC gate uses its actual Tokio deadline");
         let response = runtime
             .block_on(
                 ingress.oneshot(
                     axum::http::Request::builder()
                         .uri(
-                            novarocks_proto_codec::native_rpc::NativeRpcMethod::ApplyTaskOperations
+                            novarocks_proto_codec::rpc::RpcMethod::ApplyTaskOperations
                                 .contract()
                                 .path,
                         )

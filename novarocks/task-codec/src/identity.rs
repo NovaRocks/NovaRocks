@@ -20,7 +20,7 @@
 use novarocks_execution_contract::task_execution::identity::{
     AdmissionEpochCapability, AdmissionTicketId, ParticipationRef, TaskIdentity, TaskOperationId,
 };
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 use novarocks_types::identity::{BackendProcessId, FrontendProcessId, StageId, TaskId};
 
 use novarocks_proto_codec::lifecycle::identity::{

@@ -21,7 +21,7 @@ under the License.
 
 Start the already provisioned `docker/iceberg-rest/` and
 `docker/iceberg-hive/` fixtures, then source their exact generated publications.
-The SQL suite remains `explicit_only` and runs on native 1FE+3BE with `-j 1`.
+The SQL suite remains `explicit_only` and runs on 1FE+3BE with `-j 1`.
 `fixture.py` does not provision images or download inputs.
 
 Spark creates format v1/v3 partitioned tables and a v2 unpartitioned table, a v2 position delete,

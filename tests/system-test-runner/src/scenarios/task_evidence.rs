@@ -17,7 +17,7 @@
 
 //! Task-protocol evidence for "one distributed query really ran end to end".
 //!
-//! Several scenarios are not about the query lifecycle at all -- the Native
+//! Several scenarios are not about the query lifecycle at all — the RPC
 //! trust profiles are about JWT and TLS, and the process-attribution baseline
 //! is about identity minting -- but each needed one way to confirm that a
 //! query it issued was genuinely carried across the FE/BE boundary. Before the
@@ -29,7 +29,7 @@
 //! `ParticipantTerminalOutcome` at all -- its per-domain receipts and
 //! termination latch replace the retired terminal-evidence funnel (ADR-0135),
 //! and `publish_task_round_convergence` in
-//! `novarocks/frontend-application/src/coordinator/execution.rs` deliberately publishes an
+//! `novarocks/server/frontend/src/coordinator/execution.rs` deliberately publishes an
 //! empty outcome list rather than inventing proofs this protocol never made.
 //! `NOVAROCKS_QUERY_INIT_APPLIED` was emitted only by the retired protocol's
 //! backend query-lifecycle registry, which no longer exists.

@@ -614,7 +614,7 @@ async fn load_candidate_manifest(
     Ok(manifest)
 }
 
-// Design: ADR-0297 (docs/adr/ADR-0297-iceberg-scans-prune-manifests-from-pinned-summaries.md)
+// Design: ADR-0298 (docs/adr/ADR-0298-iceberg-scans-prune-manifests-from-pinned-summaries.md)
 pub(crate) async fn scan_candidates(
     table: &Table,
     domain: Arc<ReadDomain>,
@@ -1978,7 +1978,7 @@ mod tests {
 
     #[test]
     fn read_control_keeps_original_typed_fact_instead_of_semantic_text() {
-        use novarocks_failure_contract::{FailureFact, FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
         use novarocks_spi::connector::{
             ConnectorError, ConnectorErrorKind, ConnectorOperationControl,
             ConnectorScopedBeginCause,

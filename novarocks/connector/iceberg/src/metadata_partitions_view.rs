@@ -20,12 +20,12 @@
 use crate::iceberg::spec::{PrimitiveType, TableMetadata, Transform, Type};
 use crate::typed_read::system_page_source::{metadata_row_value, value_for_primitive};
 use novarocks_connector_contract::{ConnectorReadExecutionSchema, PureProviderCompileError};
-use novarocks_parser::{SYNTHETIC, ast, build, printer};
 use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_spi::connector::{
     ConnectorDerivedView, ConnectorError, ConnectorErrorKind, ConnectorViewColumn,
     ConnectorViewDefinition, ConnectorViewDialect,
 };
+use novarocks_sql_parser::{SYNTHETIC, ast, build, printer};
 use std::{alloc::Layout, sync::Arc};
 
 type Failure = PureProviderCompileError<ConnectorError>;
@@ -408,7 +408,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(derived.name.as_ref(), "a\"table$partitions");
-            let body = novarocks_parser::parser::parse_query(&derived.definition.raw_sql).unwrap();
+            let body =
+                novarocks_sql_parser::parser::parse_query(&derived.definition.raw_sql).unwrap();
             let ast::SetExpr::Select(select) = body.body.as_ref() else {
                 panic!("partitions SELECT");
             };

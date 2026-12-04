@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Shared lawful Native package and actual host fixture constructors.
+//! Shared lawful package and actual host fixture constructors.
 //! This authors inputs for the original compiler; it is not a decoder or kernel.
 use arrow::{array::ArrayRef, record_batch::RecordBatch};
 use novarocks_execution::{
@@ -30,7 +30,7 @@ use novarocks_execution_contract::TaskIdentity;
 use novarocks_expression::{
     CallAuthorInputs, EvaluationEnvironment, author_call_controls, author_unit_calls,
 };
-use novarocks_expression_contract::{
+use novarocks_expression_types::{
     BoundFunction, ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope,
 };
 use novarocks_functions::{
@@ -38,7 +38,7 @@ use novarocks_functions::{
     FunctionResultType, InstalledPureKernel, PureEngineFunctionCatalog,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_native_adapter::backend_task_execution::node_test_support::NativeNodePreparation;
+use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
 use novarocks_native_adapter::backend_task_execution::{
     CompiledPackageInterpreter, CompiledTaskOptions, PreparedProjectMetadataForTest,
     ProjectMetadataHost, ProjectMetadataJournal, TypeMaterializationHost,
@@ -350,7 +350,7 @@ pub(super) fn program_for_arguments(
         Arc::new(functions),
         Arc::new(providers),
     );
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let loan = owner.loan();
     let mut types = TypeMaterializationJournal::default();
     let mut projects = ProjectMetadataJournal::default();
@@ -360,7 +360,7 @@ pub(super) fn program_for_arguments(
         "shift funding type construction",
     );
     tracker.install_limit_once(64 << 20).unwrap();
-    let compiled = novarocks_native_adapter::backend_task_execution::compile_native_package_with_funding_for_test(
+    let compiled = novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_funding_for_test(
             &interpreter,
             &bytes,
             CompiledTaskOptions {

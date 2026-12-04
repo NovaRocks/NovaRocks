@@ -63,7 +63,7 @@ use novarocks_spi::connector::{
 
 pub const WRITE_COMMIT_HEADER_BYTES: usize = 48;
 pub const DELETE_VERIFICATION_PAYLOAD_BYTES: usize = 40;
-use novarocks_result_contract::DeleteVerificationCounts;
+use novarocks_result_types::DeleteVerificationCounts;
 // The spi checks below would allocate a ConnectorError on refusal; the cursor
 // applies the same rules directly so that no step ever allocates.
 fn kind_from_wire(kind: i8) -> Result<RootRowKind, WriteCommitCodecError> {
@@ -1148,7 +1148,7 @@ impl novarocks_execution_contract::failure::FailureProjection for WriteCommitCod
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }

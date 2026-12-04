@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Process-wide completion ownership for native tasks.
+//! Process-wide completion ownership for tasks.
 //!
 //! Pipeline workers publish only an immutable stopped fact. One fixed async
 //! owner consumes those facts and performs the task's ordered completion work,
@@ -771,7 +771,7 @@ impl TaskCompletionSupervisor {
     }
 
     /// A bounded standalone completion with no Task lifecycle publication.
-    /// Native Task execution uses reserve_task_slot with its original notice.
+    /// Task execution uses reserve_task_slot with its original notice.
     pub fn reserve(
         &self,
         identity: TaskIdentity,

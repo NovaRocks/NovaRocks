@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Worker port for a typed scan's Native-carrier dynamic-filter projection.
+//! Worker port for a typed scan's carrier dynamic-filter projection.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use novarocks_spi::connector::read_stack::ConnectorReadDynamicFilter;
 
 /// Builds one live provider dynamic filter from an already-decoded scan carrier.
 ///
-/// The Native adapter owns the carrier interpretation. Worker only requests a
+/// The RPC adapter owns the carrier interpretation. Worker only requests a
 /// filter after its attempt lifecycle makes the session available.
 pub trait TypedScanLiveDynamicFilterFactory: Send + Sync {
     fn build(

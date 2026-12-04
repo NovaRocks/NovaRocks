@@ -143,7 +143,7 @@ impl RuntimeFilterWorkDelivery {
 
 /// One sealed runtime-filter participant's local domain state.
 ///
-/// Native adapters retain wire decoding and their transport egress, but cannot
+/// RPC adapters retain wire decoding and their transport egress, but cannot
 /// own or recreate installed routing, session, observation, dedupe, or
 /// cancellation state.
 pub struct WorkerRuntimeFilterParticipant {
@@ -160,7 +160,7 @@ pub struct WorkerRuntimeFilterParticipant {
 impl WorkerRuntimeFilterParticipant {
     /// Builds the complete local state for one already-decoded sealed install.
     ///
-    /// The native adapter supplies neither session maps nor lifecycle state:
+    /// The RPC adapter supplies neither session maps nor lifecycle state:
     /// those are derived once from the Worker-owned installation authority.
     ///
     /// The participant's memory tracker attaches to the process root, because

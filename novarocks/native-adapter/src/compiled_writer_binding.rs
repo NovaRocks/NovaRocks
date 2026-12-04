@@ -57,17 +57,17 @@ use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 #[cfg(novarocks_dev_controls)]
 use crate::connector_write_data_plane::QueryScopedTableWriteAggregateFaultHook;
 use crate::connector_write_data_plane::{
-    NativeConnectorWriteObservationPort, RoleBoundCommitFragmentEncoder,
+    BackendConnectorWriteObservationPort, RoleBoundCommitFragmentEncoder,
     RootCommitFragmentCarrierValidator,
 };
 
 /// The Task facts every compiled writer and finish of one task binds with.
 pub(crate) struct CompiledWriteTaskFacts<'a> {
     #[cfg(novarocks_dev_controls)]
-    pub(crate) test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    pub(crate) test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
-        Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
     pub(crate) backend_process_id: novarocks_types::BackendProcessId,
     pub(crate) runtime: &'a TypedScanRuntime,
     pub(crate) task_key: UniqueId,
@@ -184,7 +184,7 @@ impl novarocks_execution_contract::failure::FailureProjection for WriterBindingC
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
@@ -277,7 +277,7 @@ pub(crate) fn bind_compiled_writers(
                         )
                     };
                     let node = i32::try_from(receiver.receiver_node).map_err(|_| {
-                        invalid("position shard receiver exceeds the native identity")
+                        invalid("position shard receiver exceeds the identity range")
                     })?;
                     let inbound = topology
                         .inbound_node(
@@ -336,9 +336,8 @@ pub(crate) fn bind_compiled_writers(
                             "the compiled input is not a strict logical summary",
                         ));
                     }
-                    let receiver_node = i32::try_from(receiver.receiver_node).map_err(|_| {
-                        invalid("summary receiver node exceeds the native identity")
-                    })?;
+                    let receiver_node = i32::try_from(receiver.receiver_node)
+                        .map_err(|_| invalid("summary receiver node exceeds the identity range"))?;
                     let inbound = topology
                         .inbound_node(
                             novarocks_execution_contract::descriptor::FragmentNodeId::new(
@@ -443,7 +442,7 @@ pub(crate) fn bind_compiled_writer(
         execution_id,
         node_id,
         Arc::new({
-            let observer = NativeConnectorWriteObservationPort::new(task.backend_process_id);
+            let observer = BackendConnectorWriteObservationPort::new(task.backend_process_id);
             #[cfg(novarocks_dev_controls)]
             let observer = if let Some(controls) = task.test_controls.as_ref() {
                 observer.with_test_controls(Arc::clone(controls))
@@ -545,7 +544,7 @@ pub(crate) fn bind_compiled_finish(
     Ok(finish)
 }
 
-/// The 16-byte form of a native `(high, low)` identity, in the same big-endian
+/// The 16-byte form of an RPC `(high, low)` identity, in the same big-endian
 /// halves its UUID rendering uses.
 const fn uuid_bytes(high: i64, low: i64) -> [u8; 16] {
     let high = high.to_be_bytes();

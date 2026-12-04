@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
     OperationOutcome, ParticipationReceipt, ParticipationRef, ParticipationState,
     QuiesceParticipationReceipt, ReleaseOutcome, SafeDetail, TaskIdentity, TaskOperationId,
 };
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::identity::{
     encode_participation_ref, encode_task_identity, encode_task_operation_id,
 };
@@ -132,7 +132,7 @@ impl RecordingAuthor {
 impl TaskOperationBatchApplier for RecordingAuthor {
     fn validate_ingress_ownership(
         &self,
-        _ownership: Option<&Arc<crate::native_ingress::NativeIngressOwnership>>,
+        _ownership: Option<&Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<(), tonic::Status> {
         Ok(())
     }
@@ -141,7 +141,7 @@ impl TaskOperationBatchApplier for RecordingAuthor {
         &self,
         operation: DecodedOperation,
         deadline: Instant,
-        _ownership: Option<Arc<crate::native_ingress::NativeIngressOwnership>>,
+        _ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<proto::TaskOperationReceipt, tonic::Status> {
         assert!(
             !self.active_apply.swap(true, Ordering::SeqCst),

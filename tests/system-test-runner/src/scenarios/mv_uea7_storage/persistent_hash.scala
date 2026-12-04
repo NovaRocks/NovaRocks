@@ -37,7 +37,7 @@ try {
     "the global group must come from a never-published input")
 
   // Frozen independently from the V1 definition. The external reader uses the
-  // stored BIGINT bits verbatim and never calls the native hash implementation.
+  // stored BIGINT bits verbatim and never calls the hash implementation.
   val expected = Map(
     "int" -> Map(
       "null" -> (1L, "06312a7ba27624ce"), "-7" -> (1L, "ef676f94763eb4ad"),
@@ -98,5 +98,5 @@ try {
   val byVariant = verified.groupBy(_._1).map { case (variant, rows) =>
     variant -> rows.map { case (_, testCase, bag) => testCase -> bag }.toMap
   }
-  require(byVariant.size == 2 && byVariant("primary") == byVariant("peer"), "native process sets did not reproduce the same complete bags")
+  require(byVariant.size == 2 && byVariant("primary") == byVariant("peer"), "process sets did not reproduce the same complete bags")
 } catch { case error: Throwable => error.printStackTrace(); System.exit(1) }

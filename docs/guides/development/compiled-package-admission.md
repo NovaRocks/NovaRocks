@@ -18,4 +18,4 @@
 
 plan contract revision 15 明确隔离原 writer 专有配额政策。Server 的兼容材料包含该 revision；只改变 limits 而不隔离旧政策会让能编码的发送方遇到拒绝它的接收方。FE 与 BE 使用同源 frozen 政策，不协商、不回退旧 decoder。
 
-取消、deadline、真实资源不足保留原 typed 首因；无法表示的 Layout/算术拒绝不能改成成功。准入、冻结往返和实际 provider 写入分层验证：codec 往返通过不证明原生分布式写入、发布或清理完成。
+取消、deadline、真实资源不足保留原 typed 首因；无法表示的 Layout/算术拒绝不能改成成功。准入、冻结往返和实际 provider 写入分层验证：codec 往返通过不证明分布式写入、发布或清理完成。

@@ -17,7 +17,7 @@
 
 //! Worker-owned fragment runtime-filter session binding.
 //!
-//! Native delivery is an outer adapter concern. This module binds one local
+//! Runtime delivery is an outer adapter concern. This module binds one local
 //! fragment to already-installed Worker sessions and reports outbound facts
 //! through a narrow port without importing an envelope, RPC, or Backend host.
 
@@ -46,7 +46,7 @@ use super::observation::RuntimeFilterObservationEmitter;
 /// Outer delivery port for locally produced runtime-filter facts.
 ///
 /// The Worker owns the session, contribution ordering, and observation. The
-/// Backend adapter alone turns the frozen values into a Native envelope and
+/// Backend adapter alone turns the frozen values into an RPC envelope and
 /// chooses the transport implementation.
 pub trait RuntimeFilterParticipantOutbound: Send + Sync {
     fn forward_producer_contribution(

@@ -37,7 +37,7 @@ try {
   for ((table, head, parent) <- Seq((left, __SOURCE_TO__L, __SOURCE_FROM__L), (state, __STATE_TO__L, __STATE_FROM__L),
     (result, __RESULT_TO__L, __RESULT_FROM__L))) {
     require(table.currentSnapshot().snapshotId() == head && table.currentSnapshot().parentId().longValue() == parent,
-      "Spark opened an endpoint other than the one frozen by native refresh")
+      "Spark opened an endpoint other than the one frozen by refresh")
   }
 
   def files(table: Table, snapshot: Long): Map[String, FileScanTask] = {

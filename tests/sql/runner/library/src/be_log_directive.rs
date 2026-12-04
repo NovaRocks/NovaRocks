@@ -408,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn native_cross_process_mode_allows_be_log_evidence() {
+    fn cross_process_mode_allows_be_log_evidence() {
         let meta = QueryMeta {
             be_log_contains: vec![
                 novarocks_failpoint::observation_marker::TASK_CREATE_ACK_DROPPED.to_string(),
@@ -417,7 +417,7 @@ mod tests {
         };
 
         validate_mode(&meta, ClusterMode::CrossProcess)
-            .expect("runner-owned native BE logs must support evidence directives");
+            .expect("runner-owned BE logs must support evidence directives");
         validate_mode(&meta, ClusterMode::AllInOne)
             .expect_err("all-in-one has no runner-owned BE logs");
     }

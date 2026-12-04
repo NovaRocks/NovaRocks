@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergDeploymentText, prepare_rest_deployment_configuration,
 };
 use novarocks_types::ClusterRole;

@@ -17,7 +17,7 @@
 
 //! Exact Project compile and original schema births on the same preparation account.
 
-use super::compiled_package::NativeCompiledMetadataLoan;
+use super::compiled_package::RpcCompiledMetadataLoan;
 use super::preparation_memory_control::WorkerPreparationMemoryControl;
 #[cfg(test)]
 use novarocks_execution::exec::chunk::ChunkSchemaRef;
@@ -83,7 +83,7 @@ impl ProjectMetadataJournal {
 }
 
 /// Concrete compiler host; the pure compiler owns its exact request and body.
-/// It borrows the original account and control and issues no native provenance.
+/// It borrows the original account and control and issues no RPC provenance.
 pub struct ProjectMetadataHost<'a> {
     binding: &'a QueryMemoryBinding,
     preparation: &'a PreparationControlLoan<'a>,
@@ -170,10 +170,10 @@ impl ProjectMetadataScope for ProjectMetadataHost<'_> {
     }
 }
 
-/// Only the sealed native output can lend this exact immutable program.
+/// Only the sealed RPC output can lend this exact immutable program.
 /// This host never escapes the synchronous original preparation call.
 pub(crate) struct CompiledProjectMetadataHost<'a> {
-    source: NativeCompiledMetadataLoan<'a>,
+    source: RpcCompiledMetadataLoan<'a>,
     binding: &'a QueryMemoryBinding,
     preparation: &'a PreparationControlLoan<'a>,
     control: &'a dyn PureCompileControl,
@@ -181,7 +181,7 @@ pub(crate) struct CompiledProjectMetadataHost<'a> {
 }
 impl<'a> CompiledProjectMetadataHost<'a> {
     pub(crate) fn new(
-        source: NativeCompiledMetadataLoan<'a>,
+        source: RpcCompiledMetadataLoan<'a>,
         binding: &'a QueryMemoryBinding,
         preparation: &'a PreparationControlLoan<'a>,
         control: &'a dyn PureCompileControl,
@@ -204,9 +204,9 @@ impl<'a> CompiledProjectMetadataHost<'a> {
         let analytic = matches!(site, CompiledSchemaSite::AnalyticOutput(_));
         if !Arc::ptr_eq(program, self.source.program()) {
             return Err(MetadataRequestError::SourceModel(if analytic {
-                "Analytic schema program is not its native owner"
+                "Analytic schema program is not its owner"
             } else {
-                "Project schema program is not its native owner"
+                "Project schema program is not its owner"
             }));
         }
         let id = match site {
@@ -219,9 +219,9 @@ impl<'a> CompiledProjectMetadataHost<'a> {
                 .nodes()
                 .get(id.index())
                 .ok_or(MetadataRequestError::SourceModel(if analytic {
-                    "Analytic schema site has no native node"
+                    "Analytic schema site has no compiled node"
                 } else {
-                    "Project schema site has no native node"
+                    "Project schema site has no compiled node"
                 }))?;
         match site {
             CompiledSchemaSite::Project(_)
@@ -244,9 +244,9 @@ impl<'a> CompiledProjectMetadataHost<'a> {
         }
         if !std::ptr::eq(layout, node.output_layout()) {
             return Err(MetadataRequestError::SourceModel(if analytic {
-                "Analytic schema layout is not its native output"
+                "Analytic schema layout is not its output"
             } else {
-                "Project schema layout is not its native output"
+                "Project schema layout is not its output"
             }));
         }
         Ok(id)
@@ -373,7 +373,7 @@ fn original_schema_route(
     };
     if !source.schema_owner().lends(layout.schema()) {
         return Err(MetadataRequestError::SourceModel(
-            "Project schema owner does not lend its native schema",
+            "Project schema owner does not lend its output schema",
         ));
     }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;

@@ -18,7 +18,7 @@
 use super::private_aggregate::{publication_points, state_binding, summary};
 use super::*;
 use crate::scenarios::mv_uea7_documents::wire::{proto_fields, record};
-use crate::scenarios::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use crate::scenarios::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use novarocks_cluster_harness::publication_catalog::{
     CatalogRequestEvent, CatalogRequestObservation,
 };

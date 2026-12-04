@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection,
     connector_reason::{
         COMMIT_TRANSACTION_CONFLICT, ICEBERG_COMMIT_STATE_UNKNOWN,
