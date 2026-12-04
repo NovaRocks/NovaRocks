@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Module-only StatisticsArtifactV1 codec evidence, not Native/FE/source admission.
+//! Module-only StatisticsArtifactV1 codec evidence, not RPC/FE/source admission.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

@@ -21,7 +21,7 @@ use crate::owned_resources::{
     layout::LayoutResourceError, metadata_materialization::MetadataMaterializationError,
 };
 use crate::{CompileControlError, MetadataRequestError, ValueTypeError};
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, domain,
 };
 use std::num::NonZeroU16;
@@ -159,8 +159,8 @@ impl FailureProjection for crate::CarrierParameterError {
         }
     }
 }
-impl novarocks_failure_contract::OuterFailureProjection for crate::ValueTypeError {}
-impl novarocks_failure_contract::OuterFailureProjection for crate::CarrierParameterError {}
+impl novarocks_failure_types::OuterFailureProjection for crate::ValueTypeError {}
+impl novarocks_failure_types::OuterFailureProjection for crate::CarrierParameterError {}
 
 impl FailureProjection for crate::ExecutionValueTypeError {
     fn failure_fact(&self) -> FailureFact {
@@ -172,7 +172,7 @@ impl FailureProjection for crate::ExecutionValueTypeError {
         }
     }
 }
-impl novarocks_failure_contract::OuterFailureProjection for crate::ExecutionValueTypeError {}
+impl novarocks_failure_types::OuterFailureProjection for crate::ExecutionValueTypeError {}
 #[cfg(test)]
 mod execution_value_tests {
     use super::*;
@@ -197,7 +197,7 @@ impl FailureProjection for crate::FunctionIdentityError {
 }
 
 // Layout refusals are outer operation failures, never row-local data errors.
-impl novarocks_failure_contract::OuterFailureProjection for LayoutResourceError {}
+impl novarocks_failure_types::OuterFailureProjection for LayoutResourceError {}
 
 impl FailureProjection for crate::EffectContractError {
     fn failure_fact(&self) -> FailureFact {
@@ -231,10 +231,10 @@ impl FailureProjection for crate::ExpressionControlFlowError {
         };
         let projected = fact(class, code);
         if matches!(self, Self::TooDeep) {
-            projected.with_resource(novarocks_failure_contract::ResourceFacts {
-                request_scope: Some(novarocks_failure_contract::ResourceScope::Request),
-                constraint_scope: Some(novarocks_failure_contract::ResourceScope::Request),
-                dimension: novarocks_failure_contract::ResourceDimension::Positions,
+            projected.with_resource(novarocks_failure_types::ResourceFacts {
+                request_scope: Some(novarocks_failure_types::ResourceScope::Request),
+                constraint_scope: Some(novarocks_failure_types::ResourceScope::Request),
+                dimension: novarocks_failure_types::ResourceDimension::Positions,
                 requested: None,
                 required_growth: None,
                 limit: Some(crate::control_flow::MAX_CONTROL_DEPTH as u64),
@@ -258,10 +258,10 @@ impl FailureProjection for crate::SemanticParameterError {
         };
         let projected = fact(class, code);
         if matches!(self, Self::TooManyParameters) {
-            projected.with_resource(novarocks_failure_contract::ResourceFacts {
-                request_scope: Some(novarocks_failure_contract::ResourceScope::Request),
-                constraint_scope: Some(novarocks_failure_contract::ResourceScope::Request),
-                dimension: novarocks_failure_contract::ResourceDimension::Items,
+            projected.with_resource(novarocks_failure_types::ResourceFacts {
+                request_scope: Some(novarocks_failure_types::ResourceScope::Request),
+                constraint_scope: Some(novarocks_failure_types::ResourceScope::Request),
+                dimension: novarocks_failure_types::ResourceDimension::Items,
                 requested: None,
                 required_growth: None,
                 limit: Some(crate::semantics::MAX_SEMANTIC_PARAMETERS as u64),
@@ -291,4 +291,4 @@ impl FailureProjection for crate::ControlResourceError {
         }
     }
 }
-impl novarocks_failure_contract::OuterFailureProjection for crate::ControlResourceError {}
+impl novarocks_failure_types::OuterFailureProjection for crate::ControlResourceError {}

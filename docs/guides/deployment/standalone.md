@@ -39,15 +39,15 @@ cargo build -p novarocks-server
 
 FE 在 `novarocks.properties` 指定本机 SQL 端口 `novarocks.local-client.port`，
 `novarocks.local-client.user` 缺省为 `root`。FE 与 BE 各使用
-`http-server.http.port` 声明主监听，Native 的 `novarocks.native.port` 独立配置。
+`http-server.http.port` 声明主监听，RPC 的 `novarocks.native.port` 独立配置。
 BE 还须提供 `novarocks.native.control-port` 与
-`novarocks.native.frontend-endpoint`。Native Data 和 Control 对外共用通告主机，
+`novarocks.native.frontend-endpoint`。Data 和 Control 对外共用通告主机，
 各有自己的端口。
 
 两份角色目录均预检成功后才初始化共享日志、内存与执行服务。共享设置需要一致。
-检查包括角色、Native 互信、实际地址覆盖和端口冲突。控制器按相同配置目录规则检查
+检查包括角色、RPC 互信、实际地址覆盖和端口冲突。控制器按相同配置目录规则检查
 静态 catalog、本机凭据和 FE SQLite 路径。完整配置见[分布式部署](distributed.md)、
-[角色本地 catalog 部署](catalogs.md)和 [Native trust](native-trust.md)。
+[角色本地 catalog 部署](catalogs.md)和 [RPC trust](internal-communication.md)。
 
 ## 启动
 
@@ -80,7 +80,7 @@ trino --server http://127.0.0.1:8080 --user root --execute 'SELECT 1'
 
 Trino HTTP 只接受 Host 为 `localhost`、`127.0.0.1` 或 `[::1]` 的请求（可带数字端口），其他名称返回 403。
 `X-Trino-User` 必须与配置 `user` 相同，不匹配返回 401。该入口提供本机单用户访问，没有客户端 TLS 或非空认证；
-Native trust 只保护 FE/BE 的 Native 通道。`--catalog` 与 `--schema` 由 CLI 放入每条语句的请求头，`USE` / `SET` 的会话变化随响应回写。
+内部通信认证只作用于 FE/BE 的 RPC 通道。`--catalog` 与 `--schema` 由 CLI 放入每条语句的请求头，`USE` / `SET` 的会话变化随响应回写。
 
 Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语句事务没有因采用客户端协议而扩展。
 结果中的宽整数、无符号整数、opaque 与精度大于 38 的 decimal 在 Trino 呈现规划期返回不支持的具名错误。
@@ -88,9 +88,9 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 
 `query.max-length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`novarocks.local-client.port=0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
 
-## Native 与主 HTTP 监听
+## RPC 与主 HTTP 监听
 
-| Role | Native listener | 主 HTTP |
+| Role | RPC listener | 主 HTTP |
 | --- | --- | --- |
 | FE | `novarocks.native.port` 接收 report 与 announce | `http-server.http.port` 提供健康探针及管理读取 |
 | BE | `novarocks.native.port` 为 Data，`novarocks.native.control-port` 为 Control | `http-server.http.port` 提供健康探针及管理读取 |
@@ -108,7 +108,7 @@ Trino 484 健康脚本从配置取主端口并访问 localhost，适用于固定
 BE Data 接受 task submission、status/result、普通 split/domain updates、catalog prune 和 peer
 exchange/runtime-filter RPC；Control 接受 `ApplyTaskControlOperations` 与 `Heartbeat`。
 错误域在认证后、读取 body 与调用 handler 前拒绝，不跨 listener 转发；BE→FE
-`AnnounceBackend` 仍使用 FE 原有 Native endpoint。
+`AnnounceBackend` 仍使用 FE 原有 RPC endpoint。
 
 BE 两条 listener 各有自己的 Tokio runtime，Control 使用 `control_worker_threads`。
 Data 32 与 Control 8 个 acquisition positions 不互借，2 秒握手期限覆盖 TLS/preface/
@@ -118,20 +118,20 @@ Data 32 与 Control 8 个 acquisition positions 不互借，2 秒握手期限覆
 
 两份 role 配置都在 bind 前检查文件描述符 soft limit：BE 至少 1024、FE 至少 2048，
 所以这个组合启动方式也需要满足 FE 基线。检查只查询 `getrlimit(RLIMIT_NOFILE)`，不
-修改或预留 FD。BE 的 Native socket stock 518 Data + 20 Control + 2 listeners + 2 refusal
+修改或预留 FD。BE 的 RPC 描述符预算包括 518 Data + 20 Control + 2 listeners + 2 refusal
 transients = 542，1024 基线余量为 482；它不证明其他文件或 Connector 已预留容量。
-这些 listener 和资格也不宣称完整 Native owner graph 或 bounded-root/V1 支持。
+这些 listener 和资格也不宣称完整的进程资源归属图 或 bounded-root/V1 支持。
 
-Native listener 不安装 management HTTP route；management listener 不承载 Native
+RPC listener 不安装 management HTTP route；management listener 不承载
 gRPC service。metrics 也按 role-local registry 收集，因此同进程的 all-in-one 不会
 把 FE 与 BE metrics 混在一个 endpoint。
 
-Native Task 接收状态应从 BE management listener 的 `/metrics` 或
-`/metrics?type=json` 读取。`novarocks_backend_native_ingress_slots` 按 ordinary/control
+Task 接收状态应从 BE management listener 的 `/metrics` 或
+`/metrics?type=json` 读取。`novarocks_backend_rpc_ingress_slots` 按 ordinary/control
 与 running/waiting 报当前占用和上限；`novarocks_backend_worker_context_reservations`
 是独立的 Worker Context 门。`novarocks_backend_saturation_source_available` 中尚未
 接入的 Exchange slot、内存账本读数表示 unavailable，不表示空闲。各读数及
-async/blocking/registry 排队归因见 [分布式部署](distributed.md#native-入口容量与观测)。
+async/blocking/registry 排队归因见 [分布式部署](distributed.md#内部通信入口容量与观测)。
 
 ## 本地 Iceberg REST 环境
 
@@ -165,14 +165,14 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 
 | 现象 | 处理方式 |
 | --- | --- |
-| 启动前报 endpoint overlap | 为 FE Trino、FE Native、BE Data、BE Control 与两侧 management HTTP 分配不同端口；也检查 wildcard bind。 |
+| 启动前报 endpoint overlap | 为 FE Trino、FE 内部通信、BE Data、BE Control 与两侧 management HTTP 分配不同端口；也检查 wildcard bind。 |
 | 启动前报 process configuration mismatch | 两份配置的 logging 与 data-runtime sizing 必须相同。 |
 | FE 报旧 catalog 配置 | 将 v3 快照或 StateStore 目录声明转换成各角色的属性文件。 |
 | 查询返回 NO_NODES_AVAILABLE | 检查所需 catalog 定义摘要及当前合格 BE 的清单。 |
-| native trust preflight failure | 使 FE/BE 的 `deployment_id`、resolved shared secret 与 transport mode 完全相同；完整 secret rotation 只能 homogeneous restart。 |
+| 内部通信配置校验失败 | 使 FE/BE 的 `deployment_id`、resolved shared secret 与 transport mode 完全相同；完整 secret rotation 只能 homogeneous restart。 |
 | 缺少 BE Control 配置或 BE 不 Eligible | 显式填写 `[server].control_grpc_port`，核对两条 advertised endpoint 可达；FE Heartbeat 使用 Control，完整 descriptor 必须一致。 |
-| 启动拒绝 Native descriptor baseline | 在进程启动环境使 soft FD limit 至少 2048；Server 不会自动修改限制。 |
-| Native RPC `Unauthenticated` 或 TLS handshake failure | 检查 secret/env、token clock 和双方 TLS profile；不要降级或删除 JWT 来绕过失败。 |
-| 访问 `/metrics` 得到 Native 协议错误或 404 | 改访问对应 role 的 management HTTP port，而不是 Native gRPC port。 |
+| 启动时内部通信文件描述符不足 | 在进程启动环境使 soft FD limit 至少 2048；Server 不会自动修改限制。 |
+| RPC `Unauthenticated` 或 TLS handshake failure | 检查 secret/env、token clock 和双方 TLS profile；不要降级或删除 JWT 来绕过失败。 |
+| 访问 `/metrics` 得到 gRPC 协议错误或 404 | 改访问对应 role 的 management HTTP port，而不是 gRPC port。 |
 | 连接 Trino 失败或返回 403/401 | 等待 marker 中的实际 `trino_port`；使用本机名称，核对 CLI 的 `--user` 与 `[standalone_server].user`。 |
 | Trino 查询返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有请求该查询；检查分页消费或查询心跳，区别于原查询执行期限。 |

@@ -27,7 +27,7 @@ const MAX_LOCAL_BINDING_BYTES: usize = 256;
 
 /// Immutable provider-private identity used to fence FE effects and late
 /// materialization. It is not a BE execution identity and never crosses the
-/// native fragment or terminal-report wire contracts.
+/// fragment or terminal-report wire contracts.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorProviderBindingKey {
     pub instance_id: ConnectorInstanceId,

@@ -25,7 +25,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, connector_reason::ICEBERG_TABLE_ALREADY_EXISTS,
 };
 use novarocks_spi::connector::{

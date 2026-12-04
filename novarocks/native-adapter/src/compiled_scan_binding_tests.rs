@@ -435,7 +435,7 @@ impl ScanMembershipKey {
         use novarocks_expression::{
             EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
         };
-        use novarocks_expression_contract::{
+        use novarocks_expression_types::{
             BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
         };
         use novarocks_physical_plan::{ConstantPools, PlanLimits};
@@ -826,7 +826,7 @@ pub(crate) fn system_scan_producer_package() -> (Vec<u8>, u32) {
 }
 
 fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32) {
-    use novarocks_expression_contract::{ExprKind, RootScope};
+    use novarocks_expression_types::{ExprKind, RootScope};
     use novarocks_physical_plan::*;
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
 

@@ -35,7 +35,7 @@ pub fn check_operation_reply(
 ) -> Result<(), ResourcePreflightError> {
     if raw.len() > response_max_encoded_bytes {
         return Err(ResourcePreflightError(
-            "operation reply exceeds Native decoded-message limit",
+            "operation reply exceeds RPC decoded-message limit",
         ));
     }
     let mut receipts = 0;
@@ -182,7 +182,7 @@ fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_proto_models::novarocks as wire;
+    use novarocks_proto::novarocks as wire;
     use prost::Message;
 
     #[test]

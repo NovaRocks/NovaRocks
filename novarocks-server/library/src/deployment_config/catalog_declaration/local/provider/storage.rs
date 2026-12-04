@@ -16,7 +16,7 @@
 // under the License.
 
 use anyhow::Result;
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment, IcebergS3DeploymentInput,
     prepare_hadoop_deployment_configuration, prepare_s3_deployment,
 };
@@ -71,7 +71,7 @@ mod tests {
     use std::fs;
 
     use novarocks_connector_contract::ConnectorInstanceId;
-    use novarocks_connector_iceberg::catalog_config::IcebergS3DeploymentAuthority;
+    use novarocks_iceberg::catalog_config::IcebergS3DeploymentAuthority;
     use novarocks_types::ClusterRole;
 
     use crate::deployment_config::{

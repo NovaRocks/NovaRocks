@@ -260,7 +260,7 @@ fn syntax_only_iceberg_case_variables(case: &str) -> HashMap<String, String> {
 }
 
 #[test]
-fn native_mv_state_cases_use_the_owned_namespace() {
+fn mv_state_cases_use_the_owned_namespace() {
     for (case, source) in [
         (
             "mv_atomic_repartition",
@@ -324,7 +324,7 @@ fn management_status_rewrites_only_its_positional_namespace_literal() {
 
 /// Observes the private fixture namespace and mutation-oracle metadata before execution.
 #[test]
-fn native_lake_and_mv_cases_use_the_owned_namespace() {
+fn lake_and_mv_cases_use_the_owned_namespace() {
     for (case, source) in [
         (
             "iru5_read_dependency_conflict",

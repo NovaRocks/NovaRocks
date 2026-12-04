@@ -2733,11 +2733,11 @@ fn refusing_write_runtime(
     let state = crate::catalog_control::IcebergCatalogControlState::new(configuration);
     let resources =
         crate::resources::IcebergMetadataResources::new(binding, executor.handle().clone());
-    let native =
+    let installed =
         crate::metadata_context::IcebergMetadataContext::try_new(state.clone(), resources.clone())
-            .expect("native runtime");
+            .expect("runtime");
     let spy = Arc::new(owner_admission_support::AdmissionCatalogSpy::new(
-        Arc::clone(native.novarocks_catalog()),
+        Arc::clone(installed.novarocks_catalog()),
     ));
     let runtime = Arc::new(
         crate::metadata_context::IcebergMetadataContext::with_catalog_for_test(
@@ -2984,7 +2984,7 @@ fn test_rewrite_payload() -> novarocks_spi::connector::ConnectorProcessLocalPayl
 
 // Real local FileIO protects the attempt-input contract without an object-store
 // test double. This owner runs with the ordinary Iceberg unit-test chain; SQL
-// owns native FE/BE execution. TempDir and Runtime own isolation and real exit.
+// owns FE/BE execution. TempDir and Runtime own isolation and real exit.
 pub(in crate::commit) struct FrozenRewriteLake {
     executor: tokio::runtime::Runtime,
     _warehouse: tempfile::TempDir,

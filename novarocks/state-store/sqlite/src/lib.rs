@@ -53,7 +53,7 @@ use fs2::FileExt;
 use rusqlite::ffi::ErrorCode as SqliteErrorCode;
 use rusqlite::{Connection, OpenFlags};
 
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptSupervisor, DEFAULT_MAX_OUTSTANDING_ATTEMPTS, InDoubtAdjudicator, ReadTransaction,
     StateStore, StateStoreError, StateStoreErrorKind, StateStoreLimits, StateStoreOpenRequest,
     StateStoreProviderId, StoreIdentity, WriteAttempt, WriteTransaction,
@@ -74,15 +74,15 @@ const SQLITE_LENGTH_LIMIT: usize = 1_000_000_000;
 // is 1+5+5+1=12 bytes (including its one-byte size), and INTEGER takes at most
 // eight payload bytes. The key/rowid index needs at most 15 overhead bytes.
 const ROW_RECORD_OVERHEAD: usize = 20;
-pub const SQLITE_STATE_STORE_CAPACITY: novarocks_state_store_api::StateStoreCapacity =
-    novarocks_state_store_api::StateStoreCapacity::new(
+pub const SQLITE_STATE_STORE_CAPACITY: novarocks_state_store::StateStoreCapacity =
+    novarocks_state_store::StateStoreCapacity::new(
         SQLITE_LENGTH_LIMIT - ROW_RECORD_OVERHEAD,
         SQLITE_LENGTH_LIMIT - ROW_RECORD_OVERHEAD,
         usize::MAX,
         usize::MAX,
     );
-pub const SQLITE_STATE_STORE_DESCRIPTOR: novarocks_state_store_api::StateStoreProviderDescriptor =
-    novarocks_state_store_api::StateStoreProviderDescriptor::new(
+pub const SQLITE_STATE_STORE_DESCRIPTOR: novarocks_state_store::StateStoreProviderDescriptor =
+    novarocks_state_store::StateStoreProviderDescriptor::new(
         SQLITE_STATE_STORE_PROVIDER_ID,
         SQLITE_STATE_STORE_CAPACITY,
     );
@@ -139,10 +139,10 @@ impl StateStore for SqliteStateStore {
 
     async fn begin_original_read_in(
         &self,
-        execution: &novarocks_state_store_api::StateStoreExecutionContext,
+        execution: &novarocks_state_store::StateStoreExecutionContext,
     ) -> Result<
-        Box<dyn novarocks_state_store_api::OriginalReadTransaction>,
-        novarocks_state_store_api::StateStoreExecutionFailure,
+        Box<dyn novarocks_state_store::OriginalReadTransaction>,
+        novarocks_state_store::StateStoreExecutionFailure,
     > {
         original::begin_read_in(self, execution).await
     }
@@ -150,10 +150,10 @@ impl StateStore for SqliteStateStore {
         &self,
         attempt: WriteAttempt,
         _purpose: &str,
-        execution: &novarocks_state_store_api::StateStoreExecutionContext,
+        execution: &novarocks_state_store::StateStoreExecutionContext,
     ) -> Result<
-        Box<dyn novarocks_state_store_api::OriginalWriteTransaction>,
-        novarocks_state_store_api::StateStoreExecutionFailure,
+        Box<dyn novarocks_state_store::OriginalWriteTransaction>,
+        novarocks_state_store::StateStoreExecutionFailure,
     > {
         original::begin_write_in(self, attempt, execution).await
     }
@@ -484,7 +484,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
-    use novarocks_state_store_api::{Key, Precondition, Value};
+    use novarocks_state_store::{Key, Precondition, Value};
     use tempfile::{TempDir, tempdir};
 
     #[test]
@@ -582,7 +582,7 @@ mod tests {
             .expect("close original instance");
         assert_eq!(
             instance.lifecycle(),
-            novarocks_state_store_api::StateStoreProviderLifecycle::Stopped
+            novarocks_state_store::StateStoreProviderLifecycle::Stopped
         );
         assert!(lifetime.upgrade().is_none());
 
@@ -599,7 +599,7 @@ mod tests {
             .expect("close reopened instance");
         assert_eq!(
             reopened_instance.lifecycle(),
-            novarocks_state_store_api::StateStoreProviderLifecycle::Stopped
+            novarocks_state_store::StateStoreProviderLifecycle::Stopped
         );
     }
 
@@ -690,7 +690,7 @@ mod tests {
             .expect("stage put");
         assert!(matches!(
             transaction.commit().await,
-            novarocks_state_store_api::CommitOutcome::Committed(_)
+            novarocks_state_store::CommitOutcome::Committed(_)
         ));
         drop(observation);
     }

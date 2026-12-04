@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Production supervision for the native Backend role.
+//! Production supervision for the Backend role.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

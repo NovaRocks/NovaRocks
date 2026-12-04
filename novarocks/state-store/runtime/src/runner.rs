@@ -22,7 +22,7 @@
 //! identity after losing sight of a commit.
 
 use futures::future::BoxFuture;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     CommitObservation, CommitOutcome, CommitReceipt, OriginalWriteTransaction, StateStore,
     StateStoreError, StateStoreErrorKind, StateStoreExecutionContext, StateStoreExecutionFailure,
     WriteAttempt, WriteTransaction,
@@ -464,7 +464,7 @@ mod tests {
 #[cfg(test)]
 mod original_tests {
     use super::*;
-    use novarocks_state_store_api::{
+    use novarocks_state_store::{
         StateStoreBlockingOriginal, StateStoreBlockingSlot, StateStoreExecutionPort,
         StateStoreOriginalUnsupported,
     };
@@ -571,7 +571,7 @@ mod original_tests {
         assert_eq!(actual.id().scope(), store.attempts().scope());
         assert_eq!(
             actual.publication_state().unwrap(),
-            novarocks_state_store_api::CommitObservationState::NotDispatched
+            novarocks_state_store::CommitObservationState::NotDispatched
         );
         assert_eq!(store.attempts().outstanding(), 1);
         drop(actual);
@@ -587,9 +587,9 @@ mod original_tests {
     }
     impl std::error::Error for RawPhysicalFailure {}
 
-    impl novarocks_failure_contract::FailureProjection for RawPhysicalFailure {
-        fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-            novarocks_failure_contract::FailureProjection::failure_fact(&StateStoreError::new(
+    impl novarocks_failure_types::FailureProjection for RawPhysicalFailure {
+        fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+            novarocks_failure_types::FailureProjection::failure_fact(&StateStoreError::new(
                 StateStoreErrorKind::Transient,
                 "original test source failed",
             ))

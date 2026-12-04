@@ -17,7 +17,7 @@
 
 //! Worker-owned results of linearized task operations.
 //!
-//! These receipts are transport-neutral facts. Native adapters encode them,
+//! These receipts are transport-neutral facts. RPC adapters encode them,
 //! but cannot construct or reinterpret a Worker verdict.
 
 use std::sync::Arc;

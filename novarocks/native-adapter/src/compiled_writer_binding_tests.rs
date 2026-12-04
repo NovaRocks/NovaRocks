@@ -276,7 +276,7 @@ pub(crate) fn writer_providers()
 /// relation to a finish fragment's receiver. Returns the bytes and that
 /// receiver node.
 pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
-    use novarocks_expression_contract::{ExprKind, RootScope};
+    use novarocks_expression_types::{ExprKind, RootScope};
     use novarocks_physical_plan::*;
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
 

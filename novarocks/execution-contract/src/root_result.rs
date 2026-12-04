@@ -20,7 +20,7 @@
 
 use crate::identity::TaskIdentity;
 use bytes::Bytes;
-use novarocks_result_contract::{RootOutputKind, RootProfileId, RootProfileV1};
+use novarocks_result_types::{RootOutputKind, RootProfileId, RootProfileV1};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -304,9 +304,9 @@ impl fmt::Display for RootResultError {
 }
 impl std::error::Error for RootResultError {}
 
-impl novarocks_failure_contract::FailureProjection for RootResultError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::*;
+impl novarocks_failure_types::FailureProjection for RootResultError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
         let code = match self {
             Self::Wait => 230,
             Self::Payload => 231,

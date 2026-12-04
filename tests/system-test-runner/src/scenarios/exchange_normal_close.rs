@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(test)]
 use arrow_array::{Array, Int64Array};
-use novarocks_cluster_harness::native_root_reply_fault::{
+use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultObservation, ExchangeFaultSelector,
     RootReplyFaultBounds, RootReplyFaultControl,
 };
@@ -31,12 +31,12 @@ use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
 use novarocks_cluster_harness::{
-    CrossProcessNativeFaultProxyConfig, CrossProcessRootReplyFaultConfig, TestClusterOwner,
+    CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, TestClusterOwner,
 };
 use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
 use novarocks_failpoint::observation_marker::{EXCHANGE_SNAPSHOT, ObservationAction};
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
-use novarocks_proto_models::{common, novarocks as proto};
+use novarocks_proto::{common, novarocks as proto};
 use novarocks_types::{BackendProcessId, FrontendProcessId, UniqueId};
 use prost::Message;
 use serde::Serialize;
@@ -46,12 +46,12 @@ use super::exchange_flow::{
     FlowSnapshot, Park, await_fault_exit, await_flow_idle, capture_healthy, flow_snapshots,
     original_still_held, parked, scalar,
 };
-use super::native_creation::{
+use super::query_lifecycle::{await_resource_convergence, resource_snapshot};
+use super::rpc::raw_operation_envelope;
+use super::task_creation::{
     RawBackendSession, RawCreate, RawSink, compiled_fragment, observe_task_terminal_and_stopped,
     outcome, receipt_verdict, session_control,
 };
-use super::native_rpc::raw_operation_envelope;
-use super::query_lifecycle::{await_resource_convergence, resource_snapshot};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 
 const ROWS: [i64; 5] = [7, -11, 0, i64::MAX, i64::MIN];
@@ -118,10 +118,7 @@ impl ExchangeObservationOwner {
             .lock()
             .map_err(|_| anyhow::anyhow!("exchange observation owner poisoned"))?;
         ensure!(owner.is_none(), "exchange observation already frozen");
-        ensure!(
-            cluster_size == 3,
-            "exchange observations require native 1FE+3BE"
-        );
+        ensure!(cluster_size == 3, "exchange observations require 1FE+3BE");
         // This is the fixture producer's original request identity, allocated
         // once before launch and then used unchanged in all three contexts.
         let identity = RawBackendSession::declare_identity();
@@ -139,7 +136,7 @@ impl ExchangeObservationOwner {
                     .chain(in_flight_identity)
                     .enumerate()
                     .map(|(ordinal, (query, _))| DomainGrant {
-                        domain: "native-observation".into(),
+                        domain: "execution-observation".into(),
                         grant_id: format!("exchange-q{ordinal}-be{index}"),
                         parameters: json!({
                             "action":ObservationAction::ExchangeSnapshot.as_str(),
@@ -265,10 +262,10 @@ impl Scenario for SameProducerNormalClose {
                 )
                 .into(),
             );
-            launch.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
+            launch.fault_proxies = CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: [(0, 1024 * 1024)].into(),
             };
-            launch.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
+            launch.rpc_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: [0].into(),
                 bounds: RootReplyFaultBounds::default(),
             });
@@ -279,12 +276,12 @@ impl Scenario for SameProducerNormalClose {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "exchange evidence requires native 1FE+3BE"
+            "exchange evidence requires 1FE+3BE"
         );
         let fault = if self.multicast {
             // Bind the live roster to the original authenticated Data proxy
             // before either sub-attempt can start a grant subscription.
-            Some(context.handle().native_exchange_fault(0)?)
+            Some(context.handle().rpc_exchange_fault(0)?)
         } else {
             None
         };
@@ -369,13 +366,13 @@ impl SameProducerNormalClose {
                 "{}: froze attempt={:?} P={:?} task_key={producer_finst:?} A={:?} B={:?}; P Installed with edges Closed; multicast={}",
                 timing.artifact_directory(), producer.identity.query_execution_id, producer.identity, receiver_a.identity, receiver_b.identity, self.multicast,
             ));
-            let native_edges = runtime_edges(self.multicast)?;
+            let edges = runtime_edges(self.multicast)?;
             context.action(format!(
-                "frozen physical edges project to native {native_edges:?}; sender ordinal 0/count 1; same-edge siblings share one native edge"
+                "frozen physical edges project to RPC routes {edges:?}; sender ordinal 0/count 1; same-edge siblings share one RPC edge"
             ));
             let live = if let Some(fault) = fault {
                 start_live_capture(context, fault, a, &receiver_a)?;
-                open_producer(p, &producer, native_edges)?;
+                open_producer(p, &producer, edges)?;
                 let live = await_granted_data(context, fault, a, p, &receiver_a, &producer)?;
                 retain(&artifacts, "granted-data-before-withdrawal.json", &live)?;
                 let at_withdrawal = fault.exchange_observation();
@@ -402,7 +399,7 @@ impl SameProducerNormalClose {
                     &receiver_a.identity,
                     proto::TaskState::Canceled,
                 )?;
-                open_producer(p, &producer, native_edges)?;
+                open_producer(p, &producer, edges)?;
                 None
             };
             let rows = fetch_rows(context, b, &receiver_b.identity, &artifacts)?;
@@ -520,7 +517,7 @@ fn open_producer(
                 },
             )),
         },
-        "open the frozen producer's exact native edges",
+        "open the frozen producer's exact exchange RPC edges",
     )?;
     ensure!(
         matches!(
@@ -825,7 +822,7 @@ fn producer(
     descriptor.task_key = Some(task_key);
     let mut destination =
         |task: &FrozenTask, index: usize| -> Result<proto::TaskExchangeDestination> {
-            let endpoint = context.handle().native_be_endpoint(index)?;
+            let endpoint = context.handle().rpc_be_endpoint(index)?;
             Ok(proto::TaskExchangeDestination {
                 task: Some(task.identity.clone()),
                 task_key: Some(task.task_key),
@@ -844,27 +841,24 @@ fn producer(
         sender_ordinal: 0,
         sender_count: 1,
     };
-    let native_edges = runtime_edges(multicast)?;
+    let edges = runtime_edges(multicast)?;
     descriptor
         .topology
         .as_mut()
         .expect("fixture topology")
         .outbound = if multicast {
         vec![
-            edge(native_edges[0], vec![destination(a, 0)?]),
-            edge(native_edges[1], vec![destination(b, 1)?]),
+            edge(edges[0], vec![destination(a, 0)?]),
+            edge(edges[1], vec![destination(b, 1)?]),
         ]
     } else {
-        vec![edge(
-            native_edges[0],
-            vec![destination(a, 0)?, destination(b, 1)?],
-        )]
+        vec![edge(edges[0], vec![destination(a, 0)?, destination(b, 1)?])]
     };
     metadata
         .assignment
         .as_mut()
         .expect("fixture assignment")
-        .sink_edge_ids = native_edges;
+        .sink_edge_ids = edges;
     Ok(freeze(frozen, metadata))
 }
 
@@ -875,8 +869,8 @@ fn fetch_rows(
     artifacts: &Path,
 ) -> Result<Vec<i64>> {
     use novarocks_execution_contract::root_result::RootReadOutcome;
-    use novarocks_proto_models::result as result_proto;
-    use novarocks_result_contract::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
+    use novarocks_proto::result as result_proto;
+    use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
 
     let request = |wanted_sequence, consumed_sequence| proto::FetchRootResultRequest {
         root_task: Some(identity.clone()),
@@ -1148,7 +1142,7 @@ fn await_normal_close_marker(
         }
         thread::sleep(
             context
-                .remaining("observe P Native validated A normal-close proof")?
+                .remaining("observe P validate A's normal-close proof")?
                 .min(POLL),
         );
     }
@@ -1223,7 +1217,7 @@ mod observation_authorization_tests {
     #[test]
     fn normal_close_producer_keeps_original_bigint_source_and_exact_constant_references() {
         use arrow_schema::{DataType, Field};
-        use novarocks_expression_contract::{ExprKind, RootScope};
+        use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan::{ConstantPoolId, FragmentId, NodeKind};
         use novarocks_plan_codec::{
             physical_package_v2::{PackageDecodeLimits, decode_fragment_package},
@@ -1248,7 +1242,7 @@ mod observation_authorization_tests {
             // Decode the same checked compiled-only source the scenario sends.
             // No legacy tree or second, handwritten constant namespace is used.
             let frozen = compiled_fragment(2, 1, None, RawSink::Stream { multicast }, &ROWS);
-            let wire = novarocks_proto_models::physical_package_v2::FragmentPackage::decode(
+            let wire = novarocks_proto::physical_package_v2::FragmentPackage::decode(
                 frozen.package.as_ref(),
             )
             .unwrap();
@@ -1272,9 +1266,9 @@ mod observation_authorization_tests {
             assert_eq!(fragment.values()[output].ty, ty);
             assert!(package.calls().entries().is_empty());
             assert_eq!(package.cuts().outbound.len(), if multicast { 2 } else { 1 });
-            let native_edges = runtime_edges(multicast).unwrap();
-            assert_eq!(native_edges, if multicast { vec![2, 3] } else { vec![2] });
-            for (cut, edge) in package.cuts().outbound.iter().zip(native_edges) {
+            let edges = runtime_edges(multicast).unwrap();
+            assert_eq!(edges, if multicast { vec![2, 3] } else { vec![2] });
+            for (cut, edge) in package.cuts().outbound.iter().zip(edges) {
                 assert_eq!(runtime_edge(cut.edge.get()).unwrap().get(), edge);
                 assert_ne!(cut.edge.get(), edge);
             }

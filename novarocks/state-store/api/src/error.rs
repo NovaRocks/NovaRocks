@@ -82,9 +82,9 @@ impl fmt::Display for StateStoreError {
 
 impl std::error::Error for StateStoreError {}
 
-impl novarocks_failure_contract::FailureProjection for StateStoreError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for StateStoreError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let (class, code) = match self.kind {
             StateStoreErrorKind::InvalidRequest => (FailureClass::Data, 1),
             StateStoreErrorKind::InvalidConfiguration => (FailureClass::Invariant, 2),
@@ -121,6 +121,6 @@ impl StateStoreError {
     /// Its fixed diagnostic never evaluates a foreign formatter.
     pub fn into_original_failure(self) -> crate::StateStoreExecutionFailure {
         let detail = self.message;
-        novarocks_failure_contract::SharedFailureCause::from_static_detail(self, detail)
+        novarocks_failure_types::SharedFailureCause::from_static_detail(self, detail)
     }
 }

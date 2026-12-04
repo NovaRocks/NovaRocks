@@ -474,7 +474,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         assert_eq!(f.scope.snapshot().unwrap().work, root_work_before);
         host.capture_refused_participation_domain(empty_work, raw, ingress)
             .unwrap_or_else(|_| {
-                panic!("same original failed R captures its whole raw and Native marker")
+                panic!("same original failed R captures its whole raw and Observation marker")
             });
         assert!(
             !host.resources.requests[&empty_work]
@@ -1177,7 +1177,7 @@ fn real_parent_fence_uses_one_prepaid_participation_role_and_failed_owner_abando
     f.runtime.effect_completed(abort).unwrap();
     f.runtime.retire_input(control_actor(), root_input).unwrap();
     // Existing metadata-only teardown finishes the genuine failure session,
-    // then the original Root refusal/retention/removal. It is not Native exit.
+    // then the original Root refusal/retention/removal. It is not runtime exit.
     finish_failed_fixture(f, failure_input);
 
     assert!(route_published && original_root_ticket_still_valid);

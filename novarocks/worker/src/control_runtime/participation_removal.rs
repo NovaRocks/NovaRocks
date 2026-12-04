@@ -41,7 +41,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_worker_protocol::control::ControlEffect;
+use novarocks_worker_decisions::control::ControlEffect;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

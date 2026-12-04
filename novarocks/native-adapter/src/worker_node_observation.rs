@@ -15,19 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native projection of the one Node-owned covered observation R. The outer
+//! RPC projection of the one Node-owned covered observation R. The outer
 //! Observation lane body owns its real stream permit through physical body
 //! exit. Ordinary running ownership is setup-only and never retained here.
 
 use crate::{
-    native_ingress::NativeIngressOwnership, task_protocol::TaskStatusEventStream,
+    rpc_ingress::RpcIngressOwnership, task_protocol::TaskStatusEventStream,
     worker_node_projection::encode_frame,
 };
+use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as proto;
 use novarocks_task_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-    NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_subscribe_task_status,
+    RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_subscribe_task_status,
     encode_covered_status_event,
 };
 use novarocks_worker::{
@@ -53,9 +53,9 @@ pub(crate) fn subscribe_task_status(
     control: &WorkerTaskControl,
     request: proto::SubscribeTaskStatusRequest,
     deadline: Instant,
-    ownership: Option<Arc<NativeIngressOwnership>>,
+    ownership: Option<Arc<RpcIngressOwnership>>,
     #[cfg(novarocks_dev_controls)] test_controls: Option<
-        Arc<crate::test_controls::NativeTestControls>,
+        Arc<crate::test_controls::RpcTestControls>,
     >,
 ) -> Result<TaskStatusEventStream, Status> {
     let decoded =
@@ -128,7 +128,7 @@ struct NodeObservationStream {
     diagnostic: ObservationDiagnostic,
     participation: novarocks_execution_contract::ParticipationRef,
     #[cfg(novarocks_dev_controls)]
-    test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
+    test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     initial_fault_checked: bool,
 }
@@ -240,7 +240,7 @@ impl NodeObservationStream {
                 task = ?fact.task, status = ?fact.status, convergence = ?fact.convergence,
                 quiesce = ?fact.quiesce, initial_cut = ?fact.initial_cut,
                 sequence = bookmark.sequence, covered_prefix = bookmark.covered_prefix, source_cut = bookmark.source_cut,
-                "Original covered frame reached ordered Native delivery");
+                "Original covered frame reached ordered RPC delivery");
         }
     }
     fn bookmark(&mut self) -> Result<proto::TaskStatusStreamEvent, Status> {
@@ -257,7 +257,7 @@ impl NodeObservationStream {
             self.diagnostic.bookmark_logged = true;
             tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = bookmark.generation,
                 sequence = bookmark.sequence, covered_prefix = bookmark.covered_prefix, source_cut = bookmark.source_cut,
-                "Original covered source emitted a Native bookmark");
+                "Original covered source emitted an RPC bookmark");
         }
         self.diagnostic.last_bookmark = Some(bookmark);
         encode_covered_status_event(&CoveredStatusStreamEvent {
@@ -329,9 +329,9 @@ impl Stream for NodeObservationStream {
             Ok(wire) => wire,
             Err(error) => return this.end(error),
         };
-        if wire.encoded_len() > NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES {
+        if wire.encoded_len() > RPC_GRPC_DECODED_MESSAGE_MAX_BYTES {
             return this.end(Status::resource_exhausted(
-                "covered observation frame exceeds the native message bound",
+                "covered observation frame exceeds the RPC message bound",
             ));
         }
         #[cfg(novarocks_dev_controls)]
@@ -349,7 +349,7 @@ impl Stream for NodeObservationStream {
         };
         let diagnostic = FrameDiagnostic::from_original(&delivery.selected().frame);
         let delivery_id = delivery.selected().delivery_id;
-        // Returning this ordered item is the existing Native transport
+        // Returning this ordered item is the existing RPC transport
         // acceptance boundary. Encoding, selection and Drop never ACK it.
         match delivery.delivered() {
             Ok(bookmark) => {
@@ -373,7 +373,7 @@ impl Drop for NodeObservationStream {
             catch_up_complete = self.catch_up_complete, ended = self.ended,
             initial_frames = self.diagnostic.initial_frames,
             last_bookmark = ?self.diagnostic.last_bookmark,
-            "Original covered Native stream owner is dropping");
+            "Original covered RPC stream owner is dropping");
     }
 }
 

@@ -51,7 +51,7 @@ use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
 
-pub use crate::native_type_construction::NativeTypeConstructionError;
+pub use crate::type_construction::TypeConstructionError;
 
 use crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints;
 
@@ -72,7 +72,7 @@ pub enum CompiledPackageError {
     /// The task's own control stopped the work; the cause stays primary.
     Control(CompileControlError),
     /// The original BE construction owner refused an actual request.
-    Construction(NativeTypeConstructionError),
+    Construction(TypeConstructionError),
     /// The original receiver cause, including its source/resource model.
     Decode(PackageDecodeError),
     RuntimeFilter(crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError),
@@ -158,7 +158,7 @@ fn provider_preparation_failure<E: Error + FailureProjection + Send + Sync + 'st
 /// The program names each runtime-filter site by its plan-global binding
 /// identity only; which filter and endpoint a binding is stays in the
 /// package's cuts, so it is projected here, before the package is consumed.
-/// Native multicast similarly retains the physical edges in sink declaration
+/// Compiled multicast similarly retains the physical edges in sink declaration
 /// order for the exact binding to the task's runtime topology.
 #[derive(Debug)]
 pub struct CompiledTaskProgram {
@@ -168,11 +168,11 @@ pub struct CompiledTaskProgram {
 
 #[derive(Debug)]
 enum CompiledProgramOutput {
-    Native(ValidatedNativeProgram),
+    Compiled(ValidatedRpcProgram),
     Direct(LocalProgram),
 }
 #[derive(Debug)]
-struct ValidatedNativeProgram {
+struct ValidatedRpcProgram {
     program: LocalProgram,
     multicast_edges: Box<[EdgeId]>,
 }
@@ -186,14 +186,14 @@ impl CompiledTaskProgram {
     }
     pub fn program(&self) -> &LocalProgram {
         match &self.output {
-            CompiledProgramOutput::Native(source) => &source.program,
+            CompiledProgramOutput::Compiled(source) => &source.program,
             CompiledProgramOutput::Direct(program) => program,
         }
     }
 
     pub(crate) fn multicast_edges(&self) -> &[EdgeId] {
         match &self.output {
-            CompiledProgramOutput::Native(source) => &source.multicast_edges,
+            CompiledProgramOutput::Compiled(source) => &source.multicast_edges,
             CompiledProgramOutput::Direct(_) => &[],
         }
     }
@@ -204,17 +204,17 @@ impl CompiledTaskProgram {
     #[doc(hidden)]
     pub fn into_local_program_for_test(self) -> LocalProgram {
         match self.output {
-            CompiledProgramOutput::Native(source) => source.program,
+            CompiledProgramOutput::Compiled(source) => source.program,
             CompiledProgramOutput::Direct(program) => program,
         }
     }
-    fn native(
+    fn compiled(
         program: LocalProgram,
         runtime_filters: CompiledRuntimeFilterEndpoints,
         multicast_edges: Box<[EdgeId]>,
     ) -> Self {
         Self {
-            output: CompiledProgramOutput::Native(ValidatedNativeProgram {
+            output: CompiledProgramOutput::Compiled(ValidatedRpcProgram {
                 program,
                 multicast_edges,
             }),
@@ -225,9 +225,9 @@ impl CompiledTaskProgram {
     /// No owned program or detachable provenance can be recombined by callers.
     pub(crate) fn into_preparation(self) -> PreparedCompiledProgram {
         match self.output {
-            CompiledProgramOutput::Native(source) => PreparedCompiledProgram {
+            CompiledProgramOutput::Compiled(source) => PreparedCompiledProgram {
                 program: Arc::new(source.program),
-                source: PreparedCompiledSource::Native,
+                source: PreparedCompiledSource::Compiled,
                 _runtime_filters: self.runtime_filters,
             },
             CompiledProgramOutput::Direct(program) => PreparedCompiledProgram {
@@ -239,7 +239,7 @@ impl CompiledTaskProgram {
     }
 }
 enum PreparedCompiledSource {
-    Native,
+    Compiled,
     Direct,
 }
 pub(crate) struct PreparedCompiledProgram {
@@ -251,19 +251,19 @@ impl PreparedCompiledProgram {
     pub(crate) fn program(&self) -> &Arc<LocalProgram> {
         &self.program
     }
-    pub(crate) fn native_metadata_loan(&self) -> Option<NativeCompiledMetadataLoan<'_>> {
+    pub(crate) fn rpc_metadata_loan(&self) -> Option<RpcCompiledMetadataLoan<'_>> {
         match self.source {
-            PreparedCompiledSource::Native => Some(NativeCompiledMetadataLoan {
+            PreparedCompiledSource::Compiled => Some(RpcCompiledMetadataLoan {
                 program: &self.program,
             }),
             PreparedCompiledSource::Direct => None,
         }
     }
 }
-pub(crate) struct NativeCompiledMetadataLoan<'a> {
+pub(crate) struct RpcCompiledMetadataLoan<'a> {
     program: &'a Arc<LocalProgram>,
 }
-impl NativeCompiledMetadataLoan<'_> {
+impl RpcCompiledMetadataLoan<'_> {
     pub(crate) fn program(&self) -> &Arc<LocalProgram> {
         self.program
     }
@@ -271,18 +271,18 @@ impl NativeCompiledMetadataLoan<'_> {
 
 /// A sealed, borrowed factory supplied by the actual admitted BE preparation.
 /// This public port preserves the compiler's object safety; constructing it is
-/// restricted to the Native owner that already has the tracker and controls.
+/// restricted to the Owner that already has the tracker and controls.
 pub struct CompiledTypeScopes<'borrow, 'control> {
-    inner: crate::native_type_construction::NativeTypeFactory<'borrow, 'control>,
+    inner: crate::type_construction::TypeFactory<'borrow, 'control>,
     #[cfg(novarocks_dev_controls)]
     value_observation: Option<crate::task_execution_observation::PreparedTaskValueObservation>,
 }
 impl<'borrow, 'control> CompiledTypeScopes<'borrow, 'control> {
     pub(crate) fn new(
-        creation: &'borrow crate::native_type_construction::NativeTypeConstruction<'control>,
+        creation: &'borrow crate::type_construction::TypeConstruction<'control>,
     ) -> Self {
         Self {
-            inner: crate::native_type_construction::NativeTypeFactory::new(creation),
+            inner: crate::type_construction::TypeFactory::new(creation),
             #[cfg(novarocks_dev_controls)]
             value_observation: None,
         }
@@ -298,31 +298,25 @@ impl<'borrow, 'control> CompiledTypeScopes<'borrow, 'control> {
     }
 }
 pub struct CompiledTypeScope<'borrow> {
-    inner: crate::native_type_construction::NativeFactoryScope<'borrow>,
+    inner: crate::type_construction::BackendFactoryScope<'borrow>,
 }
-impl novarocks_type_contract::ValueSchemaCreationScope<NativeTypeConstructionError>
+impl novarocks_type_contract::ValueSchemaCreationScope<TypeConstructionError>
     for CompiledTypeScope<'_>
 {
     fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
         novarocks_type_contract::ValueSchemaCreationScope::storage_lifetime(&self.inner)
     }
-    fn request_layout(
-        &mut self,
-        layout: std::alloc::Layout,
-    ) -> Result<(), NativeTypeConstructionError> {
+    fn request_layout(&mut self, layout: std::alloc::Layout) -> Result<(), TypeConstructionError> {
         novarocks_type_contract::ValueSchemaCreationScope::request_layout(&mut self.inner, layout)
     }
-    fn observe_opaque_upper_bound(
-        &mut self,
-        bytes: usize,
-    ) -> Result<(), NativeTypeConstructionError> {
+    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), TypeConstructionError> {
         novarocks_type_contract::ValueSchemaCreationScope::observe_opaque_upper_bound(
             &mut self.inner,
             bytes,
         )
     }
 }
-impl novarocks_type_contract::ValueSchemaCreationFactory<NativeTypeConstructionError>
+impl novarocks_type_contract::ValueSchemaCreationFactory<TypeConstructionError>
     for CompiledTypeScopes<'_, '_>
 {
     type Scope<'a>
@@ -338,7 +332,7 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<NativeTypeConstructionE
     {
         self.inner.visit_scope_allocation_layouts(visit)
     }
-    fn begin_scope(&self) -> Result<Self::Scope<'_>, NativeTypeConstructionError> {
+    fn begin_scope(&self) -> Result<Self::Scope<'_>, TypeConstructionError> {
         Ok(CompiledTypeScope {
             inner: self.inner.begin_scope()?,
         })
@@ -348,7 +342,7 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<NativeTypeConstructionE
         observe: &mut dyn FnMut(std::alloc::Layout) -> Result<(), O>,
     ) -> Result<
         Self::Scope<'_>,
-        novarocks_type_contract::ValueSchemaScopeBeginFailure<O, NativeTypeConstructionError>,
+        novarocks_type_contract::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
     > {
         Ok(CompiledTypeScope {
             inner: self.inner.begin_scope_observed(observe)?,
@@ -359,23 +353,23 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<NativeTypeConstructionE
 /// Turns one task's package bytes into its LocalProgram.
 pub trait CompiledPackageCompiler: Send + Sync + 'static {
     /// Explicit Direct construction retains the main typed creator contract.
-    /// It grants no Native funding-source provenance.
+    /// It grants no Compiled funding-source provenance.
     fn compile(
         &self,
         package: &[u8],
         options: CompiledTaskOptions,
-        creation: &mut ValueSchemaCreation<'_, NativeTypeConstructionError>,
+        creation: &mut ValueSchemaCreation<'_, TypeConstructionError>,
         type_scopes: &CompiledTypeScopes<'_, '_>,
         control: &dyn PureCompileControl,
     ) -> Result<CompiledTaskProgram, CompiledPackageError>;
 
-    /// The admitted Native owner supplies both original funding capabilities.
+    /// The admitted Owner supplies both original funding capabilities.
     /// There is no default delegation to Direct preparation.
     fn compile_with_funding(
         &self,
         package: &[u8],
         options: CompiledTaskOptions,
-        creation: &mut ValueSchemaCreation<'_, NativeTypeConstructionError>,
+        creation: &mut ValueSchemaCreation<'_, TypeConstructionError>,
         type_scopes: &CompiledTypeScopes<'_, '_>,
         control: &dyn PureCompileControl,
         type_host: &mut TypeMaterializationHost<'_>,
@@ -417,7 +411,7 @@ where
         &self,
         package: &[u8],
         options: CompiledTaskOptions,
-        creation: &mut ValueSchemaCreation<'_, NativeTypeConstructionError>,
+        creation: &mut ValueSchemaCreation<'_, TypeConstructionError>,
         type_scopes: &CompiledTypeScopes<'_, '_>,
         control: &dyn PureCompileControl,
     ) -> Result<CompiledTaskProgram, CompiledPackageError> {
@@ -427,7 +421,7 @@ where
         &self,
         package: &[u8],
         options: CompiledTaskOptions,
-        creation: &mut ValueSchemaCreation<'_, NativeTypeConstructionError>,
+        creation: &mut ValueSchemaCreation<'_, TypeConstructionError>,
         type_scopes: &CompiledTypeScopes<'_, '_>,
         control: &dyn PureCompileControl,
         type_host: &mut TypeMaterializationHost<'_>,
@@ -449,13 +443,13 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         &self,
         package: &[u8],
         options: CompiledTaskOptions,
-        creation: &mut ValueSchemaCreation<'_, NativeTypeConstructionError>,
+        creation: &mut ValueSchemaCreation<'_, TypeConstructionError>,
         type_scopes: &CompiledTypeScopes<'_, '_>,
         control: &dyn PureCompileControl,
         type_host: Option<&mut TypeMaterializationHost<'_>>,
         project_host: Option<&mut ProjectMetadataHost<'_>>,
     ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-        let native = type_host.is_some() && project_host.is_some();
+        let use_compiled_hosts = type_host.is_some() && project_host.is_some();
         #[cfg(novarocks_dev_controls)]
         let mut records = Vec::new();
         #[cfg(novarocks_dev_controls)]
@@ -479,7 +473,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
                 creation,
                 type_scopes,
                 control,
-                &mut NativeTypeFunding(type_host),
+                &mut TypeFunding(type_host),
                 record_observer,
             ),
             None => decode_fragment_package_with_factory(
@@ -494,7 +488,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         .map_err(package_decode_failure)?;
         let runtime_filters = CompiledRuntimeFilterEndpoints::from_package(&package)
             .map_err(CompiledPackageError::RuntimeFilter)?;
-        let multicast_edges = match (native, package.fragment().sink()) {
+        let multicast_edges = match (use_compiled_hosts, package.fragment().sink()) {
             (true, FragmentSink::Multicast { edges }) => {
                 let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)
                     .map_err(CompiledPackageError::Control)?;
@@ -582,7 +576,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             FragmentCreationError::Control(cause) => CompiledPackageError::Control(cause),
             FragmentCreationError::Creator(cause) => CompiledPackageError::Construction(cause),
             FragmentCreationError::Resource(cause) => {
-                CompiledPackageError::Construction(NativeTypeConstructionError::Resource(cause))
+                CompiledPackageError::Construction(TypeConstructionError::Resource(cause))
             }
             FragmentCreationError::Compile(source) => CompiledPackageError::Compile(source),
         })?;
@@ -593,27 +587,25 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             observation.emit_values(&original, &records, &program);
             observation.emit_limits(&original, &program);
         }
-        Ok(if native {
-            CompiledTaskProgram::native(program, runtime_filters, multicast_edges)
+        Ok(if use_compiled_hosts {
+            CompiledTaskProgram::compiled(program, runtime_filters, multicast_edges)
         } else {
             CompiledTaskProgram::direct(program, runtime_filters)
         })
     }
 }
 
-/// Borrow the actual Native creator without exposing a provenance constructor.
+/// Borrow the actual Compiled creator without exposing a provenance constructor.
 #[cfg(any(test, novarocks_dev_controls))]
-pub fn with_native_type_construction_for_test<R>(
+pub fn with_type_construction_for_test<R>(
     tracker: Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
     control: &dyn PureCompileControl,
     body: impl FnOnce(
-        &mut ValueSchemaCreation<'_, NativeTypeConstructionError>,
+        &mut ValueSchemaCreation<'_, TypeConstructionError>,
         &CompiledTypeScopes<'_, '_>,
     ) -> R,
-) -> Result<R, NativeTypeConstructionError> {
-    let creator = crate::native_type_construction::NativeTypeConstruction::try_with_control(
-        tracker, control,
-    )?;
+) -> Result<R, TypeConstructionError> {
+    let creator = crate::type_construction::TypeConstruction::try_with_control(tracker, control)?;
     let scopes = CompiledTypeScopes::new(&creator);
     let mut request = |layout| creator.request_layout(layout);
     let mut opaque = |bytes| creator.request_opaque_upper_bound(bytes);
@@ -625,7 +617,7 @@ pub fn with_native_type_construction_for_test<R>(
 /// Test-support composition of the actual admitted creator and funded receiver.
 /// The test supplies its real tracker/control and original funding hosts.
 #[cfg(any(test, novarocks_dev_controls))]
-pub fn compile_native_package_with_funding_for_test(
+pub fn compile_rpc_package_with_funding_for_test(
     compiler: &dyn CompiledPackageCompiler,
     package: &[u8],
     options: CompiledTaskOptions,
@@ -634,9 +626,8 @@ pub fn compile_native_package_with_funding_for_test(
     type_host: &mut TypeMaterializationHost<'_>,
     project_host: &mut ProjectMetadataHost<'_>,
 ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-    let creator =
-        crate::native_type_construction::NativeTypeConstruction::try_with_control(tracker, control)
-            .map_err(CompiledPackageError::Construction)?;
+    let creator = crate::type_construction::TypeConstruction::try_with_control(tracker, control)
+        .map_err(CompiledPackageError::Construction)?;
     let scopes = CompiledTypeScopes::new(&creator);
     let mut request = |layout| creator.request_layout(layout);
     let mut opaque = |bytes| creator.request_opaque_upper_bound(bytes);
@@ -653,9 +644,9 @@ pub fn compile_native_package_with_funding_for_test(
     )
 }
 
-struct NativeTypeFunding<'borrow, 'host>(&'borrow mut TypeMaterializationHost<'host>);
-impl novarocks_plan_codec::physical_type_v2::PackageTypeFundingScope<NativeTypeConstructionError>
-    for NativeTypeFunding<'_, '_>
+struct TypeFunding<'borrow, 'host>(&'borrow mut TypeMaterializationHost<'host>);
+impl novarocks_plan_codec::physical_type_v2::PackageTypeFundingScope<TypeConstructionError>
+    for TypeFunding<'_, '_>
 {
     fn materialize(
         &mut self,
@@ -665,14 +656,14 @@ impl novarocks_plan_codec::physical_type_v2::PackageTypeFundingScope<NativeTypeC
             novarocks_plan_codec::physical_type_v2::DecodedTypeTable,
             ProjectionFailure<
                 novarocks_plan_codec::physical_type_v2::TypeCodecError,
-                NativeTypeConstructionError,
+                TypeConstructionError,
             >,
         >,
     ) -> Result<
         novarocks_plan_codec::physical_type_v2::DecodedTypeTable,
         ProjectionFailure<
             novarocks_plan_codec::physical_type_v2::TypeCodecError,
-            NativeTypeConstructionError,
+            TypeConstructionError,
         >,
     > {
         use novarocks_plan_codec::physical_type_v2::PackageTypeMaterializationScope;
@@ -680,17 +671,17 @@ impl novarocks_plan_codec::physical_type_v2::PackageTypeFundingScope<NativeTypeC
             Ok(value) => Ok(value),
             Err(ProjectionFailure::Codec(original)) => Err(original),
             Err(ProjectionFailure::Host(original)) => Err(ProjectionFailure::Host(
-                NativeTypeConstructionError::Funding(Box::new(original)),
+                TypeConstructionError::Funding(Box::new(original)),
             )),
         }
     }
 }
 
 fn package_decode_failure(
-    error: ProjectionFailure<PackageDecodeError, NativeTypeConstructionError>,
+    error: ProjectionFailure<PackageDecodeError, TypeConstructionError>,
 ) -> CompiledPackageError {
     match error {
-        ProjectionFailure::Host(NativeTypeConstructionError::Funding(cause)) => {
+        ProjectionFailure::Host(TypeConstructionError::Funding(cause)) => {
             CompiledPackageError::TypeMaterialization(*cause)
         }
         ProjectionFailure::Host(cause) => CompiledPackageError::Construction(cause),
@@ -919,7 +910,7 @@ mod capability_tests {
                 let projected = provider_preparation_failure(preparation);
                 assert_eq!(projected.failure_fact(), expected);
                 let retained = find_source::<ConnectorError>(&projected)
-                    .expect("actual Connector author through Native preparation");
+                    .expect("actual Connector author through Preparation");
                 assert_eq!(retained, &original);
                 assert_eq!(retained.kind(), ConnectorErrorKind::Unsupported);
                 assert_eq!(

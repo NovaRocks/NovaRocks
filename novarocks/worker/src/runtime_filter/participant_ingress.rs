@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Worker-owned runtime-filter ingress verdicts after Native route decoding.
+//! Worker-owned runtime-filter ingress verdicts after runtime route decoding.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -62,7 +62,7 @@ impl Drop for DeliveryReservation<'_> {
     }
 }
 
-/// Exact delivery route recovered from the Native envelope. It deliberately
+/// Exact delivery route recovered from the RPC envelope. It deliberately
 /// lacks a consumer binding: that binding is resolved only from Worker-owned
 /// installed consumer state.
 pub struct DeliveryIngressRoute {
@@ -337,7 +337,7 @@ fn decode_delivery(
     })
 }
 
-/// Exact producer coordinates recovered by the Native ingress adapter.
+/// Exact producer coordinates recovered by the RPC ingress adapter.
 pub struct ProducerIngressRoute {
     channel_id: RuntimeFilterChannelId,
     binding_id: RuntimeFilterBindingId,
@@ -378,7 +378,7 @@ pub enum ProducerIngressCommand {
 
 /// Applies a decoded contribution or close frame against one installed participant.
 ///
-/// The Native adapter extracts the exact wire facts, but Worker owns the
+/// The RPC adapter extracts the exact wire facts, but Worker owns the
 /// installed-route decision, producer-open validation, local session mutation,
 /// and its observation evidence.
 pub fn dispatch_producer_frame(
@@ -531,7 +531,7 @@ pub fn record_contribution_outcome(
 
 /// Applies a decoded producer-failure frame against one installed participant.
 ///
-/// Native decoding deliberately remains outside this function. Once the
+/// Runtime decoding deliberately remains outside this function. Once the
 /// adapter has supplied exact route coordinates, installed-route authorization
 /// and the local session verdict are Worker responsibilities.
 pub fn dispatch_producer_failure(

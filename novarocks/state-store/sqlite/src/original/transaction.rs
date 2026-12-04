@@ -20,7 +20,7 @@ use crate::{
     evidence::{DispatchGuard, SqliteCommitEvidence},
     txn::{self, SqliteTxnState},
 };
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, InstanceScope, Key, OriginalReadTransaction,
     OriginalWriteTransaction, Precondition, RangePage, RangeRequest, StateRecord,
     StateStoreBlockingOrigin as Origin, Value, WriteAttempt,
@@ -56,7 +56,7 @@ enum Output {
 }
 struct Input {
     path: std::path::PathBuf,
-    limits: novarocks_state_store_api::StateStoreLimits,
+    limits: novarocks_state_store::StateStoreLimits,
     deadline: std::time::Instant,
     lifetime: Option<Arc<crate::SqliteInstanceLifetime>>,
     metrics: Arc<crate::metrics::StateStoreMetrics>,

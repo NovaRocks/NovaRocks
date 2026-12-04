@@ -1,0 +1,465 @@
+[
+  {
+    "old_manifest": "novarocks-server/Cargo.toml",
+    "old_package": "novarocks-server",
+    "new_manifest": "novarocks-server/Cargo.toml",
+    "new_package": "novarocks-server"
+  },
+  {
+    "old_manifest": "novarocks-server/library/Cargo.toml",
+    "old_package": "novarocks-server-application",
+    "new_manifest": "novarocks-server/library/Cargo.toml",
+    "new_package": "novarocks-server-application"
+  },
+  {
+    "old_manifest": "novarocks/arrow-batch-codec/Cargo.toml",
+    "old_package": "novarocks-arrow-batch-codec",
+    "new_manifest": "novarocks/arrow/batch-codec/Cargo.toml",
+    "new_package": "novarocks-arrow-batch-codec"
+  },
+  {
+    "old_manifest": "novarocks/arrow-ipc-frame/Cargo.toml",
+    "old_package": "novarocks-arrow-ipc-frame",
+    "new_manifest": "novarocks/arrow/ipc-frame/Cargo.toml",
+    "new_package": "novarocks-arrow-ipc-frame"
+  },
+  {
+    "old_manifest": "novarocks/attempt-protocol/Cargo.toml",
+    "old_package": "novarocks-attempt-protocol",
+    "new_manifest": "novarocks/coordination/attempt/Cargo.toml",
+    "new_package": "novarocks-attempt"
+  },
+  {
+    "old_manifest": "novarocks/catalog-application/Cargo.toml",
+    "old_package": "novarocks-catalog-application",
+    "new_manifest": "novarocks/catalog/service/Cargo.toml",
+    "new_package": "novarocks-catalog"
+  },
+  {
+    "old_manifest": "novarocks/config-value/Cargo.toml",
+    "old_package": "novarocks-config-value",
+    "new_manifest": "novarocks/config/value/Cargo.toml",
+    "new_package": "novarocks-config-value"
+  },
+  {
+    "old_manifest": "novarocks/connector-contract/Cargo.toml",
+    "old_package": "novarocks-connector-contract",
+    "new_manifest": "novarocks/connector-contract/Cargo.toml",
+    "new_package": "novarocks-connector-contract"
+  },
+  {
+    "old_manifest": "novarocks/connector/iceberg-functions/Cargo.toml",
+    "old_package": "novarocks-connector-iceberg-functions",
+    "new_manifest": "novarocks/connector/iceberg-functions/Cargo.toml",
+    "new_package": "novarocks-iceberg-functions"
+  },
+  {
+    "old_manifest": "novarocks/connector/iceberg/Cargo.toml",
+    "old_package": "novarocks-connector-iceberg",
+    "new_manifest": "novarocks/connector/iceberg/Cargo.toml",
+    "new_package": "novarocks-iceberg"
+  },
+  {
+    "old_manifest": "novarocks/connector/paimon/Cargo.toml",
+    "old_package": "novarocks-connector-paimon",
+    "new_manifest": "novarocks/connector/paimon/Cargo.toml",
+    "new_package": "novarocks-paimon"
+  },
+  {
+    "old_manifest": "novarocks/connector/starrocks/Cargo.toml",
+    "old_package": "novarocks-connector-starrocks",
+    "new_manifest": "novarocks/connector/starrocks/Cargo.toml",
+    "new_package": "novarocks-starrocks"
+  },
+  {
+    "old_manifest": "novarocks/constant-contract/Cargo.toml",
+    "old_package": "novarocks-constant-contract",
+    "new_manifest": "novarocks/constant-contract/Cargo.toml",
+    "new_package": "novarocks-constant-contract"
+  },
+  {
+    "old_manifest": "novarocks/control-runtime-core/Cargo.toml",
+    "old_package": "novarocks-control-runtime-core",
+    "new_manifest": "novarocks/control-runtime-core/Cargo.toml",
+    "new_package": "novarocks-control-runtime-core"
+  },
+  {
+    "old_manifest": "novarocks/control-runtime/Cargo.toml",
+    "old_package": "novarocks-control-runtime",
+    "new_manifest": "novarocks/control-runtime/Cargo.toml",
+    "new_package": "novarocks-control-runtime"
+  },
+  {
+    "old_manifest": "novarocks/coordination-contract/Cargo.toml",
+    "old_package": "novarocks-coordination-contract",
+    "new_manifest": "novarocks/coordination/types/Cargo.toml",
+    "new_package": "novarocks-coordination-types"
+  },
+  {
+    "old_manifest": "novarocks/execution-contract/Cargo.toml",
+    "old_package": "novarocks-execution-contract",
+    "new_manifest": "novarocks/execution-contract/Cargo.toml",
+    "new_package": "novarocks-execution-contract"
+  },
+  {
+    "old_manifest": "novarocks/execution/Cargo.toml",
+    "old_package": "novarocks-execution",
+    "new_manifest": "novarocks/execution/kernel/Cargo.toml",
+    "new_package": "novarocks-execution"
+  },
+  {
+    "old_manifest": "novarocks/expression-contract/Cargo.toml",
+    "old_package": "novarocks-expression-contract",
+    "new_manifest": "novarocks/scalar/expression-types/Cargo.toml",
+    "new_package": "novarocks-expression-types"
+  },
+  {
+    "old_manifest": "novarocks/expression/Cargo.toml",
+    "old_package": "novarocks-expression",
+    "new_manifest": "novarocks/scalar/expression/Cargo.toml",
+    "new_package": "novarocks-expression"
+  },
+  {
+    "old_manifest": "novarocks/failpoint/Cargo.toml",
+    "old_package": "novarocks-failpoint",
+    "new_manifest": "novarocks/failpoint/Cargo.toml",
+    "new_package": "novarocks-failpoint"
+  },
+  {
+    "old_manifest": "novarocks/failure-contract/Cargo.toml",
+    "old_package": "novarocks-failure-contract",
+    "new_manifest": "novarocks/failure/types/Cargo.toml",
+    "new_package": "novarocks-failure-types"
+  },
+  {
+    "old_manifest": "novarocks/frontend-application/Cargo.toml",
+    "old_package": "novarocks-frontend-application",
+    "new_manifest": "novarocks/server/frontend/Cargo.toml",
+    "new_package": "novarocks-frontend"
+  },
+  {
+    "old_manifest": "novarocks/fs/Cargo.toml",
+    "old_package": "novarocks-fs",
+    "new_manifest": "novarocks/storage/fs/Cargo.toml",
+    "new_package": "novarocks-fs"
+  },
+  {
+    "old_manifest": "novarocks/function-contract/Cargo.toml",
+    "old_package": "novarocks-function-contract",
+    "new_manifest": "novarocks/scalar/function-types/Cargo.toml",
+    "new_package": "novarocks-function-types"
+  },
+  {
+    "old_manifest": "novarocks/functions/Cargo.toml",
+    "old_package": "novarocks-functions",
+    "new_manifest": "novarocks/scalar/functions/Cargo.toml",
+    "new_package": "novarocks-functions"
+  },
+  {
+    "old_package": "novarocks-http-access",
+    "new_package": "novarocks-http-access",
+    "old_manifest": "novarocks/http-access/Cargo.toml",
+    "new_manifest": "novarocks/http-access/Cargo.toml",
+    "scope": "Unchanged workspace member added by CFG-3d"
+  },
+  {
+    "old_manifest": "novarocks/json-value-format/Cargo.toml",
+    "old_package": "novarocks-json-value-format",
+    "new_manifest": "novarocks/scalar/json-value-format/Cargo.toml",
+    "new_package": "novarocks-json-value-format"
+  },
+  {
+    "old_manifest": "novarocks/local-compiler/Cargo.toml",
+    "old_package": "novarocks-local-compiler",
+    "new_manifest": "novarocks/execution/local-compiler/Cargo.toml",
+    "new_package": "novarocks-local-compiler"
+  },
+  {
+    "old_manifest": "novarocks/local-program/Cargo.toml",
+    "old_package": "novarocks-local-program",
+    "new_manifest": "novarocks/execution/local-program/Cargo.toml",
+    "new_package": "novarocks-local-program"
+  },
+  {
+    "old_manifest": "novarocks/logical-execution-protocol/Cargo.toml",
+    "old_package": "novarocks-logical-execution-protocol",
+    "new_manifest": "novarocks/coordination/logical-execution/Cargo.toml",
+    "new_package": "novarocks-logical-execution"
+  },
+  {
+    "old_manifest": "novarocks/memory-failure/Cargo.toml",
+    "old_package": "novarocks-memory-failure",
+    "new_manifest": "novarocks/resource/memory-failure/Cargo.toml",
+    "new_package": "novarocks-memory-failure"
+  },
+  {
+    "old_manifest": "novarocks/memory/Cargo.toml",
+    "old_package": "novarocks-memory",
+    "new_manifest": "novarocks/resource/memory/Cargo.toml",
+    "new_package": "novarocks-memory"
+  },
+  {
+    "old_manifest": "novarocks/mv-application/Cargo.toml",
+    "old_package": "novarocks-mv-application",
+    "new_manifest": "novarocks/maintenance/mv/Cargo.toml",
+    "new_package": "novarocks-mv"
+  },
+  {
+    "old_manifest": "novarocks/native-adapter/Cargo.toml",
+    "old_package": "novarocks-native-adapter",
+    "new_manifest": "novarocks/native-adapter/Cargo.toml",
+    "new_package": "novarocks-native-adapter"
+  },
+  {
+    "old_manifest": "novarocks/native-trust/Cargo.toml",
+    "old_package": "novarocks-native-trust",
+    "new_manifest": "novarocks/rpc/trust/Cargo.toml",
+    "new_package": "novarocks-rpc-trust"
+  },
+  {
+    "old_manifest": "novarocks/parser/Cargo.toml",
+    "old_package": "novarocks-parser",
+    "new_manifest": "novarocks/sql/parser/Cargo.toml",
+    "new_package": "novarocks-sql-parser"
+  },
+  {
+    "old_manifest": "novarocks/physical-plan/Cargo.toml",
+    "old_package": "novarocks-physical-plan",
+    "new_manifest": "novarocks/execution/physical-plan/Cargo.toml",
+    "new_package": "novarocks-physical-plan"
+  },
+  {
+    "old_manifest": "novarocks/plan-codec/Cargo.toml",
+    "old_package": "novarocks-plan-codec",
+    "new_manifest": "novarocks/execution/plan-codec/Cargo.toml",
+    "new_package": "novarocks-plan-codec"
+  },
+  {
+    "old_manifest": "novarocks/proto-codec/Cargo.toml",
+    "old_package": "novarocks-proto-codec",
+    "new_manifest": "novarocks/proto-codec/Cargo.toml",
+    "new_package": "novarocks-proto-codec"
+  },
+  {
+    "old_manifest": "novarocks/proto-models/Cargo.toml",
+    "old_package": "novarocks-proto-models",
+    "new_manifest": "novarocks/rpc/proto/Cargo.toml",
+    "new_package": "novarocks-proto"
+  },
+  {
+    "old_manifest": "novarocks/query-application/Cargo.toml",
+    "old_package": "novarocks-query-application",
+    "new_manifest": "novarocks/query/statements/Cargo.toml",
+    "new_package": "novarocks-query"
+  },
+  {
+    "old_manifest": "novarocks/resource-contract/Cargo.toml",
+    "old_package": "novarocks-resource-contract",
+    "new_manifest": "novarocks/resource-contract/Cargo.toml",
+    "new_package": "novarocks-resource-contract"
+  },
+  {
+    "old_manifest": "novarocks/result-contract/Cargo.toml",
+    "old_package": "novarocks-result-contract",
+    "new_manifest": "novarocks/result/types/Cargo.toml",
+    "new_package": "novarocks-result-types"
+  },
+  {
+    "old_manifest": "novarocks/result-render/Cargo.toml",
+    "old_package": "novarocks-result-render",
+    "new_manifest": "novarocks/result/render/Cargo.toml",
+    "new_package": "novarocks-result-render"
+  },
+  {
+    "old_manifest": "novarocks/secret/Cargo.toml",
+    "old_package": "novarocks-secret",
+    "new_manifest": "novarocks/config/secret/Cargo.toml",
+    "new_package": "novarocks-secret"
+  },
+  {
+    "old_manifest": "novarocks/spi/Cargo.toml",
+    "old_package": "novarocks-spi",
+    "new_manifest": "novarocks/spi/Cargo.toml",
+    "new_package": "novarocks-spi"
+  },
+  {
+    "old_manifest": "novarocks/sql/Cargo.toml",
+    "old_package": "novarocks-sql",
+    "new_manifest": "novarocks/sql/planner/Cargo.toml",
+    "new_package": "novarocks-sql"
+  },
+  {
+    "old_manifest": "novarocks/sql/testkit/Cargo.toml",
+    "old_package": "novarocks-sql-testkit",
+    "new_manifest": "novarocks/sql/testkit/Cargo.toml",
+    "new_package": "novarocks-sql-testkit"
+  },
+  {
+    "old_manifest": "novarocks/state-store/api/Cargo.toml",
+    "old_package": "novarocks-state-store-api",
+    "new_manifest": "novarocks/state-store/api/Cargo.toml",
+    "new_package": "novarocks-state-store"
+  },
+  {
+    "old_manifest": "novarocks/state-store/foundationdb/Cargo.toml",
+    "old_package": "novarocks-state-store-foundationdb",
+    "new_manifest": "novarocks/state-store/foundationdb/Cargo.toml",
+    "new_package": "novarocks-state-store-foundationdb"
+  },
+  {
+    "old_manifest": "novarocks/state-store/mysql/Cargo.toml",
+    "old_package": "novarocks-state-store-mysql",
+    "new_manifest": "novarocks/state-store/mysql/Cargo.toml",
+    "new_package": "novarocks-state-store-mysql"
+  },
+  {
+    "old_manifest": "novarocks/state-store/runtime/Cargo.toml",
+    "old_package": "novarocks-state-store-runtime",
+    "new_manifest": "novarocks/state-store/runtime/Cargo.toml",
+    "new_package": "novarocks-state-store-runtime"
+  },
+  {
+    "old_manifest": "novarocks/state-store/sqlite/Cargo.toml",
+    "old_package": "novarocks-state-store-sqlite",
+    "new_manifest": "novarocks/state-store/sqlite/Cargo.toml",
+    "new_package": "novarocks-state-store-sqlite"
+  },
+  {
+    "old_manifest": "novarocks/state-store/testkit/Cargo.toml",
+    "old_package": "novarocks-state-store-testkit",
+    "new_manifest": "novarocks/state-store/testkit/Cargo.toml",
+    "new_package": "novarocks-state-store-testkit"
+  },
+  {
+    "old_manifest": "novarocks/table-maintenance/Cargo.toml",
+    "old_package": "novarocks-table-maintenance",
+    "new_manifest": "novarocks/maintenance/tables/Cargo.toml",
+    "new_package": "novarocks-table-maintenance"
+  },
+  {
+    "old_manifest": "novarocks/task-codec/Cargo.toml",
+    "old_package": "novarocks-task-codec",
+    "new_manifest": "novarocks/task-codec/Cargo.toml",
+    "new_package": "novarocks-task-codec"
+  },
+  {
+    "old_manifest": "novarocks/transport-io/Cargo.toml",
+    "old_package": "novarocks-transport-io",
+    "new_manifest": "novarocks/rpc/transport-io/Cargo.toml",
+    "new_package": "novarocks-transport-io"
+  },
+  {
+    "old_manifest": "novarocks/trino-adapter/Cargo.toml",
+    "old_package": "novarocks-trino-adapter",
+    "new_manifest": "novarocks/query/trino-http/Cargo.toml",
+    "new_package": "novarocks-trino-http"
+  },
+  {
+    "old_manifest": "novarocks/type-contract/Cargo.toml",
+    "old_package": "novarocks-type-contract",
+    "new_manifest": "novarocks/type-contract/Cargo.toml",
+    "new_package": "novarocks-type-contract"
+  },
+  {
+    "old_manifest": "novarocks/types/Cargo.toml",
+    "old_package": "novarocks-types",
+    "new_manifest": "novarocks/types/Cargo.toml",
+    "new_package": "novarocks-types"
+  },
+  {
+    "old_manifest": "novarocks/user-error/Cargo.toml",
+    "old_package": "novarocks-user-error",
+    "new_manifest": "novarocks/failure/user-error/Cargo.toml",
+    "new_package": "novarocks-user-error"
+  },
+  {
+    "old_manifest": "novarocks/value-arrays/Cargo.toml",
+    "old_package": "novarocks-value-arrays",
+    "new_manifest": "novarocks/scalar/value-arrays/Cargo.toml",
+    "new_package": "novarocks-value-arrays"
+  },
+  {
+    "old_manifest": "novarocks/worker-protocol/Cargo.toml",
+    "old_package": "novarocks-worker-protocol",
+    "new_manifest": "novarocks/coordination/worker-decisions/Cargo.toml",
+    "new_package": "novarocks-worker-decisions"
+  },
+  {
+    "old_manifest": "novarocks/worker/Cargo.toml",
+    "old_package": "novarocks-worker",
+    "new_manifest": "novarocks/worker/Cargo.toml",
+    "new_package": "novarocks-worker"
+  },
+  {
+    "old_manifest": "novarocks/workload-control/Cargo.toml",
+    "old_package": "novarocks-workload-control",
+    "new_manifest": "novarocks/resource/workload-control/Cargo.toml",
+    "new_package": "novarocks-workload-control"
+  },
+  {
+    "old_manifest": "tests/cluster-harness/Cargo.toml",
+    "old_package": "novarocks-cluster-harness",
+    "new_manifest": "tests/cluster-harness/Cargo.toml",
+    "new_package": "novarocks-cluster-harness"
+  },
+  {
+    "old_manifest": "tests/compile-to-execute/Cargo.toml",
+    "old_package": "novarocks-test-compile-to-execute",
+    "new_manifest": "tests/compile-to-execute/Cargo.toml",
+    "new_package": "novarocks-test-compile-to-execute"
+  },
+  {
+    "old_manifest": "tests/datasketches-tck/Cargo.toml",
+    "old_package": "novarocks-datasketches-tck",
+    "new_manifest": "tests/datasketches-tck/Cargo.toml",
+    "new_package": "novarocks-datasketches-tck"
+  },
+  {
+    "old_manifest": "tests/sql/runner/Cargo.toml",
+    "old_package": "novarocks-sql-test",
+    "new_manifest": "tests/sql/runner/Cargo.toml",
+    "new_package": "novarocks-sql-test"
+  },
+  {
+    "old_manifest": "tests/sql/runner/library/Cargo.toml",
+    "old_package": "novarocks-sql-test-library",
+    "new_manifest": "tests/sql/runner/library/Cargo.toml",
+    "new_package": "novarocks-sql-test-library"
+  },
+  {
+    "old_manifest": "tests/system-test-runner/Cargo.toml",
+    "old_package": "novarocks-system-test-runner",
+    "new_manifest": "tests/system-test-runner/Cargo.toml",
+    "new_package": "novarocks-system-test-runner"
+  },
+  {
+    "old_manifest": "tests/system-test-runner/cli/Cargo.toml",
+    "old_package": "novarocks-system-test-cli",
+    "new_manifest": "tests/system-test-runner/cli/Cargo.toml",
+    "new_package": "novarocks-system-test-cli"
+  },
+  {
+    "old_manifest": "tests/test-support/Cargo.toml",
+    "old_package": "novarocks-test-support",
+    "new_manifest": "tests/test-support/Cargo.toml",
+    "new_package": "novarocks-test-support"
+  },
+  {
+    "old_manifest": "tests/trino-client/Cargo.toml",
+    "old_package": "novarocks-test-trino-client",
+    "new_manifest": "tests/trino-client/Cargo.toml",
+    "new_package": "novarocks-test-trino-client"
+  },
+  {
+    "old_manifest": "tools/Cargo.toml",
+    "old_package": "novarocks-tools",
+    "new_manifest": "tools/Cargo.toml",
+    "new_package": "novarocks-tools"
+  },
+  {
+    "old_manifest": "tools/error-manifest/Cargo.toml",
+    "old_package": "novarocks-error-manifest",
+    "new_manifest": "tools/error-manifest/Cargo.toml",
+    "new_package": "novarocks-error-manifest"
+  }
+]

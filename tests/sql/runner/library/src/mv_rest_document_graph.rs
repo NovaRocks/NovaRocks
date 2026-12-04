@@ -55,7 +55,7 @@ pub(crate) struct GraphReport {
 }
 
 /// Read the product's own REST metadata while the runner-owned isolated
-/// catalog and native cluster are still alive. SQL result rows alone cannot
+/// catalog and the cluster are still alive. SQL result rows alone cannot
 /// prove the retained P -> B document graph or the current V -> S pointer or the absence of document files.
 pub(crate) fn assert_graph(suite: &str, directive: &str) -> Result<GraphReport> {
     ensure!(

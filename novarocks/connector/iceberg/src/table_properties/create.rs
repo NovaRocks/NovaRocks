@@ -22,7 +22,7 @@
 
 use super::{ExtraPropertyWrite, project_raw_table_property_set};
 use crate::iceberg::spec::FormatVersion;
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPropertyChange,
     DdlPropertyValue,

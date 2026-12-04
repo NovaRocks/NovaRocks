@@ -123,7 +123,7 @@ SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP 
 -- @normalize_explain_timing=true
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH EXCHANGE
--- @result_contains=algorithm=novarocks.native-variant-grouping.v1
+-- @result_contains=algorithm=novarocks.variant-grouping.v1
 EXPLAIN ANALYZE VERBOSE WITH occurrence_keys AS (
   SELECT CASE WHEN n > 0 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT) ELSE CAST(id AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys

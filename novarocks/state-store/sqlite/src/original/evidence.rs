@@ -18,7 +18,7 @@
 //! Standalone evidence operations on the same selected Original executor.
 use super::*;
 use crate::evidence::SqliteCommitEvidence;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, InstanceScope, StateStoreBlockingOrigin as Origin,
 };
 

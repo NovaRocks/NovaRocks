@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Runner-owned perturbation at the Native task-protocol boundary.
+//! Runner-owned perturbation at the task-protocol boundary.
 //!
 //! Most faults here drop an acknowledgement the backend already earned: the
 //! operation linearized, its receipt exists, and only the answer is lost. That
@@ -81,38 +81,38 @@ use std::{
     os::unix::net::UnixStream,
 };
 
-use crate::test_controls::{NativeFaultClaim, NativeTestControls};
+use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_contract::task_execution::operation::OperationOutcome;
 use novarocks_failpoint::QueryLifecycleFaultKind;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
 
 /// Selects a finite direct hold only for the exact nominated admission participation.
-pub fn claim_native_ingress_hold(
-    controls: &NativeTestControls,
+pub fn claim_rpc_ingress_hold(
+    controls: &RpcTestControls,
     request: &tonic::Request<proto::ApplyTaskOperationsRequest>,
-) -> Result<Option<crate::test_controls::NativeHoldClaim>, tonic::Status> {
+) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
     let Some(token) = request.metadata().get("x-novarocks-ingress-hold-token") else {
         return Ok(None);
     };
     let token = token
         .to_str()
-        .map_err(|_| tonic::Status::invalid_argument("native ingress hold token is not ASCII"))?;
+        .map_err(|_| tonic::Status::invalid_argument("RPC ingress hold token is not ASCII"))?;
     claim_batch_hold(controls, request.get_ref(), "ingress-hold", Some(token))
 }
-pub fn claim_native_registry_hold(
-    controls: &NativeTestControls,
+pub fn claim_rpc_registry_hold(
+    controls: &RpcTestControls,
     request: &proto::ApplyTaskOperationsRequest,
-) -> Result<Option<crate::test_controls::NativeHoldClaim>, tonic::Status> {
+) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
     claim_batch_hold(controls, request, "registry-hold", None)
 }
 fn claim_batch_hold(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     request: &proto::ApplyTaskOperationsRequest,
     action: &str,
     token: Option<&str>,
-) -> Result<Option<crate::test_controls::NativeHoldClaim>, tonic::Status> {
+) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
     let operations = novarocks_task_codec::operation::decode_ordinary_operation_batch(
         request,
         novarocks_task_codec::TransportBudget::DEFAULT,
@@ -132,11 +132,11 @@ fn claim_batch_hold(
     }
     Ok(None)
 }
-pub fn hold_native_registry_lock(
-    mut claim: crate::test_controls::NativeHoldClaim,
+pub fn hold_rpc_registry_lock(
+    mut claim: crate::test_controls::RpcHoldClaim,
     request_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
-    let path = novarocks_failpoint::native_registry_hold_socket_path(&claim.token)
+    let path = novarocks_failpoint::registry_hold_socket_path(&claim.token)
         .map_err(tonic::Status::invalid_argument)?;
     let marker = format!(
         "NIR1 {} {} {}\n",
@@ -145,15 +145,15 @@ pub fn hold_native_registry_lock(
     hold_socket(&path, marker.as_bytes(), &mut claim, request_deadline)
         .map_err(tonic::Status::failed_precondition)
 }
-/// Holds this same admitted Native ordinary request before Worker transfer.
+/// Holds this same admitted RPC ordinary request before Worker transfer.
 /// The original RPC future retains its real permit/raw input; socket and
 /// cancellation readiness use the existing Tokio reactor without another task.
-pub async fn hold_native_ingress_ordinary_request(
-    mut claim: crate::test_controls::NativeHoldClaim,
+pub async fn hold_rpc_ingress_ordinary_request(
+    mut claim: crate::test_controls::RpcHoldClaim,
     request_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let path = novarocks_failpoint::native_ingress_hold_socket_path(&claim.token)
+    let path = novarocks_failpoint::rpc_ingress_hold_socket_path(&claim.token)
         .map_err(tonic::Status::invalid_argument)?;
     let marker = format!(
         "NIH1 {} {} {}\n",
@@ -169,30 +169,30 @@ pub async fn hold_native_ingress_ordinary_request(
     let rendezvous = async {
         let mut stream = tokio::net::UnixStream::connect(&path)
             .await
-            .map_err(|error| format!("connect Native hold runner: {error}"))?;
+            .map_err(|error| format!("connect Hold runner: {error}"))?;
         stream
             .write_all(marker.as_bytes())
             .await
-            .map_err(|error| format!("write Native hold identity: {error}"))?;
+            .map_err(|error| format!("write Hold identity: {error}"))?;
         stream.shutdown().await.map_err(|error| error.to_string())?;
         claim.record_hit()?;
         let mut release = [0_u8; 1];
         stream
             .read_exact(&mut release)
             .await
-            .map_err(|error| format!("Native hold runner read failed: {error}"))?;
+            .map_err(|error| format!("Hold runner read failed: {error}"))?;
         if release != *b"R" {
-            return Err("Native hold runner disconnected or sent an invalid release".into());
+            return Err("Hold runner disconnected or sent an invalid release".into());
         }
         Ok::<(), String>(())
     };
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(tonic::Status::failed_precondition(
-            "Native hold session closed or original deadline elapsed")),
+            "Hold session closed or original deadline elapsed")),
         result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), rendezvous) => {
             result.map_err(|_| tonic::Status::failed_precondition(
-                "Native hold session closed or original deadline elapsed"))?
+                "Hold session closed or original deadline elapsed"))?
                 .map_err(tonic::Status::failed_precondition)
         }
     }
@@ -201,7 +201,7 @@ pub async fn hold_native_ingress_ordinary_request(
 fn hold_socket(
     path: &std::path::Path,
     marker: &[u8],
-    claim: &mut crate::test_controls::NativeHoldClaim,
+    claim: &mut crate::test_controls::RpcHoldClaim,
     request_deadline: std::time::Instant,
 ) -> Result<(), String> {
     let cancellation = claim.cancellation();
@@ -218,7 +218,7 @@ fn hold_socket(
         Err(_) if !cancellation.is_active() || std::time::Instant::now() >= deadline => {
             return Ok(());
         }
-        Err(error) => return Err(format!("connect Native hold runner: {error}")),
+        Err(error) => return Err(format!("connect Hold runner: {error}")),
     };
     if !cancellation.is_active() || std::time::Instant::now() >= deadline {
         return Ok(());
@@ -230,7 +230,7 @@ fn hold_socket(
         .map_err(|error| error.to_string())?;
     stream
         .write_all(marker)
-        .map_err(|error| format!("write Native hold identity: {error}"))?;
+        .map_err(|error| format!("write Hold identity: {error}"))?;
     stream
         .shutdown(Shutdown::Write)
         .map_err(|error| error.to_string())?;
@@ -272,25 +272,25 @@ fn read_release_with_end(
             Ok(0) if allow_eof => return Ok(()),
             Ok(1) if release == *b"R" && !allow_eof => return Ok(()),
             Ok(_) => {
-                return Err("Native hold runner disconnected or sent an invalid release".into());
+                return Err("Hold runner disconnected or sent an invalid release".into());
             }
             Err(error)
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
                 ) => {}
-            Err(error) => return Err(format!("Native hold runner read failed: {error}")),
+            Err(error) => return Err(format!("Hold runner read failed: {error}")),
         }
     }
     if ended()? {
         return Ok(());
     }
-    Err("Native hold session closed or original deadline elapsed".into())
+    Err("Hold session closed or original deadline elapsed".into())
 }
 
 /// Drops the acknowledgement of one applied `EstablishParticipation`.
 pub fn establish_participation_ack_dropped(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
     outcome: OperationOutcome,
 ) -> Result<(), tonic::Status> {
@@ -328,10 +328,10 @@ pub const TASK_EXECUTION_FAILURE_DETAIL: &str =
 /// untouched and its termination is caused by the first one's failure rather
 /// than by another injection.
 pub fn task_execution_failure_injected(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     root_result: bool,
-) -> Result<Option<NativeFaultClaim>, String> {
+) -> Result<Option<RpcFaultClaim>, String> {
     let ordinary = controls.claim_task(
         QueryLifecycleFaultKind::TaskExecutionFailure,
         identity,
@@ -363,7 +363,7 @@ impl std::fmt::Display for TaskExecutionFaultFailure {
                 "runner-owned task preparation failure injected after kernel preparation",
             ),
             Self::Evidence(detail) => {
-                write!(f, "Native task execution fault evidence failed: {detail}")
+                write!(f, "Task execution fault evidence failed: {detail}")
             }
         }
     }
@@ -375,7 +375,7 @@ impl novarocks_execution_contract::failure::FailureProjection for TaskExecutionF
         FailureFact::new(
             FailureClass::Unexpected,
             FailureReason::new(
-                domain::NATIVE,
+                domain::RPC,
                 std::num::NonZeroU16::new(match self {
                     Self::Injected | Self::PreparedExitInjected => 20,
                     Self::Evidence(_) => 21,
@@ -398,7 +398,7 @@ pub(crate) fn injected_prepared_task_failure()
 }
 pub fn record_task_execution_failure(
     identity: TaskIdentity,
-    scope: &NativeFaultClaim,
+    scope: &RpcFaultClaim,
 ) -> novarocks_execution::runtime::task::ExecutionResult<()> {
     scope.record_hit().map_err(|detail| {
         novarocks_execution::runtime::task::ExecutionFailure::from_domain(
@@ -466,7 +466,7 @@ pub fn record_task_execution_failure(
 /// reserve a task in the narrow gate-open interval before this handler publishes
 /// its marker.
 pub fn arm_restart_after_establish_participation(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
 ) -> Result<(), tonic::Status> {
     let execution = participation.query_execution_id();
@@ -487,7 +487,7 @@ const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
 pub fn restart_after_establish_participation(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
     outcome: OperationOutcome,
 ) -> Result<(), tonic::Status> {
@@ -522,11 +522,11 @@ pub fn restart_after_establish_participation(
     Ok(())
 }
 
-/// The original Native RPC retains the actual Worker delivery while its
+/// The original RPC retains the actual Worker delivery while its
 /// already-applied establish waits for the runner. Idempotent replays enter
 /// the same hold; they cannot make an unacknowledged participation ControlReady.
 pub async fn restart_after_establish_participation_async(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
     outcome: OperationOutcome,
     original_deadline: std::time::Instant,
@@ -579,7 +579,7 @@ pub async fn restart_after_establish_participation_async(
 /// Wait before Task R handoff, using the same finite claim, release author and
 /// original request deadline. No spawned work outlives the original RPC.
 pub async fn wait_for_restart_after_establish_participation_async(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
     original_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
@@ -633,7 +633,7 @@ pub async fn wait_for_restart_after_establish_participation_async(
 }
 
 async fn notify_runner_of_restart_after_establish_async(
-    scope: &NativeFaultClaim,
+    scope: &RpcFaultClaim,
     original_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -663,17 +663,17 @@ async fn notify_runner_of_restart_after_establish_async(
         let mut byte = [0_u8; 1];
         match stream.read(&mut byte).await {
             Ok(0) => Ok(()),
-            Ok(_) => Err("Native restart runner sent an invalid release instead of EOF".into()),
-            Err(error) => Err(format!("Native restart runner read failed: {error}")),
+            Ok(_) => Err("backend restart runner sent an invalid release instead of EOF".into()),
+            Err(error) => Err(format!("backend restart runner read failed: {error}")),
         }
     };
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(tonic::Status::failed_precondition(
-            "Native hold session closed or original deadline elapsed")),
+            "Hold session closed or original deadline elapsed")),
         result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), rendezvous) => {
             result.map_err(|_| tonic::Status::failed_precondition(
-                "Native hold session closed or original deadline elapsed"))?
+                "Hold session closed or original deadline elapsed"))?
                 .map_err(tonic::Status::failed_precondition)
         }
     }
@@ -691,7 +691,7 @@ async fn notify_runner_of_restart_after_establish_async(
 /// parked, so it neither changes normal admission nor broadens the fault to
 /// other attempts.
 pub fn restart_after_establish_participation_holds_task_creation(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
 ) -> bool {
     controls.restart_claim(participation).is_some()
@@ -702,7 +702,7 @@ pub fn restart_after_establish_participation_holds_task_creation(
 /// hold, so the registry can call this at its linearization point without
 /// re-reading fault configuration while it owns its lock.
 pub fn wait_for_restart_after_establish_participation(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
 ) {
     if let Some(scope) = controls.restart_claim(participation) {
@@ -710,8 +710,8 @@ pub fn wait_for_restart_after_establish_participation(
     }
 }
 
-/// Native fault adapter for the Worker task-creation gate.
-pub struct RestartAfterEstablishTaskCreationGate(pub std::sync::Arc<NativeTestControls>);
+/// RPC fault adapter for the Worker task-creation gate.
+pub struct RestartAfterEstablishTaskCreationGate(pub std::sync::Arc<RpcTestControls>);
 
 impl novarocks_worker::TaskCreationGate for RestartAfterEstablishTaskCreationGate {
     fn holds_task_creation(&self, participation: ParticipationRef) -> bool {
@@ -730,7 +730,7 @@ impl novarocks_worker::TaskCreationGate for RestartAfterEstablishTaskCreationGat
 /// this thread is parked, so the wait usually ends with the process rather
 /// than with a release. The release path exists so a harness that only wants
 /// the rendezvous, without a replacement, can let the establish answer.
-fn wait_for_runner_owned_restart(scope: &NativeFaultClaim) {
+fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
     let root = scope.root();
     let release = novarocks_failpoint::trigger_path(
         root,
@@ -763,7 +763,7 @@ fn wait_for_runner_owned_restart(scope: &NativeFaultClaim) {
 /// until it has completed the restart action, whose first operation kills this
 /// process. EOF is therefore the runner's acknowledgement, without admitting
 /// another establish while the action is still pending.
-fn notify_runner_of_restart_after_establish(scope: &NativeFaultClaim) -> Result<(), tonic::Status> {
+fn notify_runner_of_restart_after_establish(scope: &RpcFaultClaim) -> Result<(), tonic::Status> {
     let path = novarocks_failpoint::restart_after_establish_rendezvous_socket_path(&scope.token)
         .map_err(|error| tonic::Status::failed_precondition(error.to_string()))?;
     let deadline = (std::time::Instant::now() + RESTART_WAIT).min(scope.cancellation().deadline());
@@ -809,7 +809,7 @@ fn notify_runner_of_restart_after_establish(scope: &NativeFaultClaim) -> Result<
 
 /// Drops the acknowledgement of one applied lease renewal.
 pub fn lease_renewal_ack_dropped(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
     outcome: OperationOutcome,
 ) -> Result<(), tonic::Status> {
@@ -835,7 +835,7 @@ pub fn lease_renewal_ack_dropped(
 /// matched without being consumed -- consuming it would let the second renewal
 /// through and keep the lease alive.
 pub fn lease_renewal_stopped(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
 ) -> Result<bool, tonic::Status> {
     let Some(scope) = match_persistent(
@@ -881,7 +881,7 @@ pub fn lease_renewal_stopped(
 /// non-terminal one must leave the token for the real terminal
 /// acknowledgement, which is the case's actual subject.
 pub fn task_update_terminal_ack_dropped(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     outcome: OperationOutcome,
     terminal_nonempty: bool,
@@ -921,7 +921,7 @@ pub fn task_update_terminal_ack_dropped(
 /// Park the same decoded Create and admitted ingress before Worker handoff.
 /// The original RPC owns this socket, finite action and absolute deadline.
 pub async fn create_task_before_worker_hold_async(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     outbound_edges: usize,
     original_deadline: std::time::Instant,
@@ -994,8 +994,8 @@ pub async fn create_task_before_worker_hold_async(
         let mut release = [0_u8; 1];
         match stream.read(&mut release).await {
             Ok(1) if release == *b"R" => Ok(()),
-            Ok(_) => Err("Native hold runner disconnected or sent an invalid release".into()),
-            Err(error) => Err(format!("Native hold runner read failed: {error}")),
+            Ok(_) => Err("Hold runner disconnected or sent an invalid release".into()),
+            Err(error) => Err(format!("Hold runner read failed: {error}")),
         }
     };
     tokio::pin!(original);
@@ -1008,7 +1008,7 @@ pub async fn create_task_before_worker_hold_async(
         }
         if !cancellation.is_active() || std::time::Instant::now() >= deadline {
             return Err(tonic::Status::failed_precondition(
-                "Native hold session closed or original deadline elapsed",
+                "Hold session closed or original deadline elapsed",
             ));
         }
         tokio::select! {
@@ -1032,7 +1032,7 @@ pub async fn create_task_before_worker_hold_async(
 /// Holds only a runner-armed exact Create before the Worker accepts it.
 /// Establishment and status subscription remain ordinary independent paths.
 pub fn create_task_before_worker_hold(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     outbound_edges: usize,
 ) -> Result<(), tonic::Status> {
@@ -1126,7 +1126,7 @@ pub fn create_task_before_worker_hold(
 }
 
 pub fn create_task_ack_dropped(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     outcome: OperationOutcome,
 ) -> Result<(), tonic::Status> {
@@ -1197,7 +1197,7 @@ const CREATE_REJECTED_AFTER_APPLY_DETAIL: &str =
 /// attached would be a wire value no owner can produce, and the frontend would
 /// refuse it for its shape instead of for its verdict.
 pub fn create_task_rejected_after_apply(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     outcome: OperationOutcome,
     encoded: &mut proto::TaskOperationReceipt,
@@ -1261,7 +1261,7 @@ pub fn create_task_rejected_after_apply(
 /// Claimed only once the applied acknowledgement is present, so a malformed or
 /// refused create leaves the arming for the create that really admitted a task.
 pub fn create_task_receipt_foreign_task(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     outcome: OperationOutcome,
     encoded: &mut proto::TaskOperationReceipt,
@@ -1333,7 +1333,7 @@ pub fn create_task_receipt_foreign_task(
 /// `task_status_subscription_dropped` already owns. A fault that cannot be
 /// claimed must not silently become that other fault.
 pub fn task_status_foreign_process(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     identity: TaskIdentity,
     encoded: &mut proto::TaskStatusStreamEvent,
 ) {
@@ -1363,7 +1363,7 @@ pub fn task_status_foreign_process(
     };
     let foreign = BackendProcessId::new_v7();
     if let Err(error) = scope.record_hit() {
-        tracing::warn!(%error,"record Native fault hit failed");
+        tracing::warn!(%error,"record Fault hit failed");
         return;
     }
     eprintln!(
@@ -1421,10 +1421,7 @@ fn wire_status_identity(
 /// The digest is the frontend's fence: `admit_terminal` refuses a publication
 /// whose digest is not the contract it declared. Corrupting it therefore has
 /// to fail the query closed rather than prune on a domain nobody declared.
-pub fn corrupt_feedback_contract_digest(
-    controls: &NativeTestControls,
-    carrier: TaskIdentity,
-) -> bool {
+pub fn corrupt_feedback_contract_digest(controls: &RpcTestControls, carrier: TaskIdentity) -> bool {
     claim_feedback_perturbation(
         controls,
         QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -1439,7 +1436,7 @@ pub fn corrupt_feedback_contract_digest(
 /// one is the fail-*open* half of the pair: an unavailable channel is a
 /// statement the frontend admits, and the split source then enumerates
 /// unpruned. Correctness may not move; only the pruning optimization may.
-pub fn force_feedback_unavailable(controls: &NativeTestControls, carrier: TaskIdentity) -> bool {
+pub fn force_feedback_unavailable(controls: &RpcTestControls, carrier: TaskIdentity) -> bool {
     claim_feedback_perturbation(
         controls,
         QueryLifecycleFaultKind::RuntimeFilterFeedbackUnavailable,
@@ -1466,10 +1463,7 @@ pub fn force_feedback_unavailable(controls: &NativeTestControls, carrier: TaskId
 /// belongs to, and the deployment epoch is exactly that fact. The fence it
 /// meets is the first check in `admit_terminal`, ahead of the pruning winner,
 /// so the query must fail closed with the winner untouched.
-pub fn forge_feedback_foreign_attempt(
-    controls: &NativeTestControls,
-    carrier: TaskIdentity,
-) -> bool {
+pub fn forge_feedback_foreign_attempt(controls: &RpcTestControls, carrier: TaskIdentity) -> bool {
     claim_feedback_perturbation(
         controls,
         QueryLifecycleFaultKind::RuntimeFilterFeedbackForeignAttempt,
@@ -1487,7 +1481,7 @@ pub fn forge_feedback_foreign_attempt(
 /// fail because a test file was wrong, but a fault that never fires must not
 /// look like one that did not reproduce.
 fn claim_feedback_perturbation(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     marker: &str,
     carrier: TaskIdentity,
@@ -1507,7 +1501,7 @@ fn claim_feedback_perturbation(
         }
     };
     if let Err(error) = scope.record_hit() {
-        tracing::warn!(%error,"record Native fault hit failed");
+        tracing::warn!(%error,"record Fault hit failed");
         return false;
     }
     eprintln!(
@@ -1531,7 +1525,7 @@ fn claim_feedback_perturbation(
 /// so the frontend's resubscription sees exactly what this stream would have
 /// carried.
 pub fn task_status_subscription_dropped(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     participation: ParticipationRef,
 ) -> Result<bool, tonic::Status> {
     let execution = participation.query_execution_id();
@@ -1560,7 +1554,7 @@ pub fn task_status_subscription_dropped(
 }
 
 fn drop_participation_ack(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     marker: &str,
     detail: &'static str,
@@ -1591,45 +1585,45 @@ fn drop_participation_ack(
 }
 
 fn match_persistent(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     execution_id: QueryExecutionId,
     process_id: BackendProcessId,
-) -> Result<Option<NativeFaultClaim>, tonic::Status> {
+) -> Result<Option<RpcFaultClaim>, tonic::Status> {
     controls
         .claim(kind, execution_id, process_id, true)
         .map_err(tonic::Status::failed_precondition)
 }
 fn claim(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     execution_id: QueryExecutionId,
     process_id: BackendProcessId,
-) -> Result<Option<NativeFaultClaim>, tonic::Status> {
+) -> Result<Option<RpcFaultClaim>, tonic::Status> {
     controls
         .claim(kind, execution_id, process_id, false)
         .map_err(tonic::Status::failed_precondition)
 }
 fn claim_by_detail(
-    controls: &NativeTestControls,
+    controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     execution_id: QueryExecutionId,
     process_id: BackendProcessId,
-) -> Result<Option<NativeFaultClaim>, String> {
+) -> Result<Option<RpcFaultClaim>, String> {
     controls.claim(kind, execution_id, process_id, false)
 }
 
-/// Parks one exact accepted preparation at its Native host boundary. The
+/// Parks one exact accepted preparation at its RPC host boundary. The
 /// Worker already owns the queued/running position and backing charge; no
 /// registry lock or RPC ingress permit is held by this rendezvous.
-pub fn hold_native_task_preparation(
-    controls: &NativeTestControls,
+pub fn hold_rpc_task_preparation(
+    controls: &RpcTestControls,
     identity: TaskIdentity,
 ) -> Result<(), String> {
     let Some(mut claim) = controls.claim_preparation_hold(identity)? else {
         return Ok(());
     };
-    let path = novarocks_failpoint::native_registry_hold_socket_path(&claim.token)?;
+    let path = novarocks_failpoint::registry_hold_socket_path(&claim.token)?;
     let execution = identity.query_execution_id();
     let marker = format!(
         "NTP1 {} {} {} {} {} {} {}\n",
@@ -1909,7 +1903,7 @@ mod tests {
                 {
                     std::thread::sleep(Duration::from_millis(2))
                 }
-                Err(error) => panic!("Native hold did not enter: {error}"),
+                Err(error) => panic!("Hold did not enter: {error}"),
             }
         }
     }
@@ -1969,7 +1963,7 @@ mod tests {
         assert!(fixture.role.scope().is_active());
     }
     #[test]
-    fn native_ordinary_hold_unblocks_when_runner_disconnects() {
+    fn rpc_ordinary_hold_unblocks_when_runner_disconnects() {
         let mut fixture = controlled("ingress-hold");
         // Keep the declared finite target token: socket namespace is private
         // to the attempted action rather than a process-global registry.
@@ -1982,14 +1976,14 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        let path = novarocks_failpoint::native_ingress_hold_socket_path(&claim.token).unwrap();
+        let path = novarocks_failpoint::rpc_ingress_hold_socket_path(&claim.token).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let worker = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(hold_native_ingress_ordinary_request(
+                .block_on(hold_rpc_ingress_ordinary_request(
                     claim,
                     Instant::now() + Duration::from_secs(5),
                 ))
@@ -2020,11 +2014,11 @@ mod tests {
     #[test]
     fn preparation_hold_unblocks_on_session_end_and_the_actual_worker_is_joined() {
         let mut fixture = controlled("preparation-hold");
-        let path = novarocks_failpoint::native_registry_hold_socket_path(&fixture.token).unwrap();
+        let path = novarocks_failpoint::registry_hold_socket_path(&fixture.token).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let identity = task(&fixture, 2);
         let controls = Arc::clone(&fixture.controls);
-        let worker = std::thread::spawn(move || hold_native_task_preparation(&controls, identity));
+        let worker = std::thread::spawn(move || hold_rpc_task_preparation(&controls, identity));
         let mut stream = accept_marker(&listener);
         let mut marker = String::new();
         stream.read_to_string(&mut marker).unwrap();
@@ -2040,7 +2034,7 @@ mod tests {
         let fixture = controlled("restart-after-establish-participation");
         let kind = QueryLifecycleFaultKind::RestartAfterEstablishParticipation;
         novarocks_failpoint::target_binding::StatementExecutionBinding::new(
-            "native-tests".into(),
+            "rpc-tests".into(),
             fixture.token.clone(),
             0,
             fixture.process,

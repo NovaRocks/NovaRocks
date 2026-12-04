@@ -18,13 +18,13 @@
 // Retained while Paimon-specific tests are suspended.
 #![cfg(any())]
 
-use novarocks_connector_paimon::domain::{
+use novarocks_paimon::domain::{
     PaimonBinaryTableStats, PaimonBucketMode, PaimonColumn, PaimonDataCompression, PaimonDataFile,
     PaimonDataFileFacts, PaimonDeletionFile, PaimonMergeEngine, PaimonReadView, PaimonRowRange,
     PaimonSplit, PaimonTable,
 };
-use novarocks_connector_paimon::schema::PaimonDataType;
-use novarocks_connector_paimon::wire::read::PaimonReadWireCodec;
+use novarocks_paimon::schema::PaimonDataType;
+use novarocks_paimon::wire::read::PaimonReadWireCodec;
 use novarocks_spi::connector::read_stack::{
     ConnectorReadSplitFacts, ConnectorSplit, ConnectorTableHandle, SchemaTableName, SplitWeight,
 };

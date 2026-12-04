@@ -15,19 +15,19 @@ use novarocks_worker::result_buffer::{
     ResultRetainedBudget,
 };
 
-pub fn native_result_writer(
+pub fn rpc_result_writer(
     retained_budget: Arc<ResultRetainedBudget>,
     root_retained_byte_cap: NonZeroUsize,
 ) -> Arc<dyn TaskResultWriter> {
-    Arc::new(NativeTaskResultWriter {
+    Arc::new(RpcTaskResultWriter {
         retained_budget,
         root_retained_byte_cap,
     })
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
-pub fn test_native_result_writer() -> Arc<dyn TaskResultWriter> {
-    native_result_writer(
+pub fn test_result_writer() -> Arc<dyn TaskResultWriter> {
+    rpc_result_writer(
         ResultRetainedBudget::new(
             NonZeroUsize::new(32 * 1024 * 1024).expect("test process result cap is nonzero"),
         ),
@@ -35,25 +35,25 @@ pub fn test_native_result_writer() -> Arc<dyn TaskResultWriter> {
     )
 }
 
-struct NativeTaskResultWriter {
+struct RpcTaskResultWriter {
     retained_budget: Arc<ResultRetainedBudget>,
     root_retained_byte_cap: NonZeroUsize,
 }
 
-impl TaskResultWriter for NativeTaskResultWriter {
+impl TaskResultWriter for RpcTaskResultWriter {
     fn open(&self, spec: ResultWriteSpec) -> Result<Arc<dyn TaskResultSession>, TaskIoError> {
         if !spec.is_typed() {
             return Err(TaskIoError::new(
                 TaskIoOperation::ResultOpen,
                 TaskIoErrorKind::RemoteRejected,
-                "native task result stream requires typed Arrow IPC",
+                "task result stream requires typed Arrow IPC",
             ));
         }
         let identity = spec.task_identity().ok_or_else(|| {
             TaskIoError::new(
                 TaskIoOperation::ResultOpen,
                 TaskIoErrorKind::InvalidResponse,
-                "native result stream requires a complete task identity",
+                "result stream requires a complete task identity",
             )
         })?;
         let work = match spec.governed_work() {
@@ -61,7 +61,7 @@ impl TaskResultWriter for NativeTaskResultWriter {
                 return Err(TaskIoError::new(
                     TaskIoOperation::ResultOpen,
                     TaskIoErrorKind::InvalidResponse,
-                    "native result stream Work belongs to another query attempt",
+                    "result stream Work belongs to another query attempt",
                 ));
             }
             Some((_, account)) => Some(account.clone()),
@@ -82,19 +82,19 @@ impl TaskResultWriter for NativeTaskResultWriter {
                 error,
             )
         })?;
-        Ok(Arc::new(NativeTaskResultSession {
+        Ok(Arc::new(RpcTaskResultSession {
             handle,
             root_retained_byte_cap: self.root_retained_byte_cap,
         }))
     }
 }
 
-struct NativeTaskResultSession {
+struct RpcTaskResultSession {
     handle: ResultBufferWriteObligation,
     root_retained_byte_cap: NonZeroUsize,
 }
 
-impl TaskResultSession for NativeTaskResultSession {
+impl TaskResultSession for RpcTaskResultSession {
     fn reservation_bytes(
         &self,
         input: novarocks_execution::runtime::task::io::ResultInputMetadata,
@@ -172,7 +172,7 @@ impl TaskResultSession for NativeTaskResultSession {
     }
 }
 
-impl NativeTaskResultSession {
+impl RpcTaskResultSession {
     fn encode_and_publish(
         &self,
         chunk: novarocks_execution::exec::chunk::Chunk,
@@ -303,29 +303,29 @@ mod tests {
     -> Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory> {
         novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("native result fixture"),
+            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("result fixture"),
             Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap()
     }
 
     #[test]
-    fn native_result_writer_rejects_a_stream_without_task_identity() {
-        let result = test_native_result_writer().open(ResultWriteSpec::new(
+    fn rpc_result_writer_rejects_a_stream_without_task_identity() {
+        let result = test_result_writer().open(ResultWriteSpec::new(
             novarocks_types::UniqueId::new(1, 2),
             ResultPresentation::ArrowIpc,
             None,
             true,
         ));
         let Err(error) = result else {
-            panic!("native result ownership requires the complete task identity");
+            panic!("result ownership requires the complete task identity");
         };
         assert_eq!(error.kind(), TaskIoErrorKind::InvalidResponse);
     }
 
     #[test]
-    fn native_result_writer_rejects_untyped_task_compatibility_path() {
+    fn result_writer_rejects_untyped_task_compatibility_path() {
         let identity = task_identity(811);
-        let result = test_native_result_writer().open(
+        let result = test_result_writer().open(
             ResultWriteSpec::new(
                 UniqueId::new(811, 1),
                 ResultPresentation::ArrowIpc,
@@ -335,7 +335,7 @@ mod tests {
             .with_task_identity(identity),
         );
         let Err(error) = result else {
-            panic!("native task results must use the bounded typed path");
+            panic!("task results must use the bounded typed path");
         };
         assert_eq!(error.kind(), TaskIoErrorKind::RemoteRejected);
     }
@@ -357,7 +357,7 @@ mod tests {
             .expect("joint cap fits usize");
         let too_small = NonZeroUsize::new(joint_cap - 1).expect("nonzero joint cap");
         let identity = task_identity(812);
-        let session = native_result_writer(ResultRetainedBudget::new(too_small), too_small)
+        let session = rpc_result_writer(ResultRetainedBudget::new(too_small), too_small)
             .open(
                 ResultWriteSpec::new(
                     UniqueId::new(812, 1),
@@ -473,7 +473,7 @@ mod tests {
         .unwrap();
         let capacity = NonZeroUsize::new(1024 * 1024).unwrap();
         let identity = task_identity(813);
-        let session = native_result_writer(ResultRetainedBudget::new(capacity), capacity)
+        let session = rpc_result_writer(ResultRetainedBudget::new(capacity), capacity)
             .open(
                 ResultWriteSpec::new(
                     UniqueId::new(813, 1),
@@ -646,7 +646,7 @@ mod tests {
             cap: NonZeroUsize,
         ) -> (TaskIdentity, Arc<dyn TaskResultSession>) {
             let identity = task_identity(seed);
-            let session = native_result_writer(budget, cap)
+            let session = rpc_result_writer(budget, cap)
                 .open(
                     ResultWriteSpec::new(
                         UniqueId::new(i64::from(seed), 1),
@@ -672,11 +672,11 @@ mod tests {
             ));
         }
         #[tokio::test]
-        async fn native_bounded_result_first_real_header_refusal_keeps_cause_credit_and_no_tail() {
+        async fn rpc_bounded_result_first_real_header_refusal_keeps_cause_credit_and_no_tail() {
             let cap = NonZeroUsize::new(1024 * 1024).unwrap();
             let budget = ResultRetainedBudget::new(cap);
             let (identity, session) = open(1801, budget.clone(), cap);
-            let tracker = MemTracker::new_root("native bounded header refusal");
+            let tracker = MemTracker::new_root("bounded header refusal");
             let inner = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
                 tracker.clone(), Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
@@ -748,7 +748,7 @@ mod tests {
             }
         }
         #[tokio::test]
-        async fn native_bounded_result_original_control_refusal_is_not_io_or_publication() {
+        async fn rpc_bounded_result_original_control_refusal_is_not_io_or_publication() {
             let cap = NonZeroUsize::new(1024 * 1024).unwrap();
             let budget = ResultRetainedBudget::new(cap);
             let (identity, session) = open(1802, budget.clone(), cap);
@@ -833,7 +833,7 @@ mod tests {
             }
         }
         #[tokio::test]
-        async fn native_bounded_result_original_pipeline_caller_is_not_wire_io() {
+        async fn rpc_bounded_result_original_pipeline_caller_is_not_wire_io() {
             let cap = NonZeroUsize::new(1024 * 1024).unwrap();
             let budget = ResultRetainedBudget::new(cap);
             let (identity, session) = open(1803, budget.clone(), cap);

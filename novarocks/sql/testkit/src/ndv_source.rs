@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Actual SQL author probe for the native NDV HAVING first blocker.
+//! Actual SQL author probe for the NDV HAVING first blocker.
 use arrow::datatypes::DataType;
 use arrow::datatypes::{Field, Schema};
 use novarocks_physical_plan::{

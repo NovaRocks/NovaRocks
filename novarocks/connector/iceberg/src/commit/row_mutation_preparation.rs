@@ -1574,7 +1574,7 @@ mod tests {
     #[test]
     fn mor_preparation_denials_preserve_their_typed_admission_facts() {
         use crate::iceberg::spec::VariantType;
-        use novarocks_failure_contract::{FailureClass, FailureProjection, domain};
+        use novarocks_failure_types::{FailureClass, FailureProjection, domain};
 
         let invalid_identity = (
             ConnectorErrorKind::InvalidRequest,

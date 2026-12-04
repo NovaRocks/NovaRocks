@@ -79,11 +79,11 @@ Trino `updateType` 为 `ALTER TABLE EXECUTE`，不填 `updateCount`；客户端�
 成功生成的 `replace` 快照从父链继承最近的统计登记，Puffin 副本保留 blob 原始来源。
 旧快照过期与物理回收各自取证。见 [ADR-0251](../../adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
 
-实现入口为 `novarocks/frontend-application/src/query_execution/maintenance/rewrite_job/direct.rs`，
-共享业务算法在 `novarocks/table-maintenance/src/product.rs`，Iceberg 选择与提交在
+实现入口为 `novarocks/server/frontend/src/query_execution/maintenance/rewrite_job/direct.rs`，
+共享业务算法在 `novarocks/maintenance/tables/src/product.rs`，Iceberg 选择与提交在
 `novarocks/connector/iceberg/src/distributed_rewrite/` 和
 `novarocks/connector/iceberg/src/commit/selected_rewrite.rs`。
-这些入口不构成全工作区或原生验收完成证明。
+这些入口不构成全工作区或分布式验收完成证明。
 
 任意 `WHERE` 尚未开放。`sorted_by` 返回 `NOT_SUPPORTED`，恢复条件是支持按指定 sort order 写出。
 
@@ -229,7 +229,7 @@ executor。普通 Full 可取消等待，不另起 pool 或把整个维护流程
 不因仍保留上段结果就继续占已退出的计算位置。buffer 复制/扩容前授权 old+new 的实际并存峰，
 最后实际 alias 退出才退款；转移原件不重复收费。当前保留量加下一段所需空间超过原预算，且只能
 等自己释放时，明确 typed Resource 拒绝，不丢弃 union、不逐段清零，也不隐含 spill。
-Client 返回结果仍使用原 Client window。物理 CPU、Blocking 队列与 Native transport 各沿原配置
+Client 返回结果仍使用原 Client window。物理 CPU、Blocking 队列与 RPC transport 各沿原配置
 背压，不能由结果窗口数推导 worker 数，也不新增每依赖域 cleanup 配额或最低线程公式。
 
 共享 executor 的全部 worker 永久阻塞时，其它业务与结算也可能等待到各自原期限；本文不承诺

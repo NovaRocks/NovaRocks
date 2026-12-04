@@ -25,7 +25,7 @@ use arrow::{
 use novarocks_expression::{
     CompiledExpressionInstance, EvaluationInput, testkit::PassThroughCallHost,
 };
-use novarocks_expression_contract::ExprKind;
+use novarocks_expression_types::ExprKind;
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection,

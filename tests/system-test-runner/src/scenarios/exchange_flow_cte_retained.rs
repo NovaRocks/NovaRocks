@@ -163,7 +163,7 @@ impl Scenario for RetainedCase {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        ensure!(cluster_size == 3, "retained CTE requires native 1FE+3BE");
+        ensure!(cluster_size == 3, "retained CTE requires 1FE+3BE");
         let observations: Vec<_> = (0..cluster_size)
             .flat_map(|index| {
                 [
@@ -200,7 +200,7 @@ impl Scenario for RetainedCase {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         context.recheck_live_process_launch_identities()?;
-        let fault = context.handle().native_exchange_fault(0)?;
+        let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
         seed_retained_table(context, self.case)?;
         await_resource_convergence(context, &baseline, "retained CTE private seed")?;
@@ -495,7 +495,7 @@ fn bind_retained_candidate(
     let destination = stream.destination();
     let original_execution = execution_marker(&candidate);
     let edge = novarocks_execution_contract::ExchangeEdgeId::from_physical_ordinal(probe.edge)
-        .context("frozen probe has no native edge identity")?;
+        .context("frozen probe has no exchange edge identity")?;
     let original_destination_stage = format!(
         "destination_task={}/stage-{}/",
         destination.query_execution_id().query_id(),
@@ -889,7 +889,7 @@ impl RetainedCase {
             .iter()
             .map(|snapshot| snapshot.stream_window)
             .max()
-            .context("no native receive window in the unheld control")?;
+            .context("no exchange receive window in the unheld control")?;
         retain(
             context,
             "cte-retained-low-limit-unheld-lanes.json",
@@ -953,7 +953,7 @@ impl RetainedCase {
                         && attempt.peer_cancelled
                         && attempt.stream_future_exited_at_millis.is_some()
                 }),
-            "low Work rejection did not exit its original held native stream"
+            "low Work rejection did not exit its original held exchange stream"
         );
         retain(
             context,
@@ -983,12 +983,12 @@ struct UnheldCommitment {
     work: Vec<WorkRetirement>,
 }
 
-/// The scoped Native statement binding remains available after the query exits.
+/// The scoped statement binding remains available after the query exits.
 fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<UnheldCommitment> {
     let mut max_queued = None;
     let mut work = Vec::new();
     for index in 0..context.handle().be_count() {
-        let Some(binding) = context.handle().selected_native_observation_binding(
+        let Some(binding) = context.handle().selected_execution_observation_binding(
             index,
             ObservationAction::ExchangeSnapshot.as_str(),
             &job.selected.token,

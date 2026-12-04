@@ -21,7 +21,7 @@
 //! may render those facts as metrics, markers, or result-buffer effects, but
 //! it must not decide a second lifecycle verdict while doing so.  These ports
 //! make that one-way relationship explicit without giving the Worker a
-//! dependency on a Backend runtime or Native adapter.
+//! dependency on a Backend runtime or RPC adapter.
 
 use std::sync::Arc;
 

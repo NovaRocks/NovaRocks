@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use novarocks_config_value::{parse_boolean, parse_enum};
 use novarocks_connector_contract::{CatalogHandle, ConnectorInstanceId};
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_iceberg::catalog_config::{
     IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
     IcebergEcsStorageScopes, IcebergRestCredentialOrigins, IcebergSensitiveTemplateSegment,
     PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
@@ -437,7 +437,7 @@ fn definition_value<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_iceberg::catalog_config::IcebergCatalogKind;
+    use novarocks_iceberg::catalog_config::IcebergCatalogKind;
     use novarocks_types::ClusterRole;
 
     use crate::deployment_config::RuntimeState;

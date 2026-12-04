@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native runtime-filter install decoder.
+//! RPC runtime-filter install decoder.
 //!
-//! Core carries an opaque contribution DTO. This module is the only native
+//! Core carries an opaque contribution DTO. This module is the only RPC
 //! boundary that interprets its lifecycle/install/routing semantics and builds
 //! the participant-local install consumed by the Worker service.
 
@@ -31,11 +31,11 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterLateApplyGranularity, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
     RuntimeFilterProducerKind, RuntimeFilterReduction, contribution,
 };
+use novarocks_proto::{common, filter, plan};
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_proto_codec::lifecycle::RuntimeFilterContribution;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::{common, filter, plan};
 use novarocks_types::{BackendProcessId, UniqueId};
 
 use novarocks_worker::runtime_filter::domain::{
@@ -77,23 +77,23 @@ pub struct DecodedRuntimeFilterContribution {
 
 type CodecResult<T> = Result<T, ProtocolError>;
 
-use crate::native_type_construction::{NativeTypeConstruction, NativeTypeConstructionError};
-use crate::native_type_decode::{
-    NativeTypeDecodeError, NativeTypeDecodeResources, NativeTypeTableDecoder, clone_type,
-    decode_type_owner, resolve_type,
+use crate::type_construction::{TypeConstruction, TypeConstructionError};
+use crate::type_decode::{
+    TypeDecodeError, TypeDecodeResources, TypeTableDecoder, clone_type, decode_type_owner,
+    resolve_type,
 };
 use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::alloc::Layout;
 
-type NativeResult<T> = Result<T, NativeTypeDecodeError>;
+type RpcResult<T> = Result<T, TypeDecodeError>;
 enum InstallTypeMode<'borrow, 'creator> {
-    Strong(&'borrow mut NativeTypeDecodeResources<'creator>),
+    Strong(&'borrow mut TypeDecodeResources<'creator>),
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
 fn with_fixture_resources<T>(
-    operation: impl FnOnce(&mut NativeTypeDecodeResources<'_>) -> NativeResult<T>,
-) -> NativeResult<T> {
+    operation: impl FnOnce(&mut TypeDecodeResources<'_>) -> RpcResult<T>,
+) -> RpcResult<T> {
     struct Control;
     impl novarocks_type_contract::PureCompileControl for Control {
         fn checkpoint(
@@ -106,17 +106,17 @@ fn with_fixture_resources<T>(
     }
     let tracker =
         novarocks_execution::runtime::mem_tracker::MemTracker::new_root("runtime-filter fixture");
-    let creation = NativeTypeConstruction::try_with_control(tracker, &Control)?;
-    let mut resources = NativeTypeDecodeResources::try_new(&creation)?;
+    let creation = TypeConstruction::try_with_control(tracker, &Control)?;
+    let mut resources = TypeDecodeResources::try_new(&creation)?;
     let result = operation(&mut resources)?;
     resources.finish()?;
     Ok(result)
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
-fn fixture_protocol(error: NativeTypeDecodeError) -> ProtocolError {
+fn fixture_protocol(error: TypeDecodeError) -> ProtocolError {
     match error {
-        NativeTypeDecodeError::Protocol(error) => error,
+        TypeDecodeError::Protocol(error) => error,
         error => contract_invalid(FieldPath::root("runtime_filter"), error.to_string()),
     }
 }
@@ -153,7 +153,7 @@ pub fn decode_runtime_filter_contribution(
             install: decoded.install,
         })
     })
-    .map_err(|error: NativeTypeDecodeError| {
+    .map_err(|error: TypeDecodeError| {
         RuntimeFilterContractError::invalid_contract(error.to_string())
     })
 }
@@ -162,10 +162,10 @@ pub fn decode_runtime_filter_contribution(
 /// lifecycle manifest is cloned before the actual BE construction observer.
 pub(crate) fn decode_runtime_filter_contribution_with_type_creator(
     execution_id: QueryExecutionId,
-    contribution: &novarocks_proto_models::novarocks::RuntimeFilterContribution,
-    creator: &NativeTypeConstruction<'_>,
-) -> NativeResult<DecodedRuntimeFilterContribution> {
-    let mut resources = NativeTypeDecodeResources::try_new(creator)?;
+    contribution: &novarocks_proto::novarocks::RuntimeFilterContribution,
+    creator: &TypeConstruction<'_>,
+) -> RpcResult<DecodedRuntimeFilterContribution> {
+    let mut resources = TypeDecodeResources::try_new(creator)?;
     let decoded = decode_participant_parts(
         UniqueId::new(
             execution_id.query_id().high(),
@@ -201,10 +201,12 @@ fn contract_inconsistent(path: FieldPath, detail: impl Into<String>) -> Protocol
 }
 
 fn contract_digest32(binding_id: u32, field: &str, bytes: &[u8]) -> Result<[u8; 32], String> {
-    bytes.try_into().map_err(|_| format!(
-        "native runtime-filter binding_id={binding_id} {field} must be exactly 32 bytes, got {}",
-        bytes.len()
-    ))
+    bytes.try_into().map_err(|_| {
+        format!(
+            "runtime-filter binding_id={binding_id} {field} must be exactly 32 bytes, got {}",
+            bytes.len()
+        )
+    })
 }
 
 #[derive(Clone)]
@@ -226,12 +228,12 @@ fn decode_runtime_filter_logical_domain_and_reduction(
     wire_reduction: Option<&plan::RuntimeFilterReductionContract>,
     path: FieldPath,
     mode: &mut InstallTypeMode<'_, '_>,
-) -> NativeResult<DecodedChannelContract> {
+) -> RpcResult<DecodedChannelContract> {
     let InstallTypeMode::Strong(resources) = mode;
     resources
         .work
         .step()
-        .map_err(NativeTypeConstructionError::Control)?;
+        .map_err(TypeConstructionError::Control)?;
     let wire_contract = wire_contract.ok_or_else(|| {
         contract_missing(
             path.clone().field("contract"),
@@ -260,8 +262,8 @@ pub(crate) fn decode_typed_contract_domain(
     wire_contract: &plan::RuntimeFilterContract,
     outer: Option<&common::TypeDesc>,
     path: FieldPath,
-    resources: &mut NativeTypeDecodeResources<'_>,
-) -> NativeResult<RuntimeFilterExecutionContract> {
+    resources: &mut TypeDecodeResources<'_>,
+) -> RpcResult<RuntimeFilterExecutionContract> {
     let domain_path = path.clone().field("contract").field("logical_domain");
     let domain = wire_contract.logical_domain.as_ref().ok_or_else(|| {
         contract_missing(
@@ -294,7 +296,7 @@ pub(crate) fn decode_typed_contract_domain(
         resources,
     )?;
     // The deployment's redundant reference must resolve in this same owner.
-    let mut decoder = NativeTypeTableDecoder {
+    let mut decoder = TypeTableDecoder {
         types: &types,
         resources,
     };
@@ -397,21 +399,20 @@ fn decode_contract(
             value: &complete,
         }];
         let mut work = CompileCheckpoints::try_new(resources.creation, CompilePhase::Encode)
-            .map_err(NativeTypeConstructionError::Control)?;
+            .map_err(TypeConstructionError::Control)?;
         let limits = ExecutionTypeTableLimits::for_validated_root_count(roots.len())
-            .map_err(NativeTypeConstructionError::Control)?;
+            .map_err(TypeConstructionError::Control)?;
         let wire = ExecutionTypeTableBuilder::new(&roots)
             .encode_observed(
                 limits,
                 &mut |layout| resources.creation.request(layout),
                 &mut work,
             )
-            .map_err(|cause| crate::native_type_decode::table_failure(cause, path.clone()))?
+            .map_err(|cause| crate::type_decode::table_failure(cause, path.clone()))?
             .into_wire();
-        work.finish()
-            .map_err(NativeTypeConstructionError::Control)?;
+        work.finish().map_err(TypeConstructionError::Control)?;
         let owner = decode_type_owner(&wire, path.clone(), resources)?;
-        let mut decoder = NativeTypeTableDecoder {
+        let mut decoder = TypeTableDecoder {
             types: &owner.execution,
             resources,
         };
@@ -433,18 +434,18 @@ fn decode_contract_with_types(
     complete_type: &novarocks_functions::FunctionValueType,
     wire: Option<&plan::RuntimeFilterContract>,
     path: FieldPath,
-    decoder: &mut NativeTypeTableDecoder<'_, '_, '_>,
-) -> NativeResult<RuntimeFilterExecutionContract> {
+    decoder: &mut TypeTableDecoder<'_, '_, '_>,
+) -> RpcResult<RuntimeFilterExecutionContract> {
     let wire = wire.ok_or_else(|| {
         contract_missing(
             path.clone(),
-            format!("native runtime-filter binding_id={binding_id} contract_missing contract"),
+            format!("runtime filter binding_id={binding_id} contract_missing contract"),
         )
     })?;
     let kind = wire.kind.as_ref().ok_or_else(|| {
         contract_missing(
             path.clone().field("kind"),
-            format!("native runtime-filter binding_id={binding_id} contract_missing contract kind"),
+            format!("runtime filter binding_id={binding_id} contract_missing contract kind"),
         )
     })?;
     match kind {
@@ -464,9 +465,9 @@ fn decode_contract_with_types(
                 let resources = &mut *decoder.resources;
                 let source = clone_type(source, resources)?;
                 let scope = resources.creation.begin_scope()?;
-                novarocks_execution::runtime_filter::RuntimeFilterMembershipSchema::new_value_typed_with_storage_observed::<NativeTypeDecodeError>(
+                novarocks_execution::runtime_filter::RuntimeFilterMembershipSchema::new_value_typed_with_storage_observed::<TypeDecodeError>(
                     source, semantics, scope.storage_lifetime(), |layout| scope.request_layout(layout).map_err(Into::into),
-                    |units| { for _ in 0..units { resources.work.step().map_err(NativeTypeConstructionError::Control)?; } Ok(()) },
+                    |units| { for _ in 0..units { resources.work.step().map_err(TypeConstructionError::Control)?; } Ok(()) },
                 )?
             };
             Ok(RuntimeFilterExecutionContract::Membership(schema))
@@ -477,7 +478,7 @@ fn decode_contract_with_types(
                 return Err(contract_invalid(
                     path.clone().field("keys"),
                     format!(
-                        "native runtime-filter binding_id={binding_id} ordered contract must contain exactly one key, got {}",
+                        "runtime filter binding_id={binding_id} ordered contract must contain exactly one key, got {}",
                         ordered.keys.len()
                     ),
                 ).into());
@@ -486,7 +487,7 @@ fn decode_contract_with_types(
                 let resources = &mut *decoder.resources;
                 resources.request(
                     Layout::array::<contribution::RuntimeOrderKey>(ordered.keys.len()).map_err(
-                        |_| NativeTypeConstructionError::Resource(LayoutResourceError::Arithmetic),
+                        |_| TypeConstructionError::Resource(LayoutResourceError::Arithmetic),
                     )?,
                 )?;
             }
@@ -497,7 +498,7 @@ fn decode_contract_with_types(
                     contract_missing(
                         key_path.clone().field("type"),
                         format!(
-                            "native runtime-filter binding_id={binding_id} ordered key type contract_missing"
+                            "runtime filter binding_id={binding_id} ordered key type contract_missing"
                         ),
                     )
                 })?;
@@ -515,7 +516,7 @@ fn decode_contract_with_types(
                             key_path.clone().field("direction"),
                             ProtocolErrorKind::InvalidEnum,
                             format!(
-                                "native runtime-filter binding_id={binding_id} contract_invalid sort direction={}",
+                                "runtime filter binding_id={binding_id} contract_invalid sort direction={}",
                                 key.direction
                             ),
                         ).into());
@@ -533,7 +534,7 @@ fn decode_contract_with_types(
                             key_path.field("null_order"),
                             ProtocolErrorKind::InvalidEnum,
                             format!(
-                                "native runtime-filter binding_id={binding_id} contract_invalid null order={}",
+                                "runtime filter binding_id={binding_id} contract_invalid null order={}",
                                 key.null_order
                             ),
                         ).into());
@@ -566,7 +567,7 @@ fn decode_contract_with_types(
                 return Err(contract_inconsistent(
                     path.clone().field("keys").index(0).field("type"),
                     format!(
-                        "native runtime-filter binding_id={binding_id} ordered key type {:?} does not match expression type {:?}",
+                        "runtime filter binding_id={binding_id} ordered key type {:?} does not match expression type {:?}",
                         keys[0].data_type(),
                         expression_type
                     ),
@@ -595,15 +596,15 @@ fn decode_contract_with_types(
                             resources
                                 .work
                                 .flush()
-                                .map_err(NativeTypeConstructionError::Control)
-                                .map_err(NativeTypeDecodeError::from)
+                                .map_err(TypeConstructionError::Control)
+                                .map_err(TypeDecodeError::from)
                         } else {
                             for _ in 0..units {
                                 resources
                                     .work
                                     .step()
-                                    .map_err(NativeTypeConstructionError::Control)
-                                    .map_err(NativeTypeDecodeError::from)?;
+                                    .map_err(TypeConstructionError::Control)
+                                    .map_err(TypeDecodeError::from)?;
                             }
                             Ok(())
                         }
@@ -614,13 +615,13 @@ fn decode_contract_with_types(
                     contract_invalid(
                         path.clone(),
                         format!(
-                            "native runtime-filter binding_id={binding_id} ordered contract is noncanonical: {cause:?}"
+                            "runtime filter binding_id={binding_id} ordered contract is noncanonical: {cause:?}"
                         ),
                     )
                     .into()
                 }
                 contribution::RuntimeOrderContractValidationFailure::Schema(cause) => {
-                    NativeTypeDecodeError::from_domain(path.clone(), cause)
+                    TypeDecodeError::from_domain(path.clone(), cause)
                 }
                 contribution::RuntimeOrderContractValidationFailure::Work(cause) => cause,
             })?;
@@ -628,7 +629,7 @@ fn decode_contract_with_types(
                 let resources = &mut *decoder.resources;
                 resources.request(
                     arc_layout(Layout::new::<contribution::RuntimeOrderContract>())
-                        .map_err(NativeTypeConstructionError::Resource)?,
+                        .map_err(TypeConstructionError::Resource)?,
                 )?;
             }
             Ok(RuntimeFilterExecutionContract::Ordered(
@@ -652,17 +653,13 @@ fn decode_reduction(
     let wire = wire.ok_or_else(|| {
         contract_missing(
             path.clone(),
-            format!(
-                "native runtime-filter binding_id={binding_id} contract_missing reduction contract"
-            ),
+            format!("runtime filter binding_id={binding_id} contract_missing reduction contract"),
         )
     })?;
     let kind = wire.kind.as_ref().ok_or_else(|| {
         contract_missing(
             path.clone().field("kind"),
-            format!(
-                "native runtime-filter binding_id={binding_id} contract_missing reduction kind"
-            ),
+            format!("runtime filter binding_id={binding_id} contract_missing reduction kind"),
         )
     })?;
     match kind {
@@ -688,9 +685,7 @@ fn decode_reduction(
         | plan::runtime_filter_reduction_contract::Kind::TightenOrderedBound(false) => {
             Err(contract_invalid(
                 path.field("kind"),
-                format!(
-                    "native runtime-filter binding_id={binding_id} reduction marker must be true"
-                ),
+                format!("runtime filter binding_id={binding_id} reduction marker must be true"),
             ))
         }
         plan::runtime_filter_reduction_contract::Kind::MergeTopkSummary(topk) => {
@@ -698,7 +693,7 @@ fn decode_reduction(
             if topk.k == 0 {
                 return Err(contract_invalid(
                     topk_path.clone().field("k"),
-                    format!("native runtime-filter binding_id={binding_id} TopK K must be nonzero"),
+                    format!("runtime filter binding_id={binding_id} TopK K must be nonzero"),
                 ));
             }
             let digest =
@@ -710,16 +705,14 @@ fn decode_reduction(
                 return Err(contract_inconsistent(
                     topk_path.clone(),
                     format!(
-                        "native runtime-filter binding_id={binding_id} TopK reduction requires ordered contract"
+                        "runtime filter binding_id={binding_id} TopK reduction requires ordered contract"
                     ),
                 ));
             };
             if order.digest() != digest {
                 return Err(contract_inconsistent(
                     topk_path.field("contract_digest"),
-                    format!(
-                        "native runtime-filter binding_id={binding_id} TopK contract digest mismatch"
-                    ),
+                    format!("runtime filter binding_id={binding_id} TopK contract digest mismatch"),
                 ));
             }
             Ok(RuntimeFilterReduction::MergeTopKSummary {
@@ -914,14 +907,14 @@ fn decode_participant_parts(
     lifecycle: Option<&filter::RuntimeFilterQueryLifecycleOptions>,
     install: Option<&filter::RuntimeFilterParticipantInstall>,
     mode: &mut InstallTypeMode<'_, '_>,
-) -> NativeResult<DecodedRuntimeFilterParticipantInstall> {
+) -> RpcResult<DecodedRuntimeFilterParticipantInstall> {
     let root = FieldPath::root("install_runtime_filter_deployment_request");
     {
         let InstallTypeMode::Strong(resources) = mode;
         resources
             .work
             .step()
-            .map_err(NativeTypeConstructionError::Control)?;
+            .map_err(TypeConstructionError::Control)?;
     }
     reject_zero(
         deployment_epoch,
@@ -963,7 +956,7 @@ fn decode_install(
     local_participant_id: u32,
     path: FieldPath,
     mode: &mut InstallTypeMode<'_, '_>,
-) -> NativeResult<BackendParticipantInstall> {
+) -> RpcResult<BackendParticipantInstall> {
     let mut channels = BTreeMap::new();
     let mut binding_ids = BTreeSet::new();
     let mut consumer_route_ids = BTreeSet::new();
@@ -1028,7 +1021,7 @@ fn decode_core_channel(
     participant: BackendParticipantIdentity,
     path: FieldPath,
     mode: &mut InstallTypeMode<'_, '_>,
-) -> NativeResult<BackendChannelInstall> {
+) -> RpcResult<BackendChannelInstall> {
     reject_zero(
         u64::from(wire.channel_id),
         path.clone().field("channel_id"),
@@ -2098,11 +2091,11 @@ mod tests {
         decode_contract, decode_route_peer, decode_runtime_filter_contribution,
         validate_participant_install,
     };
+    use novarocks_proto::{filter, novarocks as proto_novarocks, plan};
     use novarocks_proto_codec::{
         FieldPath, ProtocolErrorKind,
         lifecycle::{AttemptId, QueryExecutionId, RuntimeFilterContribution},
     };
-    use novarocks_proto_models::{filter, novarocks as proto_novarocks, plan};
     use novarocks_types::QueryId;
     use novarocks_worker::{
         RuntimeFilterContractError, RuntimeFilterContractErrorCode,
@@ -2434,7 +2427,7 @@ mod tests {
 #[cfg(test)]
 mod typed_domain_creation_tests {
     mod canonical_backing_owner_tests {
-        use crate::native_type_construction::NativeTypeFactory;
+        use crate::type_construction::TypeFactory;
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/runtime_filter_install/canonical_backing_owner_tests.rs"
@@ -2488,8 +2481,8 @@ mod typed_domain_creation_tests {
     fn creator(
         tracker: Arc<MemTracker>,
         control: &crate::backend_test_support::PureConnectorCompileControl,
-    ) -> NativeTypeConstruction<'_> {
-        NativeTypeConstruction::try_with_control(tracker, control).unwrap()
+    ) -> TypeConstruction<'_> {
+        TypeConstruction::try_with_control(tracker, control).unwrap()
     }
     #[test]
     fn independently_decoded_runtime_filter_domain_retains_actual_creator_until_last_binding_reference()
@@ -2506,7 +2499,7 @@ mod typed_domain_creation_tests {
         let stop = ConnectorStopOwner::new();
         let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
-        let mut resources = NativeTypeDecodeResources::try_new(&creation).unwrap();
+        let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         let decoded = decode_typed_contract_domain(
             7,
             &wire,
@@ -2522,10 +2515,9 @@ mod typed_domain_creation_tests {
         drop(decoded);
         drop(creation);
         drop(wire);
-        let own = 2
-            * crate::native_type_construction::NativeTypeScope::reservation_allocation_layout()
-                .unwrap()
-                .size()
+        let own = 2 * crate::type_construction::TypeScope::reservation_allocation_layout()
+            .unwrap()
+            .size()
             + novarocks_type_contract::ValueTypeRef::storage_allocation_layout()
                 .unwrap()
                 .size()
@@ -2557,7 +2549,7 @@ mod typed_domain_creation_tests {
             let stop = ConnectorStopOwner::new();
             let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
             let creation = creator(tracker, &control);
-            let mut resources = NativeTypeDecodeResources::try_new(&creation).unwrap();
+            let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
             let error = decode_typed_contract_domain(
                 1,
                 &wire,
@@ -2573,8 +2565,8 @@ mod typed_domain_creation_tests {
     #[test]
     fn runtime_filter_scoped_shared_child_releases_unused_names_layouts_and_namespace_scratch() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_proto_models::arrow_type::arrow_physical_type::Kind as PhysicalKind;
-        use novarocks_proto_models::value_type::logical_type_definition::Kind as LogicalKind;
+        use novarocks_proto::arrow_type::arrow_physical_type::Kind as PhysicalKind;
+        use novarocks_proto::value_type::logical_type_definition::Kind as LogicalKind;
         let source = FunctionValueType::new(DataType::Int64, false);
         let unused = FunctionValueType::new(
             DataType::Struct(
@@ -2644,7 +2636,7 @@ mod typed_domain_creation_tests {
         let stop = ConnectorStopOwner::new();
         let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
-        let mut resources = NativeTypeDecodeResources::try_new(&creation).unwrap();
+        let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         let contract = decode_typed_contract_domain(
             7,
             &wire,
@@ -2659,7 +2651,7 @@ mod typed_domain_creation_tests {
         drop(creation);
         drop(stop);
         drop(wire);
-        let own = crate::native_type_construction::NativeTypeScope::reservation_allocation_layout()
+        let own = crate::type_construction::TypeScope::reservation_allocation_layout()
             .unwrap()
             .size()
             + novarocks_type_contract::ValueTypeRef::storage_allocation_layout()
@@ -2682,7 +2674,7 @@ mod typed_domain_creation_tests {
         let stop = ConnectorStopOwner::new();
         let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
-        let mut resources = NativeTypeDecodeResources::try_new(&creation).unwrap();
+        let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         let contract = decode_typed_contract_domain(
             7,
             &wire,

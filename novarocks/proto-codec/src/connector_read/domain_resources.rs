@@ -21,7 +21,7 @@
 
 use super::predicate::{decode_domain, encode_domain};
 use crate::{FieldPath, FieldPathSegment, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::connector_read as dto;
+use novarocks_proto::connector_read as dto;
 use novarocks_spi::connector::read_stack::{ConnectorValue, Domain, Range};
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, fmt};

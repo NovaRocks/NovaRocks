@@ -21,7 +21,7 @@
 //! transaction, and relation semantics remain inside the selected provider's
 //! private codec.
 
-use novarocks_proto_models::connector_read as dto;
+use novarocks_proto::connector_read as dto;
 use novarocks_spi::connector::{CatalogHandle, ConnectorCodecCategory, ConnectorEncodedPayload};
 
 use crate::catalog::decode_catalog_handle;
@@ -30,7 +30,7 @@ use crate::{FieldPath, ProtocolError};
 use super::{MAX_NAME_BYTES, MAX_SPLIT_ENCODED_BYTES, bounded_text, missing};
 
 fn decode_payload(
-    raw: Option<&novarocks_proto_models::connector_common::ConnectorEncodedPayload>,
+    raw: Option<&novarocks_proto::connector_common::ConnectorEncodedPayload>,
     category: ConnectorCodecCategory,
     path: FieldPath,
 ) -> Result<ConnectorEncodedPayload, ProtocolError> {

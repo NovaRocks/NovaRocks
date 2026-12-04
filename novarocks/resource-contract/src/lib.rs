@@ -55,7 +55,7 @@ impl NetworkServiceScheme {
 
 // Existing URL hosts retain their exact original serialization. Typed IPs use
 // that same URL crate's Host Display, including IPv4-mapped IPv6. No new host
-// parser, DNS lookup or Native-specific dependency enters this neutral crate.
+// parser, DNS lookup or specific dependency enters this neutral crate.
 #[derive(Clone, Copy, Debug)]
 enum OriginHost<'a> {
     Serialized(&'a str),
@@ -96,7 +96,7 @@ impl<'a> SelectedNetworkOrigin<'a> {
     }
 
     /// Borrow the typed host and explicit port already selected/normalized by
-    /// the original route owner. Native callers pass their actual canonical
+    /// the original route owner. RPC callers pass their actual canonical
     /// reference host and actual TLS policy, never a Tonic dummy origin.
     ///
     /// Domain input must already be canonical lowercase ASCII (A-labels).

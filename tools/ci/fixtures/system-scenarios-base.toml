@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Provider-neutral base configuration for native 1FE+3BE system scenarios.
+# Provider-neutral base configuration for 1FE+3BE system scenarios.
 #
 # `novarocks-cluster-harness` owns the real launch contract and rewrites the
 # volatile parts of this file per process: it inserts `[cluster] role`, the BE
@@ -36,7 +36,7 @@
 #   warehouse on the local filesystem under the harness runtime directory, so
 #   the system stage needs neither MinIO nor the iceberg-rest Docker fixture.
 # - SQLite is the only production StateStore provider. MySQL/FoundationDB leaf
-#   checks are experimental and do not participate in this native scenario.
+#   checks are experimental and do not participate in this scenario.
 
 [state_store]
 provider = "sqlite"

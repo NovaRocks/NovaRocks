@@ -29,7 +29,7 @@ use novarocks_execution::{
         mem_tracker::MemTracker,
     },
 };
-use novarocks_expression_contract::{ExprKind, RootScope};
+use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantValue;
 use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
 use novarocks_memory::{AuthorityConfig, MemoryAuthority};

@@ -56,8 +56,8 @@ impl Error for ConnectorScopedBeginCause {
     }
 }
 
-impl novarocks_failure_contract::FailureProjection for ConnectorScopedBeginCause {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for ConnectorScopedBeginCause {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         match self {
             Self::Provider(error) => error.failure_fact(),
             Self::OriginalResult(error) => error.failure_fact(),

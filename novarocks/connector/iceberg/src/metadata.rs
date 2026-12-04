@@ -5820,7 +5820,7 @@ mod plan_splits_pruning_tests {
 
     #[test]
     fn actual_catalog_original_failure_survives_prepare_current_and_stable_cpu_capture() {
-        use novarocks_failure_contract::{FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use std::error::Error;
         use std::sync::atomic::Ordering;
         let (executor, _warehouse, original) = provider();

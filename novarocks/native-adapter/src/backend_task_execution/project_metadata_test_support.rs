@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual sealed Native output and original factory for isolated GLOBAL tests.
+//! Actual sealed RPC output and original factory for isolated GLOBAL tests.
 //! No test entry can issue provenance or replace its program independently.
 use super::{
     CompiledTaskProgram,
@@ -53,10 +53,10 @@ pub fn prepare_project_metadata_for_test<'a>(
 ) -> ExecutionResult<PreparedProjectMetadataForTest> {
     let prepared = compiled.into_preparation();
     let source = prepared
-        .native_metadata_loan()
+        .rpc_metadata_loan()
         .ok_or(PreparationMetadataFailure::Request(
             MetadataRequestError::SourceModel(
-                "GLOBAL fixture requires the actual native interpreter output",
+                "GLOBAL fixture requires the actual compiled package interpreter output",
             ),
         ))?;
     let mut host = CompiledProjectMetadataHost::new(source, binding, preparation, control, journal);

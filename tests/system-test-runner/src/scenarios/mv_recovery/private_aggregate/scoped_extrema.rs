@@ -93,7 +93,7 @@ pub(super) fn verify(
     objects: &S3WriteFault,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    let artifact = context.scenario_root().join("scoped-extrema-native");
+    let artifact = context.scenario_root().join("scoped-extrema");
     fs::create_dir(&artifact)?;
     for command in [
         "SET SESSION enable_global_runtime_filter = false".to_owned(),
@@ -142,7 +142,7 @@ pub(super) fn verify(
         !files.cold.is_empty()
             && files.retired.len() == 1
             && files.cold.is_disjoint(&files.retired),
-        "the native fixture needs one exact complete hot file and distinct cold files"
+        "the fixture needs one exact complete hot file and distinct cold files"
     );
     let source_from = load_metadata(context, rest, "ns", SOURCE)?;
     let from = window_snapshot(&source_from)?;
@@ -166,14 +166,14 @@ pub(super) fn verify(
             &format!(
                 "SELECT SUM(length(ballast)) FROM {FULL_SOURCE} FOR VERSION AS OF {from} WHERE k=BIGINT '{key}'"
             ),
-            "calibrate native object GETs for one exact historical partition",
+            "calibrate object GETs for one exact historical partition",
         )?;
         ensure!(calibrated.rows == [vec![TrinoValue::Integer(64 * rows)]]);
         let actual = objects.events();
         let reads = data_requests(&actual[start..], &source_from, S3Operation::Get)?;
         ensure!(
             expected.is_subset(&reads),
-            "native S3 calibration missed known history for k={key}: expected={expected:?}, observed={reads:?}"
+            "S3 calibration missed known history for k={key}: expected={expected:?}, observed={reads:?}"
         );
     }
     fs::write(
@@ -181,7 +181,7 @@ pub(super) fn verify(
         serde_json::to_vec_pretty(&objects.events()[calibration_start..])?,
     )?;
 
-    // The scoped native SQL author currently admits one original extrema call per view.
+    // The scoped SQL author currently admits one original extrema call per view.
     let mut initial = Vec::new();
     for case in CASES {
         execute(
@@ -437,7 +437,7 @@ fn refresh(
         context,
         sql,
         &statement,
-        "repair exhausted extrema through the native scope",
+        "repair exhausted extrema through the scope",
     );
     let events = objects.events();
     let trace = &events[object_start..];
@@ -486,7 +486,7 @@ fn refresh(
         .filter(|line| line.contains(MV_AGGREGATE_SCOPE_RESOLVED))
         .collect();
     let ([plan], [resolution]) = (plans.as_slice(), resolutions.as_slice()) else {
-        bail!("native run did not publish exactly one scoped plan and one producer closure");
+        bail!("run did not publish exactly one scoped plan and one producer closure");
     };
     ensure!(
         strict_replay_marker_field(plan, "strategy") == Some(STRATEGY)
@@ -494,7 +494,7 @@ fn refresh(
             && ["execution_id", "task", "channel"]
                 .into_iter()
                 .all(|field| strict_replay_marker_field(resolution, field).is_some()),
-        "actual native extrema execution did not prove the exact nonempty R: {plan} {resolution}"
+        "actual extrema execution did not prove the exact nonempty R: {plan} {resolution}"
     );
     require_content_commit_count(t_start, proxy.mutation_counts("ns", &initial.state), 1)?;
     require_content_commit_count(s_start, proxy.mutation_counts("ns", &initial.storage), 1)?;
@@ -525,7 +525,7 @@ fn refresh(
             "SELECT k, {}(operand) FROM {FULL_SOURCE} FOR VERSION AS OF {to} GROUP BY k ORDER BY k",
             case.function
         ),
-        "compute the same value in an independent rewrite-disabled native full To query",
+        "compute the same value in an independent rewrite-disabled full To query",
     )?;
     let known = [
         vec![TrinoValue::Integer(1), TrinoValue::Integer(case.surviving)],
@@ -540,7 +540,7 @@ fn refresh(
             "source_uuid": uuid(source)?, "source_from": from, "source_to": to,
             "t_uuid": initial.state_uuid, "t_from": initial.h, "t_to": t,
             "s_uuid": initial.result_uuid, "s_from": initial.s0, "s_to": s, "p": [t, to],
-            "plan": plan, "scope": resolution, "native_reads": reads,
+            "plan": plan, "scope": resolution, "reads": reads,
             "cold_files": files.cold, "removed_files": files.retired, "replacement_hot_files": files.surviving,
             "query_id": outcome.query_id, "pages": outcome.pages, "to_bytes": to_bytes,
             "visible_bag": [[1, case.surviving], [2, 50]],
@@ -623,7 +623,7 @@ fn independent_oracle(
                         && integral_k_paths(&surviving) == integral_k_paths(&files.surviving)
                         && integral_k_paths(&cold) == integral_k_paths(&files.cold)
                         && hot_bytes == item.to_bytes,
-                    "Spark physical file proof differs from native relay or scoped quote: {witness}",
+                    "Spark physical file proof differs from relay or scoped quote: {witness}",
                 );
                 evidence.insert(function, json!({"witness": witness, "removed": removed, "surviving": surviving, "cold": cold}));
             }

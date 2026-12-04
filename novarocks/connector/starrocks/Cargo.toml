@@ -1,5 +1,5 @@
 [package]
-name = "novarocks-connector-starrocks"
+name = "novarocks-starrocks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

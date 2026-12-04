@@ -179,7 +179,7 @@ impl InvalidTableProperty {
     /// Only an actual pure property stage may call this boundary. Ordinary
     /// schema, identifier, catalog or I/O errors must never enter it.
     pub fn from_property_error(error: ConnectorError) -> ConnectorError {
-        use novarocks_failure_contract::{FailureClass, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureProjection};
         if error.kind() != super::ConnectorErrorKind::InvalidRequest
             || error.failure_fact().class() != FailureClass::Data
             || Self::from_connector_error(&error).is_some()
@@ -196,7 +196,7 @@ impl InvalidTableProperty {
 
     pub fn from_connector_error(error: &ConnectorError) -> Option<&Self> {
         std::error::Error::source(error)?
-            .downcast_ref::<novarocks_failure_contract::SharedFailureCause>()?
+            .downcast_ref::<novarocks_failure_types::SharedFailureCause>()?
             .downcast_ref::<Self>()
     }
 
@@ -214,8 +214,8 @@ impl std::error::Error for InvalidTableProperty {
         Some(&self.source)
     }
 }
-impl novarocks_failure_contract::FailureProjection for InvalidTableProperty {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        novarocks_failure_contract::FailureProjection::failure_fact(&self.source)
+impl novarocks_failure_types::FailureProjection for InvalidTableProperty {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        novarocks_failure_types::FailureProjection::failure_fact(&self.source)
     }
 }

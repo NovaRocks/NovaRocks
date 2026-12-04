@@ -23,8 +23,8 @@ use crate::commit::dependency::RowDeltaWindowCheck;
 use crate::commit::fast_append::CompactFastAppendPreparer;
 use crate::commit::model::IsolationLevel;
 use crate::commit::new_manifests::tests::install_appends;
-use novarocks_failure_contract::FailureProjection;
-use novarocks_failure_contract::connector_reason::{
+use novarocks_failure_types::FailureProjection;
+use novarocks_failure_types::connector_reason::{
     COMMIT_TRANSACTION_CONFLICT, ICEBERG_COMMIT_STATE_UNKNOWN, ICEBERG_COMMIT_VALIDATION_CONFLICT,
 };
 

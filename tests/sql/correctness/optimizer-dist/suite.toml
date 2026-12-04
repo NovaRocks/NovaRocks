@@ -19,7 +19,7 @@ explicit_only = false
 fixture_catalogs = ["ice_hadoop"]
 
 [impact]
-paths = ["novarocks/sql/src/optimizer/**"]
+paths = ["novarocks/sql/planner/src/optimizer/**"]
 
 [reuse]
 scope = "suite"

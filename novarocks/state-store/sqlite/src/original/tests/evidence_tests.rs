@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_state_store_api::InDoubtAdjudicator;
+use novarocks_state_store::InDoubtAdjudicator;
 
 fn evidence_cell(rig: &Rig) -> Arc<Cell> {
     lock(&rig.receiving.cells)
@@ -200,7 +200,7 @@ async fn evidence_physical_panic_keeps_exact_cause_and_original_file() {
     assert_eq!(raw, cell.original.local_failure().unwrap());
     assert_eq!(lock(&cell.health).as_ref().unwrap(), &raw);
     assert!(
-        raw.downcast_ref::<novarocks_query_application::cpu::QueryBlockingFailure>()
+        raw.downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
             .is_some()
     );
     assert!(!cell.original.is_complete());

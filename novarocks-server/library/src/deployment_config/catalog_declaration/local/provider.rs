@@ -17,7 +17,7 @@
 
 use anyhow::{Result, anyhow};
 use novarocks_config_value::parse_boolean;
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogDeploymentSettings, IcebergCatalogKind,
     IcebergOAuth2DeploymentInput, IcebergRestDeploymentAuthentication,
     IcebergRestDeploymentHeaders, IcebergRestDeploymentInput, PreparedIcebergRestDeployment,

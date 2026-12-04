@@ -927,7 +927,7 @@ impl Graph {
         validate_mapping(&mv.bytes()?, &bytes)?;
         Ok((d, l, m))
     }
-    /// Independent decoding of the original publication inputs for Native
+    /// Independent decoding of the original publication inputs for publication
     /// window tests; this never imports the product document/revision codec.
     pub fn record_snapshot_watermarks(&self, p: &Record) -> Result<Vec<Option<i64>>> {
         let binding = p.binding.as_ref().context("MV publication missing B")?;
@@ -943,7 +943,7 @@ impl Graph {
                     && std::str::from_utf8(&fields[1].1)? == "connector-snapshot-id"
                     && scalar(&fields[2].1) == 1
                     && scalar(&fields[3].1) == 9,
-                "Native window oracle requires the exact Iceberg snapshot format declaration"
+                "Publication window oracle requires the exact Iceberg snapshot format declaration"
             );
         }
         let body = publication_same_layout(&bytes, &p.payload)?;

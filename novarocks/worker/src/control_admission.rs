@@ -30,7 +30,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_contract::{OperationOutcome, ParticipationRef};
-use novarocks_worker_protocol::creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal};
+use novarocks_worker_decisions::creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal};
 use std::collections::BTreeMap;
 
 /// Actual Worker process quotas. Object positions are owned storage, not

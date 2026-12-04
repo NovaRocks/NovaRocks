@@ -17,8 +17,8 @@
 
 use super::*;
 use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-use novarocks_failure_contract::FailureProjection;
-use novarocks_failure_contract::connector_reason::ICEBERG_FILESYSTEM_ERROR;
+use novarocks_failure_types::FailureProjection;
+use novarocks_failure_types::connector_reason::ICEBERG_FILESYSTEM_ERROR;
 use novarocks_spi::connector::{
     ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
     DdlPropertyValue, ExternalMutationOutcome,

@@ -63,7 +63,7 @@ inputs. Each batch owns its selection, tool config, JUnit, exit and cleanup.
 
 The default configuration has four slots, no retries, no fail-fast, a failing
 one-second leaked-handle deadline, and a five-minute watchdog with ten-second
-termination grace. Native Server smoke/cluster targets consume two slots with
+termination grace. Server smoke and cluster targets consume two slots with
 a two-test group limit and a ten-minute watchdog. Process-monitor mechanics use
 their own two-test group. These limits prevent runaway tests; they are not
 performance requirements and do not extend functional operation deadlines.
@@ -91,7 +91,7 @@ The batch retains distinct `rust-run/` and `doctest-run/` formal registration
 contexts. Each contains `.formal`, `.pin`, `.gate`, the `closing`/`Closed` facts,
 and its own monitor records. Closing a context never reopens it. The nextest
 context is closed and checked before admitting independent doctests. An ordinary
-nextest assertion failure (native exit 100) still runs doctests. Cancellation,
+nextest assertion failure (exit 100) still runs doctests. Cancellation,
 execution/environment failure, missing JUnit or incomplete/violated cleanup
 gates later stages and records them as not started. A new final joint build and
 build-info capture refresh the program bindings after doctest's Cargo command.
@@ -132,7 +132,7 @@ historical PID; test-support's independent monitors own those children.
 
 The batch root contains the schema-2 index from startup, initially
 `complete=false`. Index updates are atomic. Monitor record inodes are never
-replaced. Consumers use these declared references and native formats, rather
+replaced. Consumers use these declared references and producer formats, rather
 than human log layout or an invented test-result classification.
 
 | Index field | Meaning |
@@ -140,12 +140,12 @@ than human log layout or an invented test-result classification.
 | `schema` | `2`. |
 | `run_id`, `attempt_id`, `batch_id`, `preparation` | Verification ownership and the actual preparation reference. |
 | `source` | Exact source commit, dirty flag and scoped Git status; no full environment dump. |
-| `arguments`, `cargo_profile`, `nextest_profile`, `nextest_version` | Original native selection, actual profiles and raw tool self-report. |
+| `arguments`, `cargo_profile`, `nextest_profile`, `nextest_version` | Original nextest selection arguments, actual profiles and raw tool self-report. |
 | `materials` | Relative `path`, `format`, existence/readability facts for metadata, selection, configuration, bindings, JUnit and both cleanup summaries. |
 | `stages` | Preparation, manifest prerequisite, nextest and doctest. An adopted preparation references its producer. Executed stages record actual start and exit. |
 | Executor stage | Actual argv/cwd, `material_root`, local stdout/stderr names, native wait status/exit, signal events, observed stopped/continued events and display completeness. The same facts are in that stage's `executor.json`. |
 | `cancelled`, `error`, `exit_code` | Original cancellation events, stage failure explanation and wrapper outcome. |
-| `complete` | Required execution/report/cleanup facts were collected. It does not mean tests passed; native nonzero exits remain nonzero. |
+| `complete` | Required execution/report/cleanup facts were collected. It does not mean tests passed; nonzero command exits remain nonzero. |
 
 Shared preparation inputs include `cargo-metadata.json`, `binaries-metadata.json`,
 `artifacts.json.cargo.jsonl`, `artifacts.json`, `test-artifacts.json`,
@@ -170,7 +170,7 @@ events all use schema 1: `Pending`, `Spawned`, optional nonterminal `Liveness`,
 incomplete. `Final` preserves nullable `status_raw`/`startup_error`, `owner_lost`,
 `errors` and `cleanup_complete`. A payload's nonzero exit alone is not a cleanup
 violation. Owner loss/startup failure/cleanup errors remain distinct from the
-test's native result. Shared flock descriptions are only closed, never unlocked.
+test's result. Shared flock descriptions are only closed, never unlocked.
 Formal contexts are excluded from ordinary release/retention GC.
 
 The ownership ruling is recorded in
@@ -183,7 +183,7 @@ shared retention owner.
 
 ## Development selection and evidence composition
 
-`dev-verify.sh` consumes canonical preparation, native SQL/System
+`dev-verify.sh` consumes canonical preparation, SQL/System
 `--list-declarations`, Cargo metadata and nextest discovery, plus the named stages
 from `local-full-ci.sh --list-stages`. Rust selection uses native `rdeps()`;
 [impact rules](verification/impact-rules.json) supplement owner declarations.
@@ -225,7 +225,7 @@ Actual SQL execution requires `NOVAROCKS_SQL_TEST_CONFIG` and the declared fixtu
 publication/dataset inputs. Do not rebuild the same target concurrently.
 
 Development selection retains individual Rust test and workspace doctest
-obligations. The native `workspace nextest and doctests` stage remains in the
+obligations. The `workspace nextest and doctests` stage remains in the
 inventory as an admission/full obligation; its development projection is
 explicitly deferred to admission before reading results. Deferred stage failures
 and unresolved cleanup remain visible in `deferred_scopes` and can still block
@@ -274,23 +274,23 @@ tools/ci/admission.sh --output /absolute/new/admission-output
 ```
 
 The output must be an absent absolute directory. This entry runs the existing
-cargo-only native chain once, then composes its current attempt. Exit 0 means the
+cargo-only validation chain once, then composes its current attempt. Exit 0 means the
 enabled scope passed; 1 means it did not; 2 means an entry/configuration error.
-The native exit is retained independently, including when no attempt directory
+The exit is retained independently, including when no attempt directory
 was produced. Failed preparation/enumeration writes a blocking composition with
 explicit unavailable kinds and preserves observations obtained before failure.
 
 `summary.md`, `composition.json` and `entry.json` retain the verdict, current
-attempt path, raw exit, scope declaration digest and run provenance. Native logs
+attempt path, raw exit, scope declaration digest and run provenance. Original logs
 remain in `logs/ci-full/<attempt>`; composition never rewrites them. The workflow
 uploads both roots, including hidden diagnostics, under a run/attempt-specific
 artifact with a configured 90-day retention. Arrange recoverable handoff before
 expiry for unresolved failures and formally referenced evidence.
 
 `baselines/admission-scope.json` activates named stages and regular Rust test /
-workspace doctest scopes. It does not change native identities. SQL suites and
+workspace doctest scopes. It keeps the declared unit identities. SQL suites and
 System scenarios initially remain pending. Unknown names are rejected against
-fresh native declarations; pending scopes and enumeration gaps remain visible.
+fresh owner declarations; pending scopes and enumeration gaps remain visible.
 Deleting the file restores the original complete regular admission collection.
 To enable a unit, first establish its main baseline in the admission environment
 or obtain a valid disposition, then submit the declaration change through PR.
@@ -304,7 +304,7 @@ provenance. Environment fields in downloaded materials do not grant authority.
 The existing `dev-verify.sh compose --layer admission` interface remains local.
 
 Admission/full derive the Rust aggregate verdict from member outcomes plus
-complete, uncancelled batch and cleanup facts, retaining its native exit.
+complete, uncancelled batch and cleanup facts, retaining its exit.
 Admission quarantine can exclude member assertions; full still gates every
 member. Nextest exit 100 can represent ordinary test failure. Cargo doctest
 nonzero exits cannot distinguish assertions from infrastructure and therefore
@@ -345,7 +345,7 @@ failures do not prevent these saves. Exact cache hits are not saved again;
 misses use normal installation/fetching. GitHub cache scope and eviction still
 apply: PRs can restore base-branch caches, but their own saved caches are scoped
 to that PR merge ref. There is no project `target/` or verification-result cache;
-native validation runs on every invocation. Cache hit rates and speedups require
+validation runs on every invocation. Cache hit rates and speedups require
 observation across actual runs.
 
 Required-check/merge-queue settings
@@ -478,13 +478,13 @@ from only one comparison project are not adopted. New local exceptions use
 becomes visible. A `rust-toolchain.toml` upgrade must fix newly emitted lints
 or justify a baseline adjustment under the same alignment rule.
 
-`novarocks-native-trust` separately denies `clippy::disallowed_methods` and
+`novarocks-rpc-trust` separately denies `clippy::disallowed_methods` and
 `clippy::disallowed_types` at the crate root; its local `clippy.toml` forbids
 configuration-source/filesystem APIs and direct Tonic endpoint connections.
 Clippy reads the nearest `clippy.toml`; configurations do not merge. The root
-file sets the argument threshold to 10, and native-trust's nearer file repeats
+file sets the argument threshold to 10, and rpc-trust's nearer file repeats
 that value alongside its local restrictions. If the root configuration changes,
-copy its shared entries into native-trust's configuration too.
+copy its shared entries into rpc-trust's configuration too.
 
 ## Focused verification
 
@@ -504,7 +504,7 @@ sources, actual commands, raw outputs and indices; rebuildable fixture target
 caches stay in the worktree and are removed after verification. The governance
 entry retains these regression materials under its own run directory.
 
-When simple native tests are unexpectedly slow on macOS, follow the official
+When simple Rust tests are unexpectedly slow on macOS, follow the official
 [nextest macOS Developer Tools guidance](https://nexte.st/docs/installation/macos/)
 and inspect actual executions as needed. The entry does not automatically change
 system authorization or treat a microbenchmark as a performance gate.

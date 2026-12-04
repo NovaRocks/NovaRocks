@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Paimon-owned native connector wire format.
+//! Paimon-owned connector wire format.
 
 pub const FILE_DESCRIPTOR_SET: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/paimon_connector_descriptor.bin"));

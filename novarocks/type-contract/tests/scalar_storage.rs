@@ -17,12 +17,12 @@
 
 //! Actual Arrow schema comparisons only. Expected semantic facts are declared
 //! independently; these tests do not infer logical metadata, inspect array
-//! values, fund source growth, or enable the Native scalar producer.
+//! values, fund source growth, or enable the scalar producer.
 
 use std::sync::Arc;
 
 use arrow_schema::{DataType as D, Field, Schema, TimeUnit as U};
-use novarocks_result_contract::{
+use novarocks_result_types::{
     NamedScalarField, ScalarField, ScalarOpaqueType, ScalarSchema, ScalarTimestampUnit as T,
     ScalarValueType as S,
 };
@@ -416,19 +416,19 @@ fn map_children_have_exact_roles_types_and_nullability() {
 }
 
 #[test]
-fn scalar_native_binding_requires_the_sole_exact_slot() {
+fn scalar_binding_requires_the_sole_exact_slot() {
     let expected = ScalarSchema::try_new(scalar(S::Boolean, false)).unwrap();
-    assert!(expected.validate_native_slots(&[7]).is_err());
-    assert!(expected.clone().bind_native_slots(&[]).is_err());
-    assert!(expected.clone().bind_native_slots(&[7, 8]).is_err());
-    let bound = expected.bind_native_slots(&[7]).unwrap();
+    assert!(expected.validate_slots(&[7]).is_err());
+    assert!(expected.clone().bind_slots(&[]).is_err());
+    assert!(expected.clone().bind_slots(&[7, 8]).is_err());
+    let bound = expected.bind_slots(&[7]).unwrap();
     assert_eq!(bound.source_ordinal(), 0);
     assert_eq!(bound.source_slot(), Some(7));
-    assert!(bound.validate_native_slots(&[7]).is_ok());
-    assert!(bound.validate_native_slots(&[8]).is_err());
-    assert!(bound.validate_native_slots(&[]).is_err());
-    assert!(bound.validate_native_slots(&[7, 7]).is_err());
-    assert!(bound.bind_native_slots(&[8]).is_err());
+    assert!(bound.validate_slots(&[7]).is_ok());
+    assert!(bound.validate_slots(&[8]).is_err());
+    assert!(bound.validate_slots(&[]).is_err());
+    assert!(bound.validate_slots(&[7, 7]).is_err());
+    assert!(bound.bind_slots(&[8]).is_err());
 }
 
 #[test]

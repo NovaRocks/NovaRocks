@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     StateStore, StateStoreError, StateStoreErrorKind, StateStoreOpenRequest,
     StateStoreProviderDescriptor, StateStoreProviderFactory, StateStoreProviderInstance,
     StateStoreProviderLifecycle,
@@ -453,11 +453,11 @@ mod tests {
     #[cfg(feature = "state-store-test-hooks")]
     use futures::future::BoxFuture;
     #[cfg(feature = "state-store-test-hooks")]
-    use novarocks_state_store_api::{
+    use novarocks_state_store::{
         AttemptSupervisor, ReadTransaction, StateStoreErrorKind, StateStoreLimits,
         StateStoreOpenRequest, StoreIdentity, WriteAttempt, WriteTransaction,
     };
-    use novarocks_state_store_api::{StateStoreProviderFactory, StateStoreProviderInstance};
+    use novarocks_state_store::{StateStoreProviderFactory, StateStoreProviderInstance};
     #[cfg(feature = "state-store-test-hooks")]
     use tokio::sync::Notify;
 

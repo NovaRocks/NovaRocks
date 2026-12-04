@@ -22,7 +22,7 @@ use crate::control_runtime::participation_host::OwnerFenceDelivery;
 use novarocks_control_runtime::actor_turn::{ActorHostTurn, ActorRegistration, EffectTicket};
 use novarocks_control_runtime_core::identity::ActorId;
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_worker_protocol::control::ControlEffect;
+use novarocks_worker_decisions::control::ControlEffect;
 use std::{
     collections::BTreeMap,
     ops::{Deref, DerefMut},

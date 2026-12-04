@@ -2552,7 +2552,7 @@ mod tests {
 
     #[tokio::test]
     async fn original_cache_waiter_receives_same_typed_cause_without_negative_caching() {
-        use novarocks_failure_contract::{FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use std::error::Error;
         let cache = AttemptMetadataTableCache::default();
         let key = AttemptMetadataTableKey {

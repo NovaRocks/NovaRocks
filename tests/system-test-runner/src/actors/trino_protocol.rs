@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Raw Trino response actor for the native System protocol scenarios.
+//! Raw Trino response actor for the System protocol scenarios.
 //!
 //! The oracle consumes original HTTP status, repeated headers and body bytes.
 //! It does not reuse adapter parsing, row framing or presentation helpers.

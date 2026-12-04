@@ -34,7 +34,7 @@ pub(super) struct ParticipationTeardownState {
     pub(super) parent_retire_authorized: bool,
     pub(super) failed_owner_completed: bool,
     parent_exit_observed: bool,
-    execution_retired_at: Option<novarocks_worker_protocol::lease::MonotonicInstant>,
+    execution_retired_at: Option<novarocks_worker_decisions::lease::MonotonicInstant>,
 }
 
 /// Removal failure never reconstructs an already-consumed host claim. After
@@ -209,7 +209,7 @@ impl ParticipationHostRecord {
         self.resources.scope = None;
         self.resources.metadata_resources.clear();
         // Sample after actual Scope AND its intrinsic parent-link removal.
-        let retired_at = novarocks_worker_protocol::lease::MonotonicInstant::from_origin(
+        let retired_at = novarocks_worker_decisions::lease::MonotonicInstant::from_origin(
             std::time::Duration::from_nanos(clock.now().0),
         );
         self.resources.teardown.execution_retired_at = Some(retired_at);
@@ -310,7 +310,7 @@ impl ParticipationHostRecord {
             execution_scope=?scope.id(), "Worker Participation execution custody retired");
         self.resources.scope = None;
         self.resources.metadata_resources.clear();
-        let retired_at = novarocks_worker_protocol::lease::MonotonicInstant::from_origin(
+        let retired_at = novarocks_worker_decisions::lease::MonotonicInstant::from_origin(
             std::time::Duration::from_nanos(clock.now().0),
         );
         self.resources.teardown.execution_retired_at = Some(retired_at);
@@ -330,7 +330,7 @@ impl ParticipationHostRecord {
     pub(crate) fn failed_lifecycle_intent(
         &mut self,
         proof: &novarocks_control_runtime::actor_turn::ActorFailureProof,
-        now: novarocks_worker_protocol::lease::MonotonicInstant,
+        now: novarocks_worker_decisions::lease::MonotonicInstant,
     ) -> Result<
         Option<crate::control_runtime::control_internal::ControlLifecycleFact>,
         ParticipationHostJobError,
@@ -378,7 +378,7 @@ impl ParticipationHostRecord {
         &self,
     ) -> Option<(
         super::work_issuer::ParticipationWorkRegistry,
-        novarocks_worker_protocol::lease::MonotonicInstant,
+        novarocks_worker_decisions::lease::MonotonicInstant,
     )> {
         let retired_at = self.resources.teardown.execution_retired_at?;
         self.resources

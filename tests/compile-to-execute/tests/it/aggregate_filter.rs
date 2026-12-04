@@ -18,7 +18,7 @@
 //! SQL-authored aggregate channels through the frozen package and LocalCompiler.
 use arrow::datatypes::DataType;
 use novarocks_expression::StaticExprKind;
-use novarocks_expression_contract::{RootOrdinal, RootScope};
+use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_local_program::{
     DiagnosticSourceNodeId, LocalProgram, ProgramNode, ProgramNodeKind, ProgramRootRef,
 };

@@ -49,10 +49,10 @@ pub(crate) fn probe_owned(
     frame.extend_from_slice(&message);
 
     let handle = context.handle();
-    let mode = handle.native_trust_mode();
-    let advertised = handle.native_be_endpoint(backend)?;
+    let mode = handle.rpc_trust_mode();
+    let advertised = handle.rpc_be_endpoint(backend)?;
     ensure!(
-        mode == NativeTrustFixtureMode::Plaintext
+        mode == RpcTrustFixtureMode::Plaintext
             && advertised.host().parse::<std::net::IpAddr>().is_ok(),
         "installed root probe requires plaintext and an IP endpoint"
     );
@@ -63,11 +63,11 @@ pub(crate) fn probe_owned(
         .context("invalid root backend index")?
         .grpc;
     let endpoint =
-        NativeEndpoint::from_host_port(advertised.host(), port).map_err(anyhow::Error::msg)?;
-    let connector = handle.native_probe_connector(endpoint, mode)?;
+        RpcEndpoint::from_host_port(advertised.host(), port).map_err(anyhow::Error::msg)?;
+    let connector = handle.rpc_probe_connector(endpoint, mode)?;
     let mut authorization_request = tonic::Request::new(());
     handle
-        .native_probe_trust()?
+        .rpc_probe_trust()?
         .apply_client_authorization(authorization_request.metadata_mut())
         .map_err(anyhow::Error::new)?;
     let authorization = authorization_request
@@ -331,7 +331,7 @@ mod extra_tests {
 
     #[tokio::test]
     async fn timed_wait_retains_the_same_original_handle_until_actual_abort_and_join() {
-        // A no-I/O original-handle lifecycle fixture, not an h2/Native result.
+        // A no-I/O original-handle lifecycle fixture, not an HTTP/2 RPC result.
         let exited = Arc::new(AtomicBool::new(false));
         let guard = ActualFutureExit(Arc::clone(&exited));
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();

@@ -195,12 +195,10 @@ stable_identity!(FunctionId, "function", false);
 stable_identity!(FunctionOverloadId, "function overload", false);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NonCanonicalNativeV1FunctionName;
+pub struct NonCanonicalV1FunctionName;
 
-/// Borrow the native-v1 name component of an already declared identity.
-pub fn native_v1_function_name(
-    identity: &FunctionId,
-) -> Result<&str, NonCanonicalNativeV1FunctionName> {
+/// Borrow the v1 name component of an already declared identity.
+pub fn v1_function_name(identity: &FunctionId) -> Result<&str, NonCanonicalV1FunctionName> {
     identity
         .as_str()
         .strip_prefix("builtin.")
@@ -208,7 +206,7 @@ pub fn native_v1_function_name(
         .and_then(|v| v.split_once('/').map(|(_, name)| name))
         .and_then(|name| name.strip_suffix("/v1"))
         .filter(|name| !name.is_empty())
-        .ok_or(NonCanonicalNativeV1FunctionName)
+        .ok_or(NonCanonicalV1FunctionName)
 }
 
 // Stable identity of an aggregate's serialized intermediate state. Its

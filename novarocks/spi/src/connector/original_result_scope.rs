@@ -33,7 +33,7 @@ pub trait ConnectorOriginalResultScopeCheck: Send + Sync + 'static {
 pub struct OriginalResultCheckError {
     class: OriginalResultCheckClass,
     source: Box<dyn Error + Send + Sync>,
-    fact: novarocks_failure_contract::FailureFact,
+    fact: novarocks_failure_types::FailureFact,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OriginalResultCheckClass {
@@ -45,7 +45,7 @@ pub enum OriginalResultCheckClass {
 impl OriginalResultCheckError {
     pub fn new(
         class: OriginalResultCheckClass,
-        source: impl novarocks_failure_contract::FailureProjection + Error + Send + Sync + 'static,
+        source: impl novarocks_failure_types::FailureProjection + Error + Send + Sync + 'static,
     ) -> Self {
         let fact = source.failure_fact();
         Self {
@@ -76,12 +76,12 @@ impl Error for OriginalResultCheckError {
     }
 }
 
-impl novarocks_failure_contract::FailureProjection for OriginalResultCheckError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for OriginalResultCheckError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         self.fact
     }
 }
-impl novarocks_failure_contract::OuterFailureProjection for OriginalResultCheckError {}
+impl novarocks_failure_types::OuterFailureProjection for OriginalResultCheckError {}
 
 #[derive(Clone)]
 pub struct ConnectorOriginalResultScope {
@@ -138,7 +138,7 @@ impl fmt::Debug for ConnectorOriginalResultScope {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_failure_contract::{FailureProjection, SharedFailureCause};
+    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
 
     #[derive(Debug)]
     struct StopCause;
@@ -149,10 +149,10 @@ mod tests {
     }
     impl Error for StopCause {}
     impl FailureProjection for StopCause {
-        fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-            novarocks_failure_contract::FailureFact::stop_observation(
-                novarocks_failure_contract::FailureReason::new(
-                    novarocks_failure_contract::domain::CONNECTOR,
+        fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+            novarocks_failure_types::FailureFact::stop_observation(
+                novarocks_failure_types::FailureReason::new(
+                    novarocks_failure_types::domain::CONNECTOR,
                     std::num::NonZeroU16::new(432).unwrap(),
                 ),
             )

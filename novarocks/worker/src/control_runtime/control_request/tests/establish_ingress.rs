@@ -16,7 +16,7 @@
 // under the License.
 
 //! Real original-R/source ownership and host barriers. These tests use the
-//! fresh, unknown-ticket route only; current-credential replay and Native M/R
+//! fresh, unknown-ticket route only; current-credential replay and runtime M/R
 //! are separate obligations, not inferred from successful fingerprinting.
 mod materialization;
 mod owner_failure;
@@ -606,7 +606,7 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
     });
     borrowed.wait();
     // This original host responsibility deliberately remains started. No
-    // Native call or physical exit is fabricated by this controlled fixture.
+    // Runtime call or physical exit is fabricated by this controlled fixture.
     let deadline = Tick(1_000_000_000);
     assert_eq!(f.runtime.advance_time(deadline, 1).unwrap(), 1);
     f.runtime.poll_one(deadline).unwrap();

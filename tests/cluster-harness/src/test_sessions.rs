@@ -70,7 +70,7 @@ struct ActiveLaunch {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct SelectedNativeFault {
+struct SelectedRpcFault {
     index: usize,
     action: String,
     token: String,
@@ -106,7 +106,7 @@ pub struct ClusterTestSessionPlan {
     launch_progress: Vec<(RoleSlot, RoleLaunchReference, RoleLaunchProgress)>,
     transports: BTreeMap<String, PathBuf>,
     active: BTreeMap<RoleSlot, ActiveLaunch>,
-    selected_native: Mutex<BTreeMap<(usize, String, String), SelectedNativeFault>>,
+    selected_rpc: Mutex<BTreeMap<(usize, String, String), SelectedRpcFault>>,
     closed_roles: BTreeMap<RoleSlot, Vec<ClosedRoleLaunch>>,
     frozen: bool,
 }
@@ -140,7 +140,7 @@ impl ClusterTestSessionPlan {
             launch_progress: Vec::new(),
             transports: BTreeMap::new(),
             active: BTreeMap::new(),
-            selected_native: Mutex::new(BTreeMap::new()),
+            selected_rpc: Mutex::new(BTreeMap::new()),
             closed_roles: BTreeMap::new(),
             frozen: false,
         })
@@ -599,7 +599,7 @@ impl ClusterTestSessionPlan {
         }
         Ok(selected)
     }
-    fn selected_native_fault(
+    fn selected_rpc_fault(
         &self,
         index: usize,
         action: &str,
@@ -607,12 +607,12 @@ impl ClusterTestSessionPlan {
     ) -> Result<(&ActiveLaunch, &DomainGrant)> {
         ensure!(
             Instant::now() < self.deadline,
-            "Native action observation original deadline expired"
+            "Action observation original deadline expired"
         );
         let active = self
             .active
             .get(&RoleSlot::Backend(index))
-            .context("selected Native action has no active backend session")?;
+            .context("selected Action has no active backend session")?;
         let mut matching = active.grants.iter().filter(|grant| {
             grant.domain == "native"
                 && grant.parameters.get("action").and_then(Value::as_str) == Some(action)
@@ -629,35 +629,35 @@ impl ClusterTestSessionPlan {
         });
         let grant = matching
             .next()
-            .context("Native action was not declared for this exact target")?;
-        ensure!(matching.next().is_none(), "ambiguous Native action target");
+            .context("Action was not declared for this exact target")?;
+        ensure!(matching.next().is_none(), "ambiguous Action target");
         ensure!(
             grant
                 .parameters
                 .get("target_session_id")
                 .and_then(Value::as_str)
                 == Some(active.runner.declaration().session_id.as_str()),
-            "Native action names another backend session"
+            "Action names another backend session"
         );
         Ok((active, grant))
     }
-    pub(crate) fn validate_native_fault_target(
+    pub(crate) fn validate_rpc_fault_target(
         &self,
         index: usize,
         action: &str,
         token: &str,
     ) -> Result<()> {
-        let (active, grant) = self.selected_native_fault(index, action, token)?;
+        let (active, grant) = self.selected_rpc_fault(index, action, token)?;
         let process_id = active
             .runner
             .bound_process()?
-            .context("Native action selection precedes authenticated role Hello")?;
+            .context("Action selection precedes authenticated role Hello")?;
         let receipt = RoleProcessReceipt::read_private(&active.runner.process_receipt_path())?;
         ensure!(
             receipt.session_id == active.runner.declaration().session_id
                 && receipt.launch_id == active.runner.declaration().launch_id
                 && receipt.process_id == process_id,
-            "Native action selection differs from authenticated role receipt"
+            "Action selection differs from authenticated role receipt"
         );
         receipt.backend_process()?;
         let root = PathBuf::from(
@@ -665,13 +665,10 @@ impl ClusterTestSessionPlan {
                 .parameters
                 .get("root")
                 .and_then(Value::as_str)
-                .context("Native action lacks its private transport")?,
+                .context("Action lacks its private transport")?,
         );
-        ensure!(
-            root.is_absolute(),
-            "Native action transport is not absolute"
-        );
-        let selected = SelectedNativeFault {
+        ensure!(root.is_absolute(), "Action transport is not absolute");
+        let selected = SelectedRpcFault {
             index,
             action: action.into(),
             token: token.into(),
@@ -683,18 +680,18 @@ impl ClusterTestSessionPlan {
         };
         let key = (index, action.to_owned(), token.to_owned());
         let mut selections = self
-            .selected_native
+            .selected_rpc
             .lock()
-            .map_err(|_| anyhow::anyhow!("Native action selection lock failed"))?;
+            .map_err(|_| anyhow::anyhow!("Action selection lock failed"))?;
         if let Some(original) = selections.get(&key) {
             ensure!(
                 original == &selected,
-                "Native action selection cannot redirect to a successor role"
+                "Action selection cannot redirect to a successor role"
             );
         } else {
             ensure!(
                 selections.len() < 4096,
-                "Native action selections exceed the finite launch/grant bound"
+                "Action selections exceed the finite launch/grant bound"
             );
             selections.insert(key, selected);
         }
@@ -707,8 +704,8 @@ impl ClusterTestSessionPlan {
         probe: [u32; 3],
     ) -> Result<()> {
         let action = "exchange-deliver-before-rpc-hold";
-        self.validate_native_fault_target(index, action, token)?;
-        let selection = self.original_native_selection(index, action, token)?;
+        self.validate_rpc_fault_target(index, action, token)?;
+        let selection = self.original_rpc_selection(index, action, token)?;
         let path = novarocks_failpoint::target_binding::exchange_probe_selector_path(
             &selection.root,
             index,
@@ -717,7 +714,7 @@ impl ClusterTestSessionPlan {
         publish_private_action_json(&path, &serde_json::to_value(probe)?)
     }
 
-    pub(crate) fn activate_deferred_native_fault(
+    pub(crate) fn activate_deferred_rpc_fault(
         &self,
         index: usize,
         action: &str,
@@ -725,13 +722,13 @@ impl ClusterTestSessionPlan {
     ) -> Result<()> {
         ensure!(
             action == "task-execution-failure-after-visible-prefix",
-            "Native action has no deferred activation contract"
+            "Action has no deferred activation contract"
         );
-        let selected = self.original_native_selection(index, action, token)?;
+        let selected = self.original_rpc_selection(index, action, token)?;
         // Recheck the authenticated original role; no retargeting to a successor.
-        self.validate_native_fault_target(index, action, token)?;
+        self.validate_rpc_fault_target(index, action, token)?;
         let path = selected.root.join(format!(
-            "be-{index}.native-fault-{action}.{token}.execution.json"
+            "be-{index}.rpc-fault-{action}.{token}.execution.json"
         ));
         ensure!(
             read_private_action_json(&path.with_extension("retired.json"))?.is_none()
@@ -753,20 +750,18 @@ impl ClusterTestSessionPlan {
         publish_private_action_json(&path.with_extension("enable.json"), &value)
     }
 
-    pub(crate) fn native_fault_hit(&self, index: usize, action: &str, token: &str) -> Result<bool> {
-        let selected = self.original_native_selection(index, action, token)?;
+    pub(crate) fn rpc_fault_hit(&self, index: usize, action: &str, token: &str) -> Result<bool> {
+        let selected = self.original_rpc_selection(index, action, token)?;
         let root = &selected.root;
         let binding_path = root.join(format!(
-            "be-{index}.native-fault-{action}.{token}.execution.json"
+            "be-{index}.rpc-fault-{action}.{token}.execution.json"
         ));
         let Some(hit) = read_private_action_json(&binding_path.with_extension("hit.json"))? else {
             return Ok(false);
         };
         let binding = read_private_action_json(&binding_path)?
-            .context("Native action hit lacks its execution binding")?;
-        let object = hit
-            .as_object()
-            .context("Native action hit must be an object")?;
+            .context("Action hit lacks its execution binding")?;
+        let object = hit.as_object().context("Action hit must be an object")?;
         ensure!(
             object.len() == 7
                 && hit["schema_version"] == 1
@@ -776,36 +771,36 @@ impl ClusterTestSessionPlan {
                 && hit["grant_id"] == selected.grant_id
                 && hit["launch_id"] == selected.launch_id
                 && hit["binding"] == binding,
-            "Native action hit conflicts with its selected grant or execution"
+            "Action hit conflicts with its selected grant or execution"
         );
         let binding: novarocks_failpoint::target_binding::StatementExecutionBinding =
-            serde_json::from_value(binding).context("decode Native action execution binding")?;
+            serde_json::from_value(binding).context("decode Action execution binding")?;
         binding.validate()?;
         ensure!(
             binding.target_session_id == selected.session_id
                 && binding.statement_run_token == token
                 && binding.backend_index == index
                 && selected.process_id == binding.backend_process_id,
-            "Native action hit names another role process or request"
+            "Action hit names another role process or request"
         );
         ensure!(
             Instant::now() < self.deadline,
-            "Native action observation completed after original deadline"
+            "Action observation completed after original deadline"
         );
         Ok(true)
     }
-    pub(crate) fn native_fault_task_binding(
+    pub(crate) fn rpc_fault_task_binding(
         &self,
         index: usize,
         action: &str,
         token: &str,
     ) -> Result<Option<novarocks_failpoint::target_binding::StatementTaskBinding>> {
-        if !self.native_fault_hit(index, action, token)? {
+        if !self.rpc_fault_hit(index, action, token)? {
             return Ok(None);
         }
-        let selected = self.original_native_selection(index, action, token)?;
+        let selected = self.original_rpc_selection(index, action, token)?;
         let path = selected.root.join(format!(
-            "be-{index}.native-fault-{action}.{token}.execution.json"
+            "be-{index}.rpc-fault-{action}.{token}.execution.json"
         ));
         let binding =
             read_private_action_json(&path)?.context("selected Task has no statement binding")?;
@@ -830,7 +825,7 @@ impl ClusterTestSessionPlan {
         Ok(Some(task))
     }
 
-    pub(crate) fn selected_native_observation_binding(
+    pub(crate) fn selected_execution_observation_binding(
         &self,
         index: usize,
         action: &str,
@@ -838,7 +833,7 @@ impl ClusterTestSessionPlan {
         attempt: Option<u64>,
     ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
         Ok(self
-            .selected_native_observation(index, action, token, attempt)?
+            .selected_execution_observation(index, action, token, attempt)?
             .map(|(binding, _)| binding))
     }
 
@@ -851,7 +846,7 @@ impl ClusterTestSessionPlan {
         use novarocks_failpoint::observation_marker::ObservationAction;
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
 
-        let Some((_, path)) = self.selected_native_observation(
+        let Some((_, path)) = self.selected_execution_observation(
             index,
             ObservationAction::ParticipationLifecycle.as_str(),
             token,
@@ -876,7 +871,7 @@ impl ClusterTestSessionPlan {
         Ok([expired, terminated])
     }
 
-    fn selected_native_observation(
+    fn selected_execution_observation(
         &self,
         index: usize,
         action: &str,
@@ -890,14 +885,14 @@ impl ClusterTestSessionPlan {
     > {
         ensure!(
             Instant::now() < self.deadline,
-            "Native observation original deadline expired"
+            "Execution observation original deadline expired"
         );
         let active = self
             .active
             .get(&RoleSlot::Backend(index))
             .context("selected observation has no active backend session")?;
         let mut matching = active.grants.iter().filter(|grant| {
-            grant.domain == "native-observation"
+            grant.domain == "execution-observation"
                 && grant.parameters.get("action").and_then(Value::as_str) == Some(action)
                 && grant
                     .parameters
@@ -924,7 +919,7 @@ impl ClusterTestSessionPlan {
             .context("observation was not declared for this exact target")?;
         ensure!(
             matching.next().is_none(),
-            "ambiguous Native observation target"
+            "ambiguous Execution observation target"
         );
         ensure!(
             grant
@@ -964,32 +959,32 @@ impl ClusterTestSessionPlan {
         );
         ensure!(
             Instant::now() < self.deadline,
-            "Native observation read completed after original deadline"
+            "Execution observation read completed after original deadline"
         );
         Ok(Some((binding, path)))
     }
-    fn original_native_selection(
+    fn original_rpc_selection(
         &self,
         index: usize,
         action: &str,
         token: &str,
-    ) -> Result<SelectedNativeFault> {
-        self.selected_native
+    ) -> Result<SelectedRpcFault> {
+        self.selected_rpc
             .lock()
-            .map_err(|_| anyhow::anyhow!("Native action selection lock failed"))?
+            .map_err(|_| anyhow::anyhow!("Action selection lock failed"))?
             .get(&(index, action.to_owned(), token.to_owned()))
             .cloned()
-            .context("Native action was never selected from its original finite role grant")
+            .context("Action was never selected from its original finite role grant")
     }
-    pub(crate) fn end_selected_native_fault(
+    pub(crate) fn end_selected_rpc_fault(
         &self,
         index: usize,
         action: &str,
         token: &str,
     ) -> Result<()> {
-        let selected = self.original_native_selection(index, action, token)?;
+        let selected = self.original_rpc_selection(index, action, token)?;
         let path = selected.root.join(format!(
-            "be-{index}.native-fault-{action}.{token}.execution.json"
+            "be-{index}.rpc-fault-{action}.{token}.execution.json"
         ));
         let binding = read_private_action_json(&path)?
             .map(|value| -> Result<_> {
@@ -1001,7 +996,7 @@ impl ClusterTestSessionPlan {
                         && binding.statement_run_token == selected.token
                         && binding.backend_index == selected.index
                         && binding.backend_process_id == selected.process_id,
-                    "Native action end names another original session/process/request"
+                    "Action end names another original session/process/request"
                 );
                 Ok(value)
             })
@@ -1029,7 +1024,7 @@ impl ClusterTestSessionPlan {
             failures.push(format!("original role controller cleanup failed: {error}"));
         }
         if Instant::now() >= self.deadline {
-            failures.push("Native action retirement completed after original deadline".into());
+            failures.push("Action retirement completed after original deadline".into());
         }
         if !failures.is_empty() {
             bail!(failures.join("; "));
@@ -1096,29 +1091,26 @@ fn read_private_action_json(path: &Path) -> Result<Option<Value>> {
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("open private Native action evidence"),
+        Err(error) => return Err(error).context("open private Action evidence"),
     };
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file() && metadata.len() <= 4096,
-        "Native action evidence must be a bounded regular file"
+        "Action evidence must be a bounded regular file"
     );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         ensure!(
             metadata.permissions().mode() & 0o077 == 0,
-            "Native action evidence is not private"
+            "Action evidence is not private"
         );
     }
     let mut bytes = Vec::new();
     file.take(4097).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= 4096,
-        "Native action evidence exceeds byte bound"
-    );
+    ensure!(bytes.len() <= 4096, "Action evidence exceeds byte bound");
     Ok(Some(
-        serde_json::from_slice(&bytes).context("decode Native action evidence")?,
+        serde_json::from_slice(&bytes).context("decode Action evidence")?,
     ))
 }
 impl Drop for ClusterTestSessionPlan {
@@ -1139,9 +1131,9 @@ impl Drop for ClusterTestSessionPlan {
 fn publish_private_action_json(path: &Path, value: &Value) -> Result<()> {
     use std::io::Write;
     let bytes = serde_json::to_vec(value)?;
-    ensure!(bytes.len() <= 4096, "Native action end exceeds byte bound");
+    ensure!(bytes.len() <= 4096, "Action end exceeds byte bound");
     let mut staging =
-        tempfile::NamedTempFile::new_in(path.parent().context("Native action end has no parent")?)?;
+        tempfile::NamedTempFile::new_in(path.parent().context("Action end has no parent")?)?;
     staging.write_all(&bytes)?;
     staging.as_file().sync_all()?;
     match staging.persist_noclobber(path) {
@@ -1149,11 +1141,11 @@ fn publish_private_action_json(path: &Path, value: &Value) -> Result<()> {
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             ensure!(
                 read_private_action_json(path)?.as_ref() == Some(value),
-                "Native action end conflicts with an existing record"
+                "Action end conflicts with an existing record"
             );
             Ok(())
         }
-        Err(error) => Err(error.error).context("publish complete Native action end"),
+        Err(error) => Err(error.error).context("publish complete Action end"),
     }
 }
 struct BuildInfoChild {
@@ -1378,12 +1370,12 @@ mod tests {
     fn info(kind: &str, caps: Vec<&str>) -> Value {
         serde_json::json!({"schema_version":1,"package":"novarocks-server","build_kind":kind,"capabilities":[{"owner":"novarocks-server","compiled_capabilities":caps}],"actual_cfg":{},"declared_profile":null,"explicitly_unknown_settings":["final_lto"]})
     }
-    fn reserve_native_role(
+    fn reserve_rpc_role(
         plan: &mut ClusterTestSessionPlan,
         index: usize,
         tokens: &[&str],
     ) -> RoleLaunchReference {
-        let root = plan.reserve_transport("native-retirement-test").unwrap();
+        let root = plan.reserve_transport("rpc-retirement-test").unwrap();
         let reference = plan.reserve_launch(RoleSlot::Backend(index)).unwrap();
         let grants=tokens.iter().enumerate().map(|(ordinal,token)|DomainGrant {
             domain:"native".into(),grant_id:format!("be-{index}-{ordinal}"),
@@ -1491,19 +1483,19 @@ mod tests {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(5)).unwrap();
         for index in 0..3 {
-            reserve_native_role(&mut plan, index, &["statement-a", "statement-b"]);
+            reserve_rpc_role(&mut plan, index, &["statement-a", "statement-b"]);
         }
         let peers = (0..3)
             .map(|index| start_role_hello(&mut plan, index))
             .collect::<Vec<_>>();
         for index in 0..3 {
-            plan.validate_native_fault_target(index, "create-task-ack-drop", "statement-a")
+            plan.validate_rpc_fault_target(index, "create-task-ack-drop", "statement-a")
                 .unwrap();
             let selected = plan
-                .original_native_selection(index, "create-task-ack-drop", "statement-a")
+                .original_rpc_selection(index, "create-task-ack-drop", "statement-a")
                 .unwrap();
             let path = selected.root.join(format!(
-                "be-{index}.native-fault-create-task-ack-drop.statement-a.execution.json"
+                "be-{index}.rpc-fault-create-task-ack-drop.statement-a.execution.json"
             ));
             if index < 2 {
                 let binding = novarocks_failpoint::target_binding::StatementExecutionBinding::new(
@@ -1520,9 +1512,9 @@ mod tests {
                 .unwrap();
                 binding.write_private(&path).unwrap();
             }
-            plan.end_selected_native_fault(index, "create-task-ack-drop", "statement-a")
+            plan.end_selected_rpc_fault(index, "create-task-ack-drop", "statement-a")
                 .unwrap();
-            plan.end_selected_native_fault(index, "create-task-ack-drop", "statement-a")
+            plan.end_selected_rpc_fault(index, "create-task-ack-drop", "statement-a")
                 .unwrap();
             let retired = read_private_action_json(&path.with_extension("retired.json"))
                 .unwrap()
@@ -1531,10 +1523,10 @@ mod tests {
             assert!(!path.with_extension("hit.json").exists());
             assert_eq!(path.exists(), index < 2);
             assert_eq!(path.with_extension("end.json").exists(), index < 2);
-            plan.validate_native_fault_target(index, "create-task-ack-drop", "statement-b")
+            plan.validate_rpc_fault_target(index, "create-task-ack-drop", "statement-b")
                 .unwrap();
             assert!(
-                plan.end_selected_native_fault(index, "create-task-ack-drop", "unknown")
+                plan.end_selected_rpc_fault(index, "create-task-ack-drop", "unknown")
                     .is_err()
             );
         }
@@ -1545,20 +1537,20 @@ mod tests {
     fn original_selection_retirement_never_targets_the_successor_launch() {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(5)).unwrap();
-        let original = reserve_native_role(&mut plan, 0, &["statement-a"]);
-        let successor = reserve_native_role(&mut plan, 0, &["statement-b"]);
+        let original = reserve_rpc_role(&mut plan, 0, &["statement-a"]);
+        let successor = reserve_rpc_role(&mut plan, 0, &["statement-b"]);
         let old_peer = start_role_hello(&mut plan, 0);
-        plan.validate_native_fault_target(0, "create-task-ack-drop", "statement-a")
+        plan.validate_rpc_fault_target(0, "create-task-ack-drop", "statement-a")
             .unwrap();
         let old_selection = plan
-            .original_native_selection(0, "create-task-ack-drop", "statement-a")
+            .original_rpc_selection(0, "create-task-ack-drop", "statement-a")
             .unwrap();
         plan.end_role(RoleSlot::Backend(0)).unwrap();
         drop(old_peer);
         let new_peer = start_role_hello(&mut plan, 0);
-        plan.validate_native_fault_target(0, "create-task-ack-drop", "statement-b")
+        plan.validate_rpc_fault_target(0, "create-task-ack-drop", "statement-b")
             .unwrap();
-        plan.end_selected_native_fault(0, "create-task-ack-drop", "statement-a")
+        plan.end_selected_rpc_fault(0, "create-task-ack-drop", "statement-a")
             .unwrap();
         let current = plan.active.get(&RoleSlot::Backend(0)).unwrap();
         assert_eq!(
@@ -1571,12 +1563,12 @@ mod tests {
         );
         assert_eq!(old_selection.session_id, original.session_id);
         let new_selection = plan
-            .original_native_selection(0, "create-task-ack-drop", "statement-b")
+            .original_rpc_selection(0, "create-task-ack-drop", "statement-b")
             .unwrap();
         assert!(
             !new_selection
                 .root
-                .join("be-0.native-fault-create-task-ack-drop.statement-b.execution.retired.json")
+                .join("be-0.rpc-fault-create-task-ack-drop.statement-b.execution.retired.json")
                 .exists()
         );
         plan.end_and_join().unwrap();
@@ -1586,9 +1578,9 @@ mod tests {
     fn first_role_controller_cleanup_error_remains_failed_after_actual_join() {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(5)).unwrap();
-        reserve_native_role(&mut plan, 0, &["statement-a"]);
+        reserve_rpc_role(&mut plan, 0, &["statement-a"]);
         let peer = start_role_hello(&mut plan, 0);
-        plan.validate_native_fault_target(0, "create-task-ack-drop", "statement-a")
+        plan.validate_rpc_fault_target(0, "create-task-ack-drop", "statement-a")
             .unwrap();
         let socket = plan.active[&RoleSlot::Backend(0)]
             .runner
@@ -1604,7 +1596,7 @@ mod tests {
             first
         );
         assert!(
-            plan.end_selected_native_fault(0, "create-task-ack-drop", "statement-a")
+            plan.end_selected_rpc_fault(0, "create-task-ack-drop", "statement-a")
                 .is_err()
         );
         assert!(plan.end_and_join().is_err());
@@ -1841,9 +1833,9 @@ mod tests {
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(10)).unwrap();
         let fe = plan.reserve_launch(RoleSlot::Frontend).unwrap();
         plan.authorize_ordinary_launch(&fe).unwrap();
-        let a = reserve_native_role(&mut plan, 1, &["statement-a"]);
-        let a_post = reserve_native_role(&mut plan, 1, &["statement-a-post"]);
-        let b = reserve_native_role(&mut plan, 1, &["statement-b"]);
+        let a = reserve_rpc_role(&mut plan, 1, &["statement-a"]);
+        let a_post = reserve_rpc_role(&mut plan, 1, &["statement-a-post"]);
+        let b = reserve_rpc_role(&mut plan, 1, &["statement-b"]);
         plan.validate_and_freeze(2).unwrap();
         let original_fe = plan.take_next_launch(RoleSlot::Frontend).unwrap();
         assert_eq!(original_fe.reference.session_id, fe.session_id);
@@ -2131,7 +2123,7 @@ mod tests {
     }
     #[test]
     #[cfg(unix)]
-    fn capability_rejection_keeps_the_original_native_output_and_cannot_overwrite_it() {
+    fn capability_rejection_keeps_the_original_rpc_output_and_cannot_overwrite_it() {
         let directory = tempfile::tempdir().unwrap();
         let native = info("normal-build", vec![]).to_string();
         // This unit starts at the capture-publication boundary: these are

@@ -579,7 +579,7 @@ mod tests {
                     ConnectorReadProgramCompileError::Contract(cause) if !provider => cause,
                     other => panic!("late control replaced original refusal: {other:?}"),
                 };
-                use novarocks_failure_contract::FailureProjection;
+                use novarocks_failure_types::FailureProjection;
                 assert_eq!(returned.failure_fact(), original.failure_fact());
                 assert_eq!(returned.kind(), original.kind());
                 assert_eq!(returned.message(), original.message());
@@ -587,7 +587,7 @@ mod tests {
                     let shared = returned
                         .source()
                         .unwrap()
-                        .downcast_ref::<novarocks_failure_contract::SharedFailureCause>()
+                        .downcast_ref::<novarocks_failure_types::SharedFailureCause>()
                         .unwrap();
                     assert_eq!(
                         shared.downcast_ref::<crate::ConnectorReadRelationRecipeError>(),

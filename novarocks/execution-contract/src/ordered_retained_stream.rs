@@ -118,7 +118,7 @@ pub struct RetainedStreamSnapshot {
 pub enum StreamError {
     InvalidWindow,
     MetadataArithmetic,
-    MetadataBacking(novarocks_failure_contract::SharedFailureCause),
+    MetadataBacking(novarocks_failure_types::SharedFailureCause),
     PayloadTooLarge,
     WindowFull,
     SequenceOverflow,
@@ -156,9 +156,9 @@ impl std::error::Error for StreamError {
         }
     }
 }
-impl novarocks_failure_contract::FailureProjection for StreamError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::*;
+impl novarocks_failure_types::FailureProjection for StreamError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
         let (class, code) = match self {
             Self::MetadataBacking(cause) => return cause.failure_fact(),
             Self::InvalidWindow => (FailureClass::Invariant, 200),
@@ -213,9 +213,9 @@ impl std::error::Error for StreamMetadataBackingFailure {
         Some(&self.source)
     }
 }
-impl novarocks_failure_contract::FailureProjection for StreamMetadataBackingFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::*;
+impl novarocks_failure_types::FailureProjection for StreamMetadataBackingFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
         FailureFact::new(
             FailureClass::Resource,
             FailureReason::new(domain::RESULT, std::num::NonZeroU16::new(210).unwrap()),
@@ -259,7 +259,7 @@ impl OrderedRetainedStream {
             .ok_or(StreamError::MetadataArithmetic)?;
         let mut items = VecDeque::new();
         items.try_reserve_exact(capacity).map_err(|source| {
-            StreamError::MetadataBacking(novarocks_failure_contract::SharedFailureCause::new(
+            StreamError::MetadataBacking(novarocks_failure_types::SharedFailureCause::new(
                 StreamMetadataBackingFailure {
                     requested: capacity,
                     source,
@@ -642,7 +642,7 @@ mod tests {
 #[cfg(test)]
 mod stream_backing_source_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureClass, FailureProjection};
+    use novarocks_failure_types::{FailureClass, FailureProjection};
     use std::error::Error;
     #[test]
     fn actual_queue_backing_width_refusal_keeps_the_sdk_cause_and_is_not_an_arrow_extent() {

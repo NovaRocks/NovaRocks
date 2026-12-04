@@ -39,7 +39,7 @@ pub(crate) fn corrupt(key: &str, reason: impl std::fmt::Display) -> ConnectorErr
         ConnectorErrorKind::CorruptData,
         format!("invalid document key {key}: {reason}"),
     );
-    let fact = novarocks_failure_contract::FailureProjection::failure_fact(&error);
+    let fact = novarocks_failure_types::FailureProjection::failure_fact(&error);
     // Keep the original corruption identity in the operator diagnostic. Do not
     // format metadata values, arbitrary reasons or the Connector source chain.
     tracing::warn!(

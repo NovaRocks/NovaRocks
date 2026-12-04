@@ -17,7 +17,7 @@
 
 use novarocks_type_contract::{IntervalField, IntervalQualifier, TemporalPrecision, TemporalType};
 
-use novarocks_proto_models::value_type as wire;
+use novarocks_proto::value_type as wire;
 use wire::temporal_type::Kind;
 
 pub fn decode(value: &wire::TemporalType) -> Result<TemporalType, &'static str> {

@@ -26,8 +26,8 @@ name = "novarocks-error-manifest"
 path = "src/main.rs"
 
 [dependencies]
-novarocks-parser.workspace = true
-novarocks-query-application.workspace = true
+novarocks-sql-parser.workspace = true
+novarocks-query.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
 

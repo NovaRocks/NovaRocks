@@ -26,7 +26,7 @@ fn owners() -> Vec<(&'static str, &'static [&'static str])> {
         novarocks_failpoint::compiled_test_capabilities(),
         novarocks_execution::compiled_test_capabilities(),
         novarocks_fs::compiled_test_capabilities(),
-        novarocks_connector_iceberg::compiled_test_capabilities(),
+        novarocks_iceberg::compiled_test_capabilities(),
     ]
 }
 
@@ -49,7 +49,7 @@ pub fn value(build: &BuildInformation) -> serde_json::Value {
         "version": build.version,
         "source_commit": known(build.source_commit),
         "explicit_build_identity": known(build.explicit_identity),
-        "native_build_identity": known(build.native_build_identity),
+        "native_build_identity": known(build.build_identity),
         "build_kind": BUILD_KIND,
         "capabilities": capabilities,
         "declared_profile": serde_json::Value::Null,

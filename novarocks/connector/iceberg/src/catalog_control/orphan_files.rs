@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures::StreamExt;
-use novarocks_failure_contract::{FailureClass, FailureProjection};
+use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_fs::FsScheme;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorListingPageSize,
@@ -447,7 +447,7 @@ impl OrphanScan<'_> {
         }
         #[cfg(test)]
         crate::fs_io::note_test_storage_request("orphan_delete_batch", &storage.full_root);
-        if storage.native_batch {
+        if storage.batch {
             let bytes = candidates.iter().try_fold(0u64, |sum, file| {
                 sum.checked_add(file.size).ok_or_else(resource)
             })?;
@@ -519,7 +519,7 @@ struct ScanStorage<'a> {
     prefix: String,
     full_root: String,
     recursive: bool,
-    native_batch: bool,
+    batch: bool,
     batch_size: usize,
     table_name: &'a str,
 }
@@ -545,8 +545,8 @@ impl<'a> ScanStorage<'a> {
             ));
         }
         let recursive = access.handle().scheme() == FsScheme::ObjectStore;
-        let native_batch = recursive && capability.delete_max_size.is_some_and(|size| size > 1);
-        let batch_size = if native_batch {
+        let batch = recursive && capability.delete_max_size.is_some_and(|size| size > 1);
+        let batch_size = if batch {
             DELETE_BATCH_SIZE.min(capability.delete_max_size.unwrap())
         } else {
             DELETE_BATCH_SIZE
@@ -574,7 +574,7 @@ impl<'a> ScanStorage<'a> {
             prefix,
             full_root,
             recursive,
-            native_batch,
+            batch,
             batch_size,
             table_name,
         })

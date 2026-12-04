@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::iceberg::io::FileIO;
 use crate::iceberg::puffin::{APACHE_DATASKETCHES_THETA_V1, PuffinReader};
 use crate::iceberg::spec::{StatisticsFile, TableMetadata};
-use novarocks_connector_iceberg_functions::validate_compact_theta;
+use novarocks_iceberg_functions::validate_compact_theta;
 
 /// Standard Puffin property carrying the estimate represented by a Theta body.
 pub const NDV_PROPERTY: &str = "ndv";

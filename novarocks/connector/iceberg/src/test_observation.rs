@@ -153,7 +153,7 @@ impl IcebergObservationSlot {
             if parameters.reader()
                 != matches!(grant.cancellation().process(), ProcessBinding::Backend(_))
             {
-                return Err("Iceberg observation action belongs to another Native role");
+                return Err("Iceberg observation action belongs to another role");
             }
             match &parameters {
                 Parameters::ReaderMarker {

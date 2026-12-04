@@ -42,27 +42,22 @@ use bytes::Bytes;
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, AttemptSupervisor, CommitOutcome, CommitReceipt,
     DEFAULT_MAX_OUTSTANDING_ATTEMPTS, Direction, InDoubtAdjudicator, Key, Precondition, RangePage,
     RangeRequest, ReadTransaction, StateRecord, StateStore, StateStoreError, StateStoreErrorKind,
     StateStoreLimits, StoreIdentity, StoreRevision, Value, VersionToken, WriteAttempt,
     WriteTransaction,
 };
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     StateStoreOpenRequest, StateStoreProviderDescriptor, StateStoreProviderFactory,
     StateStoreProviderInstance, StateStoreProviderLifecycle,
 };
 
 /// Explicit capacity of this test-only reference store. Production providers
 /// declare their own capabilities; this fixture is deliberately small.
-pub const IN_MEMORY_STATE_STORE_CAPACITY: novarocks_state_store_api::StateStoreCapacity =
-    novarocks_state_store_api::StateStoreCapacity::new(
-        8 * 1024,
-        64 * 1024,
-        4 * 1024 * 1024,
-        10_000,
-    );
+pub const IN_MEMORY_STATE_STORE_CAPACITY: novarocks_state_store::StateStoreCapacity =
+    novarocks_state_store::StateStoreCapacity::new(8 * 1024, 64 * 1024, 4 * 1024 * 1024, 10_000);
 
 /// A deterministic, serializable reference implementation for consumer tests.
 pub struct InMemoryStateStore {
@@ -127,8 +122,8 @@ impl InDoubtAdjudicator for InMemoryEvidence {
     async fn adjudicate_in(
         &self,
         attempt: AttemptId,
-        _execution: &novarocks_state_store_api::StateStoreExecutionContext,
-    ) -> Result<AttemptOutcome, novarocks_state_store_api::StateStoreExecutionFailure> {
+        _execution: &novarocks_state_store::StateStoreExecutionContext,
+    ) -> Result<AttemptOutcome, novarocks_state_store::StateStoreExecutionFailure> {
         // This explicit testkit implementation has no physical source. Both
         // API shapes consume the same pure algorithm, never a legacy future.
         self.adjudicate_pure(attempt)
@@ -137,8 +132,8 @@ impl InDoubtAdjudicator for InMemoryEvidence {
     async fn release_evidence_in(
         &self,
         attempt: AttemptId,
-        _execution: &novarocks_state_store_api::StateStoreExecutionContext,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        _execution: &novarocks_state_store::StateStoreExecutionContext,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         self.release_pure(attempt)
             .map_err(StateStoreError::into_original_failure)
     }
@@ -257,50 +252,50 @@ impl InMemoryStateStoreProviderFactory {
 /// Closed vocabulary for this explicitly pure test implementation. None of
 /// these marker types can publish physical work or authorize a transaction.
 pub fn pure_memory_original_vocabulary(
-    provider: novarocks_state_store_api::StateStoreProviderId,
-) -> novarocks_state_store_api::StateStoreBlockingSourceVocabulary {
-    novarocks_state_store_api::StateStoreBlockingSourceVocabulary::for_provider::<
+    provider: novarocks_state_store::StateStoreProviderId,
+) -> novarocks_state_store::StateStoreBlockingSourceVocabulary {
+    novarocks_state_store::StateStoreBlockingSourceVocabulary::for_provider::<
         PureMemorySource,
         PureMemorySource,
         PureMemorySource,
     >(provider)
 }
 struct PureMemorySource;
-impl novarocks_state_store_api::StateStoreBlockingOriginal for PureMemorySource {
-    fn origin(&self) -> novarocks_state_store_api::StateStoreBlockingOrigin {
+impl novarocks_state_store::StateStoreBlockingOriginal for PureMemorySource {
+    fn origin(&self) -> novarocks_state_store::StateStoreBlockingOrigin {
         unreachable!("pure memory has no physical source")
     }
-    fn requested(&self) -> Option<novarocks_state_store_api::StateStoreBlockingRequest> {
+    fn requested(&self) -> Option<novarocks_state_store::StateStoreBlockingRequest> {
         None
     }
     fn publication_refusal(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
-    ) -> Option<novarocks_state_store_api::StateStoreExecutionFailure> {
+        _: novarocks_state_store::StateStoreBlockingRequest,
+    ) -> Option<novarocks_state_store::StateStoreExecutionFailure> {
         unreachable!("no physical phase")
     }
     fn before_publish(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        _: novarocks_state_store::StateStoreBlockingRequest,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         unreachable!("no physical phase")
     }
-    fn run_original_phase(&self, _: novarocks_state_store_api::StateStoreBlockingRequest) {
+    fn run_original_phase(&self, _: novarocks_state_store::StateStoreBlockingRequest) {
         unreachable!("no physical phase")
     }
     fn receive_result(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
-        _: Result<(), novarocks_state_store_api::StateStoreExecutionFailure>,
+        _: novarocks_state_store::StateStoreBlockingRequest,
+        _: Result<(), novarocks_state_store::StateStoreExecutionFailure>,
     ) {
         unreachable!("no physical phase")
     }
     fn receive_exit(
         &self,
-        _: novarocks_state_store_api::StateStoreBlockingRequest,
+        _: novarocks_state_store::StateStoreBlockingRequest,
         _: Result<
-            novarocks_state_store_api::StateStoreBlockingExit,
-            novarocks_state_store_api::StateStoreExecutionFailure,
+            novarocks_state_store::StateStoreBlockingExit,
+            novarocks_state_store::StateStoreExecutionFailure,
         >,
     ) {
         unreachable!("no physical phase")
@@ -308,7 +303,7 @@ impl novarocks_state_store_api::StateStoreBlockingOriginal for PureMemorySource 
     fn is_complete(&self) -> bool {
         true
     }
-    fn local_failure(&self) -> Option<novarocks_state_store_api::StateStoreExecutionFailure> {
+    fn local_failure(&self) -> Option<novarocks_state_store::StateStoreExecutionFailure> {
         None
     }
     fn request_close(&self) {}
@@ -317,17 +312,17 @@ impl novarocks_state_store_api::StateStoreBlockingOriginal for PureMemorySource 
 struct PureMemoryOpen {
     instance: Option<Box<dyn StateStoreProviderInstance>>,
 }
-impl novarocks_state_store_api::StateStoreOriginalOpen for PureMemoryOpen {
+impl novarocks_state_store::StateStoreOriginalOpen for PureMemoryOpen {
     fn poll_ready(
         &mut self,
         _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_state_store_api::StateStoreExecutionFailure>> {
+    ) -> std::task::Poll<Result<(), novarocks_state_store::StateStoreExecutionFailure>> {
         std::task::Poll::Ready(Ok(()))
     }
     fn take_instance_in(
         &mut self,
         target: &mut Option<Box<dyn StateStoreProviderInstance>>,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         if target.is_some() || self.instance.is_none() {
             return Err(StateStoreError::new(
                 StateStoreErrorKind::InvalidRequest,
@@ -341,8 +336,8 @@ impl novarocks_state_store_api::StateStoreOriginalOpen for PureMemoryOpen {
 }
 pub fn prepare_pure_memory_open_in(
     instance: Box<dyn StateStoreProviderInstance>,
-    target: &mut Option<Box<dyn novarocks_state_store_api::StateStoreOriginalOpen>>,
-) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+    target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalOpen>>,
+) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
     if target.is_some() {
         return Err(StateStoreError::new(
             StateStoreErrorKind::InvalidRequest,
@@ -356,18 +351,18 @@ pub fn prepare_pure_memory_open_in(
     Ok(())
 }
 struct PureMemoryClose;
-impl novarocks_state_store_api::StateStoreOriginalClose for PureMemoryClose {
+impl novarocks_state_store::StateStoreOriginalClose for PureMemoryClose {
     fn poll_closed(
         &mut self,
         _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_state_store_api::StateStoreExecutionFailure>> {
+    ) -> std::task::Poll<Result<(), novarocks_state_store::StateStoreExecutionFailure>> {
         std::task::Poll::Ready(Ok(()))
     }
 }
 /// There is no physical destructor or external lock in this pure fixture.
 pub fn prepare_pure_memory_close_in(
-    target: &mut Option<Box<dyn novarocks_state_store_api::StateStoreOriginalClose>>,
-) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+    target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalClose>>,
+) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
     if target.is_some() {
         return Err(StateStoreError::new(
             StateStoreErrorKind::InvalidRequest,
@@ -385,23 +380,21 @@ impl StateStoreProviderFactory for InMemoryStateStoreProviderFactory {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store_api::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         // This fixture performs no external physical work.
         Some(Vec::new())
     }
     fn blocking_source_vocabulary(
         &self,
-    ) -> Option<novarocks_state_store_api::StateStoreBlockingSourceVocabulary> {
+    ) -> Option<novarocks_state_store::StateStoreBlockingSourceVocabulary> {
         Some(pure_memory_original_vocabulary(self.descriptor.id))
     }
     fn prepare_open_in(
         self: Box<Self>,
         request: StateStoreOpenRequest,
-        _: &novarocks_state_store_api::StateStoreExecutionContext,
-        target: &mut Option<Box<dyn novarocks_state_store_api::StateStoreOriginalOpen>>,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        _: &novarocks_state_store::StateStoreExecutionContext,
+        target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalOpen>>,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         if target.is_some() {
             return Err(StateStoreError::new(
                 StateStoreErrorKind::InvalidRequest,
@@ -442,7 +435,7 @@ impl InMemoryStateStoreProviderFactory {
         }
         Ok(Box::new(InMemoryStateStoreProviderInstance {
             descriptor: self.descriptor,
-            scope: novarocks_state_store_api::InstanceScope::new(),
+            scope: novarocks_state_store::InstanceScope::new(),
             state_store: Some(Arc::new(InMemoryStateStore::with_limits(
                 request.cluster_id,
                 request.limits,
@@ -452,7 +445,7 @@ impl InMemoryStateStoreProviderFactory {
 }
 
 struct InMemoryStateStoreProviderInstance {
-    scope: novarocks_state_store_api::InstanceScope,
+    scope: novarocks_state_store::InstanceScope,
     descriptor: StateStoreProviderDescriptor,
     state_store: Option<Arc<dyn StateStore>>,
 }
@@ -463,25 +456,23 @@ impl StateStoreProviderInstance for InMemoryStateStoreProviderInstance {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store_api::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         // This fixture performs no external physical work.
         Some(Vec::new())
     }
     fn blocking_source_vocabulary(
         &self,
-    ) -> Option<novarocks_state_store_api::StateStoreBlockingSourceVocabulary> {
+    ) -> Option<novarocks_state_store::StateStoreBlockingSourceVocabulary> {
         Some(pure_memory_original_vocabulary(self.descriptor.id))
     }
-    fn blocking_instance_scope(&self) -> Option<novarocks_state_store_api::InstanceScope> {
+    fn blocking_instance_scope(&self) -> Option<novarocks_state_store::InstanceScope> {
         Some(self.scope)
     }
     fn prepare_close_in(
         &mut self,
-        _: &novarocks_state_store_api::StateStoreExecutionContext,
-        target: &mut Option<Box<dyn novarocks_state_store_api::StateStoreOriginalClose>>,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        _: &novarocks_state_store::StateStoreExecutionContext,
+        target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalClose>>,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         prepare_pure_memory_close_in(target)?;
         self.state_store.take();
         Ok(())

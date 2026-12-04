@@ -77,7 +77,7 @@ fn binding_with_work_limit(query: i64, governed: bool) -> QueryMemoryBinding {
 }
 
 #[test]
-fn native_json_task_keeps_original_grant_until_last_backing_alias_on_another_thread() {
+fn json_value_task_keeps_original_grant_until_last_backing_alias_on_another_thread() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -155,7 +155,7 @@ fn native_json_task_keeps_original_grant_until_last_backing_alias_on_another_thr
 }
 
 #[test]
-fn native_json_task_publishes_typed_parse_data_and_requires_an_allocation_host() {
+fn json_value_task_publishes_typed_parse_data_and_requires_an_allocation_host() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());

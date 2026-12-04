@@ -30,7 +30,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputEnvelope,
 };
 use novarocks_execution_contract::{ParticipationState, TaskIdentity};
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     creation::RequestReplyTag,
     lease::MonotonicInstant,
     participation::{
@@ -68,13 +68,13 @@ pub(crate) enum WorkerAction {
     AdmissionEpoch(super::node_metrics::ControlAdmissionProjection),
     Participation(ParticipationEffect),
     Control {
-        effect: novarocks_worker_protocol::control::ControlEffect,
+        effect: novarocks_worker_decisions::control::ControlEffect,
         /// Only actual Participation materialization has an original guard in this
         /// batch. Ticket grants carry protocol metadata without a reservation.
         admitted: Option<novarocks_control_runtime_core::identity::ReservationId>,
     },
     Reply(ParticipationRequestSettlement),
-    ControlReply(novarocks_worker_protocol::control::ControlRequestSettlement),
+    ControlReply(novarocks_worker_decisions::control::ControlRequestSettlement),
     OwnerFailed {
         scope: ScopeId,
         generation: Generation,
@@ -175,7 +175,7 @@ impl Actor for ParticipationActor {
                     matches!(
                         &command,
                         ParticipationInput::Request(
-                            novarocks_worker_protocol::participation::ParticipationCommand::Renew { .. }
+                            novarocks_worker_decisions::participation::ParticipationCommand::Renew { .. }
                         )
                     ),
                     "the selected experimental turn retains its original Renew"

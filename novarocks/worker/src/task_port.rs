@@ -40,7 +40,7 @@ use novarocks_execution_contract::{
     SafeDetail, TaskConclusion, TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TaskStatus,
     failure::FailureFact,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     convergence::TaskConvergenceSnapshot,
     proposal_summary::{Diagnostic, Diagnostics, SourceId},
 };
@@ -157,7 +157,7 @@ impl TaskProjection {
             status: TaskStatus::created(identity),
             accepted: None,
             neutral_accepted: None,
-            convergence: novarocks_worker_protocol::convergence::TaskConvergence::new().snapshot(),
+            convergence: novarocks_worker_decisions::convergence::TaskConvergence::new().snapshot(),
             diagnostics: TaskSecondaryDiagnosticsSnapshot::from_protocol(&Diagnostics::default())
                 .expect("the initial diagnostic history is empty"),
         }
@@ -691,7 +691,7 @@ mod tests {
     use novarocks_types::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
-    use novarocks_worker_protocol::proposal_summary::{ConclusionState, Diagnostics};
+    use novarocks_worker_decisions::proposal_summary::{ConclusionState, Diagnostics};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::{
@@ -1294,7 +1294,7 @@ mod tests {
     }
     #[test]
     fn neutral_lifecycle_facts_commit_with_the_existing_task_projection() {
-        use novarocks_worker_protocol::convergence::TaskConvergence;
+        use novarocks_worker_decisions::convergence::TaskConvergence;
         let f = fixture();
         let initial = f.port.publication().read();
         assert_eq!(initial.convergence(), TaskConvergence::new().snapshot());
@@ -1361,7 +1361,7 @@ mod tests {
     }
     #[test]
     fn neutral_projection_checks_real_versions_and_retained_diagnostic_history() {
-        use novarocks_worker_protocol::convergence::TaskConvergence;
+        use novarocks_worker_decisions::convergence::TaskConvergence;
         let f = fixture();
         let initial = f.port.publication().read();
         let mut stopped = TaskConvergence::new();

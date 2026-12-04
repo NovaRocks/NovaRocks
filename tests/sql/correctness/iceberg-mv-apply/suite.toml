@@ -19,7 +19,7 @@ explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
 [impact]
-paths = ["novarocks/mv-application/**", "novarocks/frontend-application/**", "novarocks/sql/**", "novarocks/connector/iceberg/**"]
+paths = ["novarocks/maintenance/mv/**", "novarocks/server/frontend/**", "novarocks/sql/planner/**", "novarocks/sql/testkit/**", "novarocks/connector/iceberg/**"]
 
 [reuse]
 scope = "suite"

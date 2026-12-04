@@ -27,7 +27,7 @@ use crate::iceberg::spec::{
     FormatVersion, PartitionField, TableMetadata, Transform, UnboundPartitionField,
 };
 use crate::iceberg::{ErrorKind, TableRequirement};
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPartitionTransform,
     InvalidTableProperty,
@@ -590,7 +590,7 @@ mod tests {
             ]
         );
 
-        // These are native metadata edits with different layouts, so the SDK
+        // These are metadata edits with different layouts, so the SDK
         // records both supplied historical identities instead of deduplicating
         // them as a shape-compatible spec.
         let ambiguous = TableMetadataBuilder::new_from_metadata(history, None)

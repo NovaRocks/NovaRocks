@@ -18,7 +18,7 @@
 //! Models the actual row pins and store/seal locks with two preemptions.
 //! Store/View standard Arc/Weak lifetime is deliberately kept alive here;
 //! its internal Weak algorithm is not modeled. No Worker R admission, RF,
-//! Native IO or failure-owner cleanup is claimed by these Common models.
+//! RPC IO or failure-owner cleanup is claimed by these Common models.
 
 use loom::{
     sync::{Arc, mpsc},

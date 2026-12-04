@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! A finite statement/Task action at the existing build publication point.
-use crate::test_controls::{NativeFaultClaim, NativeTestControls};
+use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 use novarocks_execution::runtime::{
     join_test_control::JoinBuildPublicationControl,
     task::{ExecutionFailure, ExecutionResult},
@@ -29,12 +29,12 @@ use std::sync::{
 
 pub(crate) struct JoinBuildHold {
     identity: TaskIdentity,
-    controls: Arc<NativeTestControls>,
-    claim: Mutex<Option<NativeFaultClaim>>,
+    controls: Arc<RpcTestControls>,
+    claim: Mutex<Option<RpcFaultClaim>>,
     held: AtomicBool,
 }
 impl JoinBuildHold {
-    pub(crate) fn new(identity: TaskIdentity, controls: Arc<NativeTestControls>) -> Self {
+    pub(crate) fn new(identity: TaskIdentity, controls: Arc<RpcTestControls>) -> Self {
         Self {
             identity,
             controls,

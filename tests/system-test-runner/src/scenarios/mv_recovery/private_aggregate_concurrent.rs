@@ -663,7 +663,7 @@ fn verify_compaction_race(
             .objects
             .iter()
             .any(|event| event.completed_get_for(file)),
-        "B's original native read did not actually consume the independently located compacted file"
+        "B's original read did not actually consume the independently located compacted file"
     );
     write_json(
         context,
@@ -1592,7 +1592,7 @@ fn prove_expected_publication(
             && fields.iter().any(|(tag, bytes)| {
                 *tag == 5 && published.binding.as_deref() == Some(hex_bytes(bytes).as_str())
             }),
-        "the native race did not write the declared update kind under P's exact binding",
+        "the race did not write the declared update kind under P's exact binding",
     );
     let bag = match rows {
         ResultRows::Public => verify_visible_bag(context, reader, race, source, east)?,

@@ -695,7 +695,7 @@ fn actual_input_field_copy_refuses_before_publication_without_rechecking_control
 
 #[test]
 fn ordinary_source_failure_keeps_original_provider_fact_and_actual_control_prefix() {
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
     let draft = draft(&data_handle(None), data_input());
     assert_provider_failure(&draft, "frozen input schema");
     let baseline = Control::default();
@@ -754,5 +754,5 @@ fn installed_pure_write_attachment_uses_real_compiler_without_runtime_adapter() 
     assert_eq!(compiled.draft(), &draft);
     assert!(std::ptr::eq(compiled.draft().input(), draft.input()));
     // This single installed facet is a fixture, not a complete Server manifest
-    // or native acceptance and grants no runtime or memory capability.
+    // or distributed acceptance and grants no runtime or memory capability.
 }

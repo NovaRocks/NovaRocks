@@ -23,17 +23,17 @@
 //! empty/one-integer-p or partition_key fixture shapes; it is not a general partition codec.
 
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_connector_iceberg::delete_semantics::{
+use novarocks_iceberg::delete_semantics::{
     DeleteContentAddress, DeleteFact, DeleteFormat, DeleteKind, TypedPartition,
 };
-use novarocks_connector_iceberg::iceberg::TableIdent;
-use novarocks_connector_iceberg::iceberg::io::FileIO;
-use novarocks_connector_iceberg::iceberg::spec::{
+use novarocks_iceberg::iceberg::TableIdent;
+use novarocks_iceberg::iceberg::io::FileIO;
+use novarocks_iceberg::iceberg::spec::{
     DataContentType, DataFile, DataFileFormat, Datum, FormatVersion, Literal, ManifestStatus,
     PartitionSpec, PrimitiveLiteral, PrimitiveType, Schema, Struct, TableMetadata, Type,
 };
-use novarocks_connector_iceberg::iceberg::table::Table;
-use novarocks_connector_iceberg::read_snapshot::build_read_snapshot_at;
+use novarocks_iceberg::iceberg::table::Table;
+use novarocks_iceberg::read_snapshot::build_read_snapshot_at;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -222,7 +222,7 @@ async fn verify_case(
         );
     }
     let table = Table::builder()
-        .runtime(novarocks_connector_iceberg::iceberg::Runtime::try_current()?)
+        .runtime(novarocks_iceberg::iceberg::Runtime::try_current()?)
         .file_io(io.clone())
         .metadata(metadata.clone())
         .metadata_location(metadata_path)
@@ -487,12 +487,8 @@ async fn observe_manifests(
     let snapshot = metadata
         .snapshot_by_id(snapshot_id)
         .context("snapshot missing")?;
-    let list = novarocks_connector_iceberg::manifest::load_manifest_list(
-        snapshot,
-        table.file_io(),
-        metadata,
-    )
-    .await?;
+    let list = novarocks_iceberg::manifest::load_manifest_list(snapshot, table.file_io(), metadata)
+        .await?;
     let mut seen = BTreeSet::new();
     let mut observed = Vec::new();
     for manifest_file in list.entries() {
@@ -500,8 +496,7 @@ async fn observe_manifests(
             continue;
         }
         let manifest =
-            novarocks_connector_iceberg::manifest::load_manifest(manifest_file, table.file_io())
-                .await?;
+            novarocks_iceberg::manifest::load_manifest(manifest_file, table.file_io()).await?;
         let spec = metadata
             .partition_spec_by_id(manifest_file.partition_spec_id)
             .context("unknown manifest spec")?;
@@ -1061,7 +1056,7 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_iceberg::iceberg::spec::DataFileBuilder;
+    use novarocks_iceberg::iceberg::spec::DataFileBuilder;
     use std::collections::HashMap;
 
     #[test]

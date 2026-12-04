@@ -1,10 +1,10 @@
-//! Validated native scan-range wire values.
+//! Validated RPC scan-range wire values.
 //!
 //! These wrappers retain the generated messages unchanged. File-system and
 //! execution-specific interpretation remains with the Backend decoder.
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 /// A validated generated `ScanRangeParams` value.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,7 +18,7 @@ impl ScanRangeParams {
             ProtocolError::new(
                 FieldPath::root("scan_range_params").field("range"),
                 ProtocolErrorKind::InvalidValue,
-                "native ScanRangeParams requires range",
+                "ScanRangeParams requires range",
             )
         })?;
         ScanRange::parse(range).map_err(|error| {
@@ -94,7 +94,7 @@ impl ScanRange {
                 return Err(ProtocolError::new(
                     FieldPath::root("scan_range").field("kind"),
                     ProtocolErrorKind::InvalidValue,
-                    "native ScanRange requires kind",
+                    "ScanRange requires kind",
                 ));
             }
         }
@@ -123,7 +123,7 @@ impl ScanRange {
     }
 }
 
-/// A validated generated native file scan range.
+/// A validated generated RPC file scan range.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileScanRange {
     raw: novarocks::FileScanRange,
@@ -137,7 +137,7 @@ impl FileScanRange {
             return Err(ProtocolError::new(
                 FieldPath::root("file_scan_range").field("file_format"),
                 ProtocolErrorKind::InvalidValue,
-                "native FileScanRange requires file_format",
+                "FileScanRange requires file_format",
             ));
         }
         Ok(Self { raw })
@@ -158,7 +158,7 @@ mod tests {
 
     use super::{FileScanRange, ScanRange, ScanRangeParams};
     use crate::ProtocolErrorKind;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
 
     #[test]
     fn preserves_fixed_file_scan_range_wire_bytes() {

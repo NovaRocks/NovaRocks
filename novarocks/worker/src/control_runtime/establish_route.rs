@@ -50,7 +50,7 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::{ControlCore, ControlInput},
     creation::RequestReplyTag,
     participation::{

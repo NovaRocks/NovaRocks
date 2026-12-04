@@ -42,7 +42,7 @@ use novarocks_execution_contract::{
     TaskFailurePhase, TaskIdentity, TaskState,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_worker_protocol::{creation::PayloadId, participation::ParticipationEffect};
+use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 use std::sync::{Arc, Mutex};
 
 pub(crate) const TASK_DISPOSAL_STORAGE: StorageNeed = StorageNeed {

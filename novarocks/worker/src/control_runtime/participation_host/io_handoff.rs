@@ -32,7 +32,7 @@ use crate::control_runtime::{
 use crate::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
 use novarocks_control_runtime::actor_turn::{ActorTurnError, EffectTicket};
 use novarocks_control_runtime_core::effect::EffectState;
-use novarocks_worker_protocol::participation::{
+use novarocks_worker_decisions::participation::{
     ParticipationAbortOrigin, ParticipationClose, ParticipationEffect,
 };
 use std::ops::Bound::{Excluded, Included, Unbounded};

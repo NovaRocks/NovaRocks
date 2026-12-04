@@ -17,4 +17,4 @@
 
 //! The pure protocol owns lifecycle policy.
 
-pub use novarocks_worker_protocol::lifecycle::*;
+pub use novarocks_worker_decisions::lifecycle::*;

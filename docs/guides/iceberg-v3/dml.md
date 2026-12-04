@@ -137,7 +137,7 @@ NovaRocks 的 UPDATE 与所有 MERGE 形状只走 MOR。有删除效果时按上
 `copy-on-write` 或非法值均不能改变原 v3、类型与 ref 准入。
 
 MOR 更新行的 `_last_updated_sequence_number` 写 NULL，读时继承实际提交的 data sequence；
-其他 branch 先提交也不会使它落到预测的旧版本。入口：`novarocks/frontend-application/src/query_execution/dml/mutation_flow.rs`。
+其他 branch 先提交也不会使它落到预测的旧版本。入口：`novarocks/server/frontend/src/query_execution/dml/mutation_flow.rs`。
 
 ### 赋值类型与必填约束
 
@@ -150,7 +150,7 @@ W 仍保留 T 的各层必填约束。只有实际选中的 MERGE 分支或 writ
 普通 Binary→Fixed CAST 的坏宽度 NULL 结果不能替代这个检查，普通嵌套 CAST 能力也不扩大。
 STRING 转 FLOAT/DOUBLE 的非有限文本仍按普通 CAST 变成 NULL；可空目标接受，必填目标拒绝。
 UUID、Variant 等原有 Provider 不可写类型限制保留。上述为写入合同，不宣称所有来源转换或最终
-端到端测试已通过；完整来源/目标接线与原生用例的最终验证须分别取证。
+端到端测试已通过；完整来源/目标接线与分布式用例的最终验证须分别取证。
 
 ## ✅ MERGE INTO
 

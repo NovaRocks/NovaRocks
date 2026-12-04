@@ -39,7 +39,7 @@ pub(super) fn verify(
     objects: &S3WriteFault,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    let artifact = context.scenario_root().join("bigint-avg-native");
+    let artifact = context.scenario_root().join("bigint-avg");
     fs::create_dir(&artifact)?;
     for command in [
         "SET SESSION enable_global_runtime_filter = false".to_owned(),

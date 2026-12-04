@@ -23,10 +23,10 @@ use crate::{FunctionValueType, ValueLogicalType, wider_type};
 
 #[derive(Debug)]
 pub enum ComparisonCoercionFailure {
-    Operands(novarocks_failure_contract::BoundedDetail),
+    Operands(novarocks_failure_types::BoundedDetail),
     InvalidPrecision { precision: i16, scale: i8 },
     PrecisionExtent { precision: i16, scale: i8 },
-    SemanticRule(novarocks_failure_contract::BoundedDetail),
+    SemanticRule(novarocks_failure_types::BoundedDetail),
     ValueType(crate::ExecutionValueTypeError),
     Layout(crate::owned_resources::layout::LayoutResourceError),
     Vec(crate::ControlResourceError),
@@ -35,16 +35,18 @@ pub enum ComparisonCoercionFailure {
 }
 impl ComparisonCoercionFailure {
     fn operands(detail: impl std::fmt::Display) -> Self {
-        Self::Operands(novarocks_failure_contract::BoundedDetail::truncating_display(detail))
+        Self::Operands(novarocks_failure_types::BoundedDetail::truncating_display(
+            detail,
+        ))
     }
     fn from_construction(cause: crate::ValueConstructionFailure<std::convert::Infallible>) -> Self {
         match cause {
             crate::ValueConstructionFailure::ValueType(cause) => Self::ValueType(cause),
             // A construction Rule is this domain's rejected semantic unification,
             // distinct from its typed physical metadata and allocation failures.
-            crate::ValueConstructionFailure::Rule(detail) => Self::SemanticRule(
-                novarocks_failure_contract::BoundedDetail::truncating(&detail),
-            ),
+            crate::ValueConstructionFailure::Rule(detail) => {
+                Self::SemanticRule(novarocks_failure_types::BoundedDetail::truncating(&detail))
+            }
             crate::ValueConstructionFailure::Observer(never) => match never {},
             crate::ValueConstructionFailure::Layout(cause) => Self::Layout(cause),
             crate::ValueConstructionFailure::Vec(cause) => Self::Vec(cause),
@@ -84,9 +86,9 @@ impl std::error::Error for ComparisonCoercionFailure {
         }
     }
 }
-impl novarocks_failure_contract::FailureProjection for ComparisonCoercionFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{
+impl novarocks_failure_types::FailureProjection for ComparisonCoercionFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{
             FailureClass, FailureFact, FailureReason, RepresentationBoundary, RepresentationFacts,
             RepresentationLayout, domain,
         };
@@ -125,7 +127,7 @@ impl novarocks_failure_contract::FailureProjection for ComparisonCoercionFailure
         }
     }
 }
-impl novarocks_failure_contract::OuterFailureProjection for ComparisonCoercionFailure {}
+impl novarocks_failure_types::OuterFailureProjection for ComparisonCoercionFailure {}
 
 /// Common decimal type for a decimal-vs-decimal comparison / equi-join key.
 /// scale = max(s1,s2); precision = max(p1-s1, p2-s2) + scale. Promotes to
@@ -854,7 +856,7 @@ fn has_nominal_child(value: &crate::ValueTypeRef) -> bool {
 mod value_tests {
     #[test]
     fn decimal_common_precision_boundary_is_exact_and_does_not_retain_operand_fields() {
-        use novarocks_failure_contract::{FailureClass, FailureProjection, RepresentationBoundary};
+        use novarocks_failure_types::{FailureClass, FailureProjection, RepresentationBoundary};
         let error =
             decimal_compare_type(&DataType::Decimal256(76, 0), &DataType::Decimal256(76, 38))
                 .unwrap_err();

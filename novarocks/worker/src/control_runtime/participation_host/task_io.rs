@@ -35,7 +35,7 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, InputId},
 };
 use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
-use novarocks_worker_protocol::participation::ParticipationEffect;
+use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
@@ -66,7 +66,7 @@ pub(crate) struct TaskCloseHandoffGate {
         Option<(
             TaskIdentity,
             novarocks_control_runtime_core::identity::Generation,
-            novarocks_worker_protocol::participation::TaskCloseIntent,
+            novarocks_worker_decisions::participation::TaskCloseIntent,
         )>,
     >,
     released: std::sync::atomic::AtomicBool,
@@ -81,7 +81,7 @@ impl TaskCloseHandoffGate {
         &self,
         task: TaskIdentity,
         generation: novarocks_control_runtime_core::identity::Generation,
-        intent: novarocks_worker_protocol::participation::TaskCloseIntent,
+        intent: novarocks_worker_decisions::participation::TaskCloseIntent,
         notice: &crate::control_runtime::participation_ready::ParticipationReadyNotice,
     ) -> bool {
         use std::sync::atomic::Ordering;
@@ -109,7 +109,7 @@ impl TaskCloseHandoffGate {
     ) -> Option<(
         TaskIdentity,
         novarocks_control_runtime_core::identity::Generation,
-        novarocks_worker_protocol::participation::TaskCloseIntent,
+        novarocks_worker_decisions::participation::TaskCloseIntent,
     )> {
         *self.held.lock().unwrap()
     }
@@ -316,7 +316,7 @@ pub(super) struct TaskIoState {
     pub(super) domain_feedback_cuts: BTreeMap<
         (
             TaskIdentity,
-            novarocks_worker_protocol::proposal_summary::CutId,
+            novarocks_worker_decisions::proposal_summary::CutId,
         ),
         novarocks_control_runtime_core::identity::ScopedWorkRef,
     >,
@@ -357,7 +357,7 @@ struct TaskRetirement {
     projection_committed: bool,
     finalize_execution_only: bool,
     disposal_authorization: Option<super::super::task_disposal::TaskDisposalAuthorization>,
-    retained_custody: Option<(novarocks_worker_protocol::creation::PayloadId, Generation)>,
+    retained_custody: Option<(novarocks_worker_decisions::creation::PayloadId, Generation)>,
 }
 impl TaskIoState {
     pub(super) fn new(max_live_tasks: usize) -> Self {
@@ -520,7 +520,7 @@ impl ParticipationHostRecord {
         &mut self,
         task: TaskIdentity,
     ) -> Option<(
-        novarocks_worker_protocol::creation::PayloadId,
+        novarocks_worker_decisions::creation::PayloadId,
         novarocks_control_runtime_core::identity::Generation,
         bool,
         bool,
@@ -991,8 +991,8 @@ impl ParticipationHostRecord {
         {
             let (task, generation, intent) = (*task, *generation, *intent);
             let reason = match intent {
-                novarocks_worker_protocol::participation::TaskCloseIntent::Quiesce => None,
-                novarocks_worker_protocol::participation::TaskCloseIntent::Abort(cause) => {
+                novarocks_worker_decisions::participation::TaskCloseIntent::Quiesce => None,
+                novarocks_worker_decisions::participation::TaskCloseIntent::Abort(cause) => {
                     Some(cause)
                 }
             };
@@ -1739,9 +1739,9 @@ impl ParticipationHostRecord {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FinalizedTaskClosingForTest {
-    pub payload: novarocks_worker_protocol::creation::PayloadId,
+    pub payload: novarocks_worker_decisions::creation::PayloadId,
     pub close_epoch: Generation,
-    pub original_payload: novarocks_worker_protocol::creation::PayloadId,
+    pub original_payload: novarocks_worker_decisions::creation::PayloadId,
     pub production_retired: bool,
     pub finalize_projection_exited: bool,
     pub request_open: bool,

@@ -51,7 +51,7 @@ cd "$WORKSPACE_ROOT"
 
 python3 "$SCRIPT_DIR/fmt-workspace.py" --check
 # Test the StateStore contract and shared provider test mechanics.
-cargo test -p novarocks-state-store-api -p novarocks-state-store-testkit
+cargo test -p novarocks-state-store -p novarocks-state-store-testkit
 cargo check -p novarocks-state-store-mysql --all-targets --all-features
 cargo test -p novarocks-state-store-mysql --lib --features state-store-test-hooks
 

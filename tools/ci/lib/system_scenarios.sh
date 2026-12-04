@@ -60,7 +60,7 @@ ci_run_recorded_logged() {
   return "$code"
 }
 
-# Native 1FE+NBE System Scenario stage.
+# 1FE+NBE System Scenario stage.
 #
 # This file selects, invokes and reports. It deliberately owns no cluster
 # behaviour: configuration rendering, process spawn, readiness, topology

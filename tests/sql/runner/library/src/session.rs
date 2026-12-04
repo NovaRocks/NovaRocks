@@ -86,10 +86,11 @@ impl TrinoCaseSession {
     // Runner database controls have the same syntax as USE. The two names
     // belong in separate Trino headers, never in one schema header.
     fn set_database_context(state: &mut ClientSession, database: &str) -> Result<()> {
-        use novarocks_parser::ast::TrinoStatement;
+        use novarocks_sql_parser::ast::TrinoStatement;
 
-        let statement = novarocks_parser::parser::parse_statement(&format!("USE {database}"))
-            .map_err(|error| anyhow::anyhow!("invalid runner database context: {error:?}"))?;
+        let statement =
+            novarocks_sql_parser::parser::parse_statement(&format!("USE {database}"))
+                .map_err(|error| anyhow::anyhow!("invalid runner database context: {error:?}"))?;
         let TrinoStatement::Use(context) = statement else {
             bail!("runner database context must be exactly one USE namespace");
         };
@@ -531,7 +532,7 @@ pub(crate) fn split_trino_step_sql(
     expected_error: Option<&TrinoErrorExpectation>,
 ) -> Result<Vec<String>> {
     let frames =
-        novarocks_parser::parser::frame_statements(sql).context("framing Trino SQL batch")?;
+        novarocks_sql_parser::parser::frame_statements(sql).context("framing Trino SQL batch")?;
     if let Some(error) = expected_error {
         error.validate_statement_count(frames.len())?;
     }
@@ -4184,7 +4185,7 @@ mod session_tests {
     }
 
     // Exercise the real outer dispatch and local REST hold, not a direct call
-    // with a synthetic successful SqlStepOutcome. No native FE is claimed here.
+    // with a synthetic successful SqlStepOutcome. No FE execution is claimed here.
     fn run_publication_kill_boundary(
         reply: PublicationKillReply,
         owner: PublicationKillOwner,

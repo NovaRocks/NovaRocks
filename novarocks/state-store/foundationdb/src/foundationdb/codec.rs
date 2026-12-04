@@ -18,7 +18,7 @@
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use novarocks_state_store_api::{AttemptId, StateStoreError, StateStoreErrorKind};
+use novarocks_state_store::{AttemptId, StateStoreError, StateStoreErrorKind};
 
 use crate::KEYSPACE_PREFIX;
 const META_TAG: u8 = 0x00;
@@ -241,7 +241,7 @@ pub(crate) mod tests_support {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
-    use novarocks_state_store_api::{
+    use novarocks_state_store::{
         AttemptId, AttemptOutcome, AttemptSupervisor, InDoubtAdjudicator, StateStoreError,
     };
 
@@ -319,7 +319,7 @@ mod tests {
 
     use super::KeyspaceCodec;
     use super::tests_support::attempt_id;
-    use novarocks_state_store_api::StateStoreErrorKind;
+    use novarocks_state_store::StateStoreErrorKind;
 
     fn codec() -> KeyspaceCodec {
         KeyspaceCodec::new(Uuid::from_bytes([0x11; 16]), Uuid::from_bytes([0x22; 16]))

@@ -21,7 +21,7 @@
 //! separates Execution contracts from Backend-local coverage, physical
 //! materialization, expected-instance, and routing facts.  In particular it
 //! does not retain a Core installation view or a protocol DTO after strict
-//! native decoding completes.
+//! decoding completes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

@@ -31,7 +31,7 @@ use crate::control_runtime::{
 use novarocks_control_runtime::{actor_turn::EffectTicket, reply_notification::ReplyObserver};
 use novarocks_control_runtime_core::identity::ScopedWorkRef;
 use novarocks_execution_contract::OperationOutcome;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     observation::{CoveredObservationBookmark, SelectedCoveredObservation},
     participation::{ParticipationEffect, ParticipationReplyBody, RequestResult},
 };
@@ -616,9 +616,9 @@ impl ParticipationHostRecord {
         ready: &crate::control_runtime::request_ready::ControlRequestReady,
         source: novarocks_control_runtime_core::identity::ActorId,
         operation: novarocks_execution_contract::TaskOperationId,
-        deadline: novarocks_worker_protocol::lease::MonotonicInstant,
+        deadline: novarocks_worker_decisions::lease::MonotonicInstant,
         generation: u64,
-        position: novarocks_worker_protocol::observation::CoveredSubscriptionRequest,
+        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
     ) -> Result<(ScopedWorkRef, ParticipationRequestHandle), ParticipationSubscriptionRefusal> {
         let (work, handle) = self
             .admit_request(
@@ -631,7 +631,7 @@ impl ParticipationHostRecord {
             .map_err(ParticipationSubscriptionRefusal::Admission)?;
         match self.submit_request(
             work,
-            novarocks_worker_protocol::participation::ParticipationCommand::Subscribe {
+            novarocks_worker_decisions::participation::ParticipationCommand::Subscribe {
                 generation,
                 position,
             },

@@ -59,7 +59,7 @@ use novarocks_execution_contract::task_execution::task_convergence::{
     TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion,
 };
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
-use novarocks_proto_models::{catalog, novarocks};
+use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 
 use crate::creation::decode_task_assignment;
@@ -79,16 +79,15 @@ pub const ESTABLISH_FILTER_DOMAIN_TAG: &[u8] =
 pub const ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG: &[u8] =
     b"novarocks.task_execution.establish.query_options.v1";
 
-pub use novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES;
+pub use novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 
-/// Largest root-result payload the current Native gRPC envelope can carry.
+/// Largest root-result payload the current GRPC envelope can carry.
 ///
-/// Both Native client and server configure a 64 MiB decoded-message ceiling.
+/// Both RPC client and server configure a 64 MiB decoded-message ceiling.
 /// The payload stays below it by a fixed envelope reserve so protobuf tags,
 /// lengths, sequence and status fields cannot turn a legal payload into an
 /// oversized decoded message.
-pub const MAX_NATIVE_ROOT_RESULT_PAYLOAD_BYTES: u64 =
-    (NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES - 1024) as u64;
+pub const MAX_ROOT_RESULT_PAYLOAD_BYTES: u64 = (RPC_GRPC_DECODED_MESSAGE_MAX_BYTES - 1024) as u64;
 use crate::identity::{
     decode_admission_ticket_id, decode_participation_ref, decode_task_identity,
     decode_task_operation_id, encode_admission_ticket_id, encode_participation_ref,
@@ -1041,8 +1040,8 @@ fn is_small_control(operation: &DecodedOperation) -> bool {
         DecodedOperation::QuiesceParticipation(_) => (S::QuiesceParticipation, false),
         DecodedOperation::ReleaseParticipation(_) => (S::ReleaseParticipation, false),
     };
-    novarocks_proto_codec::native_rpc::operation_method(shape, only_close)
-        == novarocks_proto_codec::native_rpc::NativeRpcMethod::ApplyTaskControlOperations
+    novarocks_proto_codec::rpc::operation_method(shape, only_close)
+        == novarocks_proto_codec::rpc::RpcMethod::ApplyTaskControlOperations
 }
 
 /// Decodes the closed small-control method via the one authoritative typed

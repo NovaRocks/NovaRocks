@@ -30,7 +30,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputEnvelope,
 };
 use novarocks_execution_contract::TaskOperationId;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::{ControlCore, ControlEffect, ControlInput},
     creation::RequestReplyTag,
     lease::MonotonicInstant,
@@ -132,7 +132,7 @@ impl Actor for ControlActor {
                 participation,
                 preflight,
             } => {
-                use novarocks_worker_protocol::{
+                use novarocks_worker_decisions::{
                     control::{ControlReplyBody, ControlRequestSettlement},
                     participation::{RequestResult, RequestSettlement},
                 };

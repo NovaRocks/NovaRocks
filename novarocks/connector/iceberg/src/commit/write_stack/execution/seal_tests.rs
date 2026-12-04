@@ -28,7 +28,7 @@ use crate::commit::write_stack::test_support::{
 };
 use arrow::array::{BinaryArray, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_failure_contract::{FailureClass, FailureProjection};
+use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 use novarocks_spi::connector::{
     CatalogVersion, ConnectorInstanceId, ConnectorProviderId, ConnectorReservationBackend,
@@ -385,7 +385,7 @@ async fn rejected_append_keeps_the_open_data_stream_abortable() {
 
 #[tokio::test]
 async fn open_partition_limit_keeps_typed_counts_and_abort_cleans_unsealed_files() {
-    use novarocks_failure_contract::connector_reason::ICEBERG_TOO_MANY_OPEN_PARTITIONS;
+    use novarocks_failure_types::connector_reason::ICEBERG_TOO_MANY_OPEN_PARTITIONS;
 
     let fixture = Fixture::new();
     let output = IcebergWriterOutput::try_new(

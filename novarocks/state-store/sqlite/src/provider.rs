@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     StateStore, StateStoreBlockingOriginal, StateStoreError, StateStoreErrorKind,
     StateStoreOpenRequest, StateStoreProviderDescriptor, StateStoreProviderFactory,
     StateStoreProviderInstance, StateStoreProviderLifecycle,
@@ -51,22 +51,20 @@ impl StateStoreProviderFactory for SqliteStateStoreProviderFactory {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store_api::SharedDependency>> {
-        Some(vec![novarocks_state_store_api::SharedDependency::LocalHost])
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+        Some(vec![novarocks_state_store::SharedDependency::LocalHost])
     }
     fn blocking_source_vocabulary(
         &self,
-    ) -> Option<novarocks_state_store_api::StateStoreBlockingSourceVocabulary> {
+    ) -> Option<novarocks_state_store::StateStoreBlockingSourceVocabulary> {
         Some(super::original::vocabulary())
     }
     fn prepare_open_in(
         self: Box<Self>,
         request: StateStoreOpenRequest,
-        execution: &novarocks_state_store_api::StateStoreExecutionContext,
-        target: &mut Option<Box<dyn novarocks_state_store_api::StateStoreOriginalOpen>>,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        execution: &novarocks_state_store::StateStoreExecutionContext,
+        target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalOpen>>,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         super::original::prepare_open_in(self.path, self.descriptor, request, execution, target)
     }
 
@@ -92,7 +90,7 @@ struct SqliteStateStoreProviderInstance {
     state_store: Option<Arc<SqliteStateStore>>,
     original_close: Option<Arc<super::original::OpenOriginal>>,
     lifetime: Option<Arc<super::SqliteInstanceLifetime>>,
-    scope: novarocks_state_store_api::InstanceScope,
+    scope: novarocks_state_store::InstanceScope,
 }
 
 pub(super) fn instance_from_store(
@@ -117,17 +115,15 @@ impl StateStoreProviderInstance for SqliteStateStoreProviderInstance {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store_api::SharedDependency>> {
-        Some(vec![novarocks_state_store_api::SharedDependency::LocalHost])
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+        Some(vec![novarocks_state_store::SharedDependency::LocalHost])
     }
     fn blocking_source_vocabulary(
         &self,
-    ) -> Option<novarocks_state_store_api::StateStoreBlockingSourceVocabulary> {
+    ) -> Option<novarocks_state_store::StateStoreBlockingSourceVocabulary> {
         Some(super::original::vocabulary())
     }
-    fn blocking_instance_scope(&self) -> Option<novarocks_state_store_api::InstanceScope> {
+    fn blocking_instance_scope(&self) -> Option<novarocks_state_store::InstanceScope> {
         Some(self.scope)
     }
     fn lifecycle(&self) -> StateStoreProviderLifecycle {
@@ -154,9 +150,9 @@ impl StateStoreProviderInstance for SqliteStateStoreProviderInstance {
 
     fn prepare_close_in(
         &mut self,
-        execution: &novarocks_state_store_api::StateStoreExecutionContext,
-        target: &mut Option<Box<dyn novarocks_state_store_api::StateStoreOriginalClose>>,
-    ) -> Result<(), novarocks_state_store_api::StateStoreExecutionFailure> {
+        execution: &novarocks_state_store::StateStoreExecutionContext,
+        target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalClose>>,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
         if let Some(source) = &self.original_close {
             return super::original::borrow_instance_close_in(source, execution, target);
         }
@@ -274,7 +270,7 @@ mod tests {
             .expect("actual local SQLite author");
         assert_eq!(
             expected,
-            vec![novarocks_state_store_api::SharedDependency::LocalHost]
+            vec![novarocks_state_store::SharedDependency::LocalHost]
         );
         let mut instance = Box::new(factory)
             .open(request(Instant::now() + Duration::from_secs(5)))

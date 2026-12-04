@@ -16,7 +16,7 @@
 // under the License.
 
 use anyhow::{Result, bail};
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     DEFAULT_TRANSACTION_DEADLINE, MAX_PAGE_SIZE, StateStoreCapacity, StateStoreLimits,
 };
 

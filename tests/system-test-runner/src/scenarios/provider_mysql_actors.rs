@@ -300,7 +300,7 @@ impl Drop for StartGate {
     }
 }
 /// Preserve the original simultaneous start, finite inputs, peer cancellation,
-/// actual joins and independent Native resource-exit check.
+/// actual joins and independent Resource-exit check.
 pub(super) fn run_checks(
     context: &mut ScenarioContext,
     label: &str,
@@ -397,7 +397,7 @@ pub(super) fn run_checks(
         }
     }
     if let Err(primary) = await_resource_convergence(context, &baseline, label) {
-        errors.push(primary.context("native resource exit"));
+        errors.push(primary.context("resource exit"));
     }
     let rendered = errors
         .iter()

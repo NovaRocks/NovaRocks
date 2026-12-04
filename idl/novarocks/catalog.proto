@@ -67,7 +67,7 @@ enum CredentialConsumerRole {
 }
 
 // Identity only: resolved credential values remain in role-local startup
-// composition and never cross the native wire.
+// composition and never cross the RPC wire.
 message StaticCredentialReference {
   string name = 1;
   string generation = 2;

@@ -62,7 +62,7 @@ use super::codec::{KeyspaceCodec, REVISION_BYTES};
 use super::metrics::{ProviderMetrics, ProviderOperation, ProviderOutcome};
 use super::txn::create_raw_transaction_with_observer;
 use crate::runtime::{FoundationDbDatabaseRegistration, FoundationDbOperationPermit};
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, CommitReceipt, InDoubtAdjudicator, StateStoreError,
     StateStoreErrorKind, StateStoreLimits, StoreRevision, WriteAttempt,
 };
@@ -125,38 +125,38 @@ impl CommitStatePhase {
     }
 }
 
-struct NativeErrorLogFields {
+struct ErrorLogFields {
     attempt: String,
     phase: &'static str,
-    native_error_code: i32,
+    error_code: i32,
     category: &'static str,
 }
 
-fn native_error_log_fields(
+fn error_log_fields(
     attempt: AttemptId,
     phase: CommitStatePhase,
     error: FdbError,
     disposition: NativeCommitDisposition,
-) -> NativeErrorLogFields {
-    NativeErrorLogFields {
+) -> ErrorLogFields {
+    ErrorLogFields {
         attempt: attempt.to_string(),
         phase: phase.as_str(),
-        native_error_code: error.code(),
+        error_code: error.code(),
         category: disposition.category(),
     }
 }
 
-fn log_native_error(
+fn log_error(
     attempt: AttemptId,
     phase: CommitStatePhase,
     error: FdbError,
     disposition: NativeCommitDisposition,
 ) {
-    let fields = native_error_log_fields(attempt, phase, error, disposition);
+    let fields = error_log_fields(attempt, phase, error, disposition);
     tracing::warn!(
         attempt = %fields.attempt,
         phase = fields.phase,
-        native_error_code = fields.native_error_code,
+        error_code = fields.error_code,
         category = fields.category,
         "FoundationDB commit-state native error"
     );
@@ -256,7 +256,7 @@ fn should_retry_auxiliary_commit(error: FdbError) -> bool {
         || error.is_maybe_committed()
 }
 
-fn classify_auxiliary_native_error(error: FdbError) -> StateStoreError {
+fn classify_auxiliary_error(error: FdbError) -> StateStoreError {
     if error.code() == 1031 {
         deadline_error()
     } else if DETERMINISTIC_COMMIT_ERROR_CODES.contains(&error.code()) {
@@ -271,35 +271,35 @@ fn classify_auxiliary_native_error(error: FdbError) -> StateStoreError {
     }
 }
 
-fn should_record_native_blocking_failure(disposition: NativeCommitDisposition) -> bool {
+fn should_record_blocking_failure(disposition: NativeCommitDisposition) -> bool {
     matches!(
         disposition,
         NativeCommitDisposition::RetryableNotCommitted | NativeCommitDisposition::Unknown
     )
 }
 
-fn native_error_metric_event(
+fn error_metric_event(
     error: FdbError,
     disposition: NativeCommitDisposition,
 ) -> Option<AuxiliaryMetricEvent> {
     if error.code() == 1031 {
         Some(AuxiliaryMetricEvent::Deadline)
-    } else if should_record_native_blocking_failure(disposition) {
+    } else if should_record_blocking_failure(disposition) {
         Some(AuxiliaryMetricEvent::BlockingFailure)
     } else {
         None
     }
 }
 
-fn record_native_error(
+fn record_error(
     metrics: &ProviderMetrics,
     attempt: AttemptId,
     phase: CommitStatePhase,
     error: FdbError,
     disposition: NativeCommitDisposition,
 ) {
-    log_native_error(attempt, phase, error, disposition);
-    if let Some(event) = native_error_metric_event(error, disposition) {
+    log_error(attempt, phase, error, disposition);
+    if let Some(event) = error_metric_event(error, disposition) {
         record_auxiliary_metric(metrics, event);
     }
 }
@@ -335,7 +335,7 @@ pub(super) struct PreparedCommit {
 /// Runs one prepared commit under an owner the caller does not control.
 ///
 /// The owner is a spawned task on purpose: a cancelled caller must not cancel a
-/// native commit that is already in flight, and it is the owner -- not the
+/// Native commit that is already in flight, and it is the owner -- not the
 /// caller -- that witnesses the outcome and publishes the attempt's verdict.
 pub(super) async fn supervise_commit(
     prepared: PreparedCommit,
@@ -390,8 +390,8 @@ async fn run_commit_owner(prepared: PreparedCommit) -> CommitOutcome {
     }
 
     let versionstamp = transaction.get_versionstamp();
-    let native_result = timeout_at(deadline, transaction.commit()).await;
-    let outcome = match native_result {
+    let result = timeout_at(deadline, transaction.commit()).await;
+    let outcome = match result {
         Ok(Ok(committed_transaction)) => {
             drop(committed_transaction);
             match timeout_at(deadline, versionstamp).await {
@@ -406,7 +406,7 @@ async fn run_commit_owner(prepared: PreparedCommit) -> CommitOutcome {
                     Err(error) => CommitOutcome::CommitUnknown(error),
                 },
                 Ok(Err(error)) => {
-                    record_native_error(
+                    record_error(
                         metrics.as_ref(),
                         attempt.id(),
                         CommitStatePhase::Versionstamp,
@@ -424,7 +424,7 @@ async fn run_commit_owner(prepared: PreparedCommit) -> CommitOutcome {
         Ok(Err(error)) => {
             let error = *error;
             let disposition = classify_native_commit_error(error);
-            record_native_error(
+            record_error(
                 metrics.as_ref(),
                 attempt.id(),
                 CommitStatePhase::DataCommit,
@@ -522,7 +522,7 @@ async fn publish_and_release(
 
 /// The provider's in-doubt callback.
 ///
-/// It is a separate object because [`novarocks_state_store_api::AttemptSupervisor`]
+/// It is a separate object because [`novarocks_state_store::AttemptSupervisor`]
 /// needs an adjudicator at construction while the store needs the supervisor,
 /// so both share the opened instance's lease rather than one owning the other.
 pub(super) struct FoundationDbEvidence {
@@ -692,7 +692,7 @@ async fn clear_commit_evidence(
             Ok(Err(error)) => {
                 let error = *error;
                 let disposition = classify_native_commit_error(error);
-                record_native_error(
+                record_error(
                     metrics,
                     attempt,
                     CommitStatePhase::EvidenceRelease,
@@ -705,7 +705,7 @@ async fn clear_commit_evidence(
                 {
                     continue;
                 }
-                return Err(classify_auxiliary_native_error(error));
+                return Err(classify_auxiliary_error(error));
             }
             Err(_) => {
                 record_auxiliary_metric(metrics, AuxiliaryMetricEvent::Deadline);
@@ -727,8 +727,8 @@ async fn read_commit_state(
     let value = match timeout_at(deadline, transaction.get(state_key, false)).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => {
-            log_native_error(attempt, phase, error, classify_native_commit_error(error));
-            let error = classify_auxiliary_native_error(error);
+            log_error(attempt, phase, error, classify_native_commit_error(error));
+            let error = classify_auxiliary_error(error);
             record_auxiliary_error(metrics, &error);
             return Err(error);
         }
@@ -753,7 +753,7 @@ fn create_auxiliary_transaction(
 ) -> Result<Transaction, StateStoreError> {
     begin_auxiliary_attempt(budget, deadline, metrics)?;
     create_raw_transaction_with_observer(database, limits, deadline, |error| {
-        log_native_error(attempt, phase, error, classify_native_commit_error(error));
+        log_error(attempt, phase, error, classify_native_commit_error(error));
     })
     .inspect_err(|error| {
         record_auxiliary_error(metrics, error);
@@ -914,9 +914,9 @@ mod tests {
     }
 
     #[test]
-    fn native_error_logs_name_the_attempt_and_never_the_payload() {
+    fn backend_error_logs_name_the_attempt_and_never_the_payload() {
         let attempt = super::super::codec::tests_support::attempt_id(7);
-        let fields = native_error_log_fields(
+        let fields = error_log_fields(
             attempt,
             CommitStatePhase::DataCommit,
             FdbError::from_code(1021),
@@ -924,7 +924,7 @@ mod tests {
         );
         assert_eq!(fields.attempt, attempt.to_string());
         assert_eq!(fields.phase, "data_commit");
-        assert_eq!(fields.native_error_code, 1021);
+        assert_eq!(fields.error_code, 1021);
         assert_eq!(fields.category, "unknown");
     }
 

@@ -1985,7 +1985,7 @@ mod tests {
 
     #[test]
     fn write_codec_bridge_keeps_real_decode_capacity_quantities_and_unsupported_reason() {
-        use novarocks_failure_contract::{FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_spi::connector::{
             ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
             ConnectorDecodeLimits, ConnectorFieldPath,
@@ -2045,7 +2045,7 @@ mod tests {
 
     #[test]
     fn write_codec_bridge_keeps_domain_fact_and_original_source() {
-        use novarocks_failure_contract::{FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         let original = novarocks_spi::connector::ConnectorError::new(
             novarocks_spi::connector::ConnectorErrorKind::CorruptData,
             "provider data refused",
@@ -2106,13 +2106,13 @@ mod tests {
         }
     }
     use super::*;
+    use novarocks_proto::connector_write as public_dto;
     use novarocks_proto_codec::ProtocolErrorKind;
     use novarocks_proto_codec::connector_common::encode_connector_payload_message;
     use novarocks_proto_codec::connector_write::{
         ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
         ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
     };
-    use novarocks_proto_models::connector_write as public_dto;
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorDecodeContext, ConnectorDecodeLedger,
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
@@ -3305,7 +3305,7 @@ mod tests {
 
     #[test]
     fn malformed_merged_entries_keep_original_wire_errors_before_domain_projection() {
-        use novarocks_failure_contract::{FailureClass, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureProjection};
         let facets = generation();
         let codec = IcebergWriteValueCodec::new("catalog.iceberg");
         for original in [position_delete_fragment(), deletion_vector_fragment()] {
@@ -3622,7 +3622,7 @@ mod tests {
             path: ConnectorFieldPath,
             detail: &'static str,
         ) {
-            use novarocks_failure_contract::{
+            use novarocks_failure_types::{
                 FailureClass, FailureEvidence, FailureProjection, SharedFailureCause, domain,
             };
             let protocol = error.protocol();

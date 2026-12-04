@@ -38,7 +38,7 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, InputId, ScopedWorkRef},
 };
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_worker_protocol::{participation::ParticipationInput, proposal_summary::SourceId};
+use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::SourceId};
 use std::{mem::ManuallyDrop, sync::Arc};
 
 /// The original Task lifetime funds this one reusable neutral input. It owns
@@ -560,7 +560,7 @@ mod tests {
         CancelReason, TaskConclusionProposal, TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     };
-    use novarocks_worker_protocol::creation::CreationCost;
+    use novarocks_worker_decisions::creation::CreationCost;
     use std::{
         num::NonZeroU16,
         sync::atomic::{AtomicUsize, Ordering},
@@ -767,7 +767,7 @@ mod tests {
             scope::WorkKind,
         };
         use novarocks_execution_contract::AbortCause;
-        use novarocks_worker_protocol::participation::{ParticipationEffect, TaskCloseIntent};
+        use novarocks_worker_decisions::participation::{ParticipationEffect, TaskCloseIntent};
 
         fn commit(
             f: &mut Fixture,
@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(
             open.retire_unclaimed(),
             Err(OpenSummaryError::Ingress(IngressError::Cut(
-                novarocks_worker_protocol::proposal_summary::CutError::ExitUnobserved
+                novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved
             )))
         );
         assert!(

@@ -27,7 +27,7 @@ use novarocks_execution_contract::{
     ParticipationConvergenceCursor, ParticipationConvergenceReceipt, ParticipationConvergenceState,
     ParticipationConvergenceVersion, TaskStatusCursor,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     observation::{CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest},
     participation::{ParticipationAbortOrigin, TaskCloseIntent},
 };

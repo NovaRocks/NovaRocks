@@ -21,19 +21,19 @@ use std::process::Output;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use novarocks_connector_iceberg::access_binding::{IcebergCredentialResolver, IcebergReadBinding};
-use novarocks_connector_iceberg::catalog_config::{
+use novarocks_iceberg::access_binding::{IcebergCredentialResolver, IcebergReadBinding};
+use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, parse_catalog_configuration_with_object_store_binding,
 };
-use novarocks_connector_iceberg::catalog_runtime::build_hadoop_catalog;
-use novarocks_connector_iceberg::connector_factory::IcebergConnectorFactory;
-use novarocks_connector_iceberg::iceberg::spec::TableMetadata;
-use novarocks_connector_iceberg::iceberg::{Catalog, TableIdent};
-use novarocks_connector_iceberg::novarocks_fs::{
+use novarocks_iceberg::catalog_runtime::build_hadoop_catalog;
+use novarocks_iceberg::connector_factory::IcebergConnectorFactory;
+use novarocks_iceberg::iceberg::spec::TableMetadata;
+use novarocks_iceberg::iceberg::{Catalog, TableIdent};
+use novarocks_iceberg::novarocks_fs::{
     FsAccessResolver, FsAccessResources, ObjectStoreProviderPool, ObjectStoreSecretMaterial,
     TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_connector_iceberg::resources::IcebergMetadataResources;
+use novarocks_iceberg::resources::IcebergMetadataResources;
 use novarocks_spi::connector::{
     CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorColumnDefinition,
@@ -255,9 +255,8 @@ fn run_fencing_child(policy: Policy) {
     );
     let deadline = child_work_deadline().expect("parent work deadline");
     let read_binding = catalog_binding(&config).for_request(read_request_context(deadline));
-    let access =
-        novarocks_connector_iceberg::fs_io::resolve_access_for_location(&location, &read_binding)
-            .expect("resolve child v1 access");
+    let access = novarocks_iceberg::fs_io::resolve_access_for_location(&location, &read_binding)
+        .expect("resolve child v1 access");
     let bytes = runtime
         .block_on(async {
             tokio::time::timeout_at(deadline.into(), async {
@@ -307,11 +306,9 @@ fn run_race(
         table_name
     );
     let binding = catalog_binding(&config).for_request(read_request_context(owner.work_deadline()));
-    let access = novarocks_connector_iceberg::fs_io::resolve_access_for_location(
-        &metadata_location,
-        &binding,
-    )
-    .expect("resolve v1 metadata access");
+    let access =
+        novarocks_iceberg::fs_io::resolve_access_for_location(&metadata_location, &binding)
+            .expect("resolve v1 metadata access");
     assert!(
         access.supports_conditional_create(),
         "storage must advertise native create-if-absent for {metadata_location}"
@@ -410,7 +407,7 @@ fn audit_prefix(
     let catalog = build_hadoop_catalog(
         config,
         catalog_binding(config).for_request(read_request_context(deadline)),
-        novarocks_connector_iceberg::iceberg::Runtime::new(&runtime),
+        novarocks_iceberg::iceberg::Runtime::new(&runtime),
     )
     .expect("build audit Hadoop catalog");
     let ident = TableIdent::from_strs([namespace, table_name]).expect("audit table identity");
@@ -425,9 +422,8 @@ fn audit_prefix(
         .expect("audit table metadata location")
         .to_string();
     let binding = catalog_binding(config).for_request(read_request_context(deadline));
-    let access =
-        novarocks_connector_iceberg::fs_io::resolve_access_for_location(&location, &binding)
-            .expect("resolve audit metadata access");
+    let access = novarocks_iceberg::fs_io::resolve_access_for_location(&location, &binding)
+        .expect("resolve audit metadata access");
     let relative_path = access
         .single_relative_path()
         .expect("single audit metadata path")

@@ -21,11 +21,11 @@ use std::net::IpAddr;
 use anyhow::Result;
 use novarocks_config_value::{parse_boolean, parse_list};
 use novarocks_http_access::ForwardedPolicy;
-use novarocks_native_trust::{DeploymentId, NativeTransportMode};
-use novarocks_types::{ClusterRole, NativeEndpoint, NativeReferenceHost};
+use novarocks_rpc_trust::{DeploymentId, RpcTransportMode};
+use novarocks_types::{ClusterRole, ReferenceHost, RpcEndpoint};
 
 use crate::app_config::{
-    NativeTrustConfig, NativeTrustTransportConfig, NovaRocksConfig, StandaloneServerConfig,
+    NovaRocksConfig, RpcTrustConfig, RpcTrustTransportConfig, StandaloneServerConfig,
     role_settings::{
         apply_query_settings, invalid, public_bool, public_default, public_record, scalar,
     },
@@ -34,16 +34,16 @@ use crate::deployment_config::{
     DefaultSource, DiagnosticKind, FilePurpose, Impact, RoleDirectory, RoleValue, Roles,
     RuntimeState,
 };
-use crate::native_trust::address::{
+use crate::rpc_trust::address::{
     NodeAddressOrigin, NodeAddressSelection, NodeAddressSource, select_node_address,
 };
-use crate::native_trust::{PEM_CERTIFICATE_CHAIN, PEM_PRIVATE_KEY, PEM_TRUST_ROOTS, PemSources};
+use crate::rpc_trust::{PEM_CERTIFICATE_CHAIN, PEM_PRIVATE_KEY, PEM_TRUST_ROOTS, PemSources};
 
 #[derive(Clone)]
 pub(crate) struct RoleHttpConfig {
     pub environment: String,
     pub installation_id: String,
-    pub reference_host: NativeReferenceHost,
+    pub reference_host: ReferenceHost,
     pub bind_ip: IpAddr,
     pub forwarded: ForwardedPolicy,
     pub management_read_enabled: bool,
@@ -51,8 +51,8 @@ pub(crate) struct RoleHttpConfig {
 
 pub(super) struct RoleEndpoints {
     pub http: RoleHttpConfig,
-    pub native: NativeEndpoint,
-    pub control: Option<NativeEndpoint>,
+    pub rpc: RpcEndpoint,
+    pub control: Option<RpcEndpoint>,
     pub pem_sources: PemSources,
 }
 
@@ -117,10 +117,10 @@ pub(super) fn apply_endpoints(
         "novarocks.effective.native-domain",
         RuntimeState::Effective(domain.as_str().to_owned()),
         DefaultSource::DerivedByOwner,
-        "Native JWT, key derivation and membership domain",
+        "RPC JWT, key derivation and membership domain",
     );
     let address = select_address(input)?;
-    config.server.host = address.native_bind_ip.to_string();
+    config.server.host = address.rpc_bind_ip.to_string();
     config.cluster.advertise_host = address.reference_host.to_string();
     let public_port = input.take_public("http-server.http.port")?;
     config.server.http_port = match public_port {
@@ -140,29 +140,29 @@ pub(super) fn apply_endpoints(
             8080
         }
     };
-    config.server.grpc_port = sidecar(input, "novarocks.native.port", Roles::Both, "Native port")?
+    config.server.grpc_port = sidecar(input, "novarocks.native.port", Roles::Both, "RPC port")?
         .unwrap_or_else(|| {
-            fixed(input, "novarocks.native.port", 9080, "Native port");
+            fixed(input, "novarocks.native.port", 9080, "RPC port");
             9080
         });
     let advertise_port = sidecar(
         input,
         "novarocks.native.advertise-port",
         Roles::Both,
-        "Public Native port",
+        "Advertised RPC port",
     )?
     .unwrap_or(config.server.grpc_port);
     let control_port = sidecar(
         input,
         "novarocks.native.control-port",
         Roles::Be,
-        "Native Control port",
+        "Control port",
     )?;
     let advertise_control_port = sidecar(
         input,
         "novarocks.native.advertise-control-port",
         Roles::Be,
-        "Public Native Control port",
+        "Advertised Control port",
     )?
     .or(control_port);
     let endpoint = input.take_sidecar("novarocks.native.frontend-endpoint", Roles::Be)?;
@@ -172,28 +172,25 @@ pub(super) fn apply_endpoints(
         );
         let endpoint =
             endpoint.ok_or_else(|| missing(input, "novarocks.native.frontend-endpoint", false))?;
-        let typed = endpoint.as_str().parse::<NativeEndpoint>().map_err(|_| {
-            invalid(
-                input,
-                &endpoint,
-                "Expected an addressable FE Native endpoint",
-            )
-        })?;
+        let typed = endpoint
+            .as_str()
+            .parse::<RpcEndpoint>()
+            .map_err(|_| invalid(input, &endpoint, "Expected an addressable FE RPC endpoint"))?;
         public_record(
             input,
             "novarocks.native.frontend-endpoint",
             &endpoint,
             &typed,
-            "FE Native discovery endpoint",
+            "FE discovery endpoint",
         );
         config.cluster.frontend_endpoint = Some(typed.to_string());
     }
     config.cluster.advertise_port = advertise_port;
     config.cluster.advertise_control_port = advertise_control_port;
-    let native = NativeEndpoint::new(address.reference_host.clone(), advertise_port)
+    let rpc = RpcEndpoint::new(address.reference_host.clone(), advertise_port)
         .map_err(anyhow::Error::msg)?;
     let control = advertise_control_port
-        .map(|port| NativeEndpoint::new(address.reference_host.clone(), port))
+        .map(|port| RpcEndpoint::new(address.reference_host.clone(), port))
         .transpose()
         .map_err(anyhow::Error::msg)?;
 
@@ -273,17 +270,17 @@ pub(super) fn apply_endpoints(
         "internal-communication.shared-secret",
         &shared_secret,
         RuntimeState::Redacted,
-        "Native authentication material",
+        "RPC authentication material",
     );
     let transport = input.take_sidecar("novarocks.native.transport", Roles::Both)?;
     let mode = match &transport {
         Some(value) => match value.as_str() {
-            "h2c" => NativeTransportMode::Disabled,
-            "automatic" => NativeTransportMode::Automatic,
-            "pem" => NativeTransportMode::Pem,
+            "h2c" => RpcTransportMode::Disabled,
+            "automatic" => RpcTransportMode::Automatic,
+            "pem" => RpcTransportMode::Pem,
             _ => return Err(invalid(input, value, "Expected h2c, automatic or pem").into()),
         },
-        None => NativeTransportMode::Disabled,
+        None => RpcTransportMode::Disabled,
     };
     if let Some(value) = transport {
         public_record(
@@ -291,17 +288,12 @@ pub(super) fn apply_endpoints(
             "novarocks.native.transport",
             &value,
             value.as_str(),
-            "Native transport",
+            "RPC transport",
         );
     } else {
-        fixed(
-            input,
-            "novarocks.native.transport",
-            "h2c",
-            "Native transport",
-        );
+        fixed(input, "novarocks.native.transport", "h2c", "RPC transport");
     }
-    let mut material = NativeTrustTransportConfig {
+    let mut material = RpcTrustTransportConfig {
         mode,
         certificate_chain_path: None,
         private_key_path: None,
@@ -314,7 +306,7 @@ pub(super) fn apply_endpoints(
         (PEM_TRUST_ROOTS, &mut material.trust_roots_path),
     ] {
         let value = input.take_sidecar(key, Roles::Both)?;
-        if mode == NativeTransportMode::Pem {
+        if mode == RpcTransportMode::Pem {
             let value = value.ok_or_else(|| missing(input, key, false))?;
             if value.as_str().is_empty() {
                 return Err(invalid(input, &value, "A PEM file path must not be empty").into());
@@ -325,15 +317,10 @@ pub(super) fn apply_endpoints(
                 input.error(
                     &value.source,
                     DiagnosticKind::UnreadableFile(std::io::ErrorKind::Other),
-                    Some("Read Native PEM material"),
+                    Some("Read RPC PEM material"),
                 ),
             );
-            input.record_value(
-                key,
-                &value,
-                RuntimeState::Redacted,
-                "Native PEM material path",
-            );
+            input.record_value(key, &value, RuntimeState::Redacted, "RPC PEM material path");
             *destination = Some(path);
         } else if let Some(value) = value {
             return Err(input
@@ -345,7 +332,7 @@ pub(super) fn apply_endpoints(
                 .into());
         }
     }
-    config.native_trust = Some(NativeTrustConfig {
+    config.native_trust = Some(RpcTrustConfig {
         deployment_id: domain.as_str().to_owned(),
         shared_secret: novarocks_secret::SecretValue::new(shared_secret.as_str().to_owned()),
         transport: material,
@@ -359,7 +346,7 @@ pub(super) fn apply_endpoints(
             forwarded,
             management_read_enabled,
         },
-        native,
+        rpc,
         control,
         pem_sources,
     })
@@ -370,7 +357,7 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
     let source = input.take_public("node.internal-address-source")?;
     let prefer_ipv6 = input.take_public("node.prefer-ipv6-address")?;
     let bind_ip = input.take_public("node.bind-ip")?;
-    let native_bind_ip = input.take_sidecar("novarocks.native.bind-ip", Roles::Both)?;
+    let rpc_bind_ip = input.take_sidecar("novarocks.native.bind-ip", Roles::Both)?;
     let source_setting = source
         .as_ref()
         .map(|value| scalar::<NodeAddressSource>(input, value, "Invalid node address source"))
@@ -394,12 +381,12 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
         source_setting,
         Some(prefer),
         bind_ip.as_ref().map(parse_ip).transpose()?,
-        native_bind_ip.as_ref().map(parse_ip).transpose()?,
+        rpc_bind_ip.as_ref().map(parse_ip).transpose()?,
     ).map_err(|error| {
         if let Some(value) = &host {
-            invalid(input, value, "Invalid Native reference host; configure an addressable IP or DNS name").into()
+            invalid(input, value, "Invalid RPC reference host; configure an addressable IP or DNS name").into()
         } else if let Some(value) = &source {
-            invalid(input, value, "Cannot obtain a Native reference host from the selected node address source; configure an addressable IP or DNS name").into()
+            invalid(input, value, "Cannot obtain a RPC reference host from the selected node address source; configure an addressable IP or DNS name").into()
         } else {
             error
         }
@@ -419,9 +406,9 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
         ),
         (
             "novarocks.native.bind-ip",
-            native_bind_ip,
-            selected.native_bind_ip.to_string(),
-            "Native bind address",
+            rpc_bind_ip,
+            selected.rpc_bind_ip.to_string(),
+            "RPC bind address",
         ),
     ] {
         if let Some(value) = &value {
@@ -634,7 +621,7 @@ fn sidecar(
         .map(|value| {
             let parsed: u16 = scalar(input, &value, "Invalid sidecar setting value")?;
             if key.starts_with("novarocks.native.") && parsed == 0 {
-                return Err(invalid(input, &value, "A Native port must be nonzero").into());
+                return Err(invalid(input, &value, "A RPC port must be nonzero").into());
             }
             public_record(input, key, &value, parsed, description);
             Ok(parsed)

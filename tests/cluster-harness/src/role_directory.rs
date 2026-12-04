@@ -47,8 +47,8 @@ pub(crate) fn write_role_directory(
     }
     let mut config = BTreeMap::new();
     let mut sidecar = BTreeMap::new();
-    let native = table(&rendered, "native_trust")?;
-    let transport = table(native, "transport")?;
+    let trust = table(&rendered, "native_trust")?;
+    let transport = table(trust, "transport")?;
     let server = table(&rendered, "server")?;
     let cluster = table(&rendered, "cluster")?;
     let log = log_path(runtime_dir, role, &rendered, profile)?;
@@ -68,7 +68,7 @@ pub(crate) fn write_role_directory(
     }
     config.insert(
         "internal-communication.shared-secret".to_owned(),
-        scalar(native, "shared_secret")?,
+        scalar(trust, "shared_secret")?,
     );
     if let Some(catalog) = rendered.get("catalog") {
         render_catalog(
@@ -214,7 +214,7 @@ pub(crate) fn write_role_directory(
     };
     let data_dir = runtime_dir.join("data").join(&instance);
     fs::create_dir_all(&data_dir)?;
-    let name = scalar(native, "deployment_id")?;
+    let name = scalar(trust, "deployment_id")?;
     let bind = scalar(server, "host")?;
     let advertised = scalar(cluster, "advertise_host")?;
     let node = format!(

@@ -16,7 +16,7 @@
 # under the License.
 
 [package]
-name = "novarocks-connector-iceberg-functions"
+name = "novarocks-iceberg-functions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -33,7 +33,7 @@ arrow-buffer.workspace = true
 arrow-schema.workspace = true
 datasketches = { workspace = true, features = ["theta"] }
 novarocks-functions.workspace = true
-novarocks-failure-contract.workspace = true
+novarocks-failure-types.workspace = true
 novarocks-type-contract.workspace = true
 
 [package.metadata.novarocks.test]

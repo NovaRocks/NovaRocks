@@ -17,7 +17,7 @@
 
 //! Frozen FE-local catalog identities. Shared object and namespace names are unchanged.
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_parser::{Span, ast::*, parser};
+use novarocks_sql_parser::{Span, ast::*, parser};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -77,10 +77,10 @@ fn source_without_non_sql(source: &str, rejected_statement: impl Fn(&str, &str) 
         })
         .collect();
     static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").expect("native marker regex")
+        regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").expect("observation marker regex")
     });
     static META: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").expect("native metadata regex")
+        regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").expect("metadata regex")
     });
     let Ok(frames) = crate::parser::frame_case_source(source, &MARKER) else {
         return masked;
@@ -102,7 +102,8 @@ fn source_without_non_sql(source: &str, rejected_statement: impl Fn(&str, &str) 
             continue;
         }
         let rejected = if expected.statement_ordinal.is_some() {
-            let Ok(statements) = novarocks_parser::parser::frame_statements(&source[range.clone()])
+            let Ok(statements) =
+                novarocks_sql_parser::parser::frame_statements(&source[range.clone()])
             else {
                 continue;
             };
@@ -376,7 +377,7 @@ impl CatalogSymbols {
         }
         Ok(())
     }
-    /// Each caller names the native output field/diagnostic contract. This is
+    /// Each caller names the output field/diagnostic contract. This is
     /// not a free-text replacement over data cells or quoted SQL literals.
     fn display(&self, value: &str, kind: Display) -> Result<String> {
         let prefix = match kind {
@@ -607,7 +608,7 @@ impl Visit for CatalogEdits<'_> {
         }
     }
     fn visit_type_name(&mut self, _: &TypeName) {}
-    fn visit_static_method_call(&mut self, call: &novarocks_parser::ast::StaticMethodCall) {
+    fn visit_static_method_call(&mut self, call: &novarocks_sql_parser::ast::StaticMethodCall) {
         for argument in &call.arguments {
             self.visit_expr(&argument.value);
         }
@@ -1542,7 +1543,7 @@ SET SESSION external.owned = 'owned';"#
         assert!(s.rewrite_source("CREATE TABLE owned.ns.t (").is_err());
     }
     #[test]
-    fn native_display_adapters_keep_data_and_error_matching_meaning() {
+    fn display_adapters_keep_data_and_error_matching_meaning() {
         let s = symbols();
         let name = s.lookup("owned").unwrap();
         assert_eq!(

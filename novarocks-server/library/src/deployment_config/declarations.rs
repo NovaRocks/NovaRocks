@@ -407,7 +407,7 @@ const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
     Server, "discovery.uri", Both, Supported(NonEmptyText), Unavailable,
         "Trino discovery endpoint declared by the deployment";
     Server, "internal-communication.shared-secret", Both, Supported(NonEmptyText), Required,
-        "Role-local Native Trust input", true;
+        "Role-local RPC trust input", true;
     Server, "internal-communication.https.required", Both, Supported(Boolean), Trino("false"),
         "Whether public HTTPS is required for internal communication";
     Server, "internal-communication.https.keystore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,

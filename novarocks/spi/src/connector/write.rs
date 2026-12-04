@@ -1866,7 +1866,7 @@ pub trait ConnectorWriteControl: Send + Sync {
 
 #[derive(Clone)]
 pub struct ConnectorWrite {
-    /// FE-local effect owner.  This identity never crosses the native BE
+    /// FE-local effect owner.  This identity never crosses the BE
     /// boundary and is deliberately independent of the BE-visible catalog
     /// handle and the provider-private generation key below.
     control_runtime_id: ConnectorControlRuntimeId,
@@ -1984,7 +1984,7 @@ impl ConnectorWrite {
     }
 
     /// Attach the desired-state-frozen runtime input retained by the FE
-    /// control lease. Direct control-only fixtures may omit it, but a native
+    /// control lease. Direct control-only fixtures may omit it, but a
     /// write attachment must carry it into the query-wide Init CatalogSet.
     pub fn with_catalog_properties(
         mut self,

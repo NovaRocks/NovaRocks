@@ -17,10 +17,10 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use novarocks_connector_iceberg::iceberg::spec::{
+use novarocks_iceberg::iceberg::spec::{
     NestedField, PartitionSpec, PrimitiveType, Schema, Transform,
 };
-use novarocks_connector_iceberg::typed_read::{
+use novarocks_iceberg::typed_read::{
     IcebergColumnHandle, IcebergTableHandle, IcebergTableHandleParams,
 };
 use novarocks_spi::connector::read_stack::{

@@ -33,8 +33,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use novarocks_secret::SecretValue;
 #[cfg(feature = "state-store-test-hooks")]
-use novarocks_state_store_api::ContinuationToken;
-use novarocks_state_store_api::{
+use novarocks_state_store::ContinuationToken;
+use novarocks_state_store::{
     AttemptOutcome, CommitObservation, CommitOutcome, Direction, Key, KeyRange, Precondition,
     RangeRequest, StateStore, StateStoreErrorKind, Value, WriteAttempt,
 };
@@ -170,7 +170,7 @@ fn transaction_store_config(
 async fn open_mysql_store(
     runtime: &MysqlProviderTestHarness,
     config: MysqlTestStoreConfig,
-) -> Result<Arc<dyn StateStore>, novarocks_state_store_api::StateStoreError> {
+) -> Result<Arc<dyn StateStore>, novarocks_state_store::StateStoreError> {
     runtime
         .open_store(config, Instant::now() + Duration::from_secs(30))
         .await
@@ -181,7 +181,7 @@ async fn open_store(
     database: &str,
     cluster_id: &str,
     deadline_ms: u64,
-) -> Result<std::sync::Arc<dyn StateStore>, novarocks_state_store_api::StateStoreError> {
+) -> Result<std::sync::Arc<dyn StateStore>, novarocks_state_store::StateStoreError> {
     open_mysql_store(runtime, store_config(database, cluster_id, deadline_ms)).await
 }
 
@@ -305,7 +305,7 @@ fn conformance_store(
     runtime: &Rc<MysqlProviderTestHarness>,
     databases: &Rc<RefCell<Vec<TestDatabase>>>,
     case_id: &'static str,
-) -> impl Future<Output = Result<Arc<dyn StateStore>, novarocks_state_store_api::StateStoreError>> + use<>
+) -> impl Future<Output = Result<Arc<dyn StateStore>, novarocks_state_store::StateStoreError>> + use<>
 {
     let database = TestDatabase::provision(case_id, "conformance");
     let database_name = database.name.clone();
@@ -1970,7 +1970,7 @@ async fn mysql_preconditions_stage_successfully_and_fail_only_at_commit() {
     .await
     .expect("stage precondition seed");
     assert_committed(seed.commit().await);
-    let stale = novarocks_state_store_api::VersionToken::try_from(Bytes::from_static(b"stale"))
+    let stale = novarocks_state_store::VersionToken::try_from(Bytes::from_static(b"stale"))
         .expect("stale version");
 
     for (item, precondition) in [
@@ -3360,7 +3360,7 @@ async fn mysql_auxiliary_statement_timeout_destroys_connection() {
 
 #[cfg(feature = "state-store-test-hooks")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_auxiliary_native_error_rolls_back_active_transaction() {
+async fn mysql_auxiliary_error_rolls_back_active_transaction() {
     let database = TestDatabase::provision("task6_aux_rollback", "aux_rollback");
     let mut client = fixture_client_config();
     client.pool_min = 1;
@@ -3369,7 +3369,7 @@ async fn mysql_auxiliary_native_error_rolls_back_active_transaction() {
     let store = open_store(&runtime, &database.name, CLUSTER_ID, 4_000)
         .await
         .expect("open MySQL state store");
-    MysqlCommitTestApi::auxiliary_native_error_rolls_back(&runtime, &database.name)
+    MysqlCommitTestApi::auxiliary_error_rolls_back(&runtime, &database.name)
         .await
         .expect("rollback active auxiliary transaction after native error");
     drop(store);

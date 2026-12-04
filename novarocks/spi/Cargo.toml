@@ -13,7 +13,7 @@ doctest = false
 [dependencies]
 novarocks-control-runtime.workspace = true
 novarocks-resource-contract.workspace = true
-novarocks-failure-contract.workspace = true
+novarocks-failure-types.workspace = true
 async-trait.workspace = true
 arrow.workspace = true
 bytes.workspace = true

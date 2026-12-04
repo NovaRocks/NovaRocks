@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native Exchange acceptance uses the real Unit path and the original owners.
+//! Exchange acceptance uses the real Unit path and the original owners.
 //! Position metrics include granted positions not yet delivered; they are not
 //! a payload-byte census. A missing or contended snapshot never means zero.
 
@@ -23,16 +23,16 @@ use super::connector::{
     await_resource_convergence, connector_launch_config, create_catalog, create_warehouse,
     require_three_backends, resource_baseline,
 };
-use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_cluster_harness::native_root_reply_fault::{
+use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultObservation, ExchangeFaultSelector,
     RootReplyFaultBounds, RootReplyFaultControl,
 };
 use novarocks_cluster_harness::{
-    CrossProcessNativeFaultProxyConfig, CrossProcessRootReplyFaultConfig, LaunchProfile,
+    CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
     QueryLifecycleStatementObservation, TestClusterOwner,
 };
 use novarocks_test_trino_client::{CancelHandle, TrinoError};
@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 mod cte_retained;
 
 const CATALOG: &str = "exchange_flow";
-const DATABASE: &str = "native_flow";
+const DATABASE: &str = "flow";
 const TABLE: &str = "exchange_flow.native_flow.rows";
 const BROADCAST_BUILD: &str = "exchange_flow.native_flow.broadcast_build";
 const FILES: i64 = 6;
@@ -410,7 +410,7 @@ impl QueryJob {
                     let error = expected_failure(failure, Outcome::Cancelled)?;
                     // Direct DELETE owns a typed protocol cancellation. Its
                     // original public message has no promised NovaCode prefix;
-                    // the same-query Native observation proves owner exit.
+                    // the same-query Execution observation proves owner exit.
                     Ok(
                         json!({"outcome":"query_cancelled","client_query_id":self.client_query_id,
                         "trino_error_code":error.error_code,"trino_error_name":error.error_name,
@@ -831,11 +831,11 @@ fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
     config.config_overlay.be = Some(original.replacen("[runtime]\n", &format!(
         "[runtime]\nexchange_instance_floor_slots = 1\nexchange_instance_max_slots = 2\nexchange_floating_slots = 1\nexchange_stream_window = 2\nexchange_transport_timeout_ms = {TRANSPORT_MILLIS}\nexchange_io_max_inflight_bytes = 262144\nexchange_max_transmit_batched_bytes = 8192\n"
     ), 1));
-    config.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
+    config.rpc_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
         backend_indices: (0..3).collect(),
         bounds: RootReplyFaultBounds::default(),
     });
-    config.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
+    config.fault_proxies = CrossProcessRpcFaultProxyConfig {
         // Keep the existing Root actor's separate Control TCP budget.
         backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
     };
@@ -860,7 +860,7 @@ impl Scenario for ExchangeFlow {
             declaration
                 .impact
                 .paths
-                .push("tests/system-test-runner/src/scenarios/native_rpc.rs".into());
+                .push("tests/system-test-runner/src/scenarios/rpc.rs".into());
         }
         declaration
     }
@@ -886,7 +886,7 @@ impl Scenario for ExchangeFlow {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
             cluster_size == 3,
-            "Exchange acceptance requires real native 1FE+3BE"
+            "Exchange acceptance requires real 1FE+3BE"
         );
         let specs = self
             .sqls()
@@ -917,7 +917,7 @@ impl Scenario for ExchangeFlow {
         context.recheck_live_process_launch_identities()?;
         // Bind the authenticated live BE pairs before ordinary seed SQL can
         // open long-lived grant subscriptions. No fault is captured here.
-        let fault = context.handle().native_exchange_fault(0)?;
+        let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
         seed(context, matches!(self.case, Case::Bounded))?;
         await_resource_convergence(context, &baseline, "ordinary private Exchange seed SQL")?;
@@ -1639,7 +1639,7 @@ fn bind_candidate(
                 {
                     continue;
                 }
-                let Some(binding) = context.handle().selected_native_observation_binding(
+                let Some(binding) = context.handle().selected_execution_observation_binding(
                     index,
                     novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
                         .as_str(),
@@ -1654,7 +1654,7 @@ fn bind_candidate(
                         && binding.process()? == process,
                     "candidate is not the exact nominated statement attempt"
                 );
-                let snapshot = context.handle().selected_native_observation_binding(
+                let snapshot = context.handle().selected_execution_observation_binding(
                     index,
                     novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot
                         .as_str(),
@@ -1878,19 +1878,19 @@ fn require_unknown_route_refusal(
     evidence: &mut Value,
 ) -> Result<()> {
     let backend = context.handle().backend_process_id(2)?;
-    use super::native_rpc::{authorization_header, raw_unary};
+    use super::rpc::{authorization_header, raw_unary};
     use bytes::Bytes;
-    use novarocks_proto_models::novarocks as proto;
+    use novarocks_proto::novarocks as proto;
     // This fixture has a signed BE identity outside the replay proxy's live
     // roster. Exercise the original BE Data listener's route validation.
-    let advertised = context.handle().native_be_endpoint(2)?;
+    let advertised = context.handle().rpc_be_endpoint(2)?;
     let data_port = context.handle().runtime().be[2].grpc;
-    let endpoint = novarocks_types::NativeEndpoint::from_host_port(advertised.host(), data_port)
+    let endpoint = novarocks_types::RpcEndpoint::from_host_port(advertised.host(), data_port)
         .map_err(anyhow::Error::msg)
         .context("construct the route probe's BE Data listener endpoint")?;
-    let mode = context.handle().native_trust_mode();
-    let connector = context.handle().native_probe_connector(endpoint, mode)?;
-    let trust = context.handle().native_backend_probe_trust()?;
+    let mode = context.handle().rpc_trust_mode();
+    let connector = context.handle().rpc_probe_connector(endpoint, mode)?;
+    let trust = context.handle().rpc_backend_probe_trust()?;
     let authorization = authorization_header(&trust)?;
     // An internally complete fixture identity reaches the unknown-route cut;
     // malformed payload must still be rejected before any decoder runs.
@@ -1899,7 +1899,7 @@ fn require_unknown_route_refusal(
         novarocks_types::AttemptId::new(1)?,
     )?;
     let process = match trust.local_process_identity() {
-        Some(novarocks_native_trust::NativeProcessIdentity::Backend(process)) => process,
+        Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(process)) => process,
         _ => anyhow::bail!("Exchange probe requires its authenticated backend process"),
     };
     let source = novarocks_execution_contract::TaskIdentity::new(
@@ -2249,7 +2249,7 @@ impl ExchangeFlow {
         let after = await_flow_idle(context)?;
         ensure!(
             after[candidate.backend_index].replays > before[candidate.backend_index].replays,
-            "native reply replay did not reach the original receiver admission author"
+            "reply replay did not reach the original receiver admission author"
         );
         phase(
             evidence,
@@ -2602,9 +2602,9 @@ mod tests {
         }
         assert_eq!(actual, expected);
         assert_eq!(
-            configured.native_root_reply_fault.unwrap().backend_indices,
+            configured.rpc_root_reply_fault.unwrap().backend_indices,
             configured
-                .native_fault_proxies
+                .fault_proxies
                 .backend_retained_byte_limits
                 .into_keys()
                 .collect()
@@ -2615,10 +2615,10 @@ mod tests {
     fn physical_tree_display_ids_never_supply_frozen_receiver_identity() {
         // The physical tree is the gather shape captured by p10-native03.
         // Its global display ordinal 1 is not an original fragment node ID.
-        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST] stats={rows=24576}\n  1:GATHER stats={rows=24576}\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k] stats={rows=24576}\n  3:SCAN native_flow.rows stats={rows=24576}\n";
+        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST] stats={rows=24576}\n  1:GATHER stats={rows=24576}\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k] stats={rows=24576}\n  3:SCAN flow.rows stats={rows=24576}\n";
         // CONTRACT uses the separate completed.rs renderer's original IDs,
         // original edge identity and explicit fragment/depth fields.
-        let contract = "PHYSICAL PLAN version=01, contract-revision=1\nEDGE GRAPH\n  edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n0, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\nSORT [fragment=0, node=1, depth=0]\n  EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=0, depth=1]\n    edge=7, imports=[v1->v2]\nSCAN native_flow.rows [fragment=1, node=0, depth=0]\n";
+        let contract = "PHYSICAL PLAN version=01, contract-revision=1\nEDGE GRAPH\n  edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n0, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\nSORT [fragment=0, node=1, depth=0]\n  EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=0, depth=1]\n    edge=7, imports=[v1->v2]\nSCAN flow.rows [fragment=1, node=0, depth=0]\n";
         let plan = ExplainedPlan::new(tree.into(), contract.into()).unwrap();
         let selected = plan.gather_receiver().unwrap();
         assert_eq!(selected.node, 0);
@@ -2660,8 +2660,8 @@ mod tests {
     fn contract_build_selection_preserves_original_side_edge_and_fragment() {
         // This is the partitioned tree captured by p10-native03. It contains
         // no frozen build-side field and cannot supply a protocol identity.
-        let tree = "PLAN FRAGMENT 0\n0:GATHER stats={rows=24648}\nPLAN FRAGMENT 1\n  STREAM DATA SINK\n    EXCHANGE ID: 0\n    PARTITION: UNPARTITIONED\n1:PROJECT [p.k] stats={rows=24648}\n  2:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k]) stats={rows=24648}\n    3:HASH EXCHANGE\n    4:HASH EXCHANGE\nPLAN FRAGMENT 2\n  STREAM DATA SINK\n    EXCHANGE ID: 3\n    PARTITION: HASH_PARTITIONED (p.k)\n5:SCAN native_flow.rows (alias=p) stats={rows=24576}\nPLAN FRAGMENT 3\n  STREAM DATA SINK\n    EXCHANGE ID: 4\n    PARTITION: HASH_PARTITIONED (b.k)\n6:SCAN native_flow.rows (alias=b) stats={rows=24576}\n";
-        let contract = "PHYSICAL PLAN version=01, contract-revision=1\nEDGE GRAPH\n edge10 kind=relational source={fragment=f1, projection=[v1]} destination={fragment=f0, node=n0, distribution=singleton, multiplicity=single-copy}\n edge11 kind=relational source={fragment=f2, projection=[v1]} destination={fragment=f1, node=n0, distribution=hash, multiplicity=single-copy}\n edge12 kind=relational source={fragment=f3, projection=[v1]} destination={fragment=f1, node=n1, distribution=hash, multiplicity=single-copy}\nEXCHANGE (EXCHANGE ID: 10) [fragment=0, node=0, depth=0]\nPROJECT [fragment=1, node=3, depth=0]\n HASH JOIN (PARTITIONED, INNER) [fragment=1, node=2, depth=1]\n  kind=INNER, build-side=right, distribution=PARTITIONED\n  HASH EXCHANGE (EXCHANGE ID: 11) [fragment=1, node=0, depth=2]\n  HASH EXCHANGE (EXCHANGE ID: 12) [fragment=1, node=1, depth=2]\nSCAN native_flow.rows [fragment=2, node=0, depth=0]\nSCAN native_flow.rows [fragment=3, node=0, depth=0]\n";
+        let tree = "PLAN FRAGMENT 0\n0:GATHER stats={rows=24648}\nPLAN FRAGMENT 1\n  STREAM DATA SINK\n    EXCHANGE ID: 0\n    PARTITION: UNPARTITIONED\n1:PROJECT [p.k] stats={rows=24648}\n  2:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k]) stats={rows=24648}\n    3:HASH EXCHANGE\n    4:HASH EXCHANGE\nPLAN FRAGMENT 2\n  STREAM DATA SINK\n    EXCHANGE ID: 3\n    PARTITION: HASH_PARTITIONED (p.k)\n5:SCAN flow.rows (alias=p) stats={rows=24576}\nPLAN FRAGMENT 3\n  STREAM DATA SINK\n    EXCHANGE ID: 4\n    PARTITION: HASH_PARTITIONED (b.k)\n6:SCAN flow.rows (alias=b) stats={rows=24576}\n";
+        let contract = "PHYSICAL PLAN version=01, contract-revision=1\nEDGE GRAPH\n edge10 kind=relational source={fragment=f1, projection=[v1]} destination={fragment=f0, node=n0, distribution=singleton, multiplicity=single-copy}\n edge11 kind=relational source={fragment=f2, projection=[v1]} destination={fragment=f1, node=n0, distribution=hash, multiplicity=single-copy}\n edge12 kind=relational source={fragment=f3, projection=[v1]} destination={fragment=f1, node=n1, distribution=hash, multiplicity=single-copy}\nEXCHANGE (EXCHANGE ID: 10) [fragment=0, node=0, depth=0]\nPROJECT [fragment=1, node=3, depth=0]\n HASH JOIN (PARTITIONED, INNER) [fragment=1, node=2, depth=1]\n  kind=INNER, build-side=right, distribution=PARTITIONED\n  HASH EXCHANGE (EXCHANGE ID: 11) [fragment=1, node=0, depth=2]\n  HASH EXCHANGE (EXCHANGE ID: 12) [fragment=1, node=1, depth=2]\nSCAN flow.rows [fragment=2, node=0, depth=0]\nSCAN flow.rows [fragment=3, node=0, depth=0]\n";
         let plan = ExplainedPlan::new(tree.into(), contract.into()).unwrap();
         let selected = plan.build_receiver(true).unwrap();
         assert_eq!(
@@ -2727,7 +2727,7 @@ mod tests {
     #[test]
     fn gather_selection_requires_the_exact_singleton_edge_and_global_sort_input() {
         let edge = "edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n42, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\n";
-        let tree = "SORT [fragment=0, node=9, depth=0]\n EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=42, depth=1]\nSCAN native_flow.rows [fragment=1, node=1, depth=0]\n";
+        let tree = "SORT [fragment=0, node=9, depth=0]\n EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=42, depth=1]\nSCAN flow.rows [fragment=1, node=1, depth=0]\n";
         let plan = format!("{edge}{tree}");
         assert_eq!(singleton_receiver_node(&plan).unwrap(), 42);
         // A singleton source is not authority for a broadcast destination.
@@ -2747,7 +2747,7 @@ mod tests {
         );
         assert!(singleton_receiver_node(&plan.replace("SORT [", "PROJECT [")).is_err());
         assert!(singleton_receiver_node(&format!("{edge}{plan}")).is_err());
-        assert!(singleton_receiver_node("PROJECT [fragment=0, node=0, depth=0]\nSCAN native_flow.rows [fragment=0, node=1, depth=1]\n").is_err());
+        assert!(singleton_receiver_node("PROJECT [fragment=0, node=0, depth=0]\nSCAN flow.rows [fragment=0, node=1, depth=1]\n").is_err());
         let unrelated = tree.replace(
             "SORT [fragment=0, node=9, depth=0]\n",
             "PROJECT [fragment=0, node=8, depth=0]\n SORT [fragment=0, node=9, depth=1]\n PROJECT [fragment=0, node=10, depth=1]\n",

@@ -257,7 +257,7 @@ fn original_failure<C>(
 /// The caller supplies explicit source/limits/control and owns ordinary footer.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn materialize_package_types_for_test(
-    package: &novarocks_proto_models::physical_package_v2::FragmentPackage,
+    package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source_retained_bytes: usize,
     limits: novarocks_plan_codec::physical_type_v2::PackageTypeProjectionLimits,
     control: &dyn novarocks_type_contract::PureCompileControl,

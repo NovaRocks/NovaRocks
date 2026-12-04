@@ -202,7 +202,7 @@ pub fn frozen_reads_with_explicit_source_shape(
                     DataType::Decimal128(..) => connector_type_for_value_type(&field.ty).expect(
                         "actual Decimal128 source must have its exact connector projection",
                     ),
-                    _ => panic!("closed native nonnull test source has an unexpected carrier"),
+                    _ => panic!("closed nonnull test source has an unexpected carrier"),
                 };
                 let read = relation.read();
                 let recipe = ConnectorReadRelationRecipeDraft::try_new(
@@ -545,7 +545,7 @@ pub fn compiled_roots(
                 (
                     novarocks_local_program::ProgramRootRef::new(
                         novarocks_local_program::ProgramUnitId::new(index),
-                        novarocks_expression_contract::RootOrdinal::new(
+                        novarocks_expression_types::RootOrdinal::new(
                             u32::try_from(ordinal).unwrap(),
                         ),
                     ),

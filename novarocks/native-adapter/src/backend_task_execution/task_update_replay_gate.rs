@@ -30,7 +30,7 @@ use novarocks_spi::connector::ConnectorStopView;
 use novarocks_worker::TestTaskUpdateConsumptionReservation;
 use tokio::sync::Notify;
 
-use crate::test_controls::{NativeFaultClaim, NativeTestControls};
+use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 
 type NodeRange = (i32, u64, u64);
 
@@ -52,7 +52,7 @@ impl std::fmt::Display for ReplayReservationFailure {
                 "controlled replay gate requires actual installed Task {identity}"
             ),
             Self::ControlsRequired => {
-                f.write_str("controlled replay gate has no installed Native controls")
+                f.write_str("controlled replay gate has no installed backend controls")
             }
             Self::AlreadyHeld(identity) => {
                 write!(f, "Task {identity} already has an active exact replay gate")
@@ -94,7 +94,7 @@ impl novarocks_execution_contract::failure::FailureProjection for ReplayReservat
         };
         FailureFact::new(
             FailureClass::Invariant,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
@@ -118,7 +118,7 @@ pub(super) struct TaskUpdateReplayGate {
     inputs: Vec<Arc<TestSplitConsumptionGate>>,
     control: ControlCancellation,
     task_stop: ConnectorStopView,
-    claim: Mutex<Option<NativeFaultClaim>>,
+    claim: Mutex<Option<RpcFaultClaim>>,
     released: Arc<Notify>,
     monitor: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -196,7 +196,7 @@ impl TaskUpdateReplayGate {
             && self.inputs.iter().all(|input| input.is_held())
     }
 
-    fn activate(self: &Arc<Self>, claim: NativeFaultClaim) -> Result<(), String> {
+    fn activate(self: &Arc<Self>, claim: RpcFaultClaim) -> Result<(), String> {
         if claim.execution_id != self.identity.query_execution_id()
             || claim.process_id != self.identity.backend_process_id()
             || !claim.requires_replay_barrier()
@@ -331,13 +331,13 @@ impl Drop for TaskUpdateReplayGate {
 
 pub(super) struct ReplayReservation {
     gate: Arc<TaskUpdateReplayGate>,
-    controls: Arc<NativeTestControls>,
+    controls: Arc<RpcTestControls>,
     activated: bool,
 }
 impl ReplayReservation {
     pub(super) fn new(
         gate: Arc<TaskUpdateReplayGate>,
-        controls: Arc<NativeTestControls>,
+        controls: Arc<RpcTestControls>,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         // The original deadline also bounds the pre-acceptance reservation.

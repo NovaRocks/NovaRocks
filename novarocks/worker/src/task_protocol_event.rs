@@ -25,7 +25,7 @@ use novarocks_execution_contract::task_execution::identity::{ParticipationRef, T
 use novarocks_execution_contract::task_execution::lease::LeaseSequence;
 use novarocks_execution_contract::task_execution::operation::{OperationOutcome, ReleaseOutcome};
 use novarocks_execution_contract::task_execution::status::TaskState;
-use novarocks_worker_protocol::participation::ParticipationAbortOrigin;
+use novarocks_worker_decisions::participation::ParticipationAbortOrigin;
 
 use crate::{CreateTaskOutcome, ParticipationOutcome, ReleaseParticipationOutcome};
 

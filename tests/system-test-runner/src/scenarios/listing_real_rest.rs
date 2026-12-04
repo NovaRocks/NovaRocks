@@ -37,7 +37,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const NATIVE_WINDOW: Duration = Duration::from_secs(1800);
+const WINDOW: Duration = Duration::from_secs(1800);
 
 fn repo() -> Result<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -352,7 +352,7 @@ struct PreparedListing {
     producer_freeze: PathBuf,
     preparation_root: PathBuf,
     catalog_sql: String,
-    native_deadline: Option<Instant>,
+    deadline: Option<Instant>,
     budget: RunBudget,
 }
 
@@ -404,42 +404,34 @@ impl PreparedListing {
             let mut observer = Observer::start(&preparation_root, &producer_freeze)?;
             let mut launch = fixture.static_launch(root, "cl_normal", &observer.uri)?;
             let catalog_sql = "USE cl_normal.information_schema".to_owned();
-            std::fs::write(
-                preparation_root.join("actual-native-catalog.sql"),
-                &catalog_sql,
-            )?;
-            let native_deadline = budget.work_deadline().min(Instant::now() + NATIVE_WINDOW);
+            std::fs::write(preparation_root.join("actual-catalog.sql"), &catalog_sql)?;
+            let deadline = budget.work_deadline().min(Instant::now() + WINDOW);
             observer.reset("catalog_startup_and_admission")?;
-            launch.native_startup_deadline = Some(native_deadline);
+            launch.startup_deadline = Some(deadline);
             Ok((
                 observer,
                 producer_freeze,
                 preparation_root,
                 catalog_sql,
-                native_deadline,
+                deadline,
                 launch,
             ))
         })();
         match prepared {
-            Ok((
-                observer,
-                producer_freeze,
-                preparation_root,
-                catalog_sql,
-                native_deadline,
-                launch,
-            )) => Ok((
-                Self {
-                    fixture,
-                    observer,
-                    producer_freeze,
-                    preparation_root,
-                    catalog_sql,
-                    native_deadline: Some(native_deadline),
-                    budget: budget.clone(),
-                },
-                launch,
-            )),
+            Ok((observer, producer_freeze, preparation_root, catalog_sql, deadline, launch)) => {
+                Ok((
+                    Self {
+                        fixture,
+                        observer,
+                        producer_freeze,
+                        preparation_root,
+                        catalog_sql,
+                        deadline: Some(deadline),
+                        budget: budget.clone(),
+                    },
+                    launch,
+                ))
+            }
             Err(error) => {
                 // Surface cleanup failures even before the runner owns this
                 // fixture. Drop remains the final fallback for exact owners.
@@ -525,10 +517,10 @@ fn finish_phase_result(
 ) -> Result<Value> {
     let result = match (outcome, audit) {
         (Ok(sql), Ok(provider)) => Ok(json!({"sql":sql,"provider":provider})),
-        (Err(primary), Ok(_)) => Err(primary.context("native SQL phase failed")),
+        (Err(primary), Ok(_)) => Err(primary.context("SQL phase failed")),
         (Ok(_), Err(observer)) => Err(observer.context("observer quiescence failed")),
         (Err(primary), Err(observer)) => listing_with_cleanup(
-            Err(primary.context("native SQL phase failed")),
+            Err(primary.context("SQL phase failed")),
             Err(observer.context("observer quiescence failed")),
         ),
     };
@@ -543,8 +535,8 @@ fn finish_phase_result(
 impl PreparedListing {
     fn phase_deadline(&self, timeout: Duration) -> Result<Instant> {
         Ok(self
-            .native_deadline
-            .context("native acceptance deadline missing")?
+            .deadline
+            .context("acceptance deadline missing")?
             .min(Instant::now() + timeout))
     }
 
@@ -562,14 +554,14 @@ impl PreparedListing {
         loop {
             ensure!(
                 Instant::now() < deadline,
-                "actual REST native acceptance deadline expired"
+                "actual REST acceptance deadline expired"
             );
             let audit = self.observer.snapshot()?;
             let matches = phase_work_matches(&audit, expected_loads)? && drained(&audit);
             if matches && previous_match {
                 ensure!(
                     Instant::now() < deadline,
-                    "actual REST native acceptance deadline expired"
+                    "actual REST acceptance deadline expired"
                 );
                 return Ok(audit);
             }
@@ -609,7 +601,7 @@ impl PreparedListing {
         self.observer.reset(phase)?;
         let outcome = operation();
         // SQL retains its existing timeout. All post-SQL drain and physical
-        // quiescence consume one original post-phase/native deadline.
+        // quiescence consume one original backend post-phase deadline.
         let post_deadline = self.phase_deadline(timeout)?;
         let immediate = self.observer.snapshot();
         let sql_error = outcome.as_ref().err().map(|error| format!("{error:#}"));
@@ -664,7 +656,7 @@ impl PreparedListing {
             );
             ensure!(
                 Instant::now() < post_deadline,
-                "actual REST native acceptance deadline expired after quiescence"
+                "actual REST acceptance deadline expired after quiescence"
             );
             // Keep the original two matching four-counter observations after
             // the stronger physical close/join receipt, on the same deadline.
@@ -733,7 +725,7 @@ impl Scenario for RealRestListing {
         ))?;
         ensure!(
             freeze["frozen_before_execution"] == true,
-            "real REST native input is not frozen"
+            "real REST input is not frozen"
         );
         let timeout = context
             .remaining("real REST CL SQL")?
@@ -747,17 +739,15 @@ impl Scenario for RealRestListing {
         let fixture = owner
             .as_mut()
             .context("real REST fixture was not prepared")?;
-        let native_seconds = freeze["deadlines"]["native_scenario_seconds"]
+        let seconds = freeze["deadlines"]["native_scenario_seconds"]
             .as_u64()
-            .context("native frozen deadline missing")?;
+            .context("frozen deadline missing")?;
         ensure!(
-            native_seconds == NATIVE_WINDOW.as_secs(),
-            "native frozen acceptance deadline changed"
+            seconds == WINDOW.as_secs(),
+            "frozen acceptance deadline changed"
         );
-        // Reuse the already frozen native deadline, never a renewed SQL clock.
-        let deadline = fixture
-            .native_deadline
-            .context("native acceptance deadline missing")?;
+        // Reuse the already frozen deadline, never a renewed SQL clock.
+        let deadline = fixture.deadline.context("acceptance deadline missing")?;
         let mut control = SqlSession::new_with_request_timeout_cap(&user, port, deadline, timeout)?;
         let mut phases = Vec::new();
         let admission = fixture.catalog_sql.clone();
@@ -774,7 +764,7 @@ impl Scenario for RealRestListing {
                 write_json(
                     &fixture
                         .preparation_root
-                        .join("native-catalog-startup-and-admission.json"),
+                        .join("catalog-startup-and-admission.json"),
                     &audit,
                 )?;
                 ensure!(
@@ -881,14 +871,11 @@ impl Scenario for RealRestListing {
         )?);
         await_resource_convergence(context, &baseline, "real REST CL")?;
         ensure!(
-            Instant::now()
-                < fixture
-                    .native_deadline
-                    .context("native acceptance deadline missing")?,
-            "actual REST native acceptance deadline expired after convergence"
+            Instant::now() < fixture.deadline.context("acceptance deadline missing")?,
+            "actual REST acceptance deadline expired after convergence"
         );
         // This independent provider oracle never uses the observer and runs
-        // after all native functional phases. It performs no mutation or retry.
+        // after all functional phases. It performs no mutation or retry.
         producer(
             &fixture.preparation_root,
             &fixture.producer_freeze,

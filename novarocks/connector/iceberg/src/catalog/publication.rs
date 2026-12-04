@@ -203,7 +203,7 @@ mod tests {
         );
     }
     // Functional policy lower-bound input, fixed before confirmation. This
-    // uses the native HTTP/mock owners; elapsed time is not a performance claim.
+    // uses the HTTP/mock owners; elapsed time is not a performance claim.
     #[tokio::test]
     async fn supported_metadata_compute_and_slow_chunks_fit_the_default_evidence_budget() {
         use crate::iceberg::spec::FormatVersion;

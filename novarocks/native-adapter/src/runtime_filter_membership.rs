@@ -1,4 +1,4 @@
-//! Native decoding for the membership portion of a runtime-filter wire contract.
+//! RPC decoding for the membership portion of a runtime-filter wire contract.
 
 use std::fmt;
 
@@ -6,7 +6,7 @@ use arrow::datatypes::DataType;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
 };
-use novarocks_proto_models::plan;
+use novarocks_proto::plan;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MembershipContractDecodeError {
@@ -82,7 +82,7 @@ mod tests {
 
     use super::{MembershipContractDecodeError, decode_membership_contract};
     use novarocks_execution::runtime_filter::RuntimeFilterNullSemantics;
-    use novarocks_proto_models::plan;
+    use novarocks_proto::plan;
 
     fn contract(
         null_semantics: plan::RuntimeFilterMembershipNullSemantics,

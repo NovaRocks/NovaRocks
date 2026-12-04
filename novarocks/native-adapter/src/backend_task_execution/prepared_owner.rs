@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The Native preparation's two original, named physical obligations.
+//! The RPC preparation's two original, named physical obligations.
 //! Worker still registers one child; no producer work runs on its polling owner.
 
 use novarocks_execution::runtime::{
@@ -53,7 +53,7 @@ pub(crate) enum Phase {
     LocalTaskStart,
     LocalTaskPoll,
     LocalTaskHolder,
-    // 9657 is retired with NativeTaskRegistration.
+    // 9657 is retired with RpcTaskRegistration.
     Control = 8,
     LocalTaskObserve,
     RootOutput,
@@ -81,7 +81,7 @@ enum LocalTaskPhase {
     Unresolved,
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum NativePreparedOwnerFailure {
+pub(crate) enum RpcPreparedOwnerFailure {
     DuplicateRoot,
     DuplicateLocalTask,
     OfferWithoutPrepared,
@@ -90,34 +90,32 @@ pub(crate) enum NativePreparedOwnerFailure {
     LateInstall,
     Panicked(Phase),
 }
-impl std::fmt::Display for NativePreparedOwnerFailure {
+impl std::fmt::Display for RpcPreparedOwnerFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::DuplicateRoot => f.write_str("Native preparation already owns its Root child"),
-            Self::DuplicateLocalTask => {
-                f.write_str("Native preparation already owns its prepared kernel")
-            }
+            Self::DuplicateRoot => f.write_str("Preparation already owns its Root child"),
+            Self::DuplicateLocalTask => f.write_str("Preparation already owns its prepared kernel"),
             Self::OfferWithoutPrepared => {
-                f.write_str("Native runnable requires the original prepared kernel")
+                f.write_str("backend runnable requires the original prepared kernel")
             }
             Self::AdoptWithoutOffer => {
-                f.write_str("Native adoption requires an explicit runnable offer")
+                f.write_str("backend adoption requires an explicit runnable offer")
             }
             Self::StartWithoutAdoption => {
-                f.write_str("Native kernel start requires its explicit adoption")
+                f.write_str("backend kernel start requires its explicit adoption")
             }
-            Self::LateInstall => f.write_str("Native preparation cannot install after rollback"),
-            Self::Panicked(phase) => write!(f, "Native preparation exit phase {phase:?} panicked"),
+            Self::LateInstall => f.write_str("Preparation cannot install after rollback"),
+            Self::Panicked(phase) => write!(f, "Preparation exit phase {phase:?} panicked"),
         }
     }
 }
-impl std::error::Error for NativePreparedOwnerFailure {}
-impl From<NativePreparedOwnerFailure> for ExecutionFailure {
-    fn from(cause: NativePreparedOwnerFailure) -> Self {
+impl std::error::Error for RpcPreparedOwnerFailure {}
+impl From<RpcPreparedOwnerFailure> for ExecutionFailure {
+    fn from(cause: RpcPreparedOwnerFailure) -> Self {
         Self::from_domain(cause)
     }
 }
-impl FailureProjection for NativePreparedOwnerFailure {
+impl FailureProjection for RpcPreparedOwnerFailure {
     fn failure_fact(&self) -> FailureFact {
         let (class, reason) = match self {
             Self::DuplicateRoot => (FailureClass::Invariant, 9640),
@@ -130,7 +128,7 @@ impl FailureProjection for NativePreparedOwnerFailure {
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(reason).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(reason).unwrap()),
         )
     }
 }
@@ -161,7 +159,7 @@ struct State {
 }
 /// One finite owner, registered before Root work can commit. Its original
 /// preparation scope or explicit runnable offer retains it until handoff/exit.
-pub(crate) struct NativePreparationChild {
+pub(crate) struct BackendPreparationChild {
     identity: TaskIdentity,
     health: Arc<ExecutionHealth>,
     state: Arc<Mutex<State>>,
@@ -172,7 +170,7 @@ pub(crate) struct NativePreparationChild {
     #[cfg(novarocks_dev_controls)]
     prepared_exit_gate: Mutex<Option<super::prepared_exit_control::PreparedExitGate>>,
 }
-impl NativePreparationChild {
+impl BackendPreparationChild {
     #[cfg(test)]
     pub(crate) fn register(
         scope: &TaskPreparationContext<'_>,
@@ -244,7 +242,7 @@ impl NativePreparationChild {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn inject_prepared_exit_failure(
         &self,
-        controls: &crate::test_controls::NativeTestControls,
+        controls: &crate::test_controls::RpcTestControls,
         runtime: &tokio::runtime::Handle,
         readiness: std::task::Waker,
     ) -> Result<Option<ExecutionFailure>, String> {
@@ -283,10 +281,10 @@ impl NativePreparationChild {
     pub(crate) fn begin_root_birth(&self) -> ExecutionResult<()> {
         let mut state = self.state.lock().unwrap();
         if state.rollback {
-            return Err(NativePreparedOwnerFailure::LateInstall.into());
+            return Err(RpcPreparedOwnerFailure::LateInstall.into());
         }
         if !matches!(state.root_birth, RootBirth::NeverStarted) {
-            return Err(NativePreparedOwnerFailure::DuplicateRoot.into());
+            return Err(RpcPreparedOwnerFailure::DuplicateRoot.into());
         }
         state.root_birth = RootBirth::Building;
         Ok(())
@@ -350,13 +348,13 @@ impl NativePreparationChild {
     ) -> ExecutionResult<()> {
         let mut state = self.state.lock().unwrap();
         if state.rollback {
-            return Err(NativePreparedOwnerFailure::LateInstall.into());
+            return Err(RpcPreparedOwnerFailure::LateInstall.into());
         }
         if !matches!(state.root_birth, RootBirth::Born(_)) {
-            return Err(NativePreparedOwnerFailure::LateInstall.into());
+            return Err(RpcPreparedOwnerFailure::LateInstall.into());
         }
         if state.root.is_some() {
-            return Err(NativePreparedOwnerFailure::DuplicateRoot.into());
+            return Err(RpcPreparedOwnerFailure::DuplicateRoot.into());
         }
         state.root = slot.take().map(ManuallyDrop::new);
         Ok(())
@@ -368,10 +366,10 @@ impl NativePreparationChild {
     ) -> ExecutionResult<PreparedLocalTaskConstruction> {
         let mut state = self.state.lock().unwrap();
         if state.rollback {
-            return Err(NativePreparedOwnerFailure::LateInstall.into());
+            return Err(RpcPreparedOwnerFailure::LateInstall.into());
         }
         if state.local_task != LocalTaskPhase::Vacant {
-            return Err(NativePreparedOwnerFailure::DuplicateLocalTask.into());
+            return Err(RpcPreparedOwnerFailure::DuplicateLocalTask.into());
         }
         state.local_task = LocalTaskPhase::Building;
         Ok(PreparedLocalTaskConstruction {
@@ -393,10 +391,10 @@ impl NativePreparationChild {
     pub(crate) fn offer(self: &Arc<Self>) -> ExecutionResult<PreparedLocalTaskOffer> {
         let mut state = self.state.lock().unwrap();
         if state.rollback {
-            return Err(NativePreparedOwnerFailure::LateInstall.into());
+            return Err(RpcPreparedOwnerFailure::LateInstall.into());
         }
         if state.local_task != LocalTaskPhase::Prepared {
-            return Err(NativePreparedOwnerFailure::OfferWithoutPrepared.into());
+            return Err(RpcPreparedOwnerFailure::OfferWithoutPrepared.into());
         }
         state.local_task = LocalTaskPhase::Offered;
         Ok(PreparedLocalTaskOffer {
@@ -433,7 +431,7 @@ impl NativePreparationChild {
         }
         // This is the original finite owner; never a process-global parking list.
         self.state.lock().unwrap().retained = Some(Arc::clone(&self.state));
-        let cause = cause.unwrap_or_else(|| NativePreparedOwnerFailure::Panicked(phase).into());
+        let cause = cause.unwrap_or_else(|| RpcPreparedOwnerFailure::Panicked(phase).into());
         self.health.report_unresolved(
             ExecutionExitOrigin::Task {
                 identity: self.identity,
@@ -728,7 +726,7 @@ impl NativePreparationChild {
         completion: Option<novarocks_worker::TaskCompletionSignal>,
     ) -> ExecutionResult<()> {
         if !self.claim(Phase::LocalTaskObserve) {
-            return Err(NativePreparedOwnerFailure::StartWithoutAdoption.into());
+            return Err(RpcPreparedOwnerFailure::StartWithoutAdoption.into());
         }
         let publisher = self.terminal_publisher(completion);
         self.state.lock().unwrap().publisher = Some(ManuallyDrop::new(publisher));
@@ -754,11 +752,11 @@ impl NativePreparationChild {
             }
             Ok(Err(cause)) => {
                 self.fault(Phase::LocalTaskObserve, None, Some(cause));
-                Err(NativePreparedOwnerFailure::Panicked(Phase::LocalTaskObserve).into())
+                Err(RpcPreparedOwnerFailure::Panicked(Phase::LocalTaskObserve).into())
             }
             Err(payload) => {
                 self.fault(Phase::LocalTaskObserve, Some(payload), None);
-                Err(NativePreparedOwnerFailure::Panicked(Phase::LocalTaskObserve).into())
+                Err(RpcPreparedOwnerFailure::Panicked(Phase::LocalTaskObserve).into())
             }
         }
     }
@@ -830,19 +828,19 @@ impl NativePreparationChild {
         {
             let mut state = self.state.lock().unwrap();
             if state.rollback {
-                return Err(NativePreparedOwnerFailure::LateInstall.into());
+                return Err(RpcPreparedOwnerFailure::LateInstall.into());
             }
             match state.local_task {
                 LocalTaskPhase::Offered => state.local_task = LocalTaskPhase::Adopted,
                 LocalTaskPhase::Adopted => {}
-                _ => return Err(NativePreparedOwnerFailure::AdoptWithoutOffer.into()),
+                _ => return Err(RpcPreparedOwnerFailure::AdoptWithoutOffer.into()),
             }
         }
         if !self.root_action(Phase::RootAdopt, |root| root.adopt_runtime()) {
-            return Err(NativePreparedOwnerFailure::AdoptWithoutOffer.into());
+            return Err(RpcPreparedOwnerFailure::AdoptWithoutOffer.into());
         }
         if !self.drop_root() {
-            return Err(NativePreparedOwnerFailure::AdoptWithoutOffer.into());
+            return Err(RpcPreparedOwnerFailure::AdoptWithoutOffer.into());
         }
         // Explicit handoff to this kernel's RootResultSink exit contract.
         // An empty root Option never supplies a later physical exit receipt.
@@ -857,7 +855,7 @@ impl NativePreparationChild {
         let dormant = {
             let mut state = self.state.lock().unwrap();
             if state.local_task != LocalTaskPhase::Adopted {
-                return Err(NativePreparedOwnerFailure::StartWithoutAdoption.into());
+                return Err(RpcPreparedOwnerFailure::StartWithoutAdoption.into());
             }
             state.local_task = LocalTaskPhase::Starting;
             state.phases[Phase::LocalTaskStart as usize] = Action::Started;
@@ -883,7 +881,7 @@ impl NativePreparationChild {
             Ok(running) => running,
             Err(payload) => {
                 self.fault(Phase::LocalTaskStart, Some(payload), None);
-                return Err(NativePreparedOwnerFailure::Panicked(Phase::LocalTaskStart).into());
+                return Err(RpcPreparedOwnerFailure::Panicked(Phase::LocalTaskStart).into());
             }
         };
         let returned = running.clone();
@@ -897,10 +895,10 @@ impl NativePreparationChild {
         completion: novarocks_worker::TaskCompletionSignal,
     ) -> ExecutionResult<()> {
         if self.state.lock().unwrap().local_task != LocalTaskPhase::RuntimeStarting {
-            return Err(NativePreparedOwnerFailure::StartWithoutAdoption.into());
+            return Err(RpcPreparedOwnerFailure::StartWithoutAdoption.into());
         }
         self.bind_publisher(Some(completion))?;
-        // The exact NativeRunnable was attached before this handoff. Releasing
+        // The exact BackendRunnable was attached before this handoff. Releasing
         // this handle therefore cannot be the last foreign Running holder.
         if self.claim(Phase::LocalTaskHolder) {
             let running = self.state.lock().unwrap().running.take();
@@ -913,7 +911,7 @@ impl NativePreparationChild {
                 Ok(()) => self.exited(Phase::Control),
                 Err(payload) => {
                     self.fault(Phase::Control, Some(payload), None);
-                    return Err(NativePreparedOwnerFailure::Panicked(Phase::Control).into());
+                    return Err(RpcPreparedOwnerFailure::Panicked(Phase::Control).into());
                 }
             }
         }
@@ -923,7 +921,7 @@ impl NativePreparationChild {
         Ok(())
     }
 }
-impl Drop for NativePreparationChild {
+impl Drop for BackendPreparationChild {
     fn drop(&mut self) {
         let vacant = self.state.lock().unwrap().local_task == LocalTaskPhase::Vacant;
         if vacant {
@@ -948,12 +946,12 @@ impl Drop for NativePreparationChild {
             self.fault(
                 Phase::LocalTaskHolder,
                 None,
-                Some(NativePreparedOwnerFailure::StartWithoutAdoption.into()),
+                Some(RpcPreparedOwnerFailure::StartWithoutAdoption.into()),
             );
         }
     }
 }
-impl TaskPreparationChild for NativePreparationChild {
+impl TaskPreparationChild for BackendPreparationChild {
     fn request_rollback(&self) {
         self.state.lock().unwrap().rollback = true;
         self.root_action(Phase::RootRollback, |root| root.request_rollback());
@@ -1001,17 +999,17 @@ impl TaskPreparationChild for NativePreparationChild {
             if !already_reported {
                 self.fault(Phase::RootAdopt, None, Some(cause));
             }
-            std::panic::panic_any(NativePreparationUnresolved);
+            std::panic::panic_any(BackendPreparationUnresolved);
         }
     }
 }
 /// A fieldless framework signal. Actual panic payloads remain in the original
 /// named finite slots, never in Task sources or another unwinding owner.
 #[derive(Debug)]
-pub(crate) struct NativePreparationUnresolved;
+pub(crate) struct BackendPreparationUnresolved;
 
 pub(crate) struct PreparedLocalTaskConstruction {
-    owner: Arc<NativePreparationChild>,
+    owner: Arc<BackendPreparationChild>,
     installed: bool,
 }
 impl PreparedLocalTaskConstruction {
@@ -1042,7 +1040,7 @@ impl Drop for PreparedLocalTaskConstruction {
     }
 }
 pub(crate) struct PreparedLocalTaskOffer {
-    owner: Arc<NativePreparationChild>,
+    owner: Arc<BackendPreparationChild>,
 }
 impl PreparedLocalTaskOffer {
     pub(crate) fn start(
@@ -1071,7 +1069,7 @@ mod tests {
 
     #[derive(Default)]
     struct OriginalReadiness {
-        owner: Mutex<std::sync::Weak<NativePreparationChild>>,
+        owner: Mutex<std::sync::Weak<BackendPreparationChild>>,
         notifications: AtomicUsize,
     }
     impl Wake for OriginalReadiness {
@@ -1100,7 +1098,7 @@ mod tests {
         );
         let original = Arc::new(OriginalReadiness::default());
         let health = Arc::new(ExecutionHealth::new());
-        let owner = NativePreparationChild::new(
+        let owner = BackendPreparationChild::new(
             identity,
             health.clone(),
             Waker::from(original.clone()),

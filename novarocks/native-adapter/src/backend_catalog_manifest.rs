@@ -20,9 +20,9 @@
 use std::sync::Arc;
 
 use novarocks_execution_contract::{BackendProcessDescriptor, CatalogManifest};
-use novarocks_native_trust::{AuthenticatedNativeCaller, NativeProcessIdentity};
+use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::{ProtocolErrorKind, catalog_manifest::CatalogManifestPageRequest};
-use novarocks_proto_models::novarocks as proto;
+use novarocks_rpc_trust::{AuthenticatedRpcCaller, RpcProcessIdentity};
 use novarocks_types::BackendProcessId;
 use tonic::{Request, Status};
 
@@ -80,15 +80,15 @@ impl BackendCatalogManifestAuthority {
 pub(super) fn authenticate_manifest_frontend(
     request: &Request<proto::FetchCatalogManifestPageRequest>,
 ) -> Result<(), Status> {
-    // This fact comes from the Native listener's verified deployment auth
+    // This fact comes from the RPC listener's verified deployment auth
     // layer. A request body or diagnostic subject never grants the FE role.
     match request
         .extensions()
-        .get::<AuthenticatedNativeCaller>()
-        .and_then(AuthenticatedNativeCaller::process_identity)
+        .get::<AuthenticatedRpcCaller>()
+        .and_then(AuthenticatedRpcCaller::process_identity)
     {
-        Some(NativeProcessIdentity::Frontend(_)) => Ok(()),
-        Some(NativeProcessIdentity::Backend(_)) => Err(Status::permission_denied(
+        Some(RpcProcessIdentity::Frontend(_)) => Ok(()),
+        Some(RpcProcessIdentity::Backend(_)) => Err(Status::permission_denied(
             "only an authenticated frontend process may read a backend catalog manifest",
         )),
         None => Err(Status::unauthenticated(

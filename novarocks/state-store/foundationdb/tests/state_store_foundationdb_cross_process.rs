@@ -429,7 +429,7 @@ fn foundationdb_cross_process_suite() {
     let held = left.request(json!({
         "command": "Commit",
         "handle": pending,
-        "hold_pre_native": true,
+        "hold_pre": true,
     }));
     assert_eq!(held.event, "CommitHeld");
     // Held means dispatched-but-undecided. The honest answer is that nothing is

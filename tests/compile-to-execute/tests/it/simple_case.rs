@@ -20,7 +20,7 @@ use arrow::datatypes::Field;
 use arrow::record_batch::RecordBatch;
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression::{CompiledExpressionInstance, EvaluationInput, StaticExprKind};
-use novarocks_expression_contract::RootOrdinal;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection,

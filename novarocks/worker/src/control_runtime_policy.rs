@@ -16,7 +16,7 @@
 // under the License.
 
 //! Storage is prepaid by admitted roles, never by the number of notifications.
-//! Native composition supplies its real ingress and batch limits. Worker does
+//! Runtime composition supplies its real ingress and batch limits. Worker does
 //! not import transport defaults or assume a single-node deployment.
 
 use novarocks_control_runtime::actor::ActorConfig;
@@ -751,11 +751,11 @@ mod tests {
         let config = policy.participation_actor(1).unwrap();
         assert_eq!(
             config.max_step_work,
-            novarocks_worker_protocol::participation::ParticipationCore::MAX_STEP_WORK + 1
+            novarocks_worker_decisions::participation::ParticipationCore::MAX_STEP_WORK + 1
         );
         assert_eq!(
             config.max_effects_per_step,
-            novarocks_worker_protocol::participation::ParticipationCore::MAX_STEP_ACTIONS + 1
+            novarocks_worker_decisions::participation::ParticipationCore::MAX_STEP_ACTIONS + 1
         );
         assert_eq!(config.turn_budget, 4 * (config.max_step_work + 1));
         let mut insufficient = config;

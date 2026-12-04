@@ -509,7 +509,7 @@ pub(crate) struct Cli {
     #[arg(long, requires = "convert_legacy", allow_hyphen_values = true)]
     legacy_variant_offset_seconds: Option<i32>,
 
-    /// Append structured native execution facts to a new JSON Lines file.
+    /// Append structured execution facts to a new JSON Lines file.
     #[arg(long)]
     results_file: Option<String>,
 
@@ -1028,11 +1028,11 @@ fn run_imv_equivalence_check(
     let schema = db
         .filter(|value| !value.is_empty())
         .map(|value| {
-            let statement = novarocks_parser::parser::parse_statement(&format!("USE {value}"))
+            let statement = novarocks_sql_parser::parser::parse_statement(&format!("USE {value}"))
                 .map_err(|error| {
                     format!("@imv_equivalence_check: invalid database context: {error}")
                 })?;
-            let novarocks_parser::ast::TrinoStatement::Use(context) = statement else {
+            let novarocks_sql_parser::ast::TrinoStatement::Use(context) = statement else {
                 return Err(
                     "@imv_equivalence_check: database context must be one USE namespace"
                         .to_string(),
@@ -1235,15 +1235,15 @@ fn run_imv_stateless_rebuild_check(
 
 /// Resolve the actual source child of a query or refresh EXPLAIN.
 fn explain_contains_target_body(sql: &str) -> String {
-    use novarocks_parser::ast::TrinoStatement;
-    let Ok(frames) = novarocks_parser::parser::frame_statements(sql) else {
+    use novarocks_sql_parser::ast::TrinoStatement;
+    let Ok(frames) = novarocks_sql_parser::parser::frame_statements(sql) else {
         return String::new();
     };
     let [frame] = frames.as_slice() else {
         return String::new();
     };
     let source = &sql[frame.source.start()..frame.source.end()];
-    let Ok(statement) = novarocks_parser::parser::parse_statement(source) else {
+    let Ok(statement) = novarocks_sql_parser::parser::parse_statement(source) else {
         return String::new();
     };
     let target = match &statement {
@@ -1271,9 +1271,9 @@ fn explain_contains_target_body(sql: &str) -> String {
 }
 
 fn is_select_or_with(body: &str) -> bool {
-    use novarocks_parser::ast::TrinoStatement;
+    use novarocks_sql_parser::ast::TrinoStatement;
     matches!(
-        novarocks_parser::parser::parse_statement(body),
+        novarocks_sql_parser::parser::parse_statement(body),
         Ok(TrinoStatement::Query(_) | TrinoStatement::RefreshMaterializedView(_))
     )
 }
@@ -6250,10 +6250,10 @@ fn validate_lake_publication_preflight(
     cluster_size: usize,
     jobs: usize,
 ) -> Result<()> {
-    let requires_native_lake_gate = suite_names.iter().any(|suite| {
+    let requires_lake_gate = suite_names.iter().any(|suite| {
         suite == "lake-publication" || suite == "lnp-3a-mv-rebuild" || suite == "mv-publication-v11"
     });
-    if !requires_native_lake_gate {
+    if !requires_lake_gate {
         return Ok(());
     }
     if mode != ClusterMode::CrossProcess || cluster_size != 3 {
@@ -6895,7 +6895,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 if prepare_external.is_some() {
                     return Ok(75);
                 }
-                bail!("selected suite {suite} requires a runner-owned fixture and native launch");
+                bail!(
+                    "selected suite {suite} requires a runner-owned fixture and cross-process launch"
+                );
             }
         }
     }
@@ -7719,7 +7721,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 {
                     ensure!(
                         launch_cluster_mode == ClusterMode::CrossProcess,
-                        "internal SQL controls require a runner-owned native cross-process launch"
+                        "internal SQL controls require a runner-owned cross-process launch"
                     );
                     let auto_case_db = suite_configs
                         .iter()
@@ -9105,7 +9107,7 @@ mod tests {
     }
 
     #[test]
-    fn distributed_resilience_requires_exact_native_three_be_topology() {
+    fn distributed_resilience_requires_exact_three_be_topology() {
         let suites = vec!["distributed-resilience".to_string()];
         validate_selected_suite_cluster(&suites, ClusterMode::CrossProcess, 3)
             .expect("canonical distributed topology");
@@ -9128,7 +9130,7 @@ mod tests {
     }
 
     #[test]
-    fn lake_publication_suites_require_native_serial_selection() {
+    fn lake_publication_suites_require_serial_selection() {
         for suite in ["lake-publication", "lnp-3a-mv-rebuild"] {
             let suites = vec![suite.to_string()];
             validate_lake_publication_preflight(&suites, ClusterMode::CrossProcess, 3, 1)
@@ -9147,7 +9149,7 @@ mod tests {
     }
 
     #[test]
-    fn lnp_3d_mv_accelerator_requires_native_serial_selection() {
+    fn lnp_3d_mv_accelerator_requires_serial_selection() {
         let suites = vec!["lnp-3d-mv-accelerator".to_string()];
         validate_lnp_3d_mv_accelerator_preflight(&suites, ClusterMode::CrossProcess, 3, 1)
             .expect("canonical native selection");
@@ -10349,7 +10351,7 @@ mod tests {
     }
 
     #[test]
-    fn native_listing_returns_before_invalid_runtime_configuration() {
+    fn listing_returns_before_invalid_runtime_configuration() {
         for args in [
             vec![
                 "novarocks-sql-test",

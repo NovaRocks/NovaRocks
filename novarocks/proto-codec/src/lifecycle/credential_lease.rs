@@ -21,7 +21,7 @@
 //! envelope owns secret wrapping; this codec only validates and encodes the
 //! TLS-only wire carrier.
 
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 use novarocks_spi::connector::{
     CatalogCredentialMode, CatalogCredentialPurpose, CredentialConsumerRole,
     CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
@@ -427,7 +427,7 @@ mod tests {
         validate_initial_credential_lease_descriptors,
     };
     use crate::FieldPath;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
         CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,

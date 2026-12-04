@@ -33,7 +33,7 @@ use crate::{
     MysqlTestProviderConfig, MysqlTestStoreConfig,
 };
 use novarocks_secret::SecretValue;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptOutcome, CommitObservation, CommitOutcome, ContinuationToken,
     Direction as StoreDirection, Key, KeyRange, Precondition as StorePrecondition, RangeRequest,
     StateRecord, StateStore, StateStoreError, Value, VersionToken, WriteTransaction,

@@ -469,7 +469,7 @@ class ScratchSweeper:
             raise runtime.RuntimeFailure("CloudIamUnsupported", "cloud storage never executes mc commands")
         self._check(deadline)
         command = " ".join(shlex.quote(str(a)) for a in ["mc", "--json", *args])
-        # Preserve mc's native exit in the protocol even though the Docker
+        # Preserve mc's exit in the protocol even though the Docker
         # wrapper itself must finish successfully to return the structured body.
         script = ('export MC_HOST_store="http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@minio:9000"\n'
                   "set +e\n" + command + " 2>&1\nnr_mc_exit=$?\n"
@@ -1263,7 +1263,7 @@ class ScratchSweeper:
                       enumeration_complete=True, enumeration_scope=kinds if expired_only else [k for k in kinds if k != "rest-namespace"],
                       classification_basis={"rest-namespace": "complete run-plus-purpose grammar; nonexpired child metadata not inspected",
                                             "s3-prefix": "independently enumerated exact run root or warehouse direct namespace directory",
-                                            "user": "native binding or unique complete policy inventory; exact scoped policy",
+                                            "user": "binding or unique complete policy inventory; exact scoped policy",
                                             "policy": "full run policy name and verified scoped policy"}, _observed={})
         self.groups, self.blocked_runs = {}, set()
         self.iam_inventory_complete = True
