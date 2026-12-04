@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,base_drop,add,same_name,error
 -- Replacing a referenced field at the same name rebuilds from the new field identity.
 
 -- query 1

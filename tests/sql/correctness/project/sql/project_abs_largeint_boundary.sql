@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,function,abs,decimal
 -- ABS rejects the unrepresentable BIGINT minimum and succeeds after explicit widening.
 
 -- query 1

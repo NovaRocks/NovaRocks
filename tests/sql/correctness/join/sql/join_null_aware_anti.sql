@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,null_aware_anti
 -- Test Objective:
 -- 1. Validate NULL-aware anti join (NOT IN subquery) semantics with nullable and non-nullable columns.
 -- 2. Verify correlated NOT IN with = and != predicates.

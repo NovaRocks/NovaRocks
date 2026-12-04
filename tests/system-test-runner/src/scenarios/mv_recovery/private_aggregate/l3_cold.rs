@@ -18,6 +18,7 @@
 //! L3 cold continuation at the same source endpoint on either side of a T commit.
 
 use super::*;
+use crate::scenario::ScenarioFeatures;
 use crate::scenarios::mv_uea7_documents::wire::{Record, ViewBindingAnchor, unhex};
 use std::collections::BTreeSet;
 
@@ -33,6 +34,10 @@ pub(in crate::scenarios::mv_recovery) struct AggregateResetColdRecovery {
 }
 
 impl Scenario for AggregateResetColdRecovery {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.aggregate")
+    }
+
     fn name(&self) -> &'static str {
         "mv/aggregate-reset-cold-continuation"
     }

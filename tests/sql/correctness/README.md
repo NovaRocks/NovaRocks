@@ -91,10 +91,15 @@ authoritative current list.
 | `trino-reference` | `novarocks/server/frontend/src/statistics/**`<br>`novarocks/server/frontend/src/query_execution/statistics.rs`<br>`novarocks/server/frontend/src/query_execution/statistics/**`<br>`novarocks/spi/src/connector/statistics.rs`<br>`novarocks/spi/src/connector/statistics/**`<br>`novarocks/result/render/**`<br>`novarocks/connector/iceberg/**`<br>`docker/fixture-inputs/**`<br>`docker/iceberg-rest/trino_run.py`<br>`tests/datasketches-tck/interop/trino/**`<br>`tests/cluster-harness/src/reference_inputs*`<br>`tests/sql/runner/**`<br>`tests/trino-client/**`<br>`tests/cluster-harness/**`<br>`tests/test-support/**`<br>`novarocks/failpoint/**` | full<br>fixture: Requires the declared Trino reference image, the shared REST/MinIO fixture and 1FE+3BE | suite; undeclared |
 <!-- sql-suite-map:end -->
 
-The table is generated from the SQL runner's `--list-declarations` output by
-`tools/ci/sql-suite-map.py`; after joint preparation, run it with `--check` to
-check the table against `NOVA_CI_ARTIFACT_RECEIPT`. `admission` denotes regular
-coverage and `full` explicit coverage. These are cost tiers; paused, known-failure
+The table shows each suite's default primary feature. See the
+[functional catalog](../../functional-catalog/README.md) for per-case membership,
+including overrides and secondary features. With the jointly prepared SQL
+runner, use `--list-declarations --feature limit` to list matches or run with
+`--feature limit` in place of a named suite. Repeat `--feature` to take the union.
+
+Run `python3 tools/ci/functional-catalog-map.py --prepared "$OUT/inputs" --check`
+after joint preparation to check both generated sections. `admission` denotes
+regular coverage and `full` explicit coverage. These are cost tiers; paused, known-failure
 and quarantine dispositions are separate states. The runner's default collection,
 minus paused items, defines regular SQL coverage; dispositions do not create a
 second suite list. An undeclared initial state grants no historical reuse. Scope

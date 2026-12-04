@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml
 -- Test Objective:
 -- 1. Validate CREATE TABLE and multi-row INSERT for primitive + nullable values on Iceberg.
 -- 2. Validate deterministic read-back for inserted rows.

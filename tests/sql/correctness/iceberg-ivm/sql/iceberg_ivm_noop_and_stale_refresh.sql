@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,storage_engine_iceberg,noop,stale
 -- Test Objective:
 -- 1. Read the definition before its first refresh and confirm S has no main snapshot.
 -- 2. Confirm a no-op refresh with the same source snapshot leaves S unchanged.

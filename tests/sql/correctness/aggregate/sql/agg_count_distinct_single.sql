@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,count_distinct
 -- Test Objective:
 -- 1. Validate COUNT(DISTINCT) on grouped string keys.
 -- 2. Prevent regressions in distinct-state aggregation across groups.

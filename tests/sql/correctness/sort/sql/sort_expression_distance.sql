@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,expression
 -- Test Objective:
 -- 1. Validate ORDER BY computed expression outputs.
 -- 2. Prevent regressions in expression materialization before sorting.

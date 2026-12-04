@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union_all,group
 -- Test Objective:
 -- 1. Validate downstream grouping over UNION ALL output.
 -- 2. Prevent regressions where upstream multiplicity is lost before GROUP BY.

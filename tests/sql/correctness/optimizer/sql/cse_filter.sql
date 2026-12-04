@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,cse
 -- Test Objective:
 -- Repeated filter predicate scalar subexpressions are materialized once below
 -- the Filter as an internal CSE Project item while visible results stay stable.

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,strategy
 -- Test Objective:
 -- 1. Validate aggregate MV full refresh over a v3 row-lineage Iceberg base table.
 -- 2. Validate append snapshots refresh incrementally.

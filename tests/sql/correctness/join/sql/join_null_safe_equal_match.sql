@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,inner,null_safe
 -- Test Objective:
 -- 1. Validate NULL-safe equality join (`<=>`) matches NULL join keys in hash join paths.
 -- 2. Prevent regressions where probe/build NULL keys are skipped as unmatched.

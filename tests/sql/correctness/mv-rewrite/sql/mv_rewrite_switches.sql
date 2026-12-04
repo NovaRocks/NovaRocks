@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective: the rewrite is gated by two independent session switches.
 -- 1. enable_materialized_view_rewrite = off  -> no rewrite; on -> hit.
 -- 2. disable_optimizer_rules = 'MvRewrite'    -> no rewrite; cleared -> hit.

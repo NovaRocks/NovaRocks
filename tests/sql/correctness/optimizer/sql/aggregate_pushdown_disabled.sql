@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,aggregate_pushdown,session_rule_disable
 -- Test Objective:
 -- Verify SET disable_optimizer_rules = 'AggregatePushdown' suppresses
 -- the rewrite. Two EXPLAIN VERBOSE outputs around the SET must differ:

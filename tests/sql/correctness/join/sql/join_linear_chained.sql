@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,linear_chained
 -- Test Objective:
 -- 1. Validate hash join correctness for linear-chained (direct-mapping) join patterns.
 -- 2. Test inner join, left semi join, and left outer join with int, bigint, and string keys.

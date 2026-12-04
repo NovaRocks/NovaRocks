@@ -1,7 +1,7 @@
 use super::mv_uea7::{ManagedMvRestFixture, require_preconfigured_catalog};
 use super::sql_execution_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     TestClusterOwner,
@@ -41,6 +41,10 @@ struct MaintenanceIntent {
 }
 
 impl Scenario for OptimizeTargetReplacement {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("table-maintenance")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "table_maintenance",

@@ -25,7 +25,7 @@ use super::iceberg_delete_applicability::{
 use super::mv_uea7::require_preconfigured_catalog;
 use super::provider_mysql_actors::{ActorStatements, ProviderCheck, run_checks};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
@@ -77,6 +77,10 @@ struct IcebergDeleteWarmConcurrent {
     fixture: Mutex<Option<WarmFixture>>,
 }
 impl Scenario for IcebergDeleteWarmConcurrent {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.delete-read")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "iceberg_delete_warm",

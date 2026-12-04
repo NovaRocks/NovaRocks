@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete,metadata_delete
 -- A live old bucket spec prevents full absorption until OPTIMIZE rewrites its files.
 
 -- query 1

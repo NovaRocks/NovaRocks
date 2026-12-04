@@ -40,7 +40,7 @@ use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
 use serde_json::{Value, json};
 
 use crate::actors::sql::{SqlSession, StatementFailure};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures};
 
 const STARTUP_SQL_USER: &str = "role-startup-test";
 
@@ -48,6 +48,10 @@ const STARTUP_SQL_USER: &str = "role-startup-test";
 pub(super) struct RoleStartupSigterm;
 
 impl Scenario for RoleStartupSigterm {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("role.configuration")
+    }
+
     fn name(&self) -> &'static str {
         "deployment/role-startup-sigterm"
     }

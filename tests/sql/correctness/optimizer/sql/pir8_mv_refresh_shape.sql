@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=pir8,optimizer,iceberg,mv,refresh,plan_shape
 -- PIR-8 M3 guard: EXPLAIN REFRESH must still expose the IMV change-stream
 -- rewrite shape after planner physical vocabulary is separated from optimizer
 -- execution semantics.

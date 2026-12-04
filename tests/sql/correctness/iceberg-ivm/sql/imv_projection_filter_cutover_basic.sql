@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,ivm,imv,projection_filter,cutover
 -- Test Objective:
 -- Correctness and plan-shape validation for the single-table
 -- projection/filter IMV incremental-refresh cutover (Phase 3, Task 11).

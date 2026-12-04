@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,target_apply,base_delete,projection,filter,equality_delete
 -- Test Objective:
 -- 1. Validate Iceberg-backed projection/filter MV incremental refresh uses the
 --    base Iceberg v3 _row_id as the hidden target apply key.

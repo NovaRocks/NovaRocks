@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,cost-model,explain
 -- Test Objective:
 -- Lock in dimensional CBO cost output for scan/filter, join, and TopN plans.
 -- The EXPLAIN COSTS statements are recorded directly in the golden result;

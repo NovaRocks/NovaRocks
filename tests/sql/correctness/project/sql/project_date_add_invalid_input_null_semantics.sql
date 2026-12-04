@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=d04,project,date,interval,null_semantics
 -- Conversion failures caught by TRY_CAST supply a typed NULL to calendar
 -- arithmetic. Numeric and character operands have no DATE shift overload.
 

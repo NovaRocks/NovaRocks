@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,variance,stddev
 -- Test Objective:
 -- 1. Validate variance/stddev family aggregates on grouped data.
 -- 2. Prevent regressions in statistical aggregate formulas.

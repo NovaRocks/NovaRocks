@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,lake_native,c1
 -- Test Objective:
 -- Freeze the two lake-native MV lifecycle edges that the basic smoke does not
 -- reach:

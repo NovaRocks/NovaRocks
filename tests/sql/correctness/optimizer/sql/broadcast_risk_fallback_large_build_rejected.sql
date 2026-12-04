@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,bc1,distribution
 -- Golden derivation: identity projections reuse each GENERATE_SERIES ValueId.
 -- Its first frozen name is generate_series; append_exchange preserves it,
 -- replacing old k imports on both sides without changing the partitioned

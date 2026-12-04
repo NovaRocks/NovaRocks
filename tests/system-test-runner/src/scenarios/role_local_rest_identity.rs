@@ -3,7 +3,9 @@
 use super::connector::{configure_vended_callers, role_local_vended_catalog};
 use super::mv_uea7::install_role_local_catalogs;
 use crate::actors::sql::{self, SqlSession, StatementFailure};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
@@ -34,6 +36,10 @@ struct RoleRestFixture {
 }
 
 impl Scenario for RoleLocalRestIdentity {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.rest")
+    }
+
     fn name(&self) -> &'static str {
         "connector/role-local-rest-identity"
     }

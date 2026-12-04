@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,join,logical_plan
 -- Test Point: Join projection/filter IMV refresh uses logical apply-key plans for both full and incremental refresh.
 -- Method: Refresh an Iceberg-backed two-base join MV, mutate both bases, refresh again, and compare target rows.
 -- Scope: Iceberg v3 row-lineage, inner equi-join, projection/filter shape, full refresh, coalescing delta refresh.

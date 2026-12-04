@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,aggregate_pushdown,outer
 -- Test Objective:
 -- LEFT OUTER JOIN with aggregate on the preserved (left) side: the
 -- rule must still push to the left side.

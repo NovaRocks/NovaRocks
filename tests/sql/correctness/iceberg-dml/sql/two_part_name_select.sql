@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,resolve
 -- Test Objective:
 -- 1. Validate `INSERT INTO db.t1 SELECT FROM db.t2` resolves both 2-part refs
 --    under the active catalog (no USE / no current database).

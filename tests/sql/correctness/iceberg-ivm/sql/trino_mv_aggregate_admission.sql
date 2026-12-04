@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=false
--- @tags=column-naming,mv,iceberg,aggregate-admission
 -- Test Objective: Validate aggregate MV admission and publication of the ordinary approx_distinct overloads.
 
 -- query 1

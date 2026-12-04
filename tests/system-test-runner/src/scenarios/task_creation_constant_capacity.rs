@@ -17,6 +17,7 @@
 
 //! SQL witnesses for constant capacity on the managed cluster.
 
+use crate::scenario::ScenarioFeatures;
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -122,6 +123,10 @@ struct Witness {
 }
 
 impl Scenario for Witness {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("plan.capacity")
+    }
+
     fn name(&self) -> &'static str {
         match self.group {
             Group::DefaultStatic => DEFAULT_STATIC,

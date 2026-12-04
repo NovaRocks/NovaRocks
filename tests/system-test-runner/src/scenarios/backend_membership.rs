@@ -22,7 +22,7 @@ use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use super::trino_protocol::require_error;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_failpoint::target_binding::StatementExecutionBinding;
@@ -158,6 +158,10 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 struct BackendSelfRegistration;
 
 impl Scenario for BackendSelfRegistration {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("backend.membership")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         let mut declaration = crate::scenarios::declarations::for_module(
             "backend_membership",
@@ -825,6 +829,10 @@ struct PreReadyReplan {
 }
 
 impl Scenario for PreReadyReplan {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "backend_membership",
@@ -1045,6 +1053,10 @@ struct PreReadyDmlNoRecovery {
 }
 
 impl Scenario for PreReadyDmlNoRecovery {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "backend_membership",

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl,default,varbinary
 -- Test Objective:
 -- 1. Validate VARBINARY (Iceberg Binary) DEFAULT — a type NOT covered by
 --    v3_default_primitive_types.sql.

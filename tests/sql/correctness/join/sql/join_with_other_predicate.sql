@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,other_predicate,like
 -- Test Objective:
 -- 1. Validate INNER JOIN with LIKE-based other (residual) predicates.
 -- 2. Prevent regressions where LIKE with concat patterns on join output fails or returns wrong counts.

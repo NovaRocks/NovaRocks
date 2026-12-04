@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,outer_join,cross_exchange_guard
 -- Test Objective:
 -- 1. Validate FULL OUTER JOIN null-preserving semantics with runtime filter enabled.
 -- 2. Compare against RuntimeFilterPushDown-disabled execution to guard cross-exchange placement.

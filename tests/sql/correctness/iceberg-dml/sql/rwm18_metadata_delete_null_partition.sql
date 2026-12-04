@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete,metadata_delete
 -- A SQL comparison never matches a NULL partition, with either manifest layout.
 
 -- query 1

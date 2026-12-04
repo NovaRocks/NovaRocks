@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=table_function,unnest,multi_array,left_join
 -- Test Objective:
 -- 1. Validate LEFT JOIN LATERAL UNNEST zip behavior for uneven multi-array lengths.
 -- 2. Prevent regressions in NULL-padding semantics for shorter array arguments.

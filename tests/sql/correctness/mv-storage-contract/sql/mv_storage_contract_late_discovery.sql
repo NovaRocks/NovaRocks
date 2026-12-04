@@ -16,7 +16,6 @@
 -- under the License.
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,storage-contract,cold-restart
 -- Test Objective:
 -- Publish two views and restart. Exercise discovery on the statement that
 -- explicitly requests a catalog inventory. Its namespace listing fails, and

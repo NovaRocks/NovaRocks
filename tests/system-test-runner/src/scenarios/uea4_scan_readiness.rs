@@ -56,7 +56,7 @@ use super::paimon::{Fixture as PaimonFixture, create_paimon_catalog, load_shared
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::uea4_catalog_planning::await_frontend_local_exit;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::delayed_s3::{
     DelayedS3Config, DelayedS3ConnectionEventKind, DelayedS3EventKind, DelayedS3Proxy,
@@ -844,6 +844,10 @@ fn one_split_paimon_table(
 }
 
 impl Scenario for ScanProducerReadiness {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("scan.parallelism")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_scan_readiness",
@@ -1097,6 +1101,10 @@ fn run_cancel_case(
 }
 
 impl Scenario for ScanProducerCancel {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.cancel")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_scan_readiness",

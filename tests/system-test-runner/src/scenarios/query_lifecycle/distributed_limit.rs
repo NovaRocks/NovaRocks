@@ -16,6 +16,7 @@
 use super::limit_zero::{FAULT, QueryRead, release_observed_then_clear};
 use super::*;
 use crate::actors::sql::{StatementFailure, StatementResult};
+use crate::scenario::ScenarioFeatures;
 use crate::scenarios::paimon::scan_statement_actor::combine;
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use novarocks_failpoint::observation_marker::{
@@ -43,6 +44,13 @@ pub(super) struct DistributedLimitStages {
 }
 
 impl Scenario for DistributedLimitStages {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "limit",
+            secondary: &["exchange.gather"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",

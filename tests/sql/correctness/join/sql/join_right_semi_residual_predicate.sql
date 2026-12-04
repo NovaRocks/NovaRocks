@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,right_semi,residual
 -- Test Objective:
 -- 1. Validate RIGHT SEMI JOIN with residual predicate over non-key columns.
 -- 2. Prevent regressions where build-side match marking ignores residual filtering.

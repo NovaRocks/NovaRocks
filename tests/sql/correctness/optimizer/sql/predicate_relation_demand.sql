@@ -16,7 +16,6 @@
 -- under the License.
 
 
--- @tags=optimizer,predicate_pushdown,relation_demand
 -- @order_sensitive=true
 -- TruthOnly evaluates each term over the rows admitted by its source prefix.
 -- A Value projection and surviving rows retain their original row-error scope.

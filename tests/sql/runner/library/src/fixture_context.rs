@@ -639,6 +639,7 @@ pub(crate) fn filter_selected_sources(
     cli: &crate::Cli,
     sources: &BTreeMap<String, Vec<std::path::PathBuf>>,
     suites: &BTreeMap<String, SuiteConfig>,
+    feature_cases: Option<&crate::suite_manifest::FeatureCases>,
     meta_re: &Regex,
     marker_re: &Regex,
 ) -> Result<SelectedSources> {
@@ -663,7 +664,10 @@ pub(crate) fn filter_selected_sources(
         let mut executable = Vec::new();
         let mut failures = Vec::new();
         for (id, file) in cases {
-            if (!only.is_empty() && !only.contains(id)) || skip.contains(id) {
+            if (!only.is_empty() && !only.contains(id))
+                || skip.contains(id)
+                || feature_cases.is_some_and(|selected| !selected[suite].contains(id))
+            {
                 continue;
             }
             let hms = suites[suite].manifest.case_input.is_some();

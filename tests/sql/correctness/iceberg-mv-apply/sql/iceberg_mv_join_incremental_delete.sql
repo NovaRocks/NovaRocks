@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,incremental_delete,target_apply
 -- Test Point: a two-base join MV preserves its visible bag across base deletions and inserts.
 -- Explain the eligible strategy before refreshing and verify the published rows after it.
 

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg
 
 -- query 1
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR

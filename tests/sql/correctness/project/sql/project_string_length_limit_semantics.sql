@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,string,length_limit
 -- LPAD and RPAD retain their requested length. CONCAT and CONCAT_WS include
 -- all emitted UTF-8 bytes in the one-mebibyte limit.
 -- query 1

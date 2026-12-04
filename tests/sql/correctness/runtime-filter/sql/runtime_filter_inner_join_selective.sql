@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,inner_join
 -- Test Objective:
 -- 1. Validate inner-join semantics under selective build-side filter.
 -- 2. Prevent regressions where runtime filter drops valid probe rows.

@@ -6,8 +6,8 @@
 //! Same-signature values have no divergence allowance. The independent producer
 //! is Spark SQL plus Iceberg Java records inside the same original Spark JVM.
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioHeavyReason,
-    ScenarioImpact, ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioFeatures,
+    ScenarioHeavyReason, ScenarioImpact, ScenarioLaunchConfig,
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope};
@@ -175,6 +175,10 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
 }
 
 impl Scenario for TrinoInterop {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("trino.interop")
+    }
+
     fn name(&self) -> &'static str {
         self.mode.name()
     }

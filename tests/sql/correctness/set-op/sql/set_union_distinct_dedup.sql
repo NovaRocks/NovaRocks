@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union
 -- Test Objective:
 -- 1. Validate UNION distinct dedup semantics.
 -- 2. Prevent regressions where duplicate rows survive UNION.

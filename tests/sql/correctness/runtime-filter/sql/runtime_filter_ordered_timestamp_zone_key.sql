@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,ordered_domain,timestamp_timezone
 -- Test Objective:
 -- 1. The ordered filter on the Iceberg metadata scan uses its declared
 --    zoned timestamp key.

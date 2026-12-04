@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=column-naming,self_contained
 -- Test Objective: Preserve analyzed field names, anonymous output ordinals, relation aliases, and computed dereference names.
 
 -- query 1

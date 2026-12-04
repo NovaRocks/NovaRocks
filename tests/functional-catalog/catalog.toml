@@ -24,8 +24,24 @@ id = "backend.membership"
 description = "Backend registration, placement eligibility, and process replacement"
 
 [[feature]]
+id = "catalog.lifecycle"
+description = "Catalog attachment, role-local installation, versions, and restart"
+
+[[feature]]
 id = "catalog.listing"
 description = "Catalog and schema enumeration, metadata visibility, and inspection"
+
+[[feature]]
+id = "catalog.placement"
+description = "Task placement against installed or advertised catalog definitions"
+
+[[feature]]
+id = "catalog.planning"
+description = "Connector metadata planning, admission, and scan preparation"
+
+[[feature]]
+id = "catalog.publication"
+description = "Catalog commit outcomes, preparation replay, and visibility"
 
 [[feature]]
 id = "catalog.view"
@@ -60,17 +76,29 @@ id = "distributed-writer"
 description = "Writer placement, partition routing, batching, and result delivery"
 
 [[feature]]
+id = "exchange.flow"
+description = "Exchange flow control, backpressure, and progress"
+
+[[feature]]
 id = "exchange.gather"
 description = "Gather exchange delivery from many senders to one receiver"
-boundary = "Shuffle and broadcast exchanges have separate delivery contracts."
+boundary = "This entry covers delivery through the gather stage and its use in a distributed query."
 
 [[feature]]
 id = "exchange.layout"
 description = "Exchange distribution requirements and payload layout preservation"
 
 [[feature]]
+id = "exchange.lifecycle"
+description = "Exchange identity, route replay, and independently closing delivery edges"
+
+[[feature]]
 id = "filter"
 description = "Predicate evaluation, coercion, and SQL three-valued filtering"
+
+[[feature]]
+id = "frontend.lifecycle"
+description = "Frontend start, drain, shutdown, and in-flight control"
 
 [[feature]]
 id = "iceberg.ddl"
@@ -83,6 +111,11 @@ description = "Iceberg column defaults and their application to existing and new
 [[feature]]
 id = "iceberg.delete"
 description = "Iceberg delete planning, applicability, and row removal"
+boundary = "Applying already-published delete records during scans belongs to iceberg.delete-read."
+
+[[feature]]
+id = "iceberg.delete-read"
+description = "Application of Iceberg delete records to reads across formats and snapshots"
 
 [[feature]]
 id = "iceberg.dml"
@@ -117,6 +150,10 @@ id = "iceberg.refs"
 description = "Iceberg branches, tags, and historical snapshot resolution"
 
 [[feature]]
+id = "iceberg.rest"
+description = "Iceberg REST catalog integration and request behavior"
+
+[[feature]]
 id = "iceberg.schema"
 description = "Iceberg field evolution, stable identity, and supported type changes"
 
@@ -131,10 +168,15 @@ description = "JSON value identity, field and path access, and SQL conversion se
 [[feature]]
 id = "limit"
 description = "LIMIT and OFFSET row counts, including distributed execution stages"
+boundary = "Ordered Top-N selection belongs to sort; its optimizer rewrites belong to optimizer.topn."
 
 [[feature]]
 id = "mv.admission"
 description = "Materialized view definition eligibility and explicit capability rejection"
+
+[[feature]]
+id = "mv.aggregate"
+description = "Incremental aggregate state, repair, and refresh continuation"
 
 [[feature]]
 id = "mv.lifecycle"
@@ -159,6 +201,14 @@ description = "Query substitution using materialized views and rewrite eligibili
 [[feature]]
 id = "mv.storage"
 description = "Materialized view storage identities, layout, and result read contracts"
+
+[[feature]]
+id = "native.ingress"
+description = "Native request bounds, admission, and concurrent control"
+
+[[feature]]
+id = "native.trust"
+description = "Role-local transport authentication and authorization"
 
 [[feature]]
 id = "object-storage"
@@ -201,20 +251,44 @@ id = "paimon"
 description = "Paimon catalog admission and query behavior"
 
 [[feature]]
+id = "plan.capacity"
+description = "Admission limits for compiled plan packages and constant payloads"
+
+[[feature]]
 id = "projection"
 description = "Output expression binding, naming, and row projection"
+
+[[feature]]
+id = "query.admission"
+description = "Query concurrency, capacity, and Work admission"
 
 [[feature]]
 id = "query.cancel"
 description = "Query cancellation and cleanup of canceled execution"
 
 [[feature]]
+id = "query.memory"
+description = "Runtime query memory attribution and retention"
+
+[[feature]]
 id = "query.recovery"
 description = "Query recovery or explicit failure after execution participants exit"
 
 [[feature]]
+id = "query.result"
+description = "Query result layout, delivery, replay, and retention"
+
+[[feature]]
 id = "query.timeout"
 description = "Query deadlines, timeout reporting, and cleanup"
+
+[[feature]]
+id = "role.configuration"
+description = "Native role settings, directories, and startup readiness"
+
+[[feature]]
+id = "role.health"
+description = "Native role health discovery and endpoint behavior"
 
 [[feature]]
 id = "row-type"
@@ -243,6 +317,10 @@ description = "String matching, pattern functions, and character operations"
 [[feature]]
 id = "scalar-function.temporal"
 description = "Date and time functions, formatting, and boundary arithmetic"
+
+[[feature]]
+id = "scan.parallelism"
+description = "Data-split placement and scan producer execution across pipelines"
 
 [[feature]]
 id = "set-operation"
@@ -291,6 +369,22 @@ description = "Snapshot expiration, file compaction, and maintenance procedures"
 [[feature]]
 id = "task.lifecycle"
 description = "Native Task creation, progress, retry, and closure"
+
+[[feature]]
+id = "task.preparation"
+description = "Task preparation admission, resource custody, and independent progress"
+
+[[feature]]
+id = "trino.client"
+description = "SQL client session, statement completion, and query control"
+
+[[feature]]
+id = "trino.interop"
+description = "Compatibility with Trino clients and independent Trino oracles"
+
+[[feature]]
+id = "trino.protocol"
+description = "Trino HTTP statement, metadata, and control protocol behavior"
 
 [[feature]]
 id = "variant"

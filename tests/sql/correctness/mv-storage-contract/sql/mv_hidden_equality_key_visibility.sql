@@ -6,7 +6,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,storage-contract
 -- Spark reads the same source snapshot before and after the mapping change.
 -- The SQL measure has no column occurrence but the equality delete does.
 

@@ -16,7 +16,6 @@
 -- under the License.
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,storage-contract,cold-restart
 -- Test Objective:
 -- The publication committed and the process that committed it died before it
 -- could record the projection. The lake is the authority, so what the commit

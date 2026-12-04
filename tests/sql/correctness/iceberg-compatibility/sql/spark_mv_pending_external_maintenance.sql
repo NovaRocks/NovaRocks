@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,mv,strict_recovery,external_maintenance
 
 -- query 1
 -- @skip_result_check=true

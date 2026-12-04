@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,right_outer,residual
 -- Test Objective:
 -- 1. Validate RIGHT OUTER JOIN keeps only right-side rows when right side is preserved.
 -- 2. Prevent regression where probe-side rows leak when build side becomes empty at runtime.

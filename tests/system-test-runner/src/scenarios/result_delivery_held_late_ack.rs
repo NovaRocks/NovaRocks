@@ -33,7 +33,7 @@ use super::result_delivery_support::{
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, TrinoValue, single_integer};
 use crate::actors::trino_protocol::TrinoClient;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
 use novarocks_cluster_harness::rpc_root_reply_fault::{
@@ -104,6 +104,10 @@ impl HeldLateAck {
     }
 }
 impl Scenario for HeldLateAck {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         super::declarations::for_module("result_delivery_held_late_ack", self.name(), true)
     }

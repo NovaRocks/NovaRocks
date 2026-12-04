@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,detail_state,boolean
 -- Test Point (IVM-BoolAgg 2026-05-23 — DDL gate lift): MIN/MAX over a
 -- BOOLEAN base column round-trips through Map<Boolean, Int64> detail-state.
 -- Prior to this work, the DDL gate explicitly rejected Boolean MIN/MAX with

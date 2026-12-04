@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,intersect,multi_column,null
 -- Test Objective:
 -- 1. Validate INTERSECT semantics on multi-column rows containing NULLs.
 -- 2. Prevent regressions where multi-column NULL row equality is handled inconsistently.

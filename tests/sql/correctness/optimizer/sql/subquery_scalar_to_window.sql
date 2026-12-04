@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq13,subquery_to_window
 -- Test Objective: a correlated scalar-aggregate subquery in a WHERE comparison
 -- is rewritten to an analytic WINDOW over the outer relation (StarRocks WinMagic),
 -- not a re-scan + LEFT OUTER JOIN. apply mode only.

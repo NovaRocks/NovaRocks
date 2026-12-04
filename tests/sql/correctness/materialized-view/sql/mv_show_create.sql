@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,lake_native
 
 -- query 1
 -- @skip_result_check=true

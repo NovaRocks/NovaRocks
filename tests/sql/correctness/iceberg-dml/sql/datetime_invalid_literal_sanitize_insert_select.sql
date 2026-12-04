@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,datetime,invalid_literal
 -- Test Objective:
 -- 1. Validate invalid temporal literal rows can be sanitized to NULL before DATETIME sink writes.
 -- 2. Validate valid temporal literals are still persisted correctly in the same batch.

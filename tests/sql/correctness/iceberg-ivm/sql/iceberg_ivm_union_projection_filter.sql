@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,union,projection_filter,branch_apply_key
 -- Test Point: Iceberg UNION ALL projection/filter IMV preserves branch-local
 -- row identity when different bases produce colliding row ids.
 -- Method: Create two v3 row-lineage bases with the same visible id, refresh a

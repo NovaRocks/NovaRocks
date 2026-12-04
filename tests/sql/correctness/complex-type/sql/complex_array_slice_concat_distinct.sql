@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,array
 -- Test Objective:
 -- 1. Validate ARRAY_SLICE/ARRAY_CONCAT/ARRAY_DISTINCT behavior.
 -- 2. Prevent regressions in array-shape transformation functions.

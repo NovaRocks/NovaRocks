@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=complex,exchange,count-only
 -- Test Objective:
 -- Preserve source multiplicity when unused outputs are pruned, and preserve
 -- count-only results across broadcast and explicit partitioned join paths.

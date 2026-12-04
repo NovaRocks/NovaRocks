@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,map,unnest
 -- Test Objective:
 -- 1. Validate MAP_KEYS/MAP_VALUES feeding UNNEST.
 -- 2. Prevent regressions in zipped expansion of key/value arrays.

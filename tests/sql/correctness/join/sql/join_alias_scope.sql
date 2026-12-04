@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,alias_scope,correlated_subquery
 -- Test Objective:
 -- Keep aliases as the sole visible relation name and preserve outer references
 -- in self-correlated EXISTS and NOT EXISTS queries.

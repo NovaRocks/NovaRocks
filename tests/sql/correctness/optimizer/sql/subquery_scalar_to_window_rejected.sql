@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq13,subquery_to_window_rejected
 -- Test Objective: ApplyToWindow is NOT applied to shapes that violate its
 -- preconditions. Each sub-case asserts @explain_not_contains=WINDOW [ and
 -- verifies the result rows are correct (ScalarApplyToJoin fallback is sound).

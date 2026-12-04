@@ -20,7 +20,7 @@ use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::listing_rest::{
     ListingMode, ListingRestFixture, MEMBERS, NAMESPACES, OBJECT_STORE_LIST_BODY_BYTES,
@@ -163,6 +163,10 @@ fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
 }
 
 impl Scenario for CatalogListing {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.listing")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
     }
@@ -575,6 +579,10 @@ pub struct ObjectStoreListingBoundary {
 }
 
 impl Scenario for ObjectStoreListingBoundary {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.listing")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
     }
@@ -656,6 +664,13 @@ impl Scenario for ObjectStoreListingBoundary {
 }
 
 impl Scenario for CatalogListingCancellation {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "catalog.listing",
+            secondary: &["query.cancel"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
     }

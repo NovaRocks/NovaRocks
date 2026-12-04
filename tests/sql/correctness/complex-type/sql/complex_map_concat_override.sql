@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,map,map_concat
 -- Test Objective:
 -- 1. Validate MAP_CONCAT key-conflict override semantics.
 -- 2. Prevent regressions where right-map values fail to override duplicate keys.

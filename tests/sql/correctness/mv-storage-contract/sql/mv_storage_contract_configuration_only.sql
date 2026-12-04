@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract,configuration
 -- Storage changes preserve the current publication and its document graph.
 
 -- query 1

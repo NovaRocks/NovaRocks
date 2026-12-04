@@ -22,7 +22,7 @@ use super::result_delivery::root_census;
 use super::result_delivery_support::await_idle;
 use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_test_trino_client::{Column, StatementFailure, TrinoError};
@@ -49,6 +49,13 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     ]
 }
 impl Scenario for ResponseDeadline {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary(match self.0 {
+            Mode::ProducerWait => "query.result",
+            Mode::QueryDeadline => "query.timeout",
+        })
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("result_delivery_deadline", self.name(), true)
     }

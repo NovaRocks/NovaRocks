@@ -7,7 +7,7 @@ use super::{
     membership_http_actor, membership_statement, query_one, require_nodes,
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenarios::role_startup::RoleRendezvous;
 use crate::scenarios::rpc::{
     HEARTBEAT_PATH, authorization_header, only_successful_receipt, raw_acquire_admission_ticket,
@@ -41,6 +41,10 @@ pub(super) struct WorkerDrainShutdown {
 }
 
 impl Scenario for WorkerDrainShutdown {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("backend.membership")
+    }
+
     fn name(&self) -> &'static str {
         "membership/worker-drain-shutdown"
     }

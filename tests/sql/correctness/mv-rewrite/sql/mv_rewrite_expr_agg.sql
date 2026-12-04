@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective (migrated from materialized-view/test_materialized_view_rewrite2,
 -- test_mv_rewrite_with_agg and test_sync_materialized_view_rewrite_with_case_when):
 -- Expression aggregates and rollup edge semantics:

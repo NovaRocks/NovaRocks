@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq9,residual,lowest_cover
 -- Test Objective:
 -- Keep a cross-side OR residual at the lowest join that covers its columns.
 DROP TABLE IF EXISTS ${case_db}.residual_lcj_a;

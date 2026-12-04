@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,partition_evolution
 -- Test Point: Iceberg aggregate MV refresh treats base partition evolution as transparent when schema contract remains compatible.
 -- Method: Create an unpartitioned base, refresh aggregate MV, evolve base to PARTITION BY region through Spark, write new rows, refresh, and compare with base aggregate.
 -- Scope: Iceberg target MV, single-base aggregate, base partition evolution.

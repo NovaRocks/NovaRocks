@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,g3
 -- G3 passthrough (Filter/Project report the child distribution) over small
 -- iceberg base tables. In distributed execution, the grouped aggregate above
 -- the join is split into LOCAL/ShuffleAgg/GLOBAL so each group is finalized

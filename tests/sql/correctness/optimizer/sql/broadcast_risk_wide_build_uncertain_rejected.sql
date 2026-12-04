@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,bc1,distribution
 -- Golden derivation: the two shuffle imports retain p.k and b.k rather than k.
 -- Keep the RF producer on b, consumer on p, partitioned join, both exchanges,
 -- the 40500000000 estimate, and the 200000 result; unknown build statistics

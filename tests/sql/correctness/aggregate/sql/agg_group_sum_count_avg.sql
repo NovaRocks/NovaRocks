@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,basic
 -- Test Objective:
 -- 1. Validate grouped COUNT/SUM/AVG semantics with nullable inputs.
 -- 2. Prevent regressions where NULL handling changes aggregate outputs.

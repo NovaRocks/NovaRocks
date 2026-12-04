@@ -20,7 +20,7 @@
 use super::super::exchange_flow::metric;
 use super::REQUIRED_BACKENDS;
 use crate::actors::sql::{self, SqlSession};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{BackendTopologyRow, TestClusterOwner};
 use serde_json::{Value, json};
@@ -33,6 +33,10 @@ const REPLACEMENT: usize = 2;
 const TASKS_CREATED: &str = "novarocks_backend_task_execution_tasks_created_total";
 
 impl Scenario for DrainAndReplacement {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("backend.membership")
+    }
+
     fn name(&self) -> &'static str {
         "membership/drain-and-replacement"
     }

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,except
 -- Test Objective:
 -- 1. Validate EXCEPT distinct semantics.
 -- 2. Prevent regressions in left-minus-right row elimination.

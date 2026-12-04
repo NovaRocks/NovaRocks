@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,partition_hash,null_aware_anti
 -- Test Objective:
 -- Validate partition hash join correctness across INNER, LEFT, RIGHT joins and
 -- null-aware anti join (NOT IN) semantics under the always_use_partition_join failpoint.

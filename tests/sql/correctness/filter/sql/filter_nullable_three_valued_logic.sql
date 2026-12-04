@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,null,three_valued_logic
 -- Test Objective:
 -- 1. Validate three-valued boolean predicate behavior in WHERE filtering.
 -- 2. Prevent regressions where NULL predicate results are treated as TRUE.

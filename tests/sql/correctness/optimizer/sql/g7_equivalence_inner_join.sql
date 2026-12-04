@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,g7,equivalence_predicate
 -- Test Objective:
 -- An equality on either join key must reach the scans of both inputs.
 -- The selected distribution may vary with statistics and broadcast costs.

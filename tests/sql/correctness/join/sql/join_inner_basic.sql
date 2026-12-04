@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,inner
 -- Test Objective:
 -- 1. Validate basic INNER JOIN equality semantics.
 -- 2. Prevent regressions in matched-row output ordering.

@@ -11,7 +11,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,package-isolation
 -- A corrupt private storage response makes only the named MV state unavailable.
 -- The source stays usable and a later exact observation sees the original publication.
 

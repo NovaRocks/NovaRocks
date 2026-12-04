@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,storage-contract,concurrency
 -- The external REST request freezes its original nonempty main condition
 -- and reaches the real service's post-requirements hold. The MV repartitions
 -- and publishes P2 while that request is held. The original request must lose

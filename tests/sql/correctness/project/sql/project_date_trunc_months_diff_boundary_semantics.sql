@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=d04,project,date,date_trunc,months_diff
 -- Trino subtracts the first timestamp from the second. Near a month
 -- boundary, the larger date alone does not make a complete month.
 SELECT

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,rewrite,iceberg
 -- Keep the source snapshot and result declaration fixed across a VIEW version change.
 
 -- query 1

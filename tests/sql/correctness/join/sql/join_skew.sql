@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,skew
 -- Test Objective:
 -- 1. Validate skew join hint (v1) correctness across all column types.
 -- 2. Verify join and left join with [skew|...] hint produce correct results

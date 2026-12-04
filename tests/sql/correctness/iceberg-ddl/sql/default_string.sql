@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl,default,string
 -- Test Objective:
 -- 1. Validate STRING DEFAULT with empty-string, unicode, comma, and newline-escape
 --    literals. v3_default_primitive_types.sql covers only the trivial 'hi' literal.

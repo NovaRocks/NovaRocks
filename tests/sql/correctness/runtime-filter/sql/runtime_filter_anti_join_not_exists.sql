@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,anti_join,not_exists
 -- Test Objective:
 -- 1. Validate NOT EXISTS anti-join semantics.
 -- 2. Prevent regressions where anti-join rows are incorrectly filtered out.

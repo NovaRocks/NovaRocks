@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,dependency_graph,mv_on_mv
 -- Test Objective:
 -- 1. Cover the MV dependency graph end-to-end: an upstream Iceberg MV
 --    (`mv_orders`) is consumed by a downstream Iceberg MV (`mv_region`).

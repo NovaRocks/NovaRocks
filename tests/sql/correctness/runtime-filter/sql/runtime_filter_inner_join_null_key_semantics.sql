@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,inner_join,null_key
 -- Test Objective:
 -- 1. Validate INNER JOIN key semantics with NULL keys under runtime-filter-enabled path.
 -- 2. Prevent regressions where NULL-key rows are incorrectly matched or retained.

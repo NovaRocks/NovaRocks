@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective (migrated from materialized-view/test_mv_or_predicate_rewrite
 -- and the residual-predicate slice of test_materialized_view_union_all_rewrite):
 -- Residual-predicate (exact-match) semantics over WHERE-scoped MVs:

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,visible_bag,recursive_schema,required,map_order
 -- This case proves recursive schema bindings and ordered content bags.
 -- Dictionary/plain page evidence belongs to the separate original encoding case.
 -- Source and target content bags are independently checked in Spark, including

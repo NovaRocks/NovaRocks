@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,comparison,child_type
 -- Numeric comparisons use their common Trino input type.
 
 -- query 1

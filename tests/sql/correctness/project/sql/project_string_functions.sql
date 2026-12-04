@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,string
 -- Test Objective:
 -- 1. Validate string projection functions (CONCAT/COALESCE/UPPER).
 -- 2. Prevent regressions in nullable string expression evaluation.

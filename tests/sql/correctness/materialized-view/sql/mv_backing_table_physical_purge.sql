@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,lake_native,purge
 -- Independent Spark FileIO checks both backing tables and a separate control table.
 
 -- query 1

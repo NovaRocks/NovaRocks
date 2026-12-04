@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective (migrated from materialized-view/test_single_table_mv_rewrite):
 -- Single-table aggregate rewrite across several rollup-shaped MVs:
 -- 1. COUNT(1) direct 1:1 hit when query group-by equals the MV group-by.

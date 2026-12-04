@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,case
 -- Test Objective:
 -- 1. Validate CASE-WHEN projection with nullable branches.
 -- 2. Validate COALESCE normalization in the same projected row set.

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,base_uuid,identity,error
 -- A same-name replacement with the same output declaration is rebuilt from the new table.
 
 -- query 1

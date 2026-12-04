@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,ndv,null
 -- Test Objective:
 -- Count non-null distinct values on empty, all-null, and mixed input across groups.
 -- query 1

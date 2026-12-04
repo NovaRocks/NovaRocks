@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq9,residual,session_rule_disable
 -- Test Objective:
 -- SET disable_optimizer_rules='JoinPredicateMoveAround' suppresses derived
 -- predicates that move from an already-filtered join child to a parent join sibling.

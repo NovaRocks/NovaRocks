@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,iceberg,row_lineage,uniqueness
 -- Test Point:
 --   Iceberg V3 row-lineage uniqueness invariants under realistic mutation
 --   sequences, including multiple OPTIMIZE rewrites:

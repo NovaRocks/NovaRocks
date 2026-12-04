@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,right_join
 -- Test Objective:
 -- 1. Validate RIGHT JOIN unmatched-row preservation.
 -- 2. Prevent regressions where build-side unmatched rows are lost.

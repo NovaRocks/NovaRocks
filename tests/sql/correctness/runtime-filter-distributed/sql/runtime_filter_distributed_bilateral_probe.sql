@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,cross_process,distributed
 -- Test Objective:
 -- 1. M3: a single runtime filter (one shared filter_id) is now pushed onto
 --    MULTIPLE equivalent-column scans in the probe subtree, discovered via

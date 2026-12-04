@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,except,null,duplicates
 -- Test Objective:
 -- 1. Validate chained EXCEPT semantics with duplicated rows and NULL values.
 -- 2. Prevent regressions in stage gating and deletion marker propagation for EXCEPT execution.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg,mor,depth64
 -- Compare the depth-64 data and its row IDs with the original tagged snapshot.
 -- Project the BIGINT leaf after reading the nested value.
 

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,delete_applicability,equality_delete,deletion_vector,endpoint_bag
 -- Official Iceberg 1.11 writers construct immutable endpoint fixtures. Independent
 -- integer/string row bags below are fixed before the NovaRocks verification run.
 -- Each mutation is followed by a comparison of eligible refresh costs. The

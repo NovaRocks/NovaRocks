@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=low-cardinality,dictionary,null
 -- Verify nullable runtime dictionary carriers preserve plain NULL semantics:
 -- GROUP BY keeps a NULL group with the correct count.
 CREATE TABLE ${case_db}.dict_null_t (

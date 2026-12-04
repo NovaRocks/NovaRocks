@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,count,boundary
 -- Test Point (IVM cumulative-DV regression, scalar-only sibling of
 -- iceberg_ivm_aggregate_min_max_delete_boundary): sequential boundary
 -- DELETEs against a COUNT(*) MV must not double-count the carried-over

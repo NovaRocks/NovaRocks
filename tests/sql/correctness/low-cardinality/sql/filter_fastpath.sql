@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=low-cardinality,dictionary,filter
 -- Verify simple string filters over runtime dictionary carriers preserve
 -- selected and passthrough string columns.
 CREATE TABLE ${case_db}.dict_filter_fastpath_c1_t (

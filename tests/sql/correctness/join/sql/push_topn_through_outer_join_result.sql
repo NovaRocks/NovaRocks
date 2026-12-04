@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,optimizer,topn,outer_join
 -- Test Objective:
 -- LEFT preserved-side TopN pushdown and rule on/off result equivalence for
 -- LEFT and RIGHT OUTER JOINs, including unmatched preserved-side rows.

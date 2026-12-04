@@ -2,7 +2,7 @@ use super::result_delivery_deadline::set_query_timeout;
 use super::trino_protocol::{observation, require_error};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenarios::task_evidence;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
@@ -93,6 +93,10 @@ struct LiveBackendPartition {
 }
 
 impl Scenario for LiveBackendPartition {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("backend.membership")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",
@@ -492,6 +496,10 @@ impl DistributedBaseline {
 }
 
 impl Scenario for DistributedBaseline {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",
@@ -558,6 +566,10 @@ impl Scenario for DistributedBaseline {
 struct ClientAbandonment;
 
 impl Scenario for ClientAbandonment {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.cancel")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",
@@ -674,6 +686,10 @@ impl Scenario for ClientAbandonment {
 struct QueryTimeout;
 
 impl Scenario for QueryTimeout {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.timeout")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",
@@ -792,6 +808,10 @@ struct NoEffectReadAfterBackendExit {
 }
 
 impl Scenario for NoEffectReadAfterBackendExit {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",
@@ -1033,6 +1053,10 @@ struct Nid2CreateRejected {
 }
 
 impl Scenario for Nid2CreateRejected {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",
@@ -1121,6 +1145,10 @@ struct Nid2CreateReceiptForeignTask {
 }
 
 impl Scenario for Nid2CreateReceiptForeignTask {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",
@@ -1211,6 +1239,10 @@ struct Nid2ForeignStatusProcess {
 }
 
 impl Scenario for Nid2ForeignStatusProcess {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",

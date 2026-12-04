@@ -17,7 +17,7 @@
 
 //! Functional execution observation and cancellation on independent processes.
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::scenarios::{query_lifecycle, task_evidence};
 use anyhow::{Context, Result, ensure};
@@ -53,6 +53,10 @@ struct ObservationFamilies {
     intent: SqlIntentOwner,
 }
 impl Scenario for ObservationFamilies {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.memory")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "memory_attribution",

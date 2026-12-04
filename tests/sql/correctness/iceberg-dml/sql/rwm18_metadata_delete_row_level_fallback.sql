@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete,metadata_delete
 -- Void, data-only, and volatile predicates stay on the row-level path.
 
 -- query 1

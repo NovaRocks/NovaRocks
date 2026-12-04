@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,base_add,unrelated
 -- Test Objective:
 -- Validate that adding an unrelated column to the base table is transparent:
 -- the A11 contract guard sees all referenced fields intact and refresh succeeds.

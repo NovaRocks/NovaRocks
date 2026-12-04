@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,mv,content_apply,enumeration_coverage
 
 -- query 1
 -- @skip_result_check=true

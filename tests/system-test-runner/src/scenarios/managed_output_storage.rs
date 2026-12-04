@@ -41,7 +41,8 @@ use sha2::{Digest, Sha256};
 
 use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioHeavyReason, ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioHeavyReason,
+    ScenarioLaunchConfig,
 };
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
@@ -109,6 +110,13 @@ pub(super) struct ManagedOutputStorage {
 }
 
 impl Scenario for ManagedOutputStorage {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "object-storage",
+            secondary: &["distributed-writer"],
+        }
+    }
+
     fn name(&self) -> &'static str {
         "connector/managed-output-storage-conformance"
     }

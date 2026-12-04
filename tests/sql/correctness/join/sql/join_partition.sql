@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,partition,broadcast
 -- Test Objective:
 -- 1. Validate broadcast join correctness on functional-scale colocated tables with partition properties.
 -- 2. Prevent regressions where broadcast join with query cache drops or duplicates rows.

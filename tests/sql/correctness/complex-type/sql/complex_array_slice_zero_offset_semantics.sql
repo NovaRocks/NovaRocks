@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,array
 -- Valid starts use Trino indexing. Slice length is clamped to the remaining items.
 
 -- query 1

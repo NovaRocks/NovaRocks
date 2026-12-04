@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,iceberg,imv,projection_filter,logical_cutover
 -- Test Objective:
 -- Plan-shape golden for projection/filter IMV incremental refresh. This locks
 -- the default EXPLAIN REFRESH output and the VERBOSE rendering for the same

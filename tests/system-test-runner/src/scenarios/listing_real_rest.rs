@@ -23,7 +23,7 @@ use super::listing::{
 };
 use super::mv_uea7::ManagedMvRestFixture;
 use crate::actors::sql::SqlSession;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use serde_json::{Value, json};
@@ -683,6 +683,10 @@ pub struct RealRestListing {
 }
 
 impl Scenario for RealRestListing {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.listing")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "listing_real_rest",

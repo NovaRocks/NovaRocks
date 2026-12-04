@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=runtime_filter,bitset,decimal
 -- Validate DECIMAL32/DECIMAL64 runtime-filter semantics while DECIMAL128 remains
 -- a non-bitset decimal width that still filters correctly through bloom/min-max.
 

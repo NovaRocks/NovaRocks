@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete
 -- Test Objective:
 -- DELETE WHERE col IS NULL removes rows whose column is NULL on an Iceberg v3 table.
 DROP TABLE IF EXISTS ${case_db}.t_delete_is_null;

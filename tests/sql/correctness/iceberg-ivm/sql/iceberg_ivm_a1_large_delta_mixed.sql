@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,a1_pipeline,large_delta,mixed_insert_delete,position_delete
 -- Test Objective:
 -- 1. Validate IcebergDeltaScan + IcebergMergeSink A1 pipeline handles a delta
 --    containing both new data files (INSERT) and position-delete files (DELETE)

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,string
 -- Test Objective:
 -- 1. Validate combined LIKE and BETWEEN predicates.
 -- 2. Prevent regressions in mixed string+numeric predicate conjunctions.

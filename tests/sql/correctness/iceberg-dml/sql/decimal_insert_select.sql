@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,decimal
 -- Test Objective:
 -- 1. Validate INSERT-SELECT writing DECIMAL values from a wider DECIMAL source into a narrower sink schema.
 -- 2. Validate NULL propagation for DECIMAL columns through Iceberg table sink.

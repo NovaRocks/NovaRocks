@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,storage_engine_iceberg,target_catalog,drop
 -- Test Objective:
 -- 1. Validate an Iceberg-backed MV is queryable directly as its Iceberg table in the active catalog.
 -- 2. Validate SHOW MATERIALIZED VIEWS exposes the Iceberg storage engine.

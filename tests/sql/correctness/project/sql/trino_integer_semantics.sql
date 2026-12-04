@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=integer-semantics,self_contained
 -- Test Objective: Preserve Trino signed integer types, checked errors, and GROUPING widths through native execution.
 -- Oracle: the semantic baseline's Trino integer operators, independently observed types, values, and errors.
 -- Maintenance: project suite owner; small constant/VALUES queries share the normal 1FE+3BE lifecycle and cleanup.

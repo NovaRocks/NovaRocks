@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,bitmap,hll,theta,varbinary
 -- Compare exact and approximate distinct counts for duplicates and NULLs.
 -- query 1
 CREATE TABLE ${case_db}.t_agg_sketch_bitmap_source (

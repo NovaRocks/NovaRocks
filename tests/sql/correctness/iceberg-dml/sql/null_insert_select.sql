@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,null
 -- Test Objective:
 -- 1. Validate NULL values are preserved across INSERT-SELECT into typed sink columns.
 -- 2. Validate mixed NULL/non-NULL rows across INT/STRING/DECIMAL/DATETIME columns.

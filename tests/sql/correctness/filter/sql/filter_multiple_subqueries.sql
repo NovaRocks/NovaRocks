@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,subquery
 -- Test Objective:
 -- 1. Multiple subqueries in the same SELECT (WHERE, HAVING, projection) must
 --    all be rewritten. This was previously broken because

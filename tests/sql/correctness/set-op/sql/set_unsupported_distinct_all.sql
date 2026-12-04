@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=set_op,unsupported
 
 -- query 1
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

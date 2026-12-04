@@ -52,7 +52,7 @@ use super::task_creation::{
     RawBackendSession, RawCreate, RawSink, compiled_fragment, observe_task_terminal_and_stopped,
     outcome, receipt_verdict, session_control,
 };
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
 const ROWS: [i64; 5] = [7, -11, 0, i64::MAX, i64::MIN];
 const POLL: Duration = Duration::from_millis(50);
@@ -219,6 +219,10 @@ impl ExchangeObservationOwner {
 }
 
 impl Scenario for SameProducerNormalClose {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("exchange.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "exchange_normal_close",

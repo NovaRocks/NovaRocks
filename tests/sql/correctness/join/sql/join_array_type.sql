@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,array_type
 -- Test Objective:
 -- 1. Validate join correctness on array-typed columns including Array<Int>,
 --    Array<String>, Array<BigInt>, Array<Double>, Array<DECIMAL>, nested arrays,

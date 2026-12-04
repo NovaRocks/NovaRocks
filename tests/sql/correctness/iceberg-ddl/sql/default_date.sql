@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl,default,date
 -- Test Objective:
 -- 1. Validate DATE and TIMESTAMP DEFAULT with mid-2024 calendar dates.
 --    v3_default_primitive_types.sql uses the epoch + epoch-plus-1, which is

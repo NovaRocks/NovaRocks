@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,bc1,distribution,dist-only
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
 SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';

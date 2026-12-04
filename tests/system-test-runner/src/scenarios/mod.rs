@@ -175,3 +175,11 @@ pub fn disabled_reason(name: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn registered_scenarios_have_valid_functional_declarations() {
+        crate::runner::validate_features(&super::all()).unwrap();
+    }
+}

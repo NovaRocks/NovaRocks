@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,starrocks_table,iceberg,optimize,row_lineage
 -- Test Point:
 --   Iceberg v3 ALTER TABLE OPTIMIZE compacts visible rows from data + DV files
 --   into a fresh data file set and returns after publication.

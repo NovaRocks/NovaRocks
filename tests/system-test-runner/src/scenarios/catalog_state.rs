@@ -4,7 +4,9 @@ use super::mv_recovery::control_plan::with_cleanup;
 use super::mv_uea7::{assert_rows, install_role_local_catalogs, mv_public_error};
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioFeatures, ScenarioHeavyReason, ScenarioLaunchConfig,
+};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
@@ -34,6 +36,10 @@ struct CatalogAttachmentRestart {
 }
 
 impl Scenario for CatalogAttachmentRestart {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "catalog_state",
@@ -200,6 +206,10 @@ struct CatalogDropBlockedByMv {
 }
 
 impl Scenario for CatalogDropBlockedByMv {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.lifecycle")
+    }
+
     fn name(&self) -> &'static str {
         "catalog-state/drop-blocked-by-mv"
     }

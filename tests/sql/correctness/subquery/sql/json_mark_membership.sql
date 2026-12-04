@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=subquery,json,mark_join
 -- Fixed 13 probe values: 0..8 match; 9..12 have no TRUE and encounter SQL NULL.
 -- Object member order differs, and a duplicate RHS occurrence cannot multiply rows.
 CREATE SCHEMA IF NOT EXISTS ${case_db};

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete
 -- Test Objective:
 -- 1. Validate Iceberg v3 table accepts INSERT then DELETE and exposes correct visible rows.
 -- 2. Prevent regression where DELETE is accepted but reads still return the deleted row.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,map
 -- Test Objective:
 -- Validate JOIN correctness for MAP-typed columns across all join types.
 -- Covers: INNER, LEFT/RIGHT/FULL OUTER, EXISTS/NOT EXISTS, IN/NOT IN subqueries,

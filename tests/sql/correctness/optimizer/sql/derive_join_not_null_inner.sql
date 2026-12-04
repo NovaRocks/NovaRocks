@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,derive_join_not_null
 -- Test Objective:
 -- INNER JOIN on nullable keys derives IS NOT NULL on BOTH scan sides.
 DROP TABLE IF EXISTS ${case_db}.t_dnn_l;

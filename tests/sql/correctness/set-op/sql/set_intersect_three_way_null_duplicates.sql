@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,intersect,null,duplicates
 -- Test Objective:
 -- 1. Validate INTERSECT semantics across three inputs with duplicated rows and NULL values.
 -- 2. Prevent regressions in multi-stage INTERSECT marker progression after set-op refactor.

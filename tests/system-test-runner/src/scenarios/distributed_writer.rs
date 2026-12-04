@@ -49,7 +49,7 @@
 use crate::actors::sql::{
     self, PendingStatement, SqlSession, StatementFailure, StatementResult, TrinoValue,
 };
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, anyhow, bail};
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::{
@@ -1091,6 +1091,10 @@ fn require_concurrent_targets_unpublished(
 }
 
 impl Scenario for DistributedWriterConcurrentProgress {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("distributed-writer")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         let mut declaration = crate::scenarios::declarations::for_module(
             "distributed_writer",
@@ -1347,6 +1351,10 @@ struct DistributedWriterDataflow {
 }
 
 impl Scenario for DistributedWriterDataflow {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("distributed-writer")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         let mut declaration = crate::scenarios::declarations::for_module(
             "distributed_writer",
@@ -1576,6 +1584,10 @@ impl Scenario for DistributedWriterDataflow {
 struct DistributedStatisticsDataflow;
 
 impl Scenario for DistributedStatisticsDataflow {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("statistics")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "distributed_writer",
@@ -2192,6 +2204,13 @@ impl DistributedWriterRowLevel {
 }
 
 impl Scenario for DistributedWriterRowLevel {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "distributed-writer",
+            secondary: &["iceberg.dml"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "distributed_writer",
@@ -2912,6 +2931,10 @@ fn v3_fault_sql() -> String {
 }
 
 impl Scenario for DistributedWriterFaults {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("distributed-writer")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "distributed_writer",

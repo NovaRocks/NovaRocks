@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=decimal,arithmetic,persistent_view
 -- Test Objective: Preserve an exact decimal product and the declared result of a saved expression.
 -- Oracle: the unchanged exact product and Trino 484 decimal_multiply_positive_half.
 

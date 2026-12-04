@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,lake_native,c1
 -- Test Objective:
 -- Validate that the active materialized-view suite runs on its suite-level
 -- REST Iceberg catalog and covers the lake-native MV create/refresh/read/drop

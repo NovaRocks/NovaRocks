@@ -19,7 +19,7 @@
 
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenarios::{
     query_lifecycle::{await_resource_convergence, resource_snapshot},
     sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
@@ -67,6 +67,10 @@ struct ResourceRecoveryPolicy {
     intent: SqlIntentOwner,
 }
 impl Scenario for ResourceRecoveryPolicy {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         super::declarations::for_module("execution_failure", self.name(), self.is_explicit_stage())
     }

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,limit,offset
 -- Test Objective:
 -- 1. Validate LIMIT with OFFSET under deterministic ordering.
 -- 2. Prevent regressions in page slicing for ordered result sets.

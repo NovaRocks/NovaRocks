@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=aggregate,json,grouping
 -- A published tuple must be one of the actual rows, even when either JSON
 -- field can be rendered in several ways.
 SELECT

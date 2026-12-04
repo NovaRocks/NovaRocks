@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,predicate_pushdown
 -- Test Objective:
 -- Validate that predicates are correctly pushed down, pulled up, and applied
 -- across various join types (inner, left, right, full) when using subqueries,

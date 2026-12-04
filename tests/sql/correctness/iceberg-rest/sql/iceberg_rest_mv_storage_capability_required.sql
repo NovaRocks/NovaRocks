@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,view-capability
 
 -- query 1
 -- @skip_result_check=true

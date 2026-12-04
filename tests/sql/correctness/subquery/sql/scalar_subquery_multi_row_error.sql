@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=subquery,oq13,assert_one_row
 -- Test Objective: A scalar subquery that returns more than one row must raise a
 -- runtime AssertOneRow error.  This is the base guarantee that
 -- RankingWindowPredicatePushdown must not change: returning >1 row in a scalar

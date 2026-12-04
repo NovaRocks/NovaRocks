@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,count_distinct,multi_column
 -- Test Objective:
 -- 1. Validate COUNT(DISTINCT a,b) for composite keys with duplicates and NULLs.
 -- 2. Prevent regressions in multi-column distinct cardinality.

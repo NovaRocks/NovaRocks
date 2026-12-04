@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,anti,not_in
 -- Test Objective:
 -- 1. Validate NOT IN semantics when subquery set has no NULLs.
 -- 2. Prevent regressions in anti-set filtering for scalar keys.

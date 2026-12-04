@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::reference_inputs::{self, ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::{CrossProcessCluster, CrossProcessClusterOptions};
+use novarocks_test_functional_catalog::{Member, Selection, catalog};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -25,10 +26,20 @@ fn run_dispatch_with_reference_resolver(
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>, &RunBudget) -> Result<ResolvedReference>,
 ) -> Result<()> {
     let scenarios = scenarios::all();
+    validate_features(&scenarios)?;
+    let selection = if cli.features.is_empty() {
+        None
+    } else {
+        Some(expand_features(&scenarios, &cli.features)?)
+    };
     if cli.list_declarations {
         println!(
             "{}",
-            serde_json::to_string(&scenario_declarations(&scenarios, &cli.only)?)?
+            serde_json::to_string(&scenario_declarations(
+                &scenarios,
+                &cli.only,
+                selection.as_ref(),
+            )?)?
         );
         return Ok(());
     }
@@ -42,10 +53,25 @@ fn run_dispatch_with_reference_resolver(
         }
         return Ok(());
     }
+    let selected = if let Some(selection) = &selection {
+        println!("{}", serde_json::json!({ "selection": selection }));
+        let selected = runnable_feature_scenarios(&scenarios, selection);
+        if selected.is_empty() {
+            return Ok(());
+        }
+        selected
+    } else {
+        let selected = select(&scenarios, &cli.only)?;
+        if selected.is_empty() {
+            bail!("no system scenarios are registered");
+        }
+        selected
+    };
     let mut config = RunnerConfig::from_cli(&cli, build)?;
-    let selected = select(&scenarios, &cli.only)?;
-    if selected.is_empty() {
-        bail!("no system scenarios are registered");
+    for scenario in &selected {
+        scenario
+            .validate_runner_inputs(config.launch_profile)
+            .with_context(|| format!("validate runner inputs for {}", scenario.name()))?;
     }
     config.reference = resolve_selected_reference(
         &selected,
@@ -53,13 +79,71 @@ fn run_dispatch_with_reference_resolver(
         &config.fixture_budget,
         resolver,
     )?;
-    for scenario in &selected {
-        scenario.validate_runner_inputs(config.launch_profile)?;
-    }
     for scenario in selected {
         run_one(scenario, &config)?;
     }
     Ok(())
+}
+
+pub(crate) fn validate_features(scenarios: &[Box<dyn Scenario>]) -> Result<()> {
+    let violations = scenarios
+        .iter()
+        .flat_map(|scenario| {
+            let features = scenario.features();
+            catalog()
+                .member_violations(Some(features.primary), features.secondary.iter().copied())
+                .into_iter()
+                .map(|violation| format!("{}: {violation}", scenario_id(scenario.name())))
+        })
+        .collect::<Vec<_>>();
+    anyhow::ensure!(
+        violations.is_empty(),
+        "invalid System feature declarations:\n{}",
+        violations.join("\n")
+    );
+    Ok(())
+}
+
+fn scenario_id(name: &str) -> String {
+    format!("system-scenario:{name}")
+}
+
+fn expand_features(scenarios: &[Box<dyn Scenario>], features: &[String]) -> Result<Selection> {
+    Selection::expand(
+        features,
+        scenarios.iter().map(|scenario| {
+            let features = scenario.features();
+            Member {
+                id: scenario_id(scenario.name()),
+                primary: features.primary,
+                secondary: features.secondary.to_vec(),
+                paused_reason: scenarios::disabled_reason(scenario.name()),
+            }
+        }),
+    )
+}
+
+fn feature_member_ids(selection: &Selection) -> BTreeSet<&str> {
+    selection
+        .members
+        .iter()
+        .map(|member| member.id.as_str())
+        .collect()
+}
+
+fn runnable_feature_scenarios<'a>(
+    scenarios: &'a [Box<dyn Scenario>],
+    selection: &Selection,
+) -> Vec<&'a dyn Scenario> {
+    let members = feature_member_ids(selection);
+    scenarios
+        .iter()
+        .filter(|scenario| {
+            members.contains(scenario_id(scenario.name()).as_str())
+                && scenarios::disabled_reason(scenario.name()).is_none()
+        })
+        .map(Box::as_ref)
+        .collect()
 }
 
 fn resolve_selected_reference(
@@ -92,6 +176,7 @@ fn list_scenarios(
 fn scenario_declarations(
     scenarios: &[Box<dyn Scenario>],
     only: &[String],
+    selection: Option<&Selection>,
 ) -> Result<serde_json::Value> {
     for requested in only {
         anyhow::ensure!(
@@ -101,10 +186,15 @@ fn scenario_declarations(
             "unknown system scenario {requested}"
         );
     }
+    let member_ids = selection.map(feature_member_ids);
     let entries = scenarios
         .iter()
         .filter(|scenario| {
-            only.is_empty() || only.iter().any(|requested| requested == scenario.name())
+            if let Some(members) = &member_ids {
+                members.contains(scenario_id(scenario.name()).as_str())
+            } else {
+                only.is_empty() || only.iter().any(|requested| requested == scenario.name())
+            }
         })
         .map(|scenario| {
             let paused_reason = scenarios::disabled_reason(scenario.name());
@@ -116,11 +206,16 @@ fn scenario_declarations(
                 "explicit": scenario.is_explicit_stage(),
                 "paused": paused_reason.is_some(),
                 "paused_reason": paused_reason,
+                "features": scenario.features(),
                 "declaration": declaration,
             })
         })
         .collect::<Vec<_>>();
-    Ok(serde_json::json!({"schema": 1, "scenarios": entries}))
+    let mut document = serde_json::json!({"schema": 1, "scenarios": entries});
+    if let Some(selection) = selection {
+        document["selection"] = serde_json::to_value(selection)?;
+    }
+    Ok(document)
 }
 
 fn select<'a>(
@@ -479,15 +574,44 @@ fn run_one_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenario::ScenarioFeatures;
+
+    struct FeatureFixture {
+        name: &'static str,
+        features: ScenarioFeatures,
+    }
+
+    impl Scenario for FeatureFixture {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn features(&self) -> ScenarioFeatures {
+            self.features
+        }
+
+        fn is_explicit_stage(&self) -> bool {
+            true
+        }
+
+        fn run(&self, _: &mut ScenarioContext) -> Result<()> {
+            panic!("feature listing and selection must not run a scenario")
+        }
+    }
 
     #[test]
     fn declarations_cover_registry_flags_and_all_explicit_reasons() {
         let scenarios = crate::scenarios::all();
-        let document = scenario_declarations(&scenarios, &[]).unwrap();
+        let document = scenario_declarations(&scenarios, &[], None).unwrap();
+        assert!(document.get("selection").is_none());
         let entries = document["scenarios"].as_array().unwrap();
         assert_eq!(entries.len(), scenarios.len());
         for (entry, scenario) in entries.iter().zip(&scenarios) {
             assert_eq!(entry["name"], scenario.name());
+            assert_eq!(
+                entry["features"],
+                serde_json::to_value(scenario.features()).unwrap()
+            );
             assert_eq!(entry["explicit"], scenario.is_explicit_stage());
             assert_eq!(
                 entry["paused"],
@@ -523,10 +647,113 @@ mod tests {
                         .is_some_and(|reason| !reason.is_empty())
                 );
                 assert_eq!(entry["default"], false);
-                assert_eq!(scenario_declarations(&scenarios, &[scenario.name().into()]).unwrap()["scenarios"].as_array().unwrap().len(), 1);
+                assert_eq!(scenario_declarations(&scenarios, &[scenario.name().into()], None).unwrap()["scenarios"].as_array().unwrap().len(), 1);
             }
         }
-        assert!(scenario_declarations(&scenarios, &["missing".into()]).is_err());
+        assert!(scenario_declarations(&scenarios, &["missing".into()], None).is_err());
+    }
+
+    #[test]
+    fn invalid_features_report_all_members_and_reasons() {
+        let registry: Vec<Box<dyn Scenario>> = vec![
+            Box::new(FeatureFixture {
+                name: "fixture/missing",
+                features: ScenarioFeatures::primary(""),
+            }),
+            Box::new(FeatureFixture {
+                name: "fixture/unknown-and-duplicated",
+                features: ScenarioFeatures {
+                    primary: "unknown-feature",
+                    secondary: &["unknown-feature", "limit", "limit"],
+                },
+            }),
+        ];
+        let error = validate_features(&registry).unwrap_err().to_string();
+        for expected in [
+            "system-scenario:fixture/missing: missing primary feature",
+            "system-scenario:fixture/unknown-and-duplicated: unknown feature \"unknown-feature\"",
+            "system-scenario:fixture/unknown-and-duplicated: duplicate feature \"unknown-feature\"",
+            "system-scenario:fixture/unknown-and-duplicated: duplicate feature \"limit\"",
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn feature_listing_keeps_explicit_and_paused_members_with_match_reasons() {
+        let registry: Vec<Box<dyn Scenario>> = vec![
+            Box::new(FeatureFixture {
+                name: "fixture/both",
+                features: ScenarioFeatures {
+                    primary: "limit",
+                    secondary: &["exchange.gather"],
+                },
+            }),
+            Box::new(FeatureFixture {
+                name: "connector/paimon-read-data",
+                features: ScenarioFeatures::primary("paimon"),
+            }),
+            Box::new(FeatureFixture {
+                name: "fixture/omitted",
+                features: ScenarioFeatures::primary("cte"),
+            }),
+        ];
+        validate_features(&registry).unwrap();
+        let request = [
+            "limit",
+            "exchange.gather",
+            "limit",
+            "paimon",
+            "table-function",
+        ];
+        let selected = expand_features(&registry, &request.map(str::to_owned)).unwrap();
+        let document = scenario_declarations(&registry, &[], Some(&selected)).unwrap();
+        assert_eq!(document["scenarios"].as_array().unwrap().len(), 2);
+        assert_eq!(document["scenarios"][0]["explicit"], true);
+        assert_eq!(document["scenarios"][1]["paused"], true);
+        assert_eq!(
+            document["selection"]["members"][0],
+            serde_json::json!({
+                "id": "system-scenario:fixture/both",
+                "reasons": [
+                    { "feature": "limit", "role": "primary" },
+                    { "feature": "exchange.gather", "role": "secondary" },
+                ],
+            }),
+        );
+        assert_eq!(
+            document["selection"]["paused"][0]["id"],
+            "system-scenario:connector/paimon-read-data"
+        );
+        assert_eq!(
+            document["selection"]["empty"],
+            serde_json::json!([
+                { "feature": "paimon", "reason": "all members paused" },
+                { "feature": "table-function", "reason": "no members on this side" },
+            ]),
+        );
+        let runnable = runnable_feature_scenarios(&registry, &selected);
+        assert_eq!(runnable.len(), 1);
+        assert_eq!(runnable[0].name(), "fixture/both");
+    }
+
+    #[test]
+    fn registry_limit_selection_excludes_neighbors() {
+        let scenarios = crate::scenarios::all();
+        let selected =
+            expand_features(&scenarios, &["limit".into(), "exchange.gather".into()]).unwrap();
+        let mut names = runnable_feature_scenarios(&scenarios, &selected)
+            .into_iter()
+            .map(Scenario::name)
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "query-lifecycle/distributed-limit-stages",
+                "query-lifecycle/limit-zero-unknown-sender"
+            ]
+        );
     }
 
     #[test]
@@ -691,8 +918,13 @@ mod tests {
 
     #[test]
     fn listing_options_never_resolve_reference_inputs() {
-        for flag in ["--list", "--list-default", "--list-declarations"] {
-            let cli = Cli::parse([flag.to_owned()]).unwrap();
+        for args in [
+            &["--list"][..],
+            &["--list-default"],
+            &["--list-declarations"],
+            &["--list-declarations", "--feature", "trino.interop"],
+        ] {
+            let cli = Cli::parse(args.iter().map(|arg| (*arg).to_owned())).unwrap();
             run_dispatch_with_reference_resolver(
                 cli,
                 crate::build_information::BuildInformation::fixture(),
@@ -700,6 +932,27 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn empty_and_paused_feature_runs_do_not_bind_runtime_inputs() {
+        for id in ["table-function", "paimon"] {
+            let cli = Cli::parse(["--feature", id].map(str::to_owned)).unwrap();
+            run_dispatch_with_reference_resolver(
+                cli,
+                crate::build_information::BuildInformation::fixture(),
+                |_, _, _| panic!("empty feature selection must not resolve reference inputs"),
+            )
+            .unwrap();
+        }
+        let cli = Cli::parse(["--feature", "unknown-feature"].map(str::to_owned)).unwrap();
+        let error = run_dispatch_with_reference_resolver(
+            cli,
+            crate::build_information::BuildInformation::fixture(),
+            |_, _, _| panic!("unknown feature must not resolve reference inputs"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unknown requested feature"));
     }
 
     #[test]
@@ -951,6 +1204,10 @@ mod neutral_root_prelaunch_tests {
         }
     }
     impl Scenario for Fixture {
+        fn features(&self) -> crate::scenario::ScenarioFeatures {
+            crate::scenario::ScenarioFeatures::primary("task.lifecycle")
+        }
+
         fn name(&self) -> &'static str {
             "component/neutral-prelaunch-refusal"
         }
@@ -1134,6 +1391,10 @@ mod settlement_integration_tests {
         teardowns: AtomicUsize,
     }
     impl Scenario for Fixture {
+        fn features(&self) -> crate::scenario::ScenarioFeatures {
+            crate::scenario::ScenarioFeatures::primary("task.lifecycle")
+        }
+
         fn name(&self) -> &'static str {
             "component/settlement-integration"
         }

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,cross_process,distributed
 -- Default pre-aggregation TopN pruning preserves every accepted SUM contribution.
 -- A separate controlled plan retains the complete-group ordered-filter lifecycle.
 

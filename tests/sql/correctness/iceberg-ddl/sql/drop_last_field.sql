@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_ddl,struct
 -- Test Objective:
 -- 1. Dropping the final remaining field of a STRUCT is rejected on Iceberg.
 

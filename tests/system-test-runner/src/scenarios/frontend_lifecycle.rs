@@ -1,5 +1,5 @@
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -36,6 +36,10 @@ struct StaticFileDisposableCarrier;
 struct CatalogPartialReadiness;
 
 impl Scenario for CatalogPartialReadiness {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.placement")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "frontend_lifecycle",
@@ -136,6 +140,13 @@ impl Scenario for CatalogPartialReadiness {
 }
 
 impl Scenario for StaticFileDisposableCarrier {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "state.lifecycle",
+            secondary: &["catalog.lifecycle"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "frontend_lifecycle",
@@ -310,6 +321,10 @@ struct ForcedDrain;
 struct BlueGreenSessionCutover;
 
 impl Scenario for BlueGreenSessionCutover {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("frontend.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "frontend_lifecycle",
@@ -353,6 +368,10 @@ impl Scenario for BlueGreenSessionCutover {
 }
 
 impl Scenario for ForcedDrain {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("frontend.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "frontend_lifecycle",
@@ -416,6 +435,10 @@ impl Scenario for ForcedDrain {
 }
 
 impl Scenario for GracefulDrain {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("frontend.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "frontend_lifecycle",

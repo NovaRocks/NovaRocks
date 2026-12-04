@@ -25,7 +25,7 @@
 use super::connector::{configure_vended_callers, role_local_vended_catalog};
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use crate::actors::sql;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenarios::sql_execution_controls::SqlIntentOwner;
 use crate::scenarios::task_evidence;
 
@@ -125,6 +125,10 @@ struct RpcTrustPositive {
 }
 
 impl Scenario for RpcTrustPositive {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.trust")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_trust",
@@ -392,6 +396,10 @@ impl RpcTrustNegative {
 }
 
 impl Scenario for RpcTrustNegative {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.trust")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_trust",
@@ -508,6 +516,13 @@ impl VendedCredentialTransportParity {
 }
 
 impl Scenario for VendedCredentialTransportParity {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "native.trust",
+            secondary: &["iceberg.rest"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_trust",

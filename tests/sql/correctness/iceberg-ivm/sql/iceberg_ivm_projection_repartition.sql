@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,projection_filter,aggregate,join,partitioned,repartition
 -- Test Point: Iceberg-backed MV repartition supports projection/filter,
 -- aggregate, and join full rebuild shapes while preserving post-repartition refresh.
 -- Method: Repartition a projection/filter MV, an aggregate MV, and a join MV

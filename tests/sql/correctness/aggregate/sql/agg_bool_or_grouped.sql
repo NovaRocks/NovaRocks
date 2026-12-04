@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,bool_or
 -- Test Objective:
 -- 1. Validate BOOL_OR aggregation over grouped predicates.
 -- 2. Prevent regressions in boolean aggregation with NULL rows.

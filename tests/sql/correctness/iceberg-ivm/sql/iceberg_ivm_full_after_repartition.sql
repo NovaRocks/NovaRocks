@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,projection_filter,partitioned,repartition
 -- Test Point: An explicit FULL after MV repartition uses the installed
 -- default spec, preserves the old chain, and appends new row lineage.
 

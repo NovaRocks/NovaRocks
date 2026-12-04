@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=table_function,unnest
 -- Test Objective:
 -- 1. Validate basic CROSS JOIN LATERAL UNNEST row expansion.
 -- 2. Prevent regressions in table-function output cardinality.

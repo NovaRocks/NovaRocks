@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,join,a11,base_type_change,referenced,error
 -- Test Point: Join IMV rebuilds after a referenced input widens with a stable output.
 -- Method: Create a two-base join MV, widen a left-base projected column through Spark, then refresh.
 -- Scope: Multi-base A11 schema contract, current Iceberg schema validation, metadata-only evolution.

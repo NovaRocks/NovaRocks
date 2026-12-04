@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,count_if
 -- Test Objective:
 -- 1. Validate global count_if semantics after FE rewrite to count_if(1, predicate).
 -- 2. Prevent regressions where rewrite constants are incorrectly counted as data input.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,g3
 -- Test Objective:
 -- 1. Negative G3 contract: a RIGHT OUTER join's ShuffleJoin distribution
 --    does NOT satisfy the Window's ShuffleAgg partition requirement.

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=pir8,iceberg_rest,write_sink
 -- PIR-8 M3 guard: SQL EXPLAIN does not expose the root Iceberg write sink yet,
 -- so this case locks the executable INSERT SELECT path through a partitioned
 -- Iceberg REST table. Rust IR tests assert the root ICEBERG_TABLE_SINK payload.

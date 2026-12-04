@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,baseline
 -- Test Objective:
 -- 1. Lock in the current EXPLAIN VERBOSE shape of a plain inner-equi-join.
 -- 2. Failure of this case in a future PR signals a plan-shape change

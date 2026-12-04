@@ -25,7 +25,7 @@ use super::connector::{
 };
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultObservation, ExchangeFaultSelector,
@@ -835,6 +835,13 @@ fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
 }
 
 impl Scenario for ExchangeFlow {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary(match self.case {
+            Case::Bounded | Case::LongWait | Case::Control => "exchange.flow",
+            Case::CrossQuery | Case::Replay | Case::Rebuild => "exchange.lifecycle",
+        })
+    }
+
     fn name(&self) -> &'static str {
         match self.case {
             Case::Bounded => "exchange/bounded-backpressure",

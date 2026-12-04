@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,decimal,insert
 -- Test Objective:
 -- 1. Preserve exact decimal literals when the source stays in a decimal domain.
 -- 2. Resolve VALUES, UNION ALL, and container common types before store assignment.

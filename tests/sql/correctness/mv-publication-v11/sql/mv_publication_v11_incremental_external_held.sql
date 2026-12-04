@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,storage-contract,concurrency
 -- The external request is held after service-side requirements pass. A new
 -- source row makes the MV perform an incremental append and publish P2 in
 -- one target commit. The frozen external request must then lose JDBC CAS.

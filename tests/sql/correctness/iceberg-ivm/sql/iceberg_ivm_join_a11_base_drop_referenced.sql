@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,join,a11,base_drop,referenced,error
 -- An invalid original definition is reported as stale on refresh.
 
 -- query 1

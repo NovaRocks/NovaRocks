@@ -17,7 +17,6 @@
 
 
 -- @order_sensitive=true
--- @tags=complex,array,map
 -- Exercise exact collection lambda overloads on stored parent rows.
 
 -- query 1

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,not_in,composite,scope,eligibility
 -- Hand-authored expected IDs distinguish C UNKNOWN from E UNKNOWN; duplicates are physical rows.
 
 -- query 1

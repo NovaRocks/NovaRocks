@@ -11,7 +11,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3d,process-runtime,fifo,cold-restart
 -- This case exercises one canonical target through ALTER, manual REFRESH and
 -- DROP surfaces.  The runner then replaces FE and asserts that SHOW exposes
 -- only Ready desired facts (not a persisted RUNNING/error/backoff runtime),

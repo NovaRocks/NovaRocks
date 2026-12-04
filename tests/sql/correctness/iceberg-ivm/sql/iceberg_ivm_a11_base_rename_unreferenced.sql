@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,base_rename,unreferenced
 -- Test Objective:
 -- Validate that renaming a base column NOT referenced by the MV is transparent:
 -- the A11 contract guard sees no referenced-field change and refresh succeeds

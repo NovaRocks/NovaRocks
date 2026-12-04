@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,schema_history,partition_evolution,write_authority
 -- Official SDK commits write snapshot S0 under schema0 (`id BIGINT` only) and
 -- tag it; afterwards `future INT` is added and identity(future) becomes the
 -- default partition spec. Both evolution steps are metadata-only, so S0 stays

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,a1_pipeline,update,merge_on_read,position_delete
 -- Test Objective:
 -- 1. Validate that UPDATE on the Iceberg base table produces a new data file
 --    plus a position-delete file (Iceberg merge-on-read path).

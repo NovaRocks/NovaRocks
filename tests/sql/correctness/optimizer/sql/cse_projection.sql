@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,cse
 -- Test Objective:
 -- Repeated projection-list scalar subexpressions are materialized once as an
 -- internal CSE Project item while user-visible query output stays unchanged.

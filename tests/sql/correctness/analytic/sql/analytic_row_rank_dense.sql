@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,row_number,rank,dense_rank
 -- Test Objective:
 -- 1. Validate ROW_NUMBER/RANK/DENSE_RANK semantics with ties.
 -- 2. Prevent regressions in ranking gap behavior under duplicate sort keys.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,string
 -- Search by code-point position, keeping position zero when no match exists.
 -- query 1
 WITH inputs(needle, source, start_pos) AS (

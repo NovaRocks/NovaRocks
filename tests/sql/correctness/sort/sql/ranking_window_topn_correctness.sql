@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=sort,oq13,ranking_window_topn_correctness
 -- Test Objective: Verify RankingWindowPredicatePushdown correctness — results must be
 -- IDENTICAL whether the rule is ON (default) or OFF (SET disable_optimizer_rules=...).
 -- Covers: rank()=1, rank()<=k with tie at boundary, dense_rank()<=k with ties,

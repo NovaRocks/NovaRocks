@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,datetime
 -- Test Objective:
 -- 1. Validate DATETIME writes through direct VALUES and INSERT-SELECT constant expressions.
 -- 2. Validate derived function result (YEAR) is consistent after sink persistence.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,json,hash
 -- @order_sensitive=true
 
 -- query 1

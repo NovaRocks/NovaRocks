@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,bc1,distribution
 -- Golden derivation: the probe's identity projects reuse generate_series,
 -- while generate_series + 0 creates the build's separately named k value.
 -- Thus the join/import names become generate_series = k, not k = k.

@@ -6,7 +6,6 @@
 --
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,storage-contract
 
 -- query 1
 -- @skip_result_check=true

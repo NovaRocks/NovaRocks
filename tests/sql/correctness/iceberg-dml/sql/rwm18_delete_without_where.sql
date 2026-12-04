@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete,metadata_delete
 -- A no-WHERE DELETE commits on main, including the first snapshot of an empty table.
 
 -- query 1

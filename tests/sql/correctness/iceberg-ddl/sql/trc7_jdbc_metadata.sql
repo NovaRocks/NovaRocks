@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,view,system_catalog,jdbc
 -- Trino 484's JDBC table and column projections over one Iceberg v3
 -- relation and one view. The visible ordinal is assigned before column filters.
 

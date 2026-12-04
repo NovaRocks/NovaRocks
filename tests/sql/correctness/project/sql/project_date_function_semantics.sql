@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,date
 -- Complete years across a leap-day boundary, in both directions.
 SELECT
   date_diff('year', DATE '2024-02-29', DATE '2026-02-28') AS years_diff_v,

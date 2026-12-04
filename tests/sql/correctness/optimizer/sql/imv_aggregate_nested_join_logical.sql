@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,iceberg,imv,aggregate,join,nested,logical_cutover
 -- Test Objective:
 -- Check the selected refresh technique after changing each input of a
 -- three-source aggregate join. The private state path selects complete

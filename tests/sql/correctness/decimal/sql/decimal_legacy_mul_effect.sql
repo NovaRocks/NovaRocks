@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=decimal,overflow,session
 -- Test Objective: Preserve fallible decimal arithmetic and casts through projection pruning.
 
 -- query 1

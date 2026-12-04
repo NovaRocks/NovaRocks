@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,g7,equivalence_predicate,negative
 -- Test Objective:
 -- G7 (InnerJoinEquivalencePredicateRule) must NEVER fire for non-INNER joins.
 -- For a LEFT OUTER JOIN, propagating `l.lk = 10` to the right (nullable) side

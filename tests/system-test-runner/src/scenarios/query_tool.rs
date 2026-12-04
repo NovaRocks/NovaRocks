@@ -16,7 +16,7 @@
 // under the License.
 
 //! Receipt-bound repository tools on the ordinary topology.
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
 use serde_json::{Value, json};
@@ -29,6 +29,10 @@ use std::{
 #[derive(Default)]
 pub(super) struct QueryTool;
 impl Scenario for QueryTool {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("trino.client")
+    }
+
     fn name(&self) -> &'static str {
         "tools/trino-query"
     }

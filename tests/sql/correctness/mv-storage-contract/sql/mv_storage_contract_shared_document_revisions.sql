@@ -5,7 +5,6 @@
 -- to you under the Apache License, Version 2.0.
 --
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract,document-retention
 -- Two real refreshes share B/D/L while each publication has a distinct P. The runner
 -- reads the isolated REST table metadata before cleanup, not a mocked graph.
 
@@ -25,14 +24,12 @@ CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_versio
 INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 
 -- query 5
--- @tags=mv,iceberg,rest,minio,storage-contract,document-retention
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=0,view=true,slot-changes=0
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW mv_graph AS SELECT k, v FROM fact;
 
 -- query 6
--- @tags=mv,iceberg,rest,minio,storage-contract,document-retention
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=1,view=true,slot-changes=0,full-refreshes=1
 REFRESH MATERIALIZED VIEW mv_graph;

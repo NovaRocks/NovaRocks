@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective:
 -- 1. Group-by subset rollup: SUM/COUNT(*) re-aggregated from the MV.
 -- 2. Predicate compensation on a group key: tighter query range still hits

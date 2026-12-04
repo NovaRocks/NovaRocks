@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,aggregate
 -- Test Objective:
 -- 1. Validate GROUP BY aggregate semantics on BIGINT columns after Iceberg INSERT.
 -- 2. Validate COUNT(*) vs COUNT(col) behavior with NULL values.

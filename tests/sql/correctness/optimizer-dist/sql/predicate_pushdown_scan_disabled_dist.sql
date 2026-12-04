@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,predicate_pushdown,session_rule_disable,dist-only
 -- Test Objective:
 -- PushDownPredicateScan is the only owner of Filter-to-Scan pushdown. The
 -- distributed builder must preserve a Filter when the rule is disabled.

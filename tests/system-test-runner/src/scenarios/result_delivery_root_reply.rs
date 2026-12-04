@@ -24,7 +24,7 @@ use super::result_delivery_support::await_idle;
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue, single_integer};
 use crate::actors::trino_protocol::TrinoClient;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     RootReplyFaultBounds, RootReplyFaultObservation, RootReplyMutation,
@@ -305,6 +305,10 @@ impl std::error::Error for RootReplyCleanupFailure {
 }
 
 impl Scenario for RootReplyRefusal {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "result_delivery_root_reply",

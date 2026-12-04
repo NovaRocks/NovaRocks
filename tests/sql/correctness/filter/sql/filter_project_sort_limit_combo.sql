@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,project,sort,limit
 -- Test Objective:
 -- 1. Validate combined Filter->Project->Sort->Limit pipeline behavior.
 -- 2. Prevent regressions in end-to-end row selection after expression projection.

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,lake_native,c1
 -- Test Objective: freeze the typed state-table projection with WHERE false.
 -- Stable populated facts are asserted below; timestamps and runtime identities
 -- remain under the MV lifecycle owners. Column types come from spec5.6.

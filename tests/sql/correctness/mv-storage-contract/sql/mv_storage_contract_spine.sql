@@ -16,7 +16,6 @@
 -- under the License.
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,storage-contract,cold-restart
 -- Test Objective:
 -- The aggregate storage contract against the product topology.
 -- CREATE records the bound source, first refresh publishes a visible result,

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=analytic,p5,typedesc,topn,cross-process
 CREATE TABLE ${case_db}.analytic_preagg_state_contract (
     grp INT,
     score INT,

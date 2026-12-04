@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::result_delivery_support::await_idle;
+use crate::scenario::ScenarioFeatures;
 use crate::{
     actors::trino_protocol::TrinoClient,
     scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig},
@@ -20,6 +21,10 @@ pub(super) struct ShowMetadataTypeSignatures;
 const PAUSED_CATALOG: &str = "trc7_paused_paimon";
 
 impl Scenario for ShowMetadataTypeSignatures {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("trino.protocol")
+    }
+
     fn name(&self) -> &'static str {
         "trino-protocol/show-metadata-type-signatures"
     }

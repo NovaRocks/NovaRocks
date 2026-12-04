@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,m1,semi,anti,subquery
 -- Test Objective:
 -- 1. Validate M1 semi/anti selection paths for correlated EXISTS and NOT EXISTS.
 -- 2. Ensure semi/anti output keeps only left-side slots.

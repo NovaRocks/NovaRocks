@@ -5,7 +5,6 @@
 -- to you under the Apache License, Version 2.0.
 --
 -- @sequential=true
--- @tags=iceberg,ddl,reserved-properties
 
 -- query 1
 -- @skip_result_check=true

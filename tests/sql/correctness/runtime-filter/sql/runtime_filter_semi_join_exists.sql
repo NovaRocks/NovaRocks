@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,semi_join,exists
 -- Test Objective:
 -- 1. Validate EXISTS-semi semantics in join-like filtering path.
 -- 2. Prevent regressions where runtime-filter pruning changes semi-join result.

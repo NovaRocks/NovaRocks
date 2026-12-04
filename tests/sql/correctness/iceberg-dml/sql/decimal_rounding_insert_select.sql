@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,decimal,rounding
 -- Test Objective:
 -- 1. Validate decimal scale narrowing writes apply deterministic rounding for positive and negative values.
 -- 2. Validate NULL propagation for decimal rows during sink writes.

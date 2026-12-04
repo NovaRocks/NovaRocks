@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,not_in,correlated,null_aware
 -- Test Objective:
 -- 1. Validate correlated NOT IN semantics when FE lowers to NULL_AWARE_LEFT_ANTI_JOIN with an extra join conjunct.
 -- 2. Prevent regressions where execution rejects or mis-evaluates plans containing both eq_join_conjunct and other_join_conjuncts.

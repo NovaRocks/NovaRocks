@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,metrics,self_contained
 -- Test Objective:
 -- 1. Validate filter metric counting on customer/date predicates.
 -- 2. Prevent regressions where this case depends on shared SSB fixture state.

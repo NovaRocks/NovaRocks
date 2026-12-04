@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq10,runtime_filter
 -- Test Objective:
 -- Runtime filters remap probe expressions through projection aliases and keep
 -- conservative set-operation plan coverage.

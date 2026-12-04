@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,ntile,percent_rank,cume_dist
 -- Test Objective:
 -- 1. Validate NTILE/PERCENT_RANK/CUME_DIST outputs.
 -- 2. Prevent regressions in distribution-based window functions.

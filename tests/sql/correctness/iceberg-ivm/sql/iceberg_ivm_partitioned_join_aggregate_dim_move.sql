@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,partitioned,target_state
 -- Test Point: Iceberg-backed partitioned join aggregate MV correctly handles dim-side
 -- group key moves by emitting retract+append signed delta rows that span both the
 -- old and new MV partition.

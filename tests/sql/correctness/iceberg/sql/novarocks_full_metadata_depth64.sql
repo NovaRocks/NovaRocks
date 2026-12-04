@@ -20,7 +20,6 @@
 -- uses --skip; preserve this input and its golden until explicit capability review.
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,schema_history,metadata_depth
 -- The SDK schema has 63 ARRAY containers and one INT leaf (logical depth64).
 -- Table schema JSON stays inside the SDK manifest decoder's boundary; the
 -- ARROW:schema hint still exceeds FlatBuffer's default depth. Native NULL and

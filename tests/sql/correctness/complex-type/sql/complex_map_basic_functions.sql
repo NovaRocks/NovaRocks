@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,map
 -- Test Objective:
 -- 1. Validate MAP scalar access/size functions.
 -- 2. Prevent regressions in MAP element lookup semantics.

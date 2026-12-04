@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,having
 -- Test Objective:
 -- 1. Validate HAVING filtering on aggregate outputs.
 -- 2. Prevent regressions in post-aggregation predicate evaluation.

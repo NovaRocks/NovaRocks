@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,bit,bitnot
 -- Test Objective:
 -- 1. Validate unary bitwise NOT operator semantics.
 -- 2. Prevent regressions where BITWISE_NOT is lowered as binary arithmetic.

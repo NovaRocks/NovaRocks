@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,float,null_semantics
 -- Test Objective:
 -- Verify ascending order with NULLS FIRST for explicit and computed NaN and infinity.
 -- The row ID breaks ties between NaN values from casts and math expressions.

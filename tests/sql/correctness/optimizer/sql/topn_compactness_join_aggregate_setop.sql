@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,topn,compactness
 -- Test Objective:
 -- Lock in TopN pushdown behavior for UNION ALL while preserving fail-closed
 -- guards for Aggregate and Join.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,aggregate_pushdown
 -- Test Objective:
 -- 1. Verify the EXPLAIN VERBOSE plan shows a partial AGGREGATE under
 --    the join and a final AGGREGATE on top.

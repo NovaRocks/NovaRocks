@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,cross_join,target_state
 -- Test Point: zero-key aggregate refresh preserves bag multiplicity, NULL values, and both source deltas.
 -- Method: duplicate region values, a NULL amount, simultaneous changes, empty-right removal, and revival.
 -- Scope: the refresh planner selects an admitted state computation for the zero-key

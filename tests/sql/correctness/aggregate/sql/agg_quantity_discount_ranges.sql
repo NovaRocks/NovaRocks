@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,min_max,self_contained
 -- Test Objective:
 -- 1. Validate MIN/MAX aggregation on lineorder-like numeric columns.
 -- 2. Prevent regressions where this case relies on external SSB base tables.

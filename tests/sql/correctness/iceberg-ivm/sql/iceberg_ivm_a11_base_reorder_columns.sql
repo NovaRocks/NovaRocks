@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,base_reorder
 -- Test Objective:
 -- Validate that reordering base columns is transparent: field ids remain unchanged,
 -- so the A11 contract guard passes and incremental refresh succeeds.

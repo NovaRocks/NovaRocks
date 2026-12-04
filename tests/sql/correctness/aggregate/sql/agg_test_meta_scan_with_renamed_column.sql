@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,legacy-migration
 -- Migrated from dev/test/sql/test_agg/R/test_meta_scan_agg
 -- query 1
 USE ${case_db};

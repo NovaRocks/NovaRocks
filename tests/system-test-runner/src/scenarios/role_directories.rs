@@ -25,8 +25,8 @@ use sha2::{Digest, Sha256};
 
 use crate::actors::sql::{SqlSession, integer_column};
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioHeavyReason,
-    ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioFeatures,
+    ScenarioHeavyReason, ScenarioLaunchConfig,
 };
 
 mod health;
@@ -54,6 +54,10 @@ struct Prepared {
 }
 
 impl Scenario for RoleDirectories {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("role.configuration")
+    }
+
     fn name(&self) -> &'static str {
         "deployment/role-directories-trino-484"
     }

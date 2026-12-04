@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,sum_distinct
 -- Test Objective:
 -- 1. Validate SUM(DISTINCT) per group.
 -- 2. Prevent regressions where duplicate values are summed multiple times.

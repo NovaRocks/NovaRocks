@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective: strict-freshness lifecycle of the rewrite.
 -- 1. Fresh after REFRESH -> rewrite hits.
 -- 2. Writing to the base advances its snapshot past the MV's pinned snapshot

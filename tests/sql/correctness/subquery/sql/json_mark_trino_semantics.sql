@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=subquery,json,mark_join,trino_semantics
 -- Numeric and object equality follow the Trino 484 JSON value policy.
 -- scale: True
 SELECT JSON '1.0' IN (SELECT JSON '1.00') AS included;

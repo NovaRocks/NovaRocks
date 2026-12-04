@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,map,array
 -- Test Objective:
 -- 1. Validate nested MAP<key,ARRAY> access and downstream array aggregation.
 -- 2. Prevent regressions in nested complex-type expression evaluation.

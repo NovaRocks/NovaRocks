@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_ddl
 -- Test Objective:
 -- 1. Validate ALTER TABLE ... ALTER COLUMN ... COMMENT 'x' on an Iceberg table.
 -- 2. Verify SHOW CREATE TABLE reflects the updated comments.

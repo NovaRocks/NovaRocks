@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,except,multi_stage,null
 -- Test Objective:
 -- 1. Validate chained EXCEPT semantics on multi-column rows with NULL values.
 -- 2. Prevent regressions in stage-by-stage deletion logic for set operations.

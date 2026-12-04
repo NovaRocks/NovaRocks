@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,equivalence,join_reorder
 -- Test Objective:
 -- 1. Strict equivalence facts are the only facts exposed through logical properties.
 -- 2. Null-safe equality remains a null-safe atom predicate in the final plan;

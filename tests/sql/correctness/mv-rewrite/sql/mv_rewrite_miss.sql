@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective: queries that must NOT be rewritten even though a related MV
 -- exists. Each asserts @explain_not_contains=rewritten with mv (the scan still
 -- reads the base `orders` table). Covered rejection reasons:

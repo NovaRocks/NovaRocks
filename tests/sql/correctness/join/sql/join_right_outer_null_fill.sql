@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,right_outer
 -- Test Objective:
 -- 1. Validate RIGHT OUTER JOIN null-fill semantics for unmatched left rows.
 -- 2. Prevent regressions where unmatched right rows are dropped.

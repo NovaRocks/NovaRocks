@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,join,branch_union,incremental_apply,change_stream
 -- Test Point: aggregate IMV change streams are consumed by the existing Iceberg MV merge sink.
 -- Method: Refresh aggregate, join-aggregate, and branch-union aggregate MVs through incremental changes,
 --         then compare each MV with its full base query.

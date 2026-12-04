@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,known-committed,fe-crash
 -- The runner kills FE only after the REST-backed lake publication is known
 -- committed and observed, but before `MvReadinessPort::project_observed` can
 -- CAS the Accelerator projection. Restart must rebuild from lake authority.

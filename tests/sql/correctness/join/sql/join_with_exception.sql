@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,exception,failpoint
 -- Test Objective:
 -- 1. Validate hash join returns correct results under normal execution.
 -- 2. Validate that hash join build/append memory allocation failures produce proper error messages.

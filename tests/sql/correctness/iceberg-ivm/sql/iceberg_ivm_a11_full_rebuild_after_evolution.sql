@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,refresh_full
 -- Test Objective:
 -- A published MV can replace its contents with the exact current source
 -- through the staged full-overwrite publication. Repeating FULL at an

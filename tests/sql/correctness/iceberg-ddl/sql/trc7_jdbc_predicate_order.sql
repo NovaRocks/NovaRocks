@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=system_catalog,jdbc,optimizer
 -- An exact snapshot key may reduce input only after the original prefix allows it.
 
 -- query 1

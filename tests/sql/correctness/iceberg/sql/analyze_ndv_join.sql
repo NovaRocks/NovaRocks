@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg,statistics,ndv
 -- Verify ANALYZE publishes the native Puffin statistics artifact and refreshes
 -- the same-session statistics view. The measured Theta NDV then reaches the
 -- optimizer as an Estimated statistic -- approximate, but far better than the

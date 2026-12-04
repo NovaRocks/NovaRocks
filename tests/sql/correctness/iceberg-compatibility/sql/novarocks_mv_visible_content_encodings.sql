@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,visible_bag,parquet_dictionary,array,map,struct
 -- Official SDK files prove physical Parquet dictionary/plain label pages.
 -- They do not claim an Arrow DictionaryArray reached the matcher.
 -- Source and target content bags are independently checked in Spark, including

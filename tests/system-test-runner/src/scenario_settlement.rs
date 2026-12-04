@@ -146,6 +146,10 @@ mod tests {
         fails: bool,
     }
     impl Scenario for Fixture {
+        fn features(&self) -> crate::scenario::ScenarioFeatures {
+            crate::scenario::ScenarioFeatures::primary("task.lifecycle")
+        }
+
         fn name(&self) -> &'static str {
             "component/settlement"
         }

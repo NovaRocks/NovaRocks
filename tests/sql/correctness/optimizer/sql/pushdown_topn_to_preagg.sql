@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,topn,aggregate,session_rule_disable
 -- Test Objective:
 -- Default pre-aggregate pruning keeps Partial grouped states distinct from
 -- complete Global groups. Preserve that shape and the admitted ordered-bound

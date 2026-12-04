@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union,decimal,const,scale
 -- Test Objective:
 -- 1. Validate UNION DISTINCT handles mixed decimal literal scales in const rows.
 -- 2. Prevent regressions where const row decimals are materialized with mismatched precision.

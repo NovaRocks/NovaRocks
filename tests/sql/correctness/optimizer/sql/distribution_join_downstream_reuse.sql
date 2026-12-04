@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq8,distribution
 DROP TABLE IF EXISTS ${case_db}.oq8_down_l;
 DROP TABLE IF EXISTS ${case_db}.oq8_down_r;
 CREATE TABLE ${case_db}.oq8_down_l (k INT, v INT);

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=complex-type,json,equality
 SELECT
     JSON '1' = JSON '1e0' AS number_eq,
     JSON '1.00' <> JSON '1e0' AS number_ne,

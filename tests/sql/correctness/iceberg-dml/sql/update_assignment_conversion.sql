@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,update,cast
 -- Compare UPDATE assignment conversion with the same SELECT CAST value author.
 -- query 1
 -- @skip_result_check=true

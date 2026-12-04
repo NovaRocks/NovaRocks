@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,float,null_semantics,case
 -- Test Objective:
 -- Verify descending order with NULLS LAST for math results selected by CASE.
 -- The row ID breaks ties when multiple expressions produce NaN.

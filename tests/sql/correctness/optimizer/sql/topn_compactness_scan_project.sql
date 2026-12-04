@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,topn,compactness
 -- Test Objective:
 -- Lock in TopN pushdown through Project alias remapping and the scan-pushdown
 -- guard that keeps the final TopN visible.

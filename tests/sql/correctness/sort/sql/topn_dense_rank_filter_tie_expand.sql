@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,topn,dense_rank,tie
 -- Test Objective:
 -- 1. Validate dense_rank filter semantics with deterministic output order.
 -- 2. Cover duplicate-key peer-group behavior for dense_rank queries.

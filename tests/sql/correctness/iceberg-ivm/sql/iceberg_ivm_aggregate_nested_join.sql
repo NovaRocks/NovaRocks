@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,nested_join,target_state
 -- Test Point: aggregate over a three-table nested inner join refreshes from complete state.
 -- Method: fact JOIN dim JOIN dim2, GROUP BY dim2.region. Initial REFRESH,
 -- then INSERT into all three bases, DELETE from fact, and DELETE from dim; cross-check MV == full recompute.

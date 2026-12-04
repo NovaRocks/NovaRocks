@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=low-cardinality,dictionary,aggregate
 -- Verify aggregate results over runtime dictionary carriers match flat Utf8
 -- semantics, including NULL group handling.
 CREATE TABLE ${case_db}.dict_agg_fastpath_t (

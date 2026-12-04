@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,stats,oq12
 -- Test Objective:
 -- Capture set-operation row-count estimates for all/distinct/intersect/except.
 -- Golden derivation: each branch projects its own k and shuffle imports keep

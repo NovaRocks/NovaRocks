@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,lake_native,inventory
 -- Independent C1/C2 fixture. A stable private name lets the ordinary SQL
 -- runner issue the explicit DROP while the public view retains its UUID.
 

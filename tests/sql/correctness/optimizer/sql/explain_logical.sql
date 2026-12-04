@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,explain,logical
 -- Test Objective:
 -- 1. Preserve the StarRocks-style EXPLAIN LOGICAL interface.
 -- 2. EXPLAIN LOGICAL renders the non-distributed logical plan, not the

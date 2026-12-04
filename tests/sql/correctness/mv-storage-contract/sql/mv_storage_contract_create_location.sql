@@ -5,7 +5,6 @@
 -- to you under the Apache License, Version 2.0.
 --
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract
 -- Managed MV CREATE publishes metadata at the final explicit or generated
 -- location. It owns no snapshot, staged data, or private CTAS metadata.
 

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=table_function,unnest
 -- Test Objective:
 -- 1. Validate UNNEST with outer-column-dependent array expressions.
 -- 2. Prevent regressions in correlated lateral table-function execution.

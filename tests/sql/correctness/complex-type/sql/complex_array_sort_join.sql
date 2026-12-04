@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,array
 
 -- query 1
 SELECT array_sort(ARRAY[3, 1, 2, NULL]) AS sorted_arr,

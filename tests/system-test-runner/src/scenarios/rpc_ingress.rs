@@ -22,6 +22,7 @@ use super::task_creation::{
     observe_all_canceled_and_stopped, outcome, quiesce_session, raw_create_identity,
     receipt_verdict, session_control,
 };
+use crate::scenario::ScenarioFeatures;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use h2::client;
@@ -114,6 +115,10 @@ struct PaddedControls {
 }
 
 impl Scenario for OuterPreflightRejection {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.ingress")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_ingress",
@@ -225,6 +230,10 @@ impl Scenario for OuterPreflightRejection {
 }
 
 impl Scenario for QueryMessageBounds {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.ingress")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_ingress",
@@ -395,6 +404,10 @@ impl Scenario for QueryMessageBounds {
 }
 
 impl Scenario for CurrentGateObservation {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.ingress")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_ingress",
@@ -549,6 +562,10 @@ impl Scenario for CurrentGateObservation {
 }
 
 impl Scenario for BlockingSaturationControl {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.ingress")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_ingress",
@@ -904,6 +921,10 @@ impl Scenario for BlockingSaturationControl {
 }
 
 impl Scenario for AsyncSchedulingPressure {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.ingress")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_ingress",
@@ -1038,6 +1059,10 @@ impl Scenario for AsyncSchedulingPressure {
 }
 
 impl Scenario for PartialBodyDeadline {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.ingress")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_ingress",
@@ -1103,6 +1128,10 @@ impl Scenario for PartialBodyDeadline {
 }
 
 impl Scenario for RegistryContentionControl {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "rpc_ingress",

@@ -37,6 +37,10 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 ## 声明与收束材料
 
+[功能目录](../functional-catalog/README.md)列出每个功能的 SQL 用例与 System 场景。
+用 `"$runner" --list-declarations --feature limit` 查看匹配场景与主次命中理由。
+运行时用 `--feature limit` 取代 `--only`，可重复指定功能以取并集。暂停场景只在选区中列出。
+
 开发 system 基础配置为 FE 选择 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 只接收 management。需要部署预置输入的场景分别为 FE 和 BE 生成 catalog 目录。目录及角色环境覆盖同一集群的重启，直到各角色实际退出。旧凭据快照暂由仍需旧载体的过渡场景使用。
 
 `frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。

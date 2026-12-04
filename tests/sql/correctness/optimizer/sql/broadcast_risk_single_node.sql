@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,bc1,distribution
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
 SET SESSION novarocks_cbo_broadcast_backend_count = 1;

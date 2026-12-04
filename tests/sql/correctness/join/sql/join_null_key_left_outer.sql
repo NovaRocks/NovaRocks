@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,left_outer,null
 -- Test Objective:
 -- 1. Validate NULL-key behavior under LEFT OUTER JOIN.
 -- 2. Prevent regressions where NULL-key left rows incorrectly match right NULL keys.

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=session,trc5c,session_registry
 -- Required typed session values, bounded evaluation and retired syntax.
 -- Expected rules come from fixed Trino source and approved NovaRocks differences.
 

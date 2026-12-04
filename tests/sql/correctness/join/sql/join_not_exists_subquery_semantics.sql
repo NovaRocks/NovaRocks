@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,anti,subquery
 -- Test Objective:
 -- 1. Validate NOT EXISTS subquery semantics equivalent to anti-join behavior.
 -- 2. Prevent regressions where matched rows are incorrectly retained.

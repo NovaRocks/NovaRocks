@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,complete_only,semi_join
 -- Test Objective:
 -- 1. Left semi join RF remains enabled for the supported semi-join shape.
 -- 2. Result is identical with RF enabled and disabled.

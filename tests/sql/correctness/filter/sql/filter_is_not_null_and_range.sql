@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,null
 -- Test Objective:
 -- 1. Validate IS NOT NULL combined with range predicates.
 -- 2. Prevent regressions where nullable rows leak into bounded filters.

@@ -23,7 +23,7 @@ use super::exchange_flow::{await_fault_exit, await_flow_idle, capture_healthy};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, TrinoValue};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultSelector, RootReplyFaultBounds,
@@ -99,6 +99,10 @@ struct OrderedAggregateDepth {
 }
 
 impl Scenario for TypedLayout {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("query_output", self.name(), false)
     }
@@ -1119,6 +1123,10 @@ fn cancel_json_path(
 }
 
 impl Scenario for DeepWideTypes {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("query_output", self.name(), true)
     }
@@ -1205,6 +1213,10 @@ impl Scenario for DeepWideTypes {
 }
 
 impl Scenario for OrderedAggregateDepth {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("aggregate")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("query_output", self.name(), true)
     }
@@ -2046,6 +2058,13 @@ fn deep_exchange_metrics(
 }
 
 impl Scenario for SingleStatementEffects {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "trino.protocol",
+            secondary: &["sql.session"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("query_output", self.name(), false)
     }

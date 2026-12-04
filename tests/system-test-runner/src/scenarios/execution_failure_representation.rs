@@ -22,7 +22,7 @@ use super::execution_failure::{
 };
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::SqlSession;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::QueryLifecycleStructuredSnapshot;
 use novarocks_execution_contract::failure::{
@@ -63,6 +63,10 @@ struct RepresentationRecoveryPolicy {
     intent: SqlIntentOwner,
 }
 impl Scenario for RepresentationRecoveryPolicy {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         super::declarations::for_module(
             "execution_failure_representation",

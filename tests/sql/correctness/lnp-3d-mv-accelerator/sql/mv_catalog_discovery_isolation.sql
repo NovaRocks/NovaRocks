@@ -11,7 +11,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,catalog-incomplete
 -- An explicit namespace inventory exposes an incomplete catalog response.
 -- Exact lookup still observes the published target and a later inventory can
 -- list the same object.

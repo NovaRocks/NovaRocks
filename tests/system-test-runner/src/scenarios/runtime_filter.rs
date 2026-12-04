@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, QueryLifecycleStatementObservation,
@@ -118,6 +118,10 @@ struct AcceptedAfterAckDrop {
 }
 
 impl Scenario for AcceptedAfterAckDrop {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("runtime-filter")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",
@@ -156,6 +160,10 @@ struct CancelWithTerminalAckReplay {
 }
 
 impl Scenario for CancelWithTerminalAckReplay {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("runtime-filter")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",
@@ -191,6 +199,10 @@ impl Scenario for CancelWithTerminalAckReplay {
 struct Ncp5PartitionedFeedbackPruning;
 
 impl Scenario for Ncp5PartitionedFeedbackPruning {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("runtime-filter")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",
@@ -214,6 +226,10 @@ struct Ncp5FeedbackContractDigestCorrupt {
 }
 
 impl Scenario for Ncp5FeedbackContractDigestCorrupt {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("runtime-filter")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",
@@ -254,6 +270,10 @@ struct Ncp5FeedbackUnavailable {
 }
 
 impl Scenario for Ncp5FeedbackUnavailable {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("runtime-filter")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",
@@ -292,6 +312,10 @@ struct Nid2ForeignAttemptRejection {
 }
 
 impl Scenario for Nid2ForeignAttemptRejection {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("runtime-filter")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",
@@ -331,6 +355,13 @@ struct RpcTrustDirectional {
 }
 
 impl Scenario for RpcTrustDirectional {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "native.trust",
+            secondary: &["runtime-filter"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",

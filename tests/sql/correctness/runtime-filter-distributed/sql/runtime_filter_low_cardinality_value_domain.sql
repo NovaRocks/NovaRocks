@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,cross_process,distributed,low-cardinality,dictionary
 -- C5: 1FE+3BE cross-fragment RF over a low-cardinality string probe column
 -- must stay value-domain correct with runtime dictionary carriers.
 

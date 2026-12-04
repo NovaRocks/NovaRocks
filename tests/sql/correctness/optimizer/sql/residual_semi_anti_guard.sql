@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq9,residual,semi_anti_guard
 -- Test Objective:
 -- SEMI/ANTI join conditions stay guarded from the inner/cross-only
 -- predicate move-around derivation path.

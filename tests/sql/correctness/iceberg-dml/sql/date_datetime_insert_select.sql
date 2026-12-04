@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,datetime
 -- Test Objective:
 -- 1. Validate DATE/DATETIME values are persisted correctly through INSERT-SELECT into Iceberg sink.
 -- 2. Cover leap-day and epoch-style values together with NULL temporal fields.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,skew_v2
 -- Test Objective:
 -- 1. Validate skew join v2 optimization correctness across all column types.
 -- 2. Verify advanced skew join v2 scenarios: abs() expressions, multi-key conditions,

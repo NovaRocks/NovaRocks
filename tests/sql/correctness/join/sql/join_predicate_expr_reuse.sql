@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,predicate,expr_reuse
 -- Test Objective:
 -- Validate correctness of join queries where the same expression subtree appears
 -- multiple times in WHERE predicates (expression reuse / CSE scenarios).

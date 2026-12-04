@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl,default,decimal
 -- Test Objective:
 -- 1. Validate ALTER ADD COLUMN ... DEFAULT for DECIMAL across multiple
 --    precision/scale combos including DECIMAL(20, 6) (exceeds the single

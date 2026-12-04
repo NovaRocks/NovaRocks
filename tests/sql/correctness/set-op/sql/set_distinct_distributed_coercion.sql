@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,scan,cast
 
 -- query 1
 -- @skip_result_check=true

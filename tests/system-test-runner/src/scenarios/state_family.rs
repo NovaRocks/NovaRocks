@@ -1,5 +1,5 @@
 use crate::actors::sql::{self, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 
@@ -28,6 +28,10 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 struct WipeStartRebuild;
 
 impl Scenario for WipeStartRebuild {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("state.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "state_family",

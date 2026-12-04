@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,repeat,multicast,pipeline
 -- Test Objective:
 -- 1. Validate CUBE semantics under multi-cast data stream sinks with pipeline parallelism.
 -- 2. Prevent regressions where early EOS truncates exchange data when pipeline_dop > 1.

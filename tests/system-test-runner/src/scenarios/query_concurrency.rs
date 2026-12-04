@@ -25,7 +25,7 @@ use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, Statement
 use crate::actors::sql::{
     self, PendingStatement, SqlSession, StatementFailure, StatementResult, TrinoValue,
 };
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::process_resources::{
     ProcessResourceMonitor, ProcessResourceSampler,
@@ -94,6 +94,10 @@ struct QueryConcurrency;
 struct WarehouseAdmission;
 
 impl Scenario for WarehouseAdmission {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.admission")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_concurrency",
@@ -136,6 +140,10 @@ struct TerminalReleasesSlot {
 }
 
 impl Scenario for TerminalReleasesSlot {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.admission")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_concurrency",
@@ -251,6 +259,10 @@ struct RemoteCleanupRetires {
 }
 
 impl Scenario for RemoteCleanupRetires {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_concurrency",
@@ -361,6 +373,10 @@ struct LateParticipationLeaseExpiry {
 }
 
 impl Scenario for LateParticipationLeaseExpiry {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_concurrency",
@@ -463,6 +479,10 @@ impl Scenario for LateParticipationLeaseExpiry {
 }
 
 impl Scenario for QueryConcurrency {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.admission")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_concurrency",

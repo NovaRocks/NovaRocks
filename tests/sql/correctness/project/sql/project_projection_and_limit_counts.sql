@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,projection,limit,self_contained
 -- Test Objective:
 -- 1. Validate projection and LIMIT row-count semantics on customer/date-like tables.
 -- 2. Prevent regressions where this case depends on SSB dataset preloading.

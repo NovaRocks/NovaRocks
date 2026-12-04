@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,reorder,performance
 -- Test Objective:
 -- 1. Regression: the JoinReorder rewrite rule used to run its full
 --    `reorder_joins_cbo` walk at *every* node visited by the pipeline,

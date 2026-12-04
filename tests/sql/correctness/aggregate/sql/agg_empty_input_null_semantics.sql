@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,empty_input
 -- Test Objective:
 -- 1. Validate aggregate output on empty filtered input.
 -- 2. Prevent regressions in COUNT vs nullable aggregate semantics.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,first_value,last_value
 -- Test Objective:
 -- 1. Validate FIRST_VALUE/LAST_VALUE under full window frame.
 -- 2. Prevent regressions where LAST_VALUE incorrectly uses current-row frame.

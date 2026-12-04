@@ -5,7 +5,6 @@
 -- to you under the Apache License, Version 2.0.
 --
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract
 -- FULL publishes consecutive delete/append snapshots in one REST commit.
 -- Hide the response and readback for the original query. The next refresh
 -- observes the landed publication under the same owner and advances only P.

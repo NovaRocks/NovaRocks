@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=self_contained
 -- Test Objective: Bind original parameter positions and preserve prepared metadata.
 
 -- query 1

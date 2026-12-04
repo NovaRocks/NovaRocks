@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective (migrated from the portable slice of
 -- materialized-view/test_range_predicate_rewrite and test_materialized_view_rewrite2):
 -- Interval-containment fine points on a WHERE-scoped SPJ MV

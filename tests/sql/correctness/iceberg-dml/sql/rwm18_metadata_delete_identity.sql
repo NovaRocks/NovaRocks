@@ -17,7 +17,6 @@
 
 -- @order_sensitive=true
 -- @sequential=true
--- @tags=iceberg_dml,delete,metadata_delete
 -- Identity predicates, empty delete commits, and independently empty filters.
 
 -- query 1

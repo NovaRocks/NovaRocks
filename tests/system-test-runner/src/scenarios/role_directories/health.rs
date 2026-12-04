@@ -22,7 +22,9 @@ use super::{
     INSTANCES, Prepared, RoleDirectories, observed_versions, path_text, primary_ports,
     read_only_mount, save, split_http, verify_files, verify_info,
 };
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+};
 
 mod edge;
 
@@ -64,6 +66,10 @@ probe metrics-user --output /dev/null --dump-header - --header 'X-Trino-User: ob
 pub(in crate::scenarios) struct RoleHealthTrino484(RoleDirectories);
 
 impl Scenario for RoleHealthTrino484 {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("role.health")
+    }
+
     fn name(&self) -> &'static str {
         "deployment/role-health-trino-484"
     }
