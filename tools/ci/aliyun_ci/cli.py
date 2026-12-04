@@ -26,6 +26,7 @@ from pathlib import Path
 import secrets
 import sys
 import subprocess
+import time
 from .config import load_config
 from .plan import RunPlan, derive, parse_time
 
@@ -73,6 +74,8 @@ def parser():
     root.add_argument('--github-token-env', default='GH_TOKEN', help='Name of explicitly provided token environment variable')
     sub = root.add_subparsers(dest='command', required=True)
     sub.add_parser('validate-config')
+    from . import dev_task
+    dev_task.add_commands(sub)
     run = sub.add_parser('plan-run'); add_run_options(run)
     start = sub.add_parser('start'); add_run_options(start)
     start.add_argument('--sha', required=True)
@@ -118,6 +121,13 @@ def parser():
 
 def execute(config, args):
     if args.command == 'validate-config': return {'valid': True}, 0
+    if args.command.startswith('dev-'):
+        if config.data.get('execution_kind') != 'dev-task':
+            raise ValueError('development commands require execution_kind dev-task')
+        from . import dev_task
+        return dev_task.execute(config, args)
+    if config.data.get('execution_kind') == 'dev-task':
+        raise ValueError('a development deployment requires a dev command')
     if args.command == 'plan-run': return load_plan(config, args).to_dict(), 0
     if args.command == 'deploy' and args.operation == 'render':
         from .deploy import render
@@ -240,8 +250,11 @@ def execute(config, args):
 
 
 def main(argv=None):
+    requested_ns = time.monotonic_ns()
+    requested_utc = datetime.now(timezone.utc).isoformat()
     command_parser = parser()
     args = command_parser.parse_args(argv)
+    args.requested_ns, args.requested_utc = requested_ns, requested_utc
     try:
         value, code = execute(load_config(args.config), args)
         serialized = json.dumps(value, indent=2, sort_keys=True)

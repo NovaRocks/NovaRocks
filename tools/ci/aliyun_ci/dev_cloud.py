@@ -1,0 +1,307 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements. See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership. The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+
+"""Cloud-side ownership of a development attempt and its fixed launch request."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import re
+from types import SimpleNamespace
+
+from .dev_config import read_public_key
+from .lifecycle import NO_STOCK, UNKNOWN, describe_instances, owned, tag_query, verify_instance, wait_running
+from .plan import identity_tags, parse_time, timestamp
+from .ports import APIError
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def encode(value):
+    return (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode()
+
+
+def optional(oss, key):
+    try:
+        return json.loads(oss.get(key))
+    except APIError as error:
+        if error.code != 'NoSuchKey':
+            raise
+        return None
+
+
+def elect(oss, key, value):
+    """Choose a single append-only record, including across independent stations."""
+    try:
+        oss.put(key, encode(value), write_once=True)
+    except APIError as error:
+        if error.code != 'ImmutableObjectConflict':
+            raise
+    return json.loads(oss.get(key))
+
+
+def task_root(config, task):
+    if not isinstance(task, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}', task):
+        raise ValueError('task must be a simple stable identifier of at most 96 characters')
+    return f"{config['oss']['prefix']}/dev-tasks/{config['deployment_id']}/{task}"
+
+
+def attempt_root(config, opening):
+    return f"{task_root(config, opening['task'])}/attempts/{opening['attempt']}"
+
+
+def latest(config, oss, task):
+    root = task_root(config, task)
+    attempts = [int(match[1]) for key in oss.list(root + '/attempts/')
+                if (match := re.fullmatch(re.escape(root) + r'/attempts/([1-9][0-9]*)/open.json', key))]
+    if not attempts:
+        return None, None
+    prefix = f'{root}/attempts/{max(attempts)}'
+    opening = json.loads(oss.get(prefix + '/open.json'))
+    if opening['task'] != task or opening['attempt'] != max(attempts):
+        raise ValueError('attempt record identity mismatch')
+    if (str(opening['account_id']), opening['region'], opening['repository']) != (
+            str(config['account_id']), config['region'], config['repository']):
+        raise ValueError('attempt belongs to a different account, region or repository')
+    return opening, optional(oss, prefix + '/closed.json')
+
+
+def open_attempt(config, oss, task, qualifier, now, *, builder=False):
+    purpose = 'image-builder' if builder else 'development'
+    opening, closed = latest(config, oss, task)
+    if opening and not closed:
+        if opening['purpose'] != purpose or bool(qualifier) != opening['qualify']:
+            raise ValueError('open attempt has a different development or image purpose')
+        return opening
+    if closed and closed.get('compute') != 'released':
+        raise ValueError('previous ECS release is unconfirmed')
+    number = opening['attempt'] + 1 if opening else 1
+    work_start = now()
+    end = work_start + timedelta(minutes=sum(config['deadline'].values()))
+    end = end.replace(second=0, microsecond=0) + timedelta(minutes=int(bool(end.second or end.microsecond)))
+    deadline = end - timedelta(minutes=config['deadline']['teardown_reserve_minutes']
+                               + config['deadline']['upload_reserve_minutes'])
+    token = hashlib.sha256(encode([config['account_id'], config['region'], config['deployment_id'],
+                                   config['repository'], task, number])).hexdigest()
+    tags = identity_tags(config, 'local-' + token[:24], number, role='builder' if builder else 'worker')
+    tags.update(dev_task=task, execution_kind='dev-task', deadline=timestamp(end))
+    opening = {'schema': 1, 'task': task, 'attempt': number, 'token': token, 'tags': tags, 'purpose': purpose,
+               'repository': config['repository'], 'account_id': str(config['account_id']),
+               'region': config['region'], 'opened': timestamp(work_start), 'deadline': timestamp(deadline),
+               'auto_release': timestamp(end), 'qualify': bool(qualifier),
+               'template': config['template'], 'launch_overrides': config['launch_overrides'], 'base_image_id': config['base_image_id'],
+               'preparation_sha': config['preparation_sha'], 'role_name': config['instance_ram_role'],
+               'data': config['data'], 'ssh': {k: v for k, v in config['ssh'].items() if k in ('user', 'home', 'bootstrap_from')}}
+    if key_file := config['ssh'].get('public_key_file'):
+        opening['ssh']['public_key'] = read_public_key(key_file)
+    actual = elect(oss, attempt_root(config, opening) + '/open.json', opening)
+    if actual['purpose'] != purpose or actual['qualify'] != bool(qualifier):
+        raise ValueError('another controller opened this task with a different purpose')
+    return actual
+
+
+def validate_launch(config, ecs, oss, opening):
+    region, template = opening['region'], opening['template']
+    versions = ecs.call('DescribeLaunchTemplateVersions', RegionId=region, LaunchTemplateId=template['id'],
+                        LaunchTemplateVersion=[template['version']])['LaunchTemplateVersionSets']['LaunchTemplateVersionSet']
+    if len(versions) != 1 or versions[0].get('LaunchTemplateId') != template['id'] or (
+            int(versions[0].get('VersionNumber', -1)) != template['version']):
+        raise ValueError('could not confirm the fixed numeric launch template')
+    launch = versions[0]['LaunchTemplateData']
+    allowed_images = (None, '', opening['base_image_id']) if template['mode'] == 'cold' else (template['image_id'],)
+    if launch.get('ImageId') not in allowed_images or launch.get('RamRoleName') not in (None, '', opening['role_name']):
+        raise ValueError('launch template image or instance role differs')
+    overrides = launch_parameters(opening)
+    if any(launch.get(key) not in (None, '', value) for key, value in overrides.items()):
+        raise ValueError('explicit development bindings conflict with the fixed template')
+    groups = launch.get('SecurityGroupIds', {})
+    groups = groups.get('SecurityGroupId', []) if isinstance(groups, dict) else groups
+    if not (launch.get('SecurityGroupId') or groups or overrides.get('SecurityGroupId')):
+        raise ValueError('no development security group is bound to this template request')
+    if groups and 'SecurityGroupId' in overrides and set(groups) != {overrides['SecurityGroupId']}:
+        raise ValueError('explicit security group differs from fixed template groups')
+    if not (opening['ssh'].get('public_key') or overrides.get('KeyPairName') or launch.get('KeyPairName') or launch.get('UserData')):
+        raise ValueError('bind an SSH public_key_file, regional key pair or trusted SSH bootstrap before allocation')
+    images = ecs.call('DescribeImages', RegionId=region, ImageId=opening['base_image_id'],
+                      ImageOwnerAlias='system')['Images']['Image']
+    if len(images) != 1 or images[0].get('ImageId') != opening['base_image_id'] or (
+            images[0].get('ImageOwnerAlias') != 'system' or images[0].get('Architecture') != 'x86_64'
+            or images[0].get('ImageFamily') != 'acs:ubuntu_24_04_x64'):
+        raise ValueError('base image is not the official Ubuntu 24.04 x86_64 release')
+    if template['mode'] == 'prebaked' and not opening['qualify']:
+        key = f"{config['oss']['prefix']}/dev-images/{template['image_id']}/qualified.json"
+        release = optional(oss, key)
+        expected = {'schema': 1, 'region': region, 'image_id': template['image_id'],
+                    'base_image_id': opening['base_image_id'], 'preparation_sha': opening['preparation_sha'],
+                    'template_id': template['id'], 'template_version': template['version']}
+        if not release or any(release.get(k) != v for k, v in expected.items()):
+            raise ValueError('image and fixed template have no matching qualified release record')
+        qualification = release.get('qualification', {})
+        archive = qualification.get('archive', {})
+        archive_root = config['oss']['prefix'] + '/dev-tasks/'
+        if (not isinstance(qualification.get('instance_id'), str) or not qualification['instance_id'].startswith('i-')
+                or not re.fullmatch(r'[0-9a-f]{40}', str(qualification.get('candidate_sha', '')))
+                or any(qualification.get(k) != 'passed' for k in ('sql', 'sdk_probe', 'cleanup'))
+                or qualification.get('compute') != 'released'
+                or not str(archive.get('key', '')).startswith(archive_root)
+                or not str(archive.get('key', '')).endswith('/evidence.tar.gz')
+                or not re.fullmatch(r'[0-9a-f]{64}', str(archive.get('sha256', '')))):
+            raise ValueError('qualified release lacks the original archived SQL, SDK, cleanup and release proof')
+    fields = ('ImageId', 'InstanceType', 'ZoneId', 'VSwitchId', 'SecurityGroupId', 'RamRoleName',
+              'SystemDisk', 'SystemDisk.Size', 'SystemDisk.Category', 'SystemDisk.PerformanceLevel',
+              'SystemDisk.DeleteWithInstance', 'DataDisks', 'VpcId', 'SpotStrategy', 'SpotDuration', 'InstanceChargeType', 'InternetMaxBandwidthOut')
+    return {'template_id': template['id'], 'template_version': template['version'],
+            'launch': {k: launch[k] for k in fields if k in launch}, 'overrides': overrides, 'base_image_id': images[0]['ImageId']}
+
+
+def launch_parameters(opening):
+    fields = {'security_group_id': 'SecurityGroupId', 'vswitch_id': 'VSwitchId', 'key_pair_name': 'KeyPairName'}
+    overrides = {'RamRoleName': opening['role_name'], **{fields[k]: v for k, v in opening['launch_overrides'].items()}}
+    if opening['template']['mode'] == 'cold':
+        overrides['ImageId'] = opening['base_image_id']
+    return overrides
+
+
+def instance_plan(opening):
+    return SimpleNamespace(tags=opening['tags'], auto_release=opening['auto_release'], deadline=opening['deadline'])
+
+
+def find_claim(config, ecs, opening):
+    # Include the deployment and task but omit optional/mutable fields from the
+    # search so a duplicate or mismatched deadline cannot silently fork an attempt.
+    tags = opening['tags']
+    matches = describe_instances(config, ecs, tags={k: tags[k] for k in ('deployment', 'dev_task', 'run_attempt')})
+    if len(matches) > 1:
+        raise ValueError('multiple instances claim the same development attempt')
+    if matches:
+        owned(config, matches[0], tags)
+        return matches[0]['InstanceId']
+    return None
+
+
+def exact(config, ecs, opening, instance_id, *, ownership_only=False):
+    instances = describe_instances(config, ecs, instance_id=instance_id)
+    if not instances:
+        return None
+    if len(instances) != 1 or instances[0].get('InstanceId') != instance_id:
+        raise ValueError('unexpected ECS identity')
+    if ownership_only:
+        owned(config, instances[0], opening['tags'])
+        return instances[0]
+    return verify_instance(config, instance_plan(opening), instances[0], opening['template']['image_id'])
+
+
+def check_role(ecs, opening, instance_id):
+    names = ecs.call('DescribeInstanceRamRole', RegionId=opening['region'], InstanceIds=json.dumps([instance_id]))
+    rows = names.get('InstanceRamRoleSets', {}).get('InstanceRamRoleSet', [])
+    if len(rows) != 1 or (rows[0].get('InstanceId'), rows[0].get('RamRoleName')) != (instance_id, opening['role_name']):
+        raise ValueError('the running instance does not have the expected data role')
+
+
+def submit_original(config, ecs, oss, opening, params, claimant, timeline, now, sleep):
+    root = attempt_root(config, opening)
+    if claimant['controller'] == timeline.observer:
+        timeline.mark('Tapi')
+    else:
+        # The two stations cannot compare monotonic clocks. Preserve the
+        # ambiguity before either could use a duplicate reply as a first call.
+        elect(oss, root + '/allocation-peer.json', {'controller': timeline.observer})
+    stop = min(parse_time(opening['deadline']), parse_time(opening['auto_release']) - timedelta(minutes=30))
+    unknown = 0
+    while True:
+        try:
+            response = ecs.call('RunInstances', **params)
+            ids = response.get('InstanceIdSets', {}).get('InstanceIdSet', [])
+            if len(ids) != 1 or not isinstance(ids[0], str) or not ids[0]:
+                raise ValueError('RunInstances response did not identify exactly one instance')
+            timeline.mark('instance_id_returned')
+            return ids[0]
+        except (APIError, TimeoutError, ConnectionError) as error:
+            if isinstance(error, APIError) and error.code in NO_STOCK:
+                remaining = (stop - now()).total_seconds()
+                timeline.append('capacity', {'code': error.code, 'utc': timestamp(now())})
+                if remaining > 0:
+                    sleep(min(15, remaining))
+                    continue
+                if not unknown:
+                    oss.put(root + '/refusal.json', encode({'code': error.code}), write_once=True)
+                raise
+            if isinstance(error, APIError) and error.code not in UNKNOWN:
+                if not unknown and error.code in ('Forbidden', 'Forbidden.RAM', 'InvalidAutoReleaseTime.Malformed',
+                                                  'InvalidLaunchTemplateId.NotFound'):
+                    oss.put(root + '/refusal.json', encode({'code': error.code}), write_once=True)
+                raise
+            identifier = find_claim(config, ecs, opening)
+            if identifier:
+                return identifier
+            unknown += 1
+            if unknown >= 2 or now() >= stop:
+                raise APIError('CreateOutcomeUnknown', 'recover the existing attempt using its original token') from error
+
+
+
+def allocate(config, ecs, oss, opening, timeline, now, sleep):
+    root = attempt_root(config, opening)
+    saved = optional(oss, root + '/instance.json')
+    if not saved:
+        refusal = optional(oss, root + '/refusal.json')
+        if refusal:
+            raise APIError(refusal['code'], 'fixed launch request was refused')
+        launch = validate_launch(config, ecs, oss, opening)
+        oss.put(root + '/template.json', encode(launch), write_once=True)
+        identifier = find_claim(config, ecs, opening)
+        if not identifier:
+            if parse_time(opening['auto_release']) < now() + timedelta(minutes=30):
+                raise ValueError('insufficient time for a new allocation before the immutable auto release')
+            template = opening['template']
+            params = {'RegionId': opening['region'], 'LaunchTemplateId': template['id'],
+                      'LaunchTemplateVersion': str(template['version']), 'InstanceChargeType': 'PostPaid',
+                      **launch_parameters(opening), 'Amount': 1, 'ClientToken': opening['token'], 'Tag': tag_query(opening['tags']),
+                      'AutoReleaseTime': opening['auto_release']}
+            claimant = elect(oss, root + '/allocation.json', {'state': 'issued', 'controller': timeline.observer, 'token': opening['token']})
+            if claimant['state'] != 'issued':
+                raise ValueError('allocation was closed before submission')
+            identifier = submit_original(config, ecs, oss, opening, params, claimant, timeline, now, sleep)
+        saved = elect(oss, root + '/instance.json', {'instance_id': identifier})
+        if saved['instance_id'] != identifier:
+            raise ValueError('competing allocation returned a different instance ID')
+    identifier = saved['instance_id']
+    instance = wait_running(config, instance_plan(opening), ecs, identifier, opening['template']['image_id'],
+                            now=now, sleep=sleep)
+    if instance.get('InstanceId') != identifier:
+        raise ValueError('running instance identity mismatch')
+    oss.put(root + '/seen.json', encode({'instance_id': identifier}), write_once=True)
+    timeline.mark('running')
+    if 'Tapi' in timeline.marks and optional(oss, root + '/allocation-peer.json'):
+        timeline.allocation_observation = 'concurrent_submission'
+    check_role(ecs, opening, identifier)
+    overrides = opening['launch_overrides']
+    if 'security_group_id' in overrides and overrides['security_group_id'] not in instance.get('SecurityGroupIds', {}).get('SecurityGroupId', []):
+        raise ValueError('running instance security group differs from its explicit binding')
+    if 'vswitch_id' in overrides and instance.get('VpcAttributes', {}).get('VSwitchId') != overrides['vswitch_id']:
+        raise ValueError('running instance vSwitch differs from its explicit binding')
+    if 'key_pair_name' in overrides and instance.get('KeyPairName') != overrides['key_pair_name']:
+        raise ValueError('running instance SSH key pair differs from its explicit binding')
+    fields = ('InstanceId', 'ImageId', 'InstanceType', 'Cpu', 'Memory', 'RegionId', 'ZoneId',
+              'InstanceChargeType', 'SpotStrategy', 'AutoReleaseTime', 'SecurityGroupIds', 'VpcAttributes', 'KeyPairName')
+    facts = {k: instance[k] for k in fields if k in instance}
+    elect(oss, root + '/running.json', {**facts, 'RamRoleName': opening['role_name']})
+    return instance

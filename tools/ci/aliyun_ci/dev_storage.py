@@ -1,0 +1,69 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements. See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership. The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Bind the task's actual attached data disk to the developer and Docker stores."""
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+import shlex
+import subprocess
+
+
+def original_disks(config, ecs, instance_id):
+    reply = ecs.call('DescribeDisks', RegionId=config['region'], InstanceId=instance_id, PageSize=100)
+    rows = reply['Disks']['Disk']
+    if len(rows) != int(reply['TotalCount']) or any(d.get('InstanceId') != instance_id for d in rows):
+        raise ValueError('ECS disk inventory is incomplete or belongs to another instance')
+    if len([d for d in rows if d['Type'] == 'system']) != 1:
+        raise ValueError('cannot identify the original system disk')
+    return [{k: d.get(k) for k in ('DiskId', 'Type', 'Device', 'Size', 'Category', 'PerformanceLevel',
+             'DeleteWithInstance', 'SourceSnapshotId')} for d in rows]
+
+
+def prepare_guest(config, ecs, opening, instance_id, execute_command):
+    disks = original_disks(config, ecs, instance_id)
+    template = opening['template']
+    reply = ecs.call('DescribeLaunchTemplateVersions', RegionId=config['region'], LaunchTemplateId=template['id'],
+                     LaunchTemplateVersion=[str(template['version'])])
+    versions = reply['LaunchTemplateVersionSets']['LaunchTemplateVersionSet']
+    if len(versions) != 1 or versions[0]['LaunchTemplateId'] != template['id'] or int(versions[0]['VersionNumber']) != template['version']:
+        raise ValueError('data disk configuration belongs to another launch template')
+    expected = (versions[0]['LaunchTemplateData'].get('DataDisks') or {}).get('DataDisk', [])
+    attached = [d for d in disks if d['Type'] == 'data']
+    if not expected and not attached:
+        return {'layout': 'system-only', 'disks': disks}
+    if len(expected) != 1 or len(attached) != 1:
+        raise ValueError('explicit task data disk mapping is required for this disk inventory')
+    disk = attached[0]
+    if (int(expected[0]['Size']) != disk['Size'] or expected[0]['Category'] != disk['Category']
+            or disk['DeleteWithInstance'] is not True or expected[0].get('DeleteWithInstance') is not True):
+        raise ValueError('attached disk differs from its disposable template data disk')
+    if template['mode'] == 'cold' and (expected[0].get('SnapshotId') or disk['SourceSnapshotId']):
+        raise ValueError('cold task data disk must be a fresh volume')
+    if template['mode'] == 'prebaked' and (not expected[0].get('SnapshotId')
+                                           or disk['SourceSnapshotId'] != expected[0]['SnapshotId']):
+        raise ValueError('task data disk was not restored from the captured template snapshot')
+    args = {'disk': disk, 'mode': template['mode'], 'user': opening['ssh']['user'], 'home': opening['ssh']['home']}
+    repo = Path(__file__).resolve().parents[3]
+    script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
+                                      + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()
+    payload = base64.b64encode(json.dumps(args).encode()).decode()
+    result = execute_command('set -eu\n/usr/bin/python3 -I - ' + shlex.quote(payload)
+                             + " <<'NOVAROCKS_STORAGE'\n" + script + '\nNOVAROCKS_STORAGE\n', 'task-storage')
+    return {'disks': disks, 'layout': json.loads(result)}

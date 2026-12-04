@@ -1,0 +1,122 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements. See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership. The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Verify original SQL evidence, guest event delivery and immutable round archives."""
+import io
+import json
+from pathlib import Path
+import platform
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from aliyun_ci.instance import dev_round, dev_workload as workload
+
+
+class GuestTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.req = dict(task='test', instance_id='i-test', attempt=1, round=2, sha='a' * 40,
+                        round_dir=str(self.root))
+        self.end = dev_round.packet(self.req, 'end', exit_code=0, sql='passed', cleanup='passed',
+                                    writers_exited=True)
+
+    def test_golden_and_actual_role_and_cleanup_witnesses(self):
+        procs = [{'role': role, 'pid': n+11, 'process_start_token': 's'+str(n)}
+                 for n, role in enumerate(('fe', 'be-0', 'be-1', 'be-2'))]
+        run = {'kind':'run','mode':'verify','source':{'commit':self.req['sha'],'dirty':False},
+               'topology':{'cluster_mode':'cross-process','cluster_size':3}}
+        case = {'kind':'case','case':workload.CASE,'suite':workload.SUITE,'status':'pass',
+                'oracle':{'executed':[{'step':n,'kind':'result_set','outcome':'pass'} for n in (3,5)]}}
+        suite = {'kind':'suite','suite':workload.SUITE,'inputs_stable':True,'executed_cases':[workload.CASE],
+                 'cleanup':{'status':'ok'}}
+        server = {'kind':'server','role_launches':procs,'cleanup':{'status':'ok','writer_exit_observed':True,
+                                                                   'residual_pids':[]}}
+        end = {'kind':'end','completed':True,'totals':{'pass':1,'fail':0,'not_run':0},
+               'scratch_cleanup':{'status':'ok','errors':[]},'exit_code':0}
+
+        def evaluate():
+            path=self.root/'results.jsonl'
+            path.write_text(''.join(json.dumps(x)+'\n' for x in (run,case,suite,server,end)))
+            return workload.sql_verdict(path,self.req['sha'])
+
+        self.assertEqual(evaluate(),{'sql':'passed','cleanup':'passed','writers_exited':True,'runner_exit':0})
+        server['cleanup']['residual_pids']=[15]
+        self.assertEqual(evaluate()['cleanup'],'failed')
+        self.assertEqual(evaluate()['sql'],'passed')
+        case['oracle']['executed'].pop()
+        self.assertEqual(evaluate()['sql'],'failed')
+        case['oracle']['executed'].append({'step':5,'kind':'result_set','outcome':'pass'})
+        procs.pop()
+        self.assertEqual(evaluate()['sql'],'failed')
+
+    def test_incremental_reads_wait_for_newline(self):
+        path=self.root/'steps'
+        self.assertEqual(dev_round.read_lines(path,0),([],0))
+        path.write_bytes(b'{"n":1}\n{"n":')
+        got,offset=dev_round.read_lines(path,0)
+        self.assertEqual(got,[{'n':1}])
+        with path.open('ab') as out: out.write(b'2}\n')
+        self.assertEqual(dev_round.read_lines(path,offset),([{'n':2}],path.stat().st_size))
+
+    def test_collection_is_repeatable_and_excludes_private_material(self):
+        (self.root/'end.json').write_text(json.dumps(self.end))
+        (self.root/'events.jsonl').write_text('event\n')
+        (self.root/'source.bundle').write_bytes(b'candidate')
+        (self.root/'secret').write_text('not evidence')
+        (self.root/'fixture.json').symlink_to(self.root/'secret')
+        with patch.object(dev_round,'unit_state',return_value={'ActiveState':'active','SubState':'running'}):
+            self.assertEqual(dev_round.status(self.root,self.req)['state'],'running')
+            with self.assertRaises(ValueError):
+                dev_round.collect(self.root,self.req)
+        def archive():
+            with patch.object(dev_round.sys,'stdout') as out:
+                out.buffer=io.BytesIO()
+                dev_round.collect(self.root,self.req)
+                return out.buffer.getvalue()
+        with patch.object(dev_round,'unit_state',return_value={'ActiveState':'active','SubState':'exited'}):
+            a=archive()
+            self.assertEqual(a,archive())
+            with tarfile.open(fileobj=io.BytesIO(a)) as tar:
+                self.assertEqual(set(tar.getnames()),{'end.json','events.jsonl'})
+                self.assertEqual(json.load(tar.extractfile('end.json')),self.end)
+
+    @unittest.skipUnless(platform.system()=='Linux','Linux inotify is required')
+    def test_observer_is_ready_before_a_new_partial_sql_event(self):
+        from multiprocessing import Process, Pipe
+        parent, child = Pipe(False)
+        def observe():
+            with patch.object(dev_round,'send',side_effect=child.send):
+                dev_round.observe(self.root,self.req)
+        proc=Process(target=observe); proc.start()
+        self.addCleanup(lambda: (proc.terminate(),proc.join()) if proc.is_alive() else None)
+        self.assertTrue(parent.poll(5))
+        self.assertEqual(parent.recv()['kind'],'ready')
+        steps=self.root/'verified-steps.jsonl'
+        with steps.open('wb',buffering=0) as stream:
+            stream.write(b'{"kind":"verified_step","query_id":"q"')
+            self.assertFalse(parent.poll(.15))
+            stream.write(b'}\n')
+        self.assertTrue(parent.poll(5))
+        self.assertEqual(parent.recv()['query_id'],'q')
+        workload.write_json(self.root/'end.json',self.end)
+        self.assertTrue(parent.poll(5))
+        self.assertEqual(parent.recv(),self.end)
+        proc.join(5); self.assertEqual(proc.exitcode,0)
