@@ -96,3 +96,63 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "scalar-function"
+
+[case_functions.cast_intrinsic_row_error]
+primary = "sql.cast"
+
+[case_functions.concat_array_family]
+primary = "collection.array"
+
+[case_functions.function_cast]
+primary = "sql.cast"
+
+[case_functions.function_cast_string_to_datetime]
+primary = "sql.cast"
+
+[case_functions.function_cbrt]
+primary = "scalar-function.numeric"
+
+[case_functions.function_conditional]
+primary = "scalar-function.control"
+
+[case_functions.function_date_format]
+primary = "scalar-function.temporal"
+
+[case_functions.function_greatest_least_coalesce_datetime]
+primary = "scalar-function.control"
+
+[case_functions.function_math]
+primary = "scalar-function.numeric"
+
+[case_functions.function_number]
+primary = "scalar-function.numeric"
+
+[case_functions.function_regex]
+primary = "scalar-function.string"
+
+[case_functions.function_round]
+primary = "scalar-function.numeric"
+
+[case_functions.function_str_to_map]
+primary = "collection.map"
+
+[case_functions.function_substr]
+primary = "scalar-function.string"
+
+[case_functions.function_to_datetime]
+primary = "sql.cast"
+
+[case_functions.function_translate]
+primary = "scalar-function.string"
+
+[case_functions.json_path_scalar]
+primary = "json"
+
+[case_functions.map_aggregate_input_schema]
+primary = "aggregate"
+
+[case_functions.strict_unary_nullable_argument]
+primary = "scalar-function.control"

@@ -111,3 +111,42 @@ spark_v2_upgrade_lineage_mor = ["ice_rest_mv"]
 
 [fixture_case_add_files_targets]
 connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_main_${uuid0}" }]
+
+[functional]
+primary = "iceberg.interop"
+
+[case_functions.connector_data_mutation_add_files]
+primary = "iceberg.dml"
+
+[case_functions.connector_data_mutation_add_files_hadoop]
+primary = "iceberg.dml"
+
+[case_functions.connector_data_mutation_add_files_nested]
+primary = "iceberg.dml"
+
+[case_functions.iceberg_read_block_output_policy]
+primary = "iceberg.read"
+
+[case_functions.novarocks_mv_recursive_schema]
+primary = "mv.storage"
+
+[case_functions.novarocks_mv_visible_content_encodings]
+primary = "mv.storage"
+
+[case_functions.novarocks_rest_minio_mv_table_read_by_spark]
+primary = "mv.storage"
+
+[case_functions.spark_mv_pending_external_maintenance]
+primary = "mv.publication"
+
+[case_functions.spark_rest_minio_v3_mv_direct_read]
+primary = "mv.storage"
+
+[case_functions.spark_rest_minio_v3_mv_refresh]
+primary = "mv.refresh"
+
+[case_functions.spark_v2_upgrade_optimize_unnumbered_history]
+primary = "table-maintenance"
+
+[case_functions.spark_v3_optimize_preserves_row_ids]
+primary = "table-maintenance"

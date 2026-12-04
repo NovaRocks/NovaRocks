@@ -8,3 +8,6 @@ paths = ["novarocks/server/frontend/src/statistics/**", "novarocks/server/fronte
 
 [reuse]
 scope = "suite"
+
+[functional]
+primary = "statistics"

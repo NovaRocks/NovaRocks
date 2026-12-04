@@ -70,3 +70,123 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "collection.array"
+
+[case_functions.array_explicit_cast_semantics]
+primary = "sql.cast"
+
+[case_functions.b7a_map_ordered_null]
+primary = "collection.map"
+
+[case_functions.b7a_row_field_contract]
+primary = "row-type"
+
+[case_functions.b7c_collection_lambda_contract]
+primary = "collection.lambda"
+
+[case_functions.b7e_nested_value_contract]
+primary = "row-type"
+
+[case_functions.complex_any_value]
+primary = "aggregate"
+
+[case_functions.complex_binary_comparison]
+primary = "filter"
+
+[case_functions.complex_group_by]
+primary = "aggregate"
+
+[case_functions.complex_in_predicate]
+primary = "filter"
+
+[case_functions.complex_map_basic_functions]
+primary = "collection.map"
+
+[case_functions.complex_map_concat_override]
+primary = "collection.map"
+
+[case_functions.complex_map_empty_concat_entries]
+primary = "collection.map"
+
+[case_functions.complex_map_entries_semantics]
+primary = "collection.map"
+
+[case_functions.complex_map_higher_order]
+primary = "collection.lambda"
+
+[case_functions.complex_map_keys_values_unnest]
+primary = "collection.map"
+
+[case_functions.complex_map_subscript_access]
+primary = "collection.map"
+
+[case_functions.complex_nested_map_array_access]
+primary = "row-type"
+
+[case_functions.complex_prune_nested]
+primary = "row-type"
+
+[case_functions.complex_semi_cast]
+primary = "sql.cast"
+
+[case_functions.complex_struct_prune]
+primary = "row-type"
+
+[case_functions.complex_struct_union_field_order]
+primary = "row-type"
+
+[case_functions.complex_struct_uppercase]
+primary = "row-type"
+
+[case_functions.complex_test_array_filter]
+primary = "collection.lambda"
+
+[case_functions.complex_test_array_map]
+primary = "collection.lambda"
+
+[case_functions.complex_test_array_map_2]
+primary = "collection.lambda"
+
+[case_functions.complex_test_array_sort_lambda]
+primary = "collection.lambda"
+
+[case_functions.complex_test_cast_array]
+primary = "sql.cast"
+
+[case_functions.f7_json_relations]
+primary = "json"
+
+[case_functions.json_list_semantic_schema]
+primary = "json"
+
+[case_functions.json_path_array_lambda]
+primary = "json"
+
+[case_functions.map_null_values_lookup]
+primary = "collection.map"
+
+[case_functions.schema_free_exchange_count_only]
+primary = "exchange.layout"
+
+[case_functions.schema_free_exchange_depth64_list]
+primary = "exchange.layout"
+
+[case_functions.schema_free_exchange_depth64_map]
+primary = "exchange.layout"
+
+[case_functions.schema_free_exchange_depth64_map_aggregate]
+primary = "exchange.layout"
+
+[case_functions.schema_free_exchange_depth64_struct]
+primary = "exchange.layout"
+
+[case_functions.schema_free_exchange_dictionary_values]
+primary = "exchange.layout"
+
+[case_functions.temporal_nested_grouping]
+primary = "row-type"
+
+[case_functions.variant_native]
+primary = "variant"

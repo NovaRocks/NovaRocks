@@ -12,3 +12,27 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "task.lifecycle"
+
+[case_functions.be-restart-rejoin]
+primary = "backend.membership"
+
+[case_functions.fragment-execution-failure]
+primary = "query.recovery"
+
+[case_functions.kill-be-during-query]
+primary = "query.recovery"
+
+[case_functions.query-control-be-restart]
+primary = "query.recovery"
+
+[case_functions.sqlx1-timeout-cleanup]
+primary = "query.timeout"
+
+[case_functions.sqlx2-profile-timeout-cleanup]
+primary = "query.timeout"
+
+[case_functions.task-cancel-query]
+primary = "query.cancel"

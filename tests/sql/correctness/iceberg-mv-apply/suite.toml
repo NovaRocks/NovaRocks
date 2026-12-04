@@ -26,3 +26,12 @@ scope = "suite"
 initial_state = "isolated"
 basis = "The SQL runner starts and shuts down a private REST Catalog and MinIO for this suite; its Server and fixture lifecycle is recorded."
 env_inputs = []
+
+[functional]
+primary = "mv.refresh"
+
+[case_functions.iceberg_mv_delete_verification_insufficient]
+primary = "mv.publication"
+
+[case_functions.iceberg_mv_target_enumeration_incomplete]
+primary = "mv.publication"

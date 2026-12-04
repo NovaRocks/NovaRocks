@@ -100,3 +100,69 @@ scope = "suite"
 iceberg_v3_remove_orphan_files = ["ice_rest"]
 novarocks_full_metadata_depth64 = ["ice_rest"]
 novarocks_history_future_partition_source = ["ice_rest"]
+
+[functional]
+primary = "iceberg.metadata"
+
+[case_functions.analyze_ndv_join]
+primary = "statistics"
+
+[case_functions.iceberg_branch_tag_ddl]
+primary = "iceberg.refs"
+
+[case_functions.iceberg_in_list_predicate]
+primary = "iceberg.read"
+
+[case_functions.iceberg_min_max_opt]
+primary = "iceberg.pruning"
+
+[case_functions.iceberg_read_semantics_equality_partition]
+primary = "iceberg.read"
+
+[case_functions.iceberg_read_semantics_row_lineage_evolution]
+primary = "iceberg.read"
+
+[case_functions.iceberg_scan_pruning_correctness]
+primary = "iceberg.pruning"
+
+[case_functions.iceberg_spark_procedures_basic]
+primary = "table-maintenance"
+
+[case_functions.iceberg_spark_procedures_errors]
+primary = "table-maintenance"
+
+[case_functions.iceberg_time_travel_select]
+primary = "iceberg.refs"
+
+[case_functions.iceberg_v3_branch_row_lineage]
+primary = "iceberg.refs"
+
+[case_functions.iceberg_v3_expire_snapshots]
+primary = "table-maintenance"
+
+[case_functions.iceberg_v3_optimize_compact_data_files]
+primary = "table-maintenance"
+
+[case_functions.iceberg_v3_optimize_row_lineage]
+primary = "table-maintenance"
+
+[case_functions.iceberg_v3_remove_orphan_files]
+primary = "table-maintenance"
+
+[case_functions.iceberg_v3_rewrite_manifests]
+primary = "table-maintenance"
+
+[case_functions.iceberg_v3_row_lineage_uniqueness]
+primary = "iceberg.read"
+
+[case_functions.optimize_parameters]
+primary = "table-maintenance"
+
+[case_functions.optimize_retains_statistics]
+primary = "statistics"
+
+[case_functions.optimize_trino_selection]
+primary = "table-maintenance"
+
+[case_functions.runtime_file_pruning]
+primary = "iceberg.pruning"

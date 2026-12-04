@@ -16,8 +16,48 @@
 # under the License.
 
 [[feature]]
+id = "aggregate"
+description = "Group formation, aggregate evaluation, and partial-state merging"
+
+[[feature]]
+id = "backend.membership"
+description = "Backend registration, placement eligibility, and process replacement"
+
+[[feature]]
+id = "catalog.listing"
+description = "Catalog and schema enumeration, metadata visibility, and inspection"
+
+[[feature]]
+id = "catalog.view"
+description = "View definition, replacement, resolution, and removal"
+
+[[feature]]
+id = "collection.array"
+description = "Array construction, indexing, ordering, coercion, and value comparison"
+
+[[feature]]
+id = "collection.lambda"
+description = "Lambda binding and evaluation in higher-order collection functions"
+
+[[feature]]
+id = "collection.map"
+description = "Map construction, lookup, key identity, and entry manipulation"
+
+[[feature]]
 id = "cte"
 description = "Common table expression binding, sharing, and consumer execution"
+
+[[feature]]
+id = "decimal"
+description = "Decimal precision, arithmetic, storage, and overflow behavior"
+
+[[feature]]
+id = "dictionary"
+description = "Dictionary-encoded values and their retention across operators"
+
+[[feature]]
+id = "distributed-writer"
+description = "Writer placement, partition routing, batching, and result delivery"
 
 [[feature]]
 id = "exchange.gather"
@@ -25,9 +65,241 @@ description = "Gather exchange delivery from many senders to one receiver"
 boundary = "Shuffle and broadcast exchanges have separate delivery contracts."
 
 [[feature]]
+id = "exchange.layout"
+description = "Exchange distribution requirements and payload layout preservation"
+
+[[feature]]
+id = "filter"
+description = "Predicate evaluation, coercion, and SQL three-valued filtering"
+
+[[feature]]
+id = "iceberg.ddl"
+description = "Iceberg namespace and table definition and property management"
+
+[[feature]]
+id = "iceberg.defaults"
+description = "Iceberg column defaults and their application to existing and new rows"
+
+[[feature]]
+id = "iceberg.delete"
+description = "Iceberg delete planning, applicability, and row removal"
+
+[[feature]]
+id = "iceberg.dml"
+description = "Iceberg insert, update, merge, and write-side value adaptation"
+
+[[feature]]
+id = "iceberg.interop"
+description = "Iceberg metadata and data compatibility across engines"
+
+[[feature]]
+id = "iceberg.metadata"
+description = "Iceberg metadata projections and snapshot or manifest inspection"
+
+[[feature]]
+id = "iceberg.partitioning"
+description = "Iceberg partition specs and evolution of partition transforms"
+
+[[feature]]
+id = "iceberg.pruning"
+description = "Iceberg file, manifest, and partition elimination during scans"
+
+[[feature]]
+id = "iceberg.publication"
+description = "Iceberg commit validation, conflict handling, and snapshot publication"
+
+[[feature]]
+id = "iceberg.read"
+description = "Iceberg scan results, lineage, and data decoding"
+
+[[feature]]
+id = "iceberg.refs"
+description = "Iceberg branches, tags, and historical snapshot resolution"
+
+[[feature]]
+id = "iceberg.schema"
+description = "Iceberg field evolution, stable identity, and supported type changes"
+
+[[feature]]
+id = "join"
+description = "Join matching, multiplicity, null semantics, and outer row preservation"
+
+[[feature]]
+id = "json"
+description = "JSON value identity, field and path access, and SQL conversion semantics"
+
+[[feature]]
 id = "limit"
 description = "LIMIT and OFFSET row counts, including distributed execution stages"
 
 [[feature]]
+id = "mv.admission"
+description = "Materialized view definition eligibility and explicit capability rejection"
+
+[[feature]]
+id = "mv.lifecycle"
+description = "Materialized view creation, discovery, administration, and dependency lifecycle"
+
+[[feature]]
+id = "mv.publication"
+description = "Materialized view visibility, publication conflicts, and verification"
+
+[[feature]]
+id = "mv.recovery"
+description = "Materialized view reconstruction and recovery after interrupted or lost state"
+
+[[feature]]
+id = "mv.refresh"
+description = "Materialized view refresh strategies and incremental result maintenance"
+
+[[feature]]
+id = "mv.rewrite"
+description = "Query substitution using materialized views and rewrite eligibility"
+
+[[feature]]
+id = "mv.storage"
+description = "Materialized view storage identities, layout, and result read contracts"
+
+[[feature]]
+id = "object-storage"
+description = "Object-store access and object read, write, and delete behavior"
+
+[[feature]]
+id = "optimizer.aggregate"
+description = "Aggregate rewrites, stage splitting, and placement in optimized plans"
+
+[[feature]]
+id = "optimizer.column-pruning"
+description = "Column demand and output layout through optimized relational plans"
+
+[[feature]]
+id = "optimizer.distribution"
+description = "Distribution choices, reuse, and broadcast admission in optimized plans"
+
+[[feature]]
+id = "optimizer.expression"
+description = "Scalar simplification, constant folding, and expression sharing"
+
+[[feature]]
+id = "optimizer.plan"
+description = "Plan inspection and general optimizer decisions visible in the plan"
+
+[[feature]]
+id = "optimizer.predicate"
+description = "Predicate derivation, movement, and pushdown in optimized plans"
+
+[[feature]]
+id = "optimizer.subquery"
+description = "Subquery decorrelation and equivalent relational rewrites"
+
+[[feature]]
+id = "optimizer.topn"
+description = "Top-N, ranking, and ordering rewrites in optimized plans"
+
+[[feature]]
+id = "paimon"
+description = "Paimon catalog admission and query behavior"
+
+[[feature]]
+id = "projection"
+description = "Output expression binding, naming, and row projection"
+
+[[feature]]
+id = "query.cancel"
+description = "Query cancellation and cleanup of canceled execution"
+
+[[feature]]
+id = "query.recovery"
+description = "Query recovery or explicit failure after execution participants exit"
+
+[[feature]]
+id = "query.timeout"
+description = "Query deadlines, timeout reporting, and cleanup"
+
+[[feature]]
+id = "row-type"
+description = "ROW fields, nested structure, ordering, and type compatibility"
+
+[[feature]]
+id = "runtime-filter"
+description = "Runtime filter generation, delivery, and safe application"
+
+[[feature]]
+id = "scalar-function"
+description = "Scalar function binding, admission, and general evaluation"
+
+[[feature]]
+id = "scalar-function.control"
+description = "Conditional scalar evaluation, null propagation, and argument demand"
+
+[[feature]]
+id = "scalar-function.numeric"
+description = "Numeric scalar functions and arithmetic or bitwise operator semantics"
+
+[[feature]]
+id = "scalar-function.string"
+description = "String matching, pattern functions, and character operations"
+
+[[feature]]
+id = "scalar-function.temporal"
+description = "Date and time functions, formatting, and boundary arithmetic"
+
+[[feature]]
+id = "set-operation"
+description = "UNION, INTERSECT, and EXCEPT alignment, duplicates, and null behavior"
+
+[[feature]]
+id = "sort"
+description = "Ordering and ordered Top-N selection, including tie and null behavior"
+
+[[feature]]
+id = "sql.cast"
+description = "SQL cast admission, value conversion, and row-level conversion errors"
+
+[[feature]]
+id = "sql.prepared"
+description = "SQL prepared-statement binding and parameter execution"
+
+[[feature]]
+id = "sql.session"
+description = "SQL session configuration and property semantics"
+
+[[feature]]
+id = "sql.syntax"
+description = "SQL parsing, syntax boundaries, and unsupported command forms"
+
+[[feature]]
+id = "state.lifecycle"
+description = "Frontend state lifecycle and restart behavior"
+
+[[feature]]
+id = "statistics"
+description = "Statistics collection, publication, visibility, and cardinality estimation"
+
+[[feature]]
+id = "subquery"
+description = "Subquery evaluation, cardinality checks, and correlated results"
+
+[[feature]]
 id = "table-function"
 description = "Table function binding, output rows, and use as a relation"
+
+[[feature]]
+id = "table-maintenance"
+description = "Snapshot expiration, file compaction, and maintenance procedures"
+
+[[feature]]
+id = "task.lifecycle"
+description = "Native Task creation, progress, retry, and closure"
+
+[[feature]]
+id = "variant"
+description = "Variant value storage, access, and supported type boundaries"
+
+[[feature]]
+id = "window"
+description = "Window partitions, frames, offsets, and ranking results"
+
+[[feature]]
+id = "workload-query"
+description = "Result correctness for multi-operator analytical workloads"

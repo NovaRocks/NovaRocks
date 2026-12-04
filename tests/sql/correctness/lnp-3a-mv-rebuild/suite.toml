@@ -13,3 +13,6 @@ env_inputs = []
 
 [fixture_case_catalogs]
 mv_lake_wipe_rebuild = ["ice_rest"]
+
+[functional]
+primary = "mv.recovery"

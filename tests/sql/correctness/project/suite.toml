@@ -78,3 +78,81 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "projection"
+
+[case_functions.project_abs_largeint_boundary]
+primary = "scalar-function.numeric"
+
+[case_functions.project_bitnot_operator_semantics]
+primary = "scalar-function.numeric"
+
+[case_functions.project_case_coalesce]
+primary = "scalar-function.control"
+
+[case_functions.project_cast_decimal_empty_string_semantics]
+primary = "sql.cast"
+
+[case_functions.project_cast_json_to_map]
+primary = "sql.cast"
+
+[case_functions.project_cast_json_to_struct]
+primary = "sql.cast"
+
+[case_functions.project_cast_large_int_to_datetime]
+primary = "sql.cast"
+
+[case_functions.project_cast_string_sign_to_int]
+primary = "sql.cast"
+
+[case_functions.project_cast_time_semantics]
+primary = "sql.cast"
+
+[case_functions.project_cast_varchar_to_boolean_numeric_semantics]
+primary = "sql.cast"
+
+[case_functions.project_date_add_invalid_input_null_semantics]
+primary = "scalar-function.temporal"
+
+[case_functions.project_date_function_semantics]
+primary = "scalar-function.temporal"
+
+[case_functions.project_date_trunc_months_diff_boundary_semantics]
+primary = "scalar-function.temporal"
+
+[case_functions.project_locate_semantics]
+primary = "scalar-function.string"
+
+[case_functions.project_string_edge_semantics]
+primary = "scalar-function.string"
+
+[case_functions.project_string_functions]
+primary = "scalar-function.string"
+
+[case_functions.project_string_int_argument_semantics]
+primary = "scalar-function.string"
+
+[case_functions.project_string_length_limit_semantics]
+primary = "scalar-function.string"
+
+[case_functions.trc5e_deep_nesting]
+primary = "sql.syntax"
+
+[case_functions.trc5e_trino_lexical_semantics]
+primary = "sql.syntax"
+
+[case_functions.trc_6b_cast_contexts]
+primary = "sql.cast"
+
+[case_functions.trc_6b_character_like]
+primary = "scalar-function.string"
+
+[case_functions.trino_float_operators]
+primary = "scalar-function.numeric"
+
+[case_functions.trino_integer_semantics]
+primary = "scalar-function.numeric"
+
+[case_functions.trino_prepared_statements]
+primary = "sql.prepared"

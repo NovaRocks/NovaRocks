@@ -54,3 +54,147 @@ trc7_jdbc_metadata = ["ice_rest"]
 trino_definition_column_names = ["ice_rest"]
 trino_information_schema_views = ["ice_rest"]
 trino_view_schema_contract = ["ice_rest", "ice_rest_mv"]
+
+[functional]
+primary = "iceberg.ddl"
+
+[case_functions.add_column_count_star]
+primary = "iceberg.schema"
+
+[case_functions.add_drop_field_array]
+primary = "iceberg.schema"
+
+[case_functions.add_drop_field_struct]
+primary = "iceberg.schema"
+
+[case_functions.default_boolean]
+primary = "iceberg.defaults"
+
+[case_functions.default_complex]
+primary = "iceberg.defaults"
+
+[case_functions.default_date]
+primary = "iceberg.defaults"
+
+[case_functions.default_decimal]
+primary = "iceberg.defaults"
+
+[case_functions.default_json]
+primary = "iceberg.defaults"
+
+[case_functions.default_json_strict_validation]
+primary = "iceberg.defaults"
+
+[case_functions.default_numeric]
+primary = "iceberg.defaults"
+
+[case_functions.default_string]
+primary = "iceberg.defaults"
+
+[case_functions.default_varbinary]
+primary = "iceberg.defaults"
+
+[case_functions.drop_add_same_name_field]
+primary = "iceberg.schema"
+
+[case_functions.drop_database_force_needs_view_enumeration]
+primary = "catalog.view"
+
+[case_functions.drop_last_field]
+primary = "iceberg.schema"
+
+[case_functions.hadoop_atomic_create_fencing]
+primary = "iceberg.publication"
+
+[case_functions.partition_evolution_basic]
+primary = "iceberg.partitioning"
+
+[case_functions.partition_evolution_replace]
+primary = "iceberg.partitioning"
+
+[case_functions.partition_evolution_unsupported]
+primary = "iceberg.partitioning"
+
+[case_functions.schema_evolution_array_map_widen]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_date_to_timestamp_widen]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_decimal_widen]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_local]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_nested]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_nullability]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_reorder]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_s3]
+primary = "iceberg.schema"
+
+[case_functions.schema_evolution_widen_reject]
+primary = "iceberg.schema"
+
+[case_functions.trc7_jdbc_metadata]
+primary = "catalog.listing"
+
+[case_functions.trc7_jdbc_predicate_order]
+primary = "catalog.listing"
+
+[case_functions.trino_definition_column_names]
+primary = "catalog.view"
+
+[case_functions.trino_information_schema_views]
+primary = "catalog.listing"
+
+[case_functions.trino_view_schema_contract]
+primary = "catalog.view"
+
+[case_functions.truncate]
+primary = "iceberg.dml"
+
+[case_functions.v3_default_add_column_existing_data]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_alter_v2_rejected]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_bounded_character]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_complex_type_rejected]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_create_table]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_decimal_scale_mismatch]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_insert_select]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_null_on_v2]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_positional_count_mismatch]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_primitive_types]
+primary = "iceberg.defaults"
+
+[case_functions.v3_default_v2_rejected]
+primary = "iceberg.defaults"
+
+[case_functions.variant_nested_rejected]
+primary = "variant"
+
+[case_functions.variant_requires_v3]
+primary = "variant"

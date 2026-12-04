@@ -33,3 +33,39 @@ scope = "suite"
 initial_state = "isolated"
 basis = "The SQL runner starts and shuts down a private REST Catalog and MinIO for this suite; its Server and fixture lifecycle is recorded."
 env_inputs = []
+
+[functional]
+primary = "mv.lifecycle"
+
+[case_functions.b8a_mv_definition_effects]
+primary = "mv.admission"
+
+[case_functions.mv_backing_table_physical_purge]
+primary = "mv.storage"
+
+[case_functions.mv_external_view_definition_reset]
+primary = "mv.refresh"
+
+[case_functions.mv_inventory_cross_namespace]
+primary = "catalog.listing"
+
+[case_functions.mv_partition_affinity]
+primary = "mv.storage"
+
+[case_functions.mv_private_state_layout_transition]
+primary = "mv.storage"
+
+[case_functions.mv_public_view_read_receipts]
+primary = "mv.storage"
+
+[case_functions.mv_show_create]
+primary = "catalog.listing"
+
+[case_functions.mv_show_metadata_shape]
+primary = "catalog.listing"
+
+[case_functions.reject_starrocks_storage_engine]
+primary = "mv.admission"
+
+[case_functions.system_materialized_views]
+primary = "catalog.listing"

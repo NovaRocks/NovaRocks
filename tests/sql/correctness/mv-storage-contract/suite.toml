@@ -43,3 +43,36 @@ mv_storage_contract_shared_document_revisions = ["ice_rest"]
 mv_storage_contract_slot_change = ["ice_rest"]
 mv_storage_contract_spine = ["ice_rest"]
 mv_view_rebound_refresh = ["ice_rest"]
+
+[functional]
+primary = "mv.storage"
+
+[case_functions.mv_definition_recovery]
+primary = "mv.recovery"
+
+[case_functions.mv_storage_contract_external_cleanup]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_frozen_external_main]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_full_refresh]
+primary = "mv.refresh"
+
+[case_functions.mv_storage_contract_late_discovery]
+primary = "mv.recovery"
+
+[case_functions.mv_storage_contract_metadata_only_publication]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_postcommit_projection_failure]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_refresh_commit_unknown]
+primary = "mv.recovery"
+
+[case_functions.mv_storage_contract_shared_document_revisions]
+primary = "mv.publication"
+
+[case_functions.mv_view_rebound_refresh]
+primary = "mv.refresh"
