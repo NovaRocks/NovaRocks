@@ -183,6 +183,8 @@ class FakeCommands:
                 output = "cargo-nextest 0.9.148 (test)\n"
             else:
                 code = 1
+        elif command == "/usr/bin/python3" and Path(args[2]).name == "noble_swap.py":
+            output = json.dumps({"active": args[-1] != "install-image", "swappiness": 60})
         elif command.endswith("fixture-runtime.sh"):
             if args[1] == "check":
                 if self.diagnostic_error:
@@ -570,12 +572,42 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(result["action"], "activate")
         self.assertEqual(result["worktree"], str(candidate))
         calls = [args for args, _ in self.commands.calls]
-        self.assertEqual([Path(a[0]).name for a in calls], ["findmnt", "findmnt", "fixture-runtime.sh", "up.sh"])
-        self.assertEqual(calls[2][0], str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"))
-        self.assertEqual(calls[3][0], str(candidate / "docker/iceberg-rest/up.sh"))
+        self.assertEqual([Path(a[0]).name for a in calls], ["findmnt", "findmnt", "python3", "fixture-runtime.sh", "up.sh"])
+        self.assertEqual(calls[2][-1], "check")
+        self.assertEqual(calls[3][0], str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"))
+        self.assertEqual(calls[4][0], str(candidate / "docker/iceberg-rest/up.sh"))
         self.assertEqual(self.commands.machine_request, {"object_store": installer.object_store})
         self.assertEqual(json.loads(installer.object_store_path.read_text()), installer.object_store)
         self.assertTrue(installer.env_path.is_file())
+
+    def test_noble_oss_cargo_and_swap_policy_for_cold_and_image_preparation(self):
+        self.profile = linux.read_object(MODULE.parent / "profiles/aliyun-ubuntu24-amd64.json")
+        (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        self.commands.daemon_mirrors = self.profile["docker_registry_mirrors"]
+        with patch.object(linux, "available_cpus", return_value=64):
+            cold, _ = self.cloud_installer()
+        self.assertEqual(cold.environment["CARGO_BUILD_JOBS"], "6")
+        self.assertIn('CARGO_BUILD_JOBS:=6}', cold.environment_text())
+        with patch.dict(os.environ, {"CARGO_BUILD_JOBS": "-2"}):
+            explicit, _ = self.cloud_installer()
+            self.assertEqual(explicit.environment["CARGO_BUILD_JOBS"], "-2")
+            self.assertIn('CARGO_BUILD_JOBS:=6}', explicit.environment_text())
+        image = linux.LinuxEnvironment(self.repo, self.inputs, self.profile, self.account,
+            commands=self.commands, system_root=self.system, oss_image_inputs=True)
+        for installer, action in ((cold, "install"), (image, "install-image")):
+            self.commands.calls.clear()
+            result = installer.prepare()
+            calls = [argv for argv, _ in self.commands.calls if "noble_swap.py" in " ".join(argv)]
+            self.assertEqual([argv[-1] for argv in calls], [action])
+            self.assertEqual(result["host"]["swap"]["active"], action == "install")
+
+    def test_unsupported_profiles_cannot_opt_in_to_noble_system_swap(self):
+        for filename in ("aliyun-ubuntu26-amd64.json", "ubuntu24-amd64-minio.json",
+                         "aliyun-ubuntu26-amd64-tools.json"):
+            profile = linux.read_object(MODULE.parent / "profiles" / filename)
+            self.assertNotIn("system_swap", profile)
+            with self.subTest(profile=filename), self.assertRaisesRegex(linux.EnvironmentFailure, "system_swap"):
+                linux.LinuxEnvironment(self.repo, self.inputs, dict(profile, system_swap=True), self.account)
 
     def test_default_fixture_requires_aliyun_oss_configuration(self):
         with patch.object(linux.Account, "lookup", return_value=self.account), \

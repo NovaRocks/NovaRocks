@@ -191,6 +191,11 @@ class LinuxEnvironment:
             raise EnvironmentFailure("--worktree must be an absolute checkout path")
         self.tools_only = tools_only
         self.oss_image_inputs = oss_image_inputs
+        self.system_swap = profile.get("system_swap", False)
+        if type(self.system_swap) is not bool or (self.system_swap and (
+                tools_only or profile.get("object_store_kind") != "aliyun-oss"
+                or profile.get("support") != {"os_id": "ubuntu", "version_id": "24.04", "platform": "linux/amd64"})):
+            raise EnvironmentFailure("system_swap is supported only on the Ubuntu 24.04 amd64 Aliyun OSS profile")
         if tools_only:
             forbidden = {key for key in profile if key.startswith(("fixture_", "docker_", "object_store"))}
             if forbidden or object_store_config is not None:
@@ -726,18 +731,27 @@ class LinuxEnvironment:
         self.ensure_account_environment()
         self.fixture(prepare=True)
 
+    def worker_swap(self, action: str) -> dict:
+        script = Path(__file__).with_name("noble_swap.py")
+        result = self.run(["/usr/bin/python3", "-I", str(script), action])
+        return json.loads(result.stdout)
+
     def activate(self) -> dict:
         if self.object_store is None:
             raise EnvironmentFailure("activate requires --fixture iceberg-rest and an Aliyun OSS task configuration")
         if os.geteuid() == 0 or os.geteuid() != self.account.uid:
             raise EnvironmentFailure("activate must run as the selected non-root development account")
         facts = self.preflight(prepare=False)
+        if self.system_swap:
+            facts["swap"] = self.worker_swap("check")
         self.bind_task()
         return {"action": "activate", "host": facts, "environment": str(self.env_path),
                 "worktree": str(self.worktree)}
 
     def prepare(self) -> dict:
         facts = self.preflight(prepare=True)
+        if self.system_swap:
+            facts["swap"] = self.worker_swap("install-image" if self.oss_image_inputs else "install")
         self.ensure_packages()
         self.ensure_locale()
         if not self.tools_only:
@@ -759,6 +773,8 @@ class LinuxEnvironment:
 
     def check(self) -> dict:
         facts = self.preflight(prepare=False)
+        if self.system_swap:
+            facts["swap"] = self.worker_swap("check")
         missing = [package for package in self.inputs["packages"] if package not in (
             "docker.io", "docker-compose-v2", "docker-buildx") and not self.package_installed(package)]
         if missing:

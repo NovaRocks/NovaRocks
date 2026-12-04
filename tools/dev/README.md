@@ -61,6 +61,22 @@ sudo tools/dev/linux-env.sh prepare --user "$install_user" \
 
 推荐版本不同不会阻止使用已有机器；需要切换已有环境时，先确认资源、旧数据和维护窗口，再按 [fixture 文档](../../docker/iceberg-rest/README.md) 执行原 upgrade。不会自动清卷、删除云端旧数据、复制旧 READY 或创建第二套共享项目。释放旧 ECS 后，在新实例绑定同一角色，取得同一源码和非秘密配置，再执行相同准备命令；旧机器的磁盘、venv、运行状态和 target 都不能冒充新机器的创建事实。
 
+### 标准测试机的编译并发与 swap
+
+`aliyun-ubuntu24-amd64.json` 默认导出 `CARGO_BUILD_JOBS=6`。调用者可在当前 shell 中显式设置 Cargo 接受的非零整数。该 profile 在系统盘根目录使用一个 16 GiB 的 `/swapfile`，并设置 `vm.swappiness=60`。冷机需要在根文件系统上留出 16 GiB 给 swap。
+
+冷装自动安装并启动 `novarocks-dev-swap.service`。以后每次开机，systemd 在 `sysinit.target` 前运行该服务。已有大小正确、root 所有、权限为 0600 的活动 `/swapfile` 会继续使用，包括当前已写入的页。首次创建在系统盘的无名文件中分配并格式化，再原子发布到 `/swapfile`。发布前中断时，内核回收这次分配。发布后及重启时，服务检查同一文件的 swap 签名再启用。其他活动 swap、错误大小、符号链接或其他用途的文件会使准备失败，便于管理员保留现场。
+
+已经在编译的标准测试机可以只部署这项策略。由管理员从可信准备源码目录执行第一行，普通账户可执行其余命令。内核会为 swap 头保留一页，所以 `/proc/swaps` 的可用容量比 16 GiB 少一页。
+
+```bash
+sudo /usr/bin/python3 -I tools/dev/noble_swap.py install
+/usr/bin/python3 -I /usr/local/libexec/novarocks-dev-swap check
+systemctl is-enabled novarocks-dev-swap.service
+cat /proc/swaps
+cat /proc/sys/vm/swappiness
+```
+
 ### 快速启动
 
 制作可复用的 SQL 开发镜像时，在干净的 Ubuntu 24.04 amd64 构建机从源码根目录执行。选择新实例将使用的测试账户。
@@ -70,6 +86,8 @@ sudo tools/dev/linux-env.sh prepare --user "$(id -un)" --oss-image-inputs
 ```
 
 制镜时，安装器以测试账户准备三个运行镜像 `iceberg-rest-oss`、`rest-mv-oss`、`iceberg-spark-oss` 和 Python 3.12 的 OSS SDK。准备回执 `~/.cache/novarocks/linux-env/oss-image-inputs.json` 保存实际镜像 ID 和 SDK 路径。捕获镜像时保留 Docker 数据目录、测试账户 home 和 venv 的原绝对路径。此时尚未绑定任务角色与前缀，也未启动 catalog。[fixture 输入说明](../../docker/fixture-inputs/README.md)
+
+制镜只安装持久化 unit 和 sysctl 配置。构建机本次启动的 `/run` 标记会阻止分配 swapfile。制镜入口遇到活动 swap、已有 `/swapfile` 或旧版遗留的具名 swap 临时文件时会拒绝继续。捕获前在同一次启动中执行只读的 `/usr/bin/python3 -I /usr/local/libexec/novarocks-dev-swap check-image`，与准备回执逐项比较。它重新读取交换区、已知 swap 文件、当前 boot ID 的 guard、已启用的 unit、脚本摘要及 sysctl 策略。新实例首次启动时由 systemd 在自己的系统盘分配文件；普通账户激活时会核对容量、权限、当前 swappiness 和开机配置。
 
 从已验收镜像启动实例后，以测试账户从可信准备源码目录执行下列命令。激活直接绑定任务并发布候选 checkout，缺失的 fixture 输入由原供给器补齐。供给日志中的 `NOVA_FIXTURE_INPUT` JSON 行记录实际开始的镜像拉取、镜像构建、构件下载和 venv 创建。
 
@@ -100,7 +118,7 @@ account_env=$(tools/dev/linux-env.sh env "${fixture_args[@]}") && eval "$account
 tools/dev/linux-env.sh check "${fixture_args[@]}"
 ```
 
-登录环境按账户实际 shell 与 Bash 启动文件优先级接线，保留原内容。SSH 非交互命令不保证读取登录配置，因此先显式求值 `env` 的输出。环境包含账户自己的工具目录和来源设置；专用配置按本机可用 CPU 导出 Cargo 并发，显式 `CARGO_BUILD_JOBS` 优先。通用开发入口的半核默认不变。`env` 只输出环境，不能证明 fixture ready。
+登录环境按账户实际 shell 与 Bash 启动文件优先级接线，保留原内容。SSH 非交互命令不保证读取登录配置，因此先显式求值 `env` 的输出。环境包含账户自己的工具目录和来源设置；Ubuntu 24.04 OSS 配置默认导出 6 路 Cargo 并发，显式 `CARGO_BUILD_JOBS` 优先。通用开发入口的半核默认不变。`env` 只输出环境，不能证明 fixture ready。
 
 `fixture-runtime.sh check` 是原机器 owner 的显式手动诊断，报告推荐版本、保存的实际版本事实、机器目标、健康观察和错误；实际版本未知时保持未知。它不建立缺失状态，不授予测试资格，也不与当前推荐值比较后要求升级。上面的 `linux-env.sh check` 是操作员主动检查 Linux 工具与配置的入口；prepare、普通测试和 CI 不自动调用它。固定全量 CI 机器以后可显式保存同一诊断报告。
 

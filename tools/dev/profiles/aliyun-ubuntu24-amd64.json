@@ -13,7 +13,8 @@
   "rustup_update_root": "https://rsproxy.cn/rustup",
   "download_timeout_seconds": 600,
   "locale": "zh_CN.UTF-8",
-  "cargo_build_jobs": "available",
+  "cargo_build_jobs": 6,
+  "system_swap": true,
   "fixture_image_sources": {
     "gradle-builder": "docker.m.daocloud.io/library/gradle",
     "iceberg-rest": "docker.m.daocloud.io/apache/iceberg-rest-fixture",
