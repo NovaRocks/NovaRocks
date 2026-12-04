@@ -1,0 +1,167 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements. See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership. The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Verify original SQL evidence, guest event delivery and immutable round archives."""
+import io
+import json
+from pathlib import Path
+import platform
+import tarfile
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from aliyun_ci.instance import dev_privileged, dev_round, dev_workload as workload
+
+
+class GuestTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.req = dict(task='test', instance_id='i-test', attempt=1, round=2, sha='a' * 40,
+                        round_dir=str(self.root))
+        self.end = dev_round.packet(self.req, 'end', exit_code=0, sql='passed', cleanup='passed',
+                                    writers_exited=True)
+
+    def test_worker_launch_grants_native_roles_the_local_rust_service_fd_limit(self):
+        request = dict(self.req, deadline=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())
+        account = SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_name='ubuntu', pw_dir='/home/ubuntu')
+        with patch.object(dev_privileged, 'authority', return_value=(request, self.root, account)), \
+                patch.object(dev_privileged.subprocess, 'run') as launch:
+            dev_privileged.execute('start', self.root)
+        self.assertIn('--property=LimitNOFILE=65536', launch.call_args.args[0])
+
+    def test_fixture_accepts_only_the_regional_internal_s3_endpoint(self):
+        run = self.root / 'rounds' / '2'
+        run.mkdir(parents=True)
+        store = dict(kind='aliyun-oss', region='cn-beijing', bucket='test-bucket',
+                     role_name='test-role', root_prefix='tasks/test/1/')
+        request = dict(self.req, object_store=store, preparation_root=str(self.root),
+                       preparation_sha=self.req['sha'], image_mode='cold', qualify=False)
+        job = workload.Workload(request, run, lambda *args, **kwargs: None)
+        publication = job.checkout / 'docker/iceberg-rest/runtime/current/published'
+        publication.mkdir(parents=True)
+        config = publication / 'sql-test.toml'
+        config.write_text('[env]\nfixture_object_store_kind = "aliyun-oss"\n')
+        env = dict(NOVA_ENV_OBJECT_STORE_CONFIG=str(run / 'object-store.json'), NOVA_ENV_READY='true',
+                   NOVA_ENV_OBJECT_STORE_KIND='aliyun-oss', NOVA_OSS_ROLE_NAME='test-role',
+                   NOVAROCKS_SQL_TEST_CONFIG=str(config), NOVA_FIXTURE_MACHINE_ID='test-machine',
+                   NOVA_OSS_OPS_PYTHON='/test/python', CARGO_BUILD_JOBS='6')
+        sdk_host = 'oss-cn-beijing-internal.aliyuncs.com'
+        s3_host = 's3.' + sdk_host
+        with patch.object(job, 'command') as command, \
+                patch.object(workload.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=1000)):
+            for endpoint in ('https://' + sdk_host, 'https://s3.oss-cn-shanghai-internal.aliyuncs.com',
+                             'http://' + s3_host, 'https://' + s3_host):
+                with self.subTest(endpoint=endpoint):
+                    env['AWS_S3_ENDPOINT'] = endpoint
+                    swap = {'path':'/swapfile','file_bytes':16*1024**3,'swappiness':60,'active':True}
+                    command.side_effect = [SimpleNamespace(stdout=json.dumps({'host': {'swap': swap}}).encode()),
+                                           SimpleNamespace(stdout=b'\0'.join(f'{k}={v}'.encode() for k,v in env.items()))]
+                    if endpoint == 'https://' + s3_host:
+                        job.prepare_fixture()
+                        self.assertEqual(workload.read_json(run / 'fixture.json')['endpoint'], s3_host)
+                        self.assertTrue({sdk_host, s3_host} <= set(job.env['NO_PROXY'].split(',')))
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'fixture S3 endpoint'):
+                            job.prepare_fixture()
+
+    def test_golden_and_actual_role_and_cleanup_witnesses(self):
+        procs = [{'role': role, 'pid': n+11, 'process_start_token': 's'+str(n)}
+                 for n, role in enumerate(('fe', 'be-0', 'be-1', 'be-2'))]
+        run = {'kind':'run','mode':'verify','source':{'commit':self.req['sha'],'dirty':False},
+               'topology':{'cluster_mode':'cross-process','cluster_size':3}}
+        case = {'kind':'case','case':workload.CASE,'suite':workload.SUITE,'status':'pass',
+                'oracle':{'executed':[{'step':n,'kind':'result_set','outcome':'pass'} for n in (3,5)]}}
+        suite = {'kind':'suite','suite':workload.SUITE,'inputs_stable':True,'executed_cases':[workload.CASE],
+                 'cleanup':{'status':'ok'}}
+        server = {'kind':'server','role_launches':procs,'cleanup':{'status':'ok','writer_exit_observed':True,
+                                                                   'residual_pids':[]}}
+        end = {'kind':'end','completed':True,'totals':{'pass':1,'fail':0,'not_run':0},
+               'scratch_cleanup':{'status':'ok','errors':[]},'exit_code':0}
+
+        def evaluate():
+            path=self.root/'results.jsonl'
+            path.write_text(''.join(json.dumps(x)+'\n' for x in (run,case,suite,server,end)))
+            return workload.sql_verdict(path,self.req['sha'])
+
+        self.assertEqual(evaluate(),{'sql':'passed','cleanup':'passed','writers_exited':True,'runner_exit':0})
+        server['cleanup']['residual_pids']=[15]
+        self.assertEqual(evaluate()['cleanup'],'failed')
+        self.assertEqual(evaluate()['sql'],'passed')
+        case['oracle']['executed'].pop()
+        self.assertEqual(evaluate()['sql'],'failed')
+        case['oracle']['executed'].append({'step':5,'kind':'result_set','outcome':'pass'})
+        procs.pop()
+        self.assertEqual(evaluate()['sql'],'failed')
+
+    def test_incremental_reads_wait_for_newline(self):
+        path=self.root/'steps'
+        self.assertEqual(dev_round.read_lines(path,0),([],0))
+        path.write_bytes(b'{"n":1}\n{"n":')
+        got,offset=dev_round.read_lines(path,0)
+        self.assertEqual(got,[{'n':1}])
+        with path.open('ab') as out: out.write(b'2}\n')
+        self.assertEqual(dev_round.read_lines(path,offset),([{'n':2}],path.stat().st_size))
+
+    def test_collection_is_repeatable_and_excludes_private_material(self):
+        (self.root/'end.json').write_text(json.dumps(self.end))
+        (self.root/'events.jsonl').write_text('event\n')
+        (self.root/'source.bundle').write_bytes(b'candidate')
+        (self.root/'secret').write_text('not evidence')
+        (self.root/'fixture.json').symlink_to(self.root/'secret')
+        with patch.object(dev_round,'unit_state',return_value={'ActiveState':'active','SubState':'running'}):
+            self.assertEqual(dev_round.status(self.root,self.req)['state'],'running')
+            with self.assertRaises(ValueError):
+                dev_round.collect(self.root,self.req)
+        def archive():
+            with patch.object(dev_round.sys,'stdout') as out:
+                out.buffer=io.BytesIO()
+                dev_round.collect(self.root,self.req)
+                return out.buffer.getvalue()
+        with patch.object(dev_round,'unit_state',return_value={'ActiveState':'active','SubState':'exited'}):
+            a=archive()
+            self.assertEqual(a,archive())
+            with tarfile.open(fileobj=io.BytesIO(a)) as tar:
+                self.assertEqual(set(tar.getnames()),{'end.json','events.jsonl'})
+                self.assertEqual(json.load(tar.extractfile('end.json')),self.end)
+
+    @unittest.skipUnless(platform.system()=='Linux','Linux inotify is required')
+    def test_observer_is_ready_before_a_new_partial_sql_event(self):
+        from multiprocessing import Process, Pipe
+        parent, child = Pipe(False)
+        def observe():
+            with patch.object(dev_round,'send',side_effect=child.send):
+                dev_round.observe(self.root,self.req)
+        proc=Process(target=observe); proc.start()
+        self.addCleanup(lambda: (proc.terminate(),proc.join()) if proc.is_alive() else None)
+        self.assertTrue(parent.poll(5))
+        self.assertEqual(parent.recv()['kind'],'ready')
+        steps=self.root/'verified-steps.jsonl'
+        with steps.open('wb',buffering=0) as stream:
+            stream.write(b'{"kind":"verified_step","query_id":"q"')
+            self.assertFalse(parent.poll(.15))
+            stream.write(b'}\n')
+        self.assertTrue(parent.poll(5))
+        self.assertEqual(parent.recv()['query_id'],'q')
+        workload.write_json(self.root/'end.json',self.end)
+        self.assertTrue(parent.poll(5))
+        self.assertEqual(parent.recv(),self.end)
+        proc.join(5); self.assertEqual(proc.exitcode,0)

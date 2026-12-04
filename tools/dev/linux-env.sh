@@ -26,18 +26,28 @@ case "${1:-}" in
         # Check the bootstrap seed before installing Python. The Python owner
         # performs the complete profile and account preflight before other work.
         if [ ! -r /etc/os-release ]; then
-            echo 'Ubuntu 26.04 is required.' >&2; exit 2
+            echo 'Cannot identify the Ubuntu release.' >&2; exit 2
         fi
         . /etc/os-release
-        if [ "$ID" != ubuntu ] || [ "$VERSION_ID" != 26.04 ] || [ "$(uname -m)" != x86_64 ]; then
-            echo 'Native Ubuntu 26.04 amd64 is required.' >&2; exit 2
-        fi
+        case "$ID:$VERSION_ID:$(uname -m)" in
+            ubuntu:24.04:x86_64|ubuntu:26.04:x86_64) ;;
+            *) echo 'Native Ubuntu 24.04 or 26.04 amd64 is required.' >&2; exit 2 ;;
+        esac
         selected_user=
         expect_user=no
+        explicit_profile=no
         for argument in "$@"; do
             if [ "$expect_user" = yes ]; then selected_user=$argument; expect_user=no; fi
-            if [ "$argument" = --user ]; then expect_user=yes; fi
+            case "$argument" in
+                --user) expect_user=yes ;;
+                --user=*) selected_user=${argument#--user=} ;;
+                --profile|--profile=*) explicit_profile=yes ;;
+            esac
         done
+        if [ "$explicit_profile" = no ] && [ "$VERSION_ID" != 24.04 ]; then
+            echo 'The default Aliyun OSS profile requires Ubuntu 24.04 amd64. Select a matching --profile.' >&2
+            exit 2
+        fi
         if [ -z "$selected_user" ] || ! id -- "$selected_user" >/dev/null 2>&1; then
             echo 'prepare requires an existing explicit --user account.' >&2; exit 2
         fi
@@ -53,15 +63,17 @@ case "${1:-}" in
             DEBIAN_FRONTEND=noninteractive apt-get install -y $seed_missing
         fi
         ;;
-    check|env|--help|-h)
+    activate|check|env|--help|-h)
         ;;
     *)
-        echo 'Usage: linux-env.sh {prepare|check|env} --user ACCOUNT --profile FILE {--fixture iceberg-rest|--tools-only}' >&2
+        echo 'Usage: linux-env.sh {prepare|check|env} --user ACCOUNT {--fixture iceberg-rest|--tools-only} [options]' >&2
+        echo '       linux-env.sh activate --user ACCOUNT --fixture iceberg-rest --object-store-config FILE [--worktree PATH]' >&2
+        echo '       linux-env.sh prepare --user ACCOUNT --oss-image-inputs [--profile FILE]' >&2
         exit 2
         ;;
 esac
 if ! command -v python3 >/dev/null 2>&1; then
-    echo 'Python 3 is missing; check/env never install prerequisites. Run prepare as root.' >&2
+    echo 'Python 3 is missing; activate/check/env never install prerequisites. Run prepare as root.' >&2
     exit 2
 fi
 export PYTHONDONTWRITEBYTECODE=1

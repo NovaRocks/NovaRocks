@@ -35,6 +35,19 @@ local `deploy render/plan/apply/check` 仅管理独立安全组和实例执行�
 
 本地与云端材料由运行者保管，不自动过期；机器释放不删除OSS原证据和镜像/快照。该入口只证明所执行的Rust范围，SQL/System与正式准入仍须相应原生环境和验收。
 
+## Ubuntu 24.04 OSS 开发任务的工作盘
+
+新的冷任务和使用 `system-tools` 预制镜像的任务各自申请一块空白工作盘，随该 ECS 释放。工作盘容纳任务 checkout 和编译产物。省略 `--data-disk-size-gib` 时采用配置中固定数字模板的容量。下面的命令为一次 SQL 冒烟测试申请 80 GiB。
+
+```bash
+cd tools/ci
+python3 -m aliyun_ci --config "$dev_config" dev-run \
+  --task "$task" --source "$repo" --sha "$sha" --test oss-smoke \
+  --data-disk-size-gib 80
+```
+
+需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量共用同一镜像和数字模板的资格。控制端将容量写入任务尝试记录，之后各轮可省略该参数。活动尝试若收到不同容量，请使用新的任务名，或先用 `dev-close --task "$task"` 释放原实例后再申请。旧版双盘镜像继续按原数据快照恢复。
+
 ## GitHub 手动 Rust CI（后续接入）
 
 首版入口仅接受完整 SHA，执行原生 `test-run.py batch`；不增加过滤、重试或跳过表。它不授予正式准入、完整 E1 e2e 或 E2 服务资格。维护 owner 为 CI 维护者。

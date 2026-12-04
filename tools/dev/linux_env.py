@@ -40,10 +40,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from contextlib import contextmanager
 import tomllib
 import types
 import uuid
 
+
+OSS_HOST_PYTHON = {"24.04": "3.12", "26.04": "3.14"}
 
 DOCKER_PACKAGES = ("docker.io", "docker-compose-v2", "docker-buildx")
 
@@ -178,9 +181,21 @@ def atomic_text(path: Path, text: str, *, account: Account | None = None,
 class LinuxEnvironment:
     def __init__(self, repo: Path, inputs: dict, profile: dict, account: Account,
                  *, commands: Commands | None = None, system_root: Path = Path("/"),
-                 object_store_config: Path | None = None, tools_only: bool = False):
+                 object_store_config: Path | None = None, tools_only: bool = False,
+                 oss_image_inputs: bool = False, worktree: Path | None = None):
         self.repo, self.inputs, self.profile, self.account = repo, inputs, profile, account
+        self.worktree = worktree if worktree is not None else repo
+        if worktree is not None and account.uid == 0:
+            raise EnvironmentFailure("candidate fixture publication requires a non-root development account")
+        if not self.worktree.is_absolute():
+            raise EnvironmentFailure("--worktree must be an absolute checkout path")
         self.tools_only = tools_only
+        self.oss_image_inputs = oss_image_inputs
+        self.system_swap = profile.get("system_swap", False)
+        if type(self.system_swap) is not bool or (self.system_swap and (
+                tools_only or profile.get("object_store_kind") != "aliyun-oss"
+                or profile.get("support") != {"os_id": "ubuntu", "version_id": "24.04", "platform": "linux/amd64"})):
+            raise EnvironmentFailure("system_swap is supported only on the Ubuntu 24.04 amd64 Aliyun OSS profile")
         if tools_only:
             forbidden = {key for key in profile if key.startswith(("fixture_", "docker_", "object_store"))}
             if forbidden or object_store_config is not None:
@@ -224,7 +239,10 @@ class LinuxEnvironment:
             raise EnvironmentFailure("fixture_artifact_url_prefixes must map original URLs to transport URLs")
         self.object_store = None
         kind = profile.get("object_store_kind", "minio")
-        if kind == "aliyun-oss":
+        if oss_image_inputs:
+            if kind != "aliyun-oss" or object_store_config is not None:
+                raise EnvironmentFailure("--oss-image-inputs requires an aliyun-oss profile without task configuration")
+        elif kind == "aliyun-oss":
             if object_store_config is None or not object_store_config.is_absolute():
                 raise EnvironmentFailure("aliyun-oss requires an absolute --object-store-config")
             self.object_store = self.read_object_store_config(object_store_config)
@@ -354,18 +372,19 @@ class LinuxEnvironment:
         if (os_release.get("ID"), os_release.get("VERSION_ID"), observed) != (
                 support.get("os_id"), support.get("version_id"), support.get("platform")):
             raise EnvironmentFailure(f"unsupported host: {os_release.get('ID')} {os_release.get('VERSION_ID')} {observed}")
-        if observed != "linux/amd64" or support.get("version_id") != "26.04" or support.get("os_id") != "ubuntu":
-            raise EnvironmentFailure("this installer supports only native Ubuntu 26.04 amd64")
+        if (observed != "linux/amd64" or support.get("os_id") != "ubuntu"
+                or support.get("version_id") not in ("24.04", "26.04")):
+            raise EnvironmentFailure("this installer requires native Ubuntu 24.04 or 26.04 amd64")
         if prepare and os.geteuid() != 0:
             raise EnvironmentFailure("prepare requires root and an explicit --user")
         if prepare:
             self.login_profile()
         if not prepare and os.geteuid() not in (0, self.account.uid):
-            raise EnvironmentFailure("check/env must run as the selected account or root")
+            raise EnvironmentFailure("the command must run as the selected account or root")
         fs = self.run(["findmnt", "-n", "-o", "FSTYPE", "-T", str(self.account.home)]).stdout.strip()
         if fs not in ("ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs"):
             raise EnvironmentFailure(f"account state requires a supported native local filesystem; found {fs}")
-        source_fs = self.run(["findmnt", "-n", "-o", "FSTYPE", "-T", str(self.repo)]).stdout.strip()
+        source_fs = self.run(["findmnt", "-n", "-o", "FSTYPE", "-T", str(self.worktree)]).stdout.strip()
         if source_fs not in ("ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs"):
             raise EnvironmentFailure(f"worktree fixture state requires a supported native local filesystem; found {source_fs}")
         usage = shutil.disk_usage(self.account.home)
@@ -482,7 +501,8 @@ class LinuxEnvironment:
         if not isinstance(url, str) or not url.startswith("https://"):
             raise EnvironmentFailure(f"{name} transport URL must use HTTPS")
         self.run(["curl", "--fail", "--location", "--show-error", "--connect-timeout", "20",
-                  "--max-time", str(self.timeout), "--output", str(temporary), url], account=True)
+                  "--retry", "2", "--retry-all-errors", "--max-time", str(self.timeout),
+                  "--output", str(temporary), url], account=True, timeout=self.timeout)
         with temporary.open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual != item["sha256"]:
@@ -670,39 +690,91 @@ class LinuxEnvironment:
                            "check", "--store", store, *self.machine_config_arguments()], account=True)
         return json.loads(result.stdout)
 
-    def fixture(self, *, prepare: bool) -> dict | None:
-        self.object_store_configuration(prepare=prepare)
-        store = str(self.fixture_store)
-        if not prepare:
-            return self.observe_fixture_machine(store)
-        # The machine owner reuses saved state and prepares recommended inputs
-        # only when creating an absent environment.
-        args = [str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"), "start",
-                "--platform", "linux/amd64", "--store", store,
-                "--docker-pull-timeout-seconds", str(self.timeout), *self.machine_config_arguments()]
+    def fixture_input_arguments(self) -> list[str]:
+        args = ["--platform", "linux/amd64", "--store", str(self.fixture_store),
+                "--docker-pull-timeout-seconds", str(self.timeout)]
+        if self.profile.get("object_store_kind") == "aliyun-oss":
+            args += ["--oss-sdk-python", OSS_HOST_PYTHON[self.profile["support"]["version_id"]]]
         for logical, transport in sorted(self.profile.get("fixture_image_sources", {}).items()):
             args += ["--image-source", f"{logical}={transport}"]
         for original, transport in sorted(self.profile.get("fixture_artifact_url_prefixes", {}).items()):
             args += ["--artifact-url-prefix", f"{original}={transport}"]
-        self.run(args, account=True)
-        self.run([str(self.repo / "docker/iceberg-rest/up.sh")], account=True)
+        return args
+
+    @contextmanager
+    def requested_machine_config(self):
+        if self.object_store is None:
+            yield []
+            return
+        # Keep the caller's request stable until the machine owner admits it.
+        # Only then update the account's persistent copies and publish its checkout.
+        self.owned_directory(self.cache)
+        with tempfile.NamedTemporaryFile(dir=self.cache, suffix=".json", mode="w") as request:
+            json.dump({"object_store": self.object_store}, request)
+            request.flush()
+            if os.geteuid() == 0:
+                os.chown(request.name, self.account.uid, self.account.gid)
+            yield ["--config", request.name]
+
+    def fixture(self, *, prepare: bool) -> dict | None:
+        if not prepare:
+            self.object_store_configuration(prepare=False)
+            return self.observe_fixture_machine(str(self.fixture_store))
+        with self.requested_machine_config() as requested:
+            self.run([str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"), "start",
+                      *self.fixture_input_arguments(), *requested], account=True)
+        self.object_store_configuration(prepare=True)
+        self.run([str(self.worktree / "docker/iceberg-rest/up.sh")], account=True)
         return None
+
+    def bind_task(self):
+        self.ensure_account_environment()
+        self.fixture(prepare=True)
+
+    def worker_swap(self, action: str) -> dict:
+        script = Path(__file__).with_name("noble_swap.py")
+        result = self.run(["/usr/bin/python3", "-I", str(script), action])
+        return json.loads(result.stdout)
+
+    def activate(self) -> dict:
+        if self.object_store is None:
+            raise EnvironmentFailure("activate requires --fixture iceberg-rest and an Aliyun OSS task configuration")
+        if os.geteuid() == 0 or os.geteuid() != self.account.uid:
+            raise EnvironmentFailure("activate must run as the selected non-root development account")
+        facts = self.preflight(prepare=False)
+        if self.system_swap:
+            facts["swap"] = self.worker_swap("check")
+        self.bind_task()
+        return {"action": "activate", "host": facts, "environment": str(self.env_path),
+                "worktree": str(self.worktree)}
 
     def prepare(self) -> dict:
         facts = self.preflight(prepare=True)
+        if self.system_swap:
+            facts["swap"] = self.worker_swap("install-image" if self.oss_image_inputs else "install")
         self.ensure_packages()
         self.ensure_locale()
         if not self.tools_only:
             self.ensure_docker()
         self.ensure_rust()
         self.ensure_nextest()
-        self.ensure_account_environment()
-        if not self.tools_only:
-            self.fixture(prepare=True)
+        if self.oss_image_inputs:
+            self.owned_directory(self.cache)
+            receipt = self.cache / "oss-image-inputs.json"
+            self.run([str(self.repo / "docker/fixture-inputs/provision.sh"), "--consumer", "iceberg-rest-oss",
+                      *self.fixture_input_arguments(), "--result", str(receipt)], account=True)
+            return {"action": "prepare", "host": facts, "consumer": "iceberg-rest-oss",
+                    "fixture_store": str(self.fixture_store), "input_receipt": str(receipt)}
+        if self.tools_only:
+            self.ensure_account_environment()
+        else:
+            self.bind_task()
         return {"action": "prepare", "host": facts, "environment": str(self.env_path)}
 
     def check(self) -> dict:
         facts = self.preflight(prepare=False)
+        if self.system_swap:
+            facts["swap"] = self.worker_swap("check")
         missing = [package for package in self.inputs["packages"] if package not in (
             "docker.io", "docker-compose-v2", "docker-buildx") and not self.package_installed(package)]
         if missing:
@@ -734,24 +806,37 @@ class LinuxEnvironment:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "check", "env"))
+    parser.add_argument("action", choices=("prepare", "activate", "check", "env"))
     parser.add_argument("--user", required=True)
-    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--profile", type=Path, help="source profile (fixture default: Ubuntu 24.04 amd64 with Aliyun OSS)")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixture", choices=("iceberg-rest",))
     mode.add_argument("--tools-only", action="store_true")
+    mode.add_argument("--oss-image-inputs", action="store_true",
+                      help="prepare host tools and OSS fixture inputs on a clean image builder")
     parser.add_argument("--object-store-config", type=Path)
+    parser.add_argument("--worktree", type=Path, help="candidate checkout in which the selected account publishes the fixture")
     args = parser.parse_args(argv)
+    if args.action == "activate" and not args.fixture:
+        parser.error("activate requires --fixture iceberg-rest")
+    if args.worktree is not None and (not args.fixture or args.action not in ("prepare", "activate")):
+        parser.error("--worktree requires fixture preparation or activation")
+    if args.tools_only and args.profile is None:
+        parser.error("--tools-only requires an explicit --profile")
+    if args.oss_image_inputs and args.action != "prepare":
+        parser.error("--oss-image-inputs is only available with prepare")
     try:
         repo = Path(__file__).resolve().parents[2]
+        profile = args.profile or repo / "tools/dev/profiles/aliyun-ubuntu24-amd64.json"
         installer = LinuxEnvironment(repo, read_object(repo / "tools/dev/linux-env.inputs.json"),
-                                     read_object(args.profile), Account.lookup(args.user),
-                                     object_store_config=args.object_store_config, tools_only=args.tools_only)
+                                     read_object(profile), Account.lookup(args.user),
+                                     object_store_config=args.object_store_config, tools_only=args.tools_only,
+                                     oss_image_inputs=args.oss_image_inputs, worktree=args.worktree)
         if args.action == "env":
             installer.preflight(prepare=False)
             print(installer.environment_text(), end="")
         else:
-            result = installer.prepare() if args.action == "prepare" else installer.check()
+            result = {"prepare": installer.prepare, "activate": installer.activate, "check": installer.check}[args.action]()
             print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except EnvironmentCancelled as error:

@@ -19,7 +19,7 @@ under the License.
 
 # Linux 开发环境
 
-`linux-env.sh` 从版本化输入恢复 Ubuntu 26.04 原生 amd64 开发节点。系统包由发行版包源维护；Rust 版本读取仓库 `rust-toolchain.toml`，rustup/nextest 下载内容由 `linux-env.inputs.json` 的 SHA-256 固定。来源配置在 `profiles/aliyun-ubuntu26-amd64.json`，不依赖某台实例、旧缓存或开发者电脑传输文件。
+每个开发子任务独占一台临时阿里云 ECS。SQL 环境默认使用 Ubuntu 24.04 amd64、两个 Iceberg REST catalog、Spark 和同地域 OSS。本机编辑，目标机验证准确的候选提交。同一子任务在实例存续期间可复用编译结果。Rust 全批次已有[按需申请、执行和回收入口](../ci/aliyun_ci/README.md)。SQL 在具备 fixture 的实例上走下文的准备入口。
 
 ## 从基础系统开始
 
@@ -28,18 +28,14 @@ under the License.
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates git
-install_user=root  # Or choose an existing development account.
 # Clone the project from its authorized repository and checkout the chosen full commit.
-# Run the following commands from that checkout.
-object_store_config=/absolute/path/object-store.json
-sudo tools/dev/linux-env.sh prepare --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
-  --object-store-config "$object_store_config"
 ```
 
-`install_user` 必须是现有系统账户；工具从 passwd 记录取得 home，不猜 `SUDO_USER`。prepare 的薄 shell 在 Python 主体运行前补齐 Python、CA、curl、git，随后准备 native 编译依赖、libclang、protoc、OpenSSL、Rust、nextest、Docker/Compose/Buildx 和 locale。调用者须具备系统安装权限，源码目录须可由目标账户使用。
+在源码根目录，以实际用于测试的账户运行下面对应的命令。安装器通过 passwd 取得该账户的 home。需要安装时，它会准备 native 编译依赖、libclang、protoc、OpenSSL、Rust、nextest、Docker/Compose/Buildx 和 locale。系统包来自发行版，Rust 版本取自 `rust-toolchain.toml`，rustup 和 nextest 按 `linux-env.inputs.json` 的 SHA-256 校验。Docker 使用已有的 `data-root`。
 
-阿里云 profile 明确选择 OSS。首次部署时先在 ECS 控制台为新实例绑定已有 RAM 角色，再创建上述独立非秘密配置文件，内容如下；不要把临时凭证或长期 AccessKey 加入其中：
+### Ubuntu 24.04 与阿里云 OSS
+
+使用有权访问本次测试数据的 ECS RAM 角色。在下例中填入部署的实际地域、bucket 和角色，给每个子任务和实例尝试分配独立前缀。保留 G16 运行证据的 OSS 目录单独使用。
 
 ```json
 {
@@ -47,30 +43,82 @@ sudo tools/dev/linux-env.sh prepare --user "$install_user" \
   "region": "cn-beijing",
   "bucket": "YOUR_TEST_BUCKET",
   "role_name": "YOUR_ECS_ROLE",
-  "root_prefix": "novarocks-development"
+  "root_prefix": "novarocks-development/tasks/example-42/attempt-01"
 }
+```
+
+```bash
+object_store_config=/absolute/path/object-store.json
+install_user="$(id -un)"
+sudo tools/dev/linux-env.sh prepare --user "$install_user" \
+  --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json --fixture iceberg-rest \
+  --object-store-config "$object_store_config" --worktree /absolute/path/to/candidate
 ```
 
 `--object-store-config` 必须是绝对路径。字段与前缀由 [OSS 操作模块](../../docker/iceberg-rest/oss_ops.py) 的同一校验作者解析；缺失或错误时直接失败，不回退到 MinIO。准备在安装账户的 `~/.cache/novarocks/linux-env/` 原子保存规范化的 `object-store.json` 和含 `object_store` 的 `fixture-machine.json`，环境变量 `NOVA_ENV_OBJECT_STORE_CONFIG` 指向前者。它们是本次期望配置，不能替代各代 runtime publication 的不可变输入快照。
 
-准备 fixture 直接调用 `fixture-runtime start -> up`：已有 ready 记录直接复用，确实缺失时才按 `versions.json` 推荐配方构建。OSS profile 请求 `iceberg-rest-oss` 闭包，不供给 MinIO/mc；首次创建传入上述 `fixture-machine.json`。不运行自动 BOM、版本、健康或能力检查，也不自动升级已有环境。没有 `object_store_kind` 的通用 profile 保持本地 MinIO/`iceberg-rest` 路径；向此类 profile 传入 OSS 配置会明确失败，避免参数被忽略。
+安装器从可信源码启动 machine，将本次 OSS 配置交给 G19。已有 ready generation 与本次角色、地域、bucket 和前缀一致时直接复用。首次创建按当前 profile 的 Python ABI 供给 `iceberg-rest-oss`，然后以测试账户运行候选 checkout 的 `up.sh`，将发布结果写入该 checkout 的 `docker/iceberg-rest/runtime/current/published`。未指定 `--worktree` 时就地发布，当前 checkout 需要允许测试账户写入。Ubuntu 26.04 amd64 的既有测试机可显式选择 `tools/dev/profiles/aliyun-ubuntu26-amd64.json`，继续使用 Python 3.14。
 
 推荐版本不同不会阻止使用已有机器；需要切换已有环境时，先确认资源、旧数据和维护窗口，再按 [fixture 文档](../../docker/iceberg-rest/README.md) 执行原 upgrade。不会自动清卷、删除云端旧数据、复制旧 READY 或创建第二套共享项目。释放旧 ECS 后，在新实例绑定同一角色，取得同一源码和非秘密配置，再执行相同准备命令；旧机器的磁盘、venv、运行状态和 target 都不能冒充新机器的创建事实。
 
-## 日常使用与检查
+### 标准测试机的编译并发与 swap
 
-在安装账户的新登录 shell 中执行：
+`aliyun-ubuntu24-amd64.json` 默认导出 `CARGO_BUILD_JOBS=6`。调用者可在当前 shell 中显式设置 Cargo 接受的非零整数。该 profile 在系统盘根目录使用一个 16 GiB 的 `/swapfile`，并设置 `vm.swappiness=60`。冷机需要在根文件系统上留出 16 GiB 给 swap。
+
+冷装自动安装并启动 `novarocks-dev-swap.service`。以后每次开机，systemd 在 `sysinit.target` 前运行该服务。已有大小正确、root 所有、权限为 0600 的活动 `/swapfile` 会继续使用，包括当前已写入的页。首次创建在系统盘的无名文件中分配并格式化，再原子发布到 `/swapfile`。发布前中断时，内核回收这次分配。发布后及重启时，服务检查同一文件的 swap 签名再启用。其他活动 swap、错误大小、符号链接或其他用途的文件会使准备失败，便于管理员保留现场。
+
+已经在编译的标准测试机可以只部署这项策略。由管理员从可信准备源码目录执行第一行，普通账户可执行其余命令。内核会为 swap 头保留一页，所以 `/proc/swaps` 的可用容量比 16 GiB 少一页。
 
 ```bash
-eval "$(tools/dev/linux-env.sh env --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
-  --object-store-config "$object_store_config")"
-tools/dev/linux-env.sh check --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu26-amd64.json --fixture iceberg-rest \
-  --object-store-config "$object_store_config"
+sudo /usr/bin/python3 -I tools/dev/noble_swap.py install
+/usr/bin/python3 -I /usr/local/libexec/novarocks-dev-swap check
+systemctl is-enabled novarocks-dev-swap.service
+cat /proc/swaps
+cat /proc/sys/vm/swappiness
 ```
 
-登录环境按账户实际 shell 与 Bash 启动文件优先级接线，保留原内容。SSH 非交互命令不保证读取登录配置，因此先显式求值 `env` 的输出。环境包含账户自己的工具目录和来源设置；专用配置按本机可用 CPU 导出 Cargo 并发，显式 `CARGO_BUILD_JOBS` 优先。通用开发入口的半核默认不变。`env` 只输出环境，不能证明 fixture ready。
+### 快速启动
+
+制作可复用的 SQL 开发镜像时，在干净的 Ubuntu 24.04 amd64 构建机从源码根目录执行。选择新实例将使用的测试账户。
+
+```bash
+sudo tools/dev/linux-env.sh prepare --user "$(id -un)" --oss-image-inputs
+```
+
+制镜时，安装器以测试账户准备三个运行镜像 `iceberg-rest-oss`、`rest-mv-oss`、`iceberg-spark-oss` 和 Python 3.12 的 OSS SDK。准备回执 `~/.cache/novarocks/linux-env/oss-image-inputs.json` 保存实际镜像 ID 和 SDK 路径。捕获镜像时保留 Docker 数据目录、测试账户 home 和 venv 的原绝对路径。此时尚未绑定任务角色与前缀，也未启动 catalog。[fixture 输入说明](../../docker/fixture-inputs/README.md)
+
+制镜只安装持久化 unit 和 sysctl 配置。构建机本次启动的 `/run` 标记会阻止分配 swapfile。制镜入口遇到活动 swap、已有 `/swapfile` 或旧版遗留的具名 swap 临时文件时会拒绝继续。捕获前在同一次启动中执行只读的 `/usr/bin/python3 -I /usr/local/libexec/novarocks-dev-swap check-image`，与准备回执逐项比较。它重新读取交换区、已知 swap 文件、当前 boot ID 的 guard、已启用的 unit、脚本摘要及 sysctl 策略。新实例首次启动时由 systemd 在自己的系统盘分配文件；普通账户激活时会核对容量、权限、当前 swappiness 和开机配置。
+
+从已验收镜像启动实例后，以测试账户从可信准备源码目录执行下列命令。激活直接绑定任务并发布候选 checkout，缺失的 fixture 输入由原供给器补齐。供给日志中的 `NOVA_FIXTURE_INPUT` JSON 行记录实际开始的镜像拉取、镜像构建、构件下载和 venv 创建。
+
+```bash
+tools/dev/linux-env.sh activate --user "$(id -un)" --fixture iceberg-rest \
+  --object-store-config /absolute/path/object-store.json --worktree /absolute/path/to/candidate
+```
+
+### Ubuntu 24.04 与本机 MinIO
+
+已有共享测试机可显式选本地配置。该配置准备 MinIO、mc、两个 REST catalog 和 Spark。
+
+```bash
+install_user="$(id -un)"
+sudo tools/dev/linux-env.sh prepare --user "$install_user" --fixture iceberg-rest \
+  --profile tools/dev/profiles/ubuntu24-amd64-minio.json
+```
+
+## 日常使用与检查
+
+在安装账户的新 Bash 会话中，给 `env` 和手动诊断 `check` 传入与 `prepare` 相同的参数。以下为 ECS 示例。共享 MinIO 机器将数组中的 profile 换成 `tools/dev/profiles/ubuntu24-amd64-minio.json` 并移除 `--object-store-config` 及其值。
+
+```bash
+install_user="$(id -un)"
+fixture_args=(--user "$install_user" --fixture iceberg-rest --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json
+              --object-store-config /absolute/path/object-store.json)
+account_env=$(tools/dev/linux-env.sh env "${fixture_args[@]}") && eval "$account_env"
+tools/dev/linux-env.sh check "${fixture_args[@]}"
+```
+
+登录环境按账户实际 shell 与 Bash 启动文件优先级接线，保留原内容。SSH 非交互命令不保证读取登录配置，因此先显式求值 `env` 的输出。环境包含账户自己的工具目录和来源设置；Ubuntu 24.04 OSS 配置默认导出 6 路 Cargo 并发，显式 `CARGO_BUILD_JOBS` 优先。通用开发入口的半核默认不变。`env` 只输出环境，不能证明 fixture ready。
 
 `fixture-runtime.sh check` 是原机器 owner 的显式手动诊断，报告推荐版本、保存的实际版本事实、机器目标、健康观察和错误；实际版本未知时保持未知。它不建立缺失状态，不授予测试资格，也不与当前推荐值比较后要求升级。上面的 `linux-env.sh check` 是操作员主动检查 Linux 工具与配置的入口；prepare、普通测试和 CI 不自动调用它。固定全量 CI 机器以后可显式保存同一诊断报告。
 
@@ -104,4 +152,4 @@ sudo tools/dev/linux-env.sh prepare --user runner --profile tools/dev/profiles/a
 tools/dev/linux-env.sh check --user runner --profile tools/dev/profiles/aliyun-ubuntu26-amd64-tools.json --tools-only
 ```
 
-`prepare`、`check`、`env` 必须显式选择 `--tools-only` 或 `--fixture iceberg-rest`。工具模式只处理 native 包、locale、Rust、nextest 与账户环境；拒绝 fixture、Docker 和对象存储配置。测试 owner 为 Linux 准备入口维护者，低成本命令适配器测试随入口变更运行，冷机验收独立记录。
+`--tools-only`、`--fixture iceberg-rest` 或制镜用的 `--oss-image-inputs` 互斥。制镜选项仅供 `prepare` 使用。工具模式只处理 native 包、locale、Rust、nextest 与账户环境；拒绝 fixture、Docker 和对象存储配置。测试 owner 为 Linux 准备入口维护者，低成本命令适配器测试随入口变更运行，冷机验收独立记录。

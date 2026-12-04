@@ -37,6 +37,9 @@ def sweep(config, ecs, oos, oss, github, *, now=None, sleep=None):
     for instance in describe_instances(config, ecs, tags=query):
         if any(tags_of(instance).get(key) != value for key, value in query.items()):
             continue
+        # Development tasks own their original round archives and exact close.
+        if tags_of(instance).get('execution_kind') == 'dev-task':
+            continue
         if local_only and tags_of(instance).get('execution_kind') not in ('local-rust', 'builder'):
             continue
         tags = owned(config, instance, query)

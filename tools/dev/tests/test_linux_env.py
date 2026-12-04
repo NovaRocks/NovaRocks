@@ -183,6 +183,8 @@ class FakeCommands:
                 output = "cargo-nextest 0.9.148 (test)\n"
             else:
                 code = 1
+        elif command == "/usr/bin/python3" and Path(args[2]).name == "noble_swap.py":
+            output = json.dumps({"active": args[-1] != "install-image", "swappiness": 60})
         elif command.endswith("fixture-runtime.sh"):
             if args[1] == "check":
                 if self.diagnostic_error:
@@ -191,8 +193,10 @@ class FakeCommands:
                                      "recommended_versions": {"test": self.required_version},
                                      "actual_versions": {"test": self.machine["version"]}})
             else:
+                if "--config" in args:
+                    self.machine_request = json.loads(Path(args[args.index("--config") + 1]).read_text())
                 output = json.dumps(self.machine)
-        elif command.endswith("up.sh"):
+        elif command.endswith(("up.sh", "provision.sh")):
             output = "{}"
         else:
             raise AssertionError(f"unexpected command: {args}")
@@ -407,6 +411,40 @@ class EnvironmentTests(unittest.TestCase):
                                        object_store_config=config_path)
         self.assertEqual(self.commands.calls, [])
 
+    def test_image_inputs_warm_the_task_store_before_any_fixture_activation(self):
+        self.profile = linux.read_object(MODULE.parent / "profiles/aliyun-ubuntu26-amd64.json")
+        self.commands.daemon_mirrors = self.profile["docker_registry_mirrors"]
+        builder = linux.LinuxEnvironment(self.repo, self.inputs, self.profile, self.account,
+                                         commands=self.commands, system_root=self.system, oss_image_inputs=True)
+        result = builder.prepare()
+        self.assertEqual(result["fixture_store"], str(builder.fixture_store))
+        [(build_args, build_env)] = [call for call in self.commands.calls if call[0][0].endswith("/provision.sh")]
+        self.assertEqual(build_args[build_args.index("--consumer") + 1], "iceberg-rest-oss")
+        self.assertEqual(build_args[build_args.index("--store") + 1], str(builder.fixture_store))
+        self.assertEqual(build_env["HOME"], str(self.home))
+        self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", build_env)
+        self.assertFalse(any(args[0].endswith(("fixture-runtime.sh", "up.sh")) for args, _ in self.commands.calls))
+        for path in (builder.env_path, builder.object_store_path, builder.fixture_machine_config_path):
+            self.assertFalse(path.exists(), path)
+
+        self.commands.calls.clear()
+        worker, _ = self.cloud_installer()
+        worker.prepare()
+        [start] = [args for args, _ in self.commands.calls if args[0].endswith("fixture-runtime.sh")]
+        self.assertEqual(build_args[3:build_args.index("--result")], start[2:start.index("--config")])
+        self.assertEqual(self.commands.machine_request, {"object_store": worker.object_store})
+        self.assertTrue(worker.object_store_path.is_file())
+        self.assertFalse(self.commands_matching("apt-get"))
+        self.assertFalse(self.commands_matching("curl"))
+
+    def test_image_inputs_reject_task_config_and_unrelated_profiles(self):
+        for profile, config in ((self.profile, None),
+                                (dict(self.profile, object_store_kind="aliyun-oss"), self.root / "task.json")):
+            with self.subTest(config=config), self.assertRaisesRegex(linux.EnvironmentFailure, "--oss-image-inputs"):
+                linux.LinuxEnvironment(self.repo, self.inputs, profile, self.account, commands=self.commands,
+                                       system_root=self.system, object_store_config=config, oss_image_inputs=True)
+        self.assertEqual(self.commands.calls, [])
+
     def test_cloud_configuration_uses_closed_shared_validation_without_fallback(self):
         config = {"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "fixture-bucket",
                   "role_name": "fixture-role", "root_prefix": "development", "access_key": "do-not-use"}
@@ -432,7 +470,8 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(json.loads(installer.fixture_machine_config_path.read_text()), {"object_store": expected})
         for args, environment in self.commands.calls:
             if args[0].endswith("fixture-runtime.sh"):
-                self.assertEqual(args[args.index("--config") + 1], str(installer.fixture_machine_config_path))
+                self.assertEqual(self.commands.machine_request, {"object_store": installer.object_store})
+                self.assertFalse(Path(args[args.index("--config") + 1]).exists())
             if args[0].endswith(("provision.sh", "verify.sh", "fixture-runtime.sh", "up.sh", "status.sh")):
                 self.assertEqual(environment["NOVA_ENV_OBJECT_STORE_CONFIG"], str(installer.object_store_path))
         self.assertIn("NOVA_ENV_OBJECT_STORE_CONFIG", installer.environment_text())
@@ -489,6 +528,93 @@ class EnvironmentTests(unittest.TestCase):
             self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", environment)
             if args[0].endswith("fixture-runtime.sh"):
                 self.assertNotIn("--config", args)
+
+    def test_explicit_minio_profile_prepares_and_checks_ubuntu_24(self):
+        (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        profile = linux.read_object(MODULE.parent / "profiles/ubuntu24-amd64-minio.json")
+        self.commands.daemon_mirrors = profile["docker_registry_mirrors"]
+        installer = linux.LinuxEnvironment(self.repo, self.inputs, profile, self.account,
+                                          commands=self.commands, system_root=self.system)
+        installer.prepare()
+        result = installer.check()
+        self.assertEqual(result["host"]["os"]["VERSION_ID"], "24.04")
+        self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", installer.environment)
+        self.assertTrue(result["fixture"]["observed_healthy"])
+
+    def test_oss_profiles_select_the_host_abi_and_reject_another_host(self):
+        for release, abi in (("24.04", "3.12"), ("26.04", "3.14")):
+            with self.subTest(release=release):
+                short = release.split(".")[0]
+                self.profile = linux.read_object(MODULE.parent / f"profiles/aliyun-ubuntu{short}-amd64.json")
+                installer, _ = self.cloud_installer()
+                (self.system / "etc/os-release").write_text(f'ID=ubuntu\nVERSION_ID="{release}"\n')
+                installer.preflight(prepare=True)
+                args = installer.fixture_input_arguments()
+                self.assertEqual(args[args.index("--oss-sdk-python") + 1], abi)
+                (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="22.04"\n')
+                with self.assertRaisesRegex(linux.EnvironmentFailure, "unsupported host"):
+                    installer.prepare()
+
+    def test_noble_warm_activation_publishes_the_candidate_as_its_account(self):
+        self.profile = linux.read_object(MODULE.parent / "profiles/aliyun-ubuntu24-amd64.json")
+        (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        self.account = linux.Account("developer", 1000, 1000, self.home)
+        _, config = self.cloud_installer()
+        candidate = self.root / "candidate"
+        candidate.mkdir()
+        installer = linux.LinuxEnvironment(self.repo, self.inputs, self.profile, self.account,
+            commands=self.commands, system_root=self.system, object_store_config=config, worktree=candidate)
+        with self.assertRaisesRegex(linux.EnvironmentFailure, "non-root development account"):
+            installer.activate()
+        self.assertEqual(self.commands.calls, [])
+        with patch("linux_env.os.geteuid", return_value=self.account.uid):
+            result = installer.activate()
+        self.assertEqual(result["action"], "activate")
+        self.assertEqual(result["worktree"], str(candidate))
+        calls = [args for args, _ in self.commands.calls]
+        self.assertEqual([Path(a[0]).name for a in calls], ["findmnt", "findmnt", "python3", "fixture-runtime.sh", "up.sh"])
+        self.assertEqual(calls[2][-1], "check")
+        self.assertEqual(calls[3][0], str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"))
+        self.assertEqual(calls[4][0], str(candidate / "docker/iceberg-rest/up.sh"))
+        self.assertEqual(self.commands.machine_request, {"object_store": installer.object_store})
+        self.assertEqual(json.loads(installer.object_store_path.read_text()), installer.object_store)
+        self.assertTrue(installer.env_path.is_file())
+
+    def test_noble_oss_cargo_and_swap_policy_for_cold_and_image_preparation(self):
+        self.profile = linux.read_object(MODULE.parent / "profiles/aliyun-ubuntu24-amd64.json")
+        (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        self.commands.daemon_mirrors = self.profile["docker_registry_mirrors"]
+        with patch.object(linux, "available_cpus", return_value=64):
+            cold, _ = self.cloud_installer()
+        self.assertEqual(cold.environment["CARGO_BUILD_JOBS"], "6")
+        self.assertIn('CARGO_BUILD_JOBS:=6}', cold.environment_text())
+        with patch.dict(os.environ, {"CARGO_BUILD_JOBS": "-2"}):
+            explicit, _ = self.cloud_installer()
+            self.assertEqual(explicit.environment["CARGO_BUILD_JOBS"], "-2")
+            self.assertIn('CARGO_BUILD_JOBS:=6}', explicit.environment_text())
+        image = linux.LinuxEnvironment(self.repo, self.inputs, self.profile, self.account,
+            commands=self.commands, system_root=self.system, oss_image_inputs=True)
+        for installer, action in ((cold, "install"), (image, "install-image")):
+            self.commands.calls.clear()
+            result = installer.prepare()
+            calls = [argv for argv, _ in self.commands.calls if "noble_swap.py" in " ".join(argv)]
+            self.assertEqual([argv[-1] for argv in calls], [action])
+            self.assertEqual(result["host"]["swap"]["active"], action == "install")
+
+    def test_unsupported_profiles_cannot_opt_in_to_noble_system_swap(self):
+        for filename in ("aliyun-ubuntu26-amd64.json", "ubuntu24-amd64-minio.json",
+                         "aliyun-ubuntu26-amd64-tools.json"):
+            profile = linux.read_object(MODULE.parent / "profiles" / filename)
+            self.assertNotIn("system_swap", profile)
+            with self.subTest(profile=filename), self.assertRaisesRegex(linux.EnvironmentFailure, "system_swap"):
+                linux.LinuxEnvironment(self.repo, self.inputs, dict(profile, system_swap=True), self.account)
+
+    def test_default_fixture_requires_aliyun_oss_configuration(self):
+        with patch.object(linux.Account, "lookup", return_value=self.account), \
+                patch("linux_env.sys.stderr", new_callable=io.StringIO) as error:
+            result = linux.main(["env", "--user", "test", "--fixture", "iceberg-rest"])
+        self.assertEqual(result, 1)
+        self.assertIn("absolute --object-store-config", error.getvalue())
 
     def test_cli_forwards_explicit_object_store_config_without_writing_on_env(self):
         installer, config_path = self.cloud_installer()
@@ -697,7 +823,9 @@ class EnvironmentTests(unittest.TestCase):
         destination.write_bytes(b"wrong-content-with-same-version")
         self.installer.ensure_nextest()
         self.assertEqual(destination.read_bytes(), b"nextest-executable")
-        self.assertEqual(len(self.commands_matching("curl")), 1)
+        download, = self.commands_matching("curl")
+        self.assertEqual(download[download.index("--retry") + 1], "2")
+        self.assertIn("--retry-all-errors", download)
         self.commands.calls.clear()
         self.installer.ensure_nextest()
         self.assertFalse(self.commands_matching("curl"))
@@ -843,7 +971,7 @@ class ShellSeedTests(unittest.TestCase):
             apt = root / "apt-get"
             apt.write_text(f'#!/bin/sh\n: > "{sentinel}"\nexit 99\n')
             apt.chmod(0o755)
-            for action in ("check", "env"):
+            for action in ("activate", "check", "env"):
                 result = subprocess.run(["/bin/sh", str(script), action, "--user", "test", "--profile", "profile", "--fixture", "iceberg-rest"],
                                         env={"PATH": str(root)}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)

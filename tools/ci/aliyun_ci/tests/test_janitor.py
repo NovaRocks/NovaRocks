@@ -62,3 +62,14 @@ class JanitorTests(unittest.TestCase):
         result=sweep(config,api,ScriptAPI([('ListSecretParameters',{'Parameters':[]})]),Store(),DeniedGitHub(),now=lambda:NOW+timedelta(hours=5))
         self.assertEqual([],result['anomalies'])
         self.assertEqual(['DescribeInstances'],[action for action,params in api.calls])
+
+    def test_github_sweep_leaves_development_task_recovery_to_its_owner(self):
+        config = validate_config(example())
+        plan = derive(config, 'local-development', 1, NOW)
+        dev = instance(config, plan)
+        dev['Tags']['Tag'].append({'TagKey': 'execution_kind', 'TagValue': 'dev-task'})
+        api = ScriptAPI([('DescribeInstances', {'TotalCount': 1, 'Instances': {'Instance': [dev]}})])
+        oos = ScriptAPI([('ListSecretParameters', {'Parameters': []})])
+        result = sweep(config, api, oos, Store(), EmptyGitHub(), now=lambda: NOW + timedelta(hours=5))
+        self.assertEqual([], result['anomalies'])
+        self.assertEqual(['DescribeInstances'], [action for action, _ in api.calls])

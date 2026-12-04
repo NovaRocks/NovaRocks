@@ -53,6 +53,7 @@ mod sql_error_codes;
 mod statement_controls;
 mod suite_manifest;
 mod types;
+mod verified_step;
 
 pub use parser::{CaseSourceDefinition, CaseSourceStep, extract_case_source_definition};
 pub use types::QueryMeta;
@@ -513,6 +514,15 @@ pub(crate) struct Cli {
     #[arg(long)]
     results_file: Option<String>,
 
+    /// Report one completed SQL statement immediately after its typed golden matches.
+    #[arg(long, value_name = "SUITE/CASE/STEP", requires = "verified_step_output",
+          conflicts_with_all = ["no_verify", "dry_run", "prepare_fixture_catalogs", "list_suites", "list_extensions", "list_declarations", "list_legacy_goldens"])]
+    notify_verified_step: Option<verified_step::StepSelector>,
+
+    /// New JSON Lines file for the selected statement's query ID and actual result preview.
+    #[arg(long, value_name = "FILE", requires = "notify_verified_step")]
+    verified_step_output: Option<PathBuf>,
+
     /// Freeze the external invocation and write each role directory.
     #[arg(long, requires_all = ["external_fe_etc_dir", "external_be_etc_dir"], conflicts_with_all = ["external_fixture_proof", "dry_run"])]
     prepare_fixture_catalogs: Option<PathBuf>,
@@ -593,6 +603,7 @@ pub(crate) struct Cli {
     #[arg(long)]
     float_epsilon: Option<f64>,
 
+    /// Maximum number of actual rows shown in console and verified-step previews.
     #[arg(long, default_value_t = 3)]
     preview_lines: usize,
 
@@ -706,6 +717,7 @@ struct SuiteRunContext {
     order_sensitive_default: bool,
     float_epsilon: Option<f64>,
     preview_lines: usize,
+    verified_step_output: Option<Arc<verified_step::VerifiedStepOutput>>,
     update_expected: bool,
     session_defaults: suite_manifest::SuiteSessionDefaults,
     case_input: Option<suite_manifest::CaseInputRecipe>,
@@ -4298,6 +4310,24 @@ fn run_case_observed(
                                 );
                             }
                             if same {
+                                if let Some(output) = &ctx.verified_step_output
+                                    && matches!(
+                                        expected_blocks.as_slice(),
+                                        [golden::Block::Typed { .. }]
+                                    )
+                                    && let Err(error) = output.notify(
+                                        &ctx.suite_name,
+                                        &case.case_id,
+                                        step.query_number,
+                                        sql_outcome.as_ref(),
+                                        ctx.preview_lines,
+                                    )
+                                {
+                                    let _ = writeln!(
+                                        log,
+                                        "    Verified-step observation unavailable: {error:#}"
+                                    );
+                                }
                                 passed_execution = Some(execution);
                                 break;
                             }
@@ -6823,6 +6853,40 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         &meta_re,
         &marker_re,
     )?;
+    let verified_step_output = if let (Some(selector), Some(path)) =
+        (&cli.notify_verified_step, &cli.verified_step_output)
+    {
+        ensure!(
+            cli.mode == Mode::Verify,
+            "--notify-verified-step requires verify mode"
+        );
+        let selected = selected_sources
+            .files
+            .get(&selector.suite)
+            .is_some_and(|files| {
+                files
+                    .iter()
+                    .any(|file| file.file_stem() == Some(std::ffi::OsStr::new(&selector.case)))
+            });
+        let failed_to_load = selected_sources
+            .load_failures
+            .get(&selector.suite)
+            .is_some_and(|failures| {
+                failures
+                    .iter()
+                    .any(|failure| failure.case_id == selector.case)
+            });
+        ensure!(
+            selected || failed_to_load,
+            "--notify-verified-step must name a selected suite and case"
+        );
+        Some(Arc::new(verified_step::VerifiedStepOutput::create(
+            selector.clone(),
+            path,
+        )?))
+    } else {
+        None
+    };
     let all_available_case_ids = &selected_sources.available_case_ids;
     let selected_suites = suite_names
         .iter()
@@ -7969,6 +8033,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             order_sensitive_default: cli.order_sensitive_default,
                             float_epsilon: cli.float_epsilon,
                             preview_lines: cli.preview_lines,
+                            verified_step_output: verified_step_output.clone(),
                             update_expected: cli.update_expected,
                             session_defaults: suite.manifest.session.clone(),
                             case_input: suite.manifest.case_input,
@@ -9599,6 +9664,57 @@ mod tests {
     }
 
     #[test]
+    fn verified_step_cli_is_opt_in_and_requires_a_selector_and_new_output() {
+        let parse = |extra: &[&str]| {
+            use clap::Parser;
+            crate::Cli::try_parse_from(
+                ["runner", "--suite", "boundary"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+        };
+        let ordinary = parse(&[]).unwrap();
+        assert!(ordinary.notify_verified_step.is_none() && ordinary.verified_step_output.is_none());
+        assert!(parse(&["--notify-verified-step", "boundary/boundary/3"]).is_err());
+        assert!(parse(&["--verified-step-output", "receipt"]).is_err());
+        for selector in [
+            "boundary",
+            "/boundary/3",
+            "boundary//3",
+            "boundary/boundary/x",
+            "boundary/boundary/3/4",
+        ] {
+            assert!(
+                parse(&[
+                    "--notify-verified-step",
+                    selector,
+                    "--verified-step-output",
+                    "receipt"
+                ])
+                .is_err()
+            );
+        }
+        let cli = parse(&[
+            "--notify-verified-step",
+            "boundary/boundary/3",
+            "--verified-step-output",
+            "receipt",
+        ])
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(cli.verified_step_output.unwrap());
+        std::fs::write(&path, "previous run\n").unwrap();
+        assert!(
+            super::verified_step::VerifiedStepOutput::create(
+                cli.notify_verified_step.unwrap(),
+                &path
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "previous run\n");
+    }
+
+    #[test]
     fn release_cluster_launch_profile_preserves_fault_gates() {
         use novarocks_cluster_harness::LaunchProfile;
         let cli = crate::Cli::try_parse_from([
@@ -10293,6 +10409,7 @@ mod tests {
             order_sensitive_default: false,
             float_epsilon: None,
             preview_lines: 0,
+            verified_step_output: None,
             update_expected: false,
             session_defaults: crate::suite_manifest::SuiteSessionDefaults::default(),
             case_input: None,

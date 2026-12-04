@@ -102,19 +102,26 @@ def create(repo, output_dir, sha=None):
     return manifest
 
 
-def import_bundle(bundle, manifest, destination):
-    """Import without local config/remote, then verify every checked out blob."""
+def import_bundle(bundle, manifest, destination, *, reuse=False):
+    """Import a round after the previous worker exits; verify every original blob."""
     bundle, destination = Path(bundle).resolve(strict=True), Path(destination)
     if manifest.get('schema') != 1 or not re.fullmatch(r'[0-9a-f]{40}', manifest.get('sha', '')):
         raise ValueError('unsupported source manifest or commit identity')
     with bundle.open('rb') as source:
         if hashlib.file_digest(source, 'sha256').hexdigest() != manifest['bundle_sha256']:
             raise ValueError('source bundle SHA-256 differs')
-    destination.mkdir(mode=0o750, parents=True, exist_ok=False)
-    _git(destination, 'init', '--quiet')
+    if reuse and destination.exists():
+        if destination.is_symlink() or _git(destination, 'rev-parse', '--show-toplevel').decode().strip() != str(destination.resolve()):
+            raise ValueError('existing source checkout is not the original worktree root')
+        _clean(destination)
+    else:
+        destination.mkdir(mode=0o750, parents=True, exist_ok=False)
+        _git(destination, 'init', '--quiet')
     _git(destination, 'bundle', 'verify', str(bundle))
     _git(destination, 'fetch', '--quiet', '--no-tags', str(bundle), 'HEAD')
-    _git(destination, '-c', 'core.hooksPath=/dev/null', 'checkout', '--quiet', '--detach', manifest['sha'])
+    if _git(destination, 'rev-parse', 'FETCH_HEAD^{commit}').decode().strip() != manifest['sha']:
+        raise ValueError('source bundle HEAD differs from the requested commit')
+    _git(destination, '-c', 'core.hooksPath=/dev/null', 'checkout', '--no-overwrite-ignore', '--quiet', '--detach', manifest['sha'])
     if _identity(destination) != (manifest['sha'], manifest['tree']):
         raise ValueError('imported source commit/tree differs')
     actual = _members(destination, manifest['sha'])

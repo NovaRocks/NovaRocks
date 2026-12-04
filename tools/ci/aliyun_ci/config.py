@@ -45,6 +45,9 @@ class DeploymentConfig:
 
 
 def validate_config(data: dict) -> DeploymentConfig:
+    if data.get('execution_kind') == 'dev-task':
+        from .dev_config import validate_development
+        return validate_development(data)
     data = dict(data)
     execution_kind = data.pop('execution_kind', 'github-runner')
     build_jobs = data.pop('build_jobs', None)

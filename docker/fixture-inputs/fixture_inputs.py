@@ -74,6 +74,56 @@ def native_platform() -> str:
     return normalize_platform(f"linux/{host_platform.machine()}")
 
 
+def python_recipe(name: str, declaration: dict, version: str | None = None) -> dict:
+    item = dict(declaration)
+    alternatives = item.pop("python_versions", {})
+    if version is None or version == item.get("python_version"):
+        return item
+    if version not in alternatives:
+        raise FixtureInputError(f"unsupported fixture Python version: {name}/{version}")
+    changes = alternatives[version]
+    if (not isinstance(changes, dict) or not isinstance(changes.get("packages", {}), dict)
+            or not isinstance(changes.get("package_artifacts"), dict)
+            or set(changes) - {"packages", "package_artifacts"}):
+        raise FixtureInputError(f"invalid fixture Python version override: {name}/{version}")
+    item["python_version"] = version
+    item["packages"] = {**item["packages"], **changes.get("packages", {})}
+    item["package_artifacts"] = {**item["package_artifacts"], **changes["package_artifacts"]}
+    item["artifacts"] = list(item["package_artifacts"].values())
+    item["storage_name"] = f"{name}-{version}"
+    return item
+
+
+def validate_python_recipe(name: str, item: dict, declared_artifacts: dict) -> None:
+    if not isinstance(item.get("python_version"), str) or not re.fullmatch(r"[0-9]+\.[0-9]+", item["python_version"]):
+        raise FixtureInputError(f"invalid fixture Python version: {name}")
+    artifacts = item.get("artifacts")
+    bootstrap = item.get("bootstrap_artifacts")
+    if (not isinstance(artifacts, list) or not isinstance(bootstrap, list)
+            or not artifacts or not bootstrap or not set(bootstrap).issubset(artifacts)
+            or item.get("pip_artifact") not in bootstrap):
+        raise FixtureInputError(f"invalid fixture Python artifact closure: {name}")
+    if not isinstance(item.get("packages"), dict) or not item["packages"]:
+        raise FixtureInputError(f"invalid fixture Python package versions: {name}")
+    if any(not isinstance(package, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", package)
+           or not isinstance(version, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.!+_-]*", version)
+           for package, version in item["packages"].items()):
+        raise FixtureInputError(f"invalid fixture Python package declaration: {name}")
+    package_artifacts = item.get("package_artifacts")
+    if (not isinstance(package_artifacts, dict) or set(package_artifacts) != set(item["packages"])
+            or set(package_artifacts.values()) != set(artifacts)):
+        raise FixtureInputError(f"fixture Python package artifacts are incomplete: {name}")
+    for key in ("wheelhouse",):
+        value = item.get(key)
+        if not isinstance(value, str) or not value:
+            raise FixtureInputError(f"missing fixture Python {key}: {name}")
+        require_relative(value)
+    if not isinstance(item.get("definition_files"), list) or not item["definition_files"]:
+        raise FixtureInputError(f"fixture Python environment lacks definition custody: {name}")
+    if any(artifact not in declared_artifacts for artifact in artifacts):
+        raise FixtureInputError(f"fixture Python environment references an unknown artifact: {name}")
+
+
 def read_recommendations(path: Path) -> dict[str, Any]:
     lock = read_json(path)
     if lock.get("schema") != 1:
@@ -149,36 +199,16 @@ def read_recommendations(path: Path) -> dict[str, Any]:
         require_relative(name)
         for variant in declaration["variants"].values():
             item = {**{key: value for key, value in declaration.items() if key != "variants"}, **variant}
-            if not isinstance(item.get("python_version"), str) or not re.fullmatch(r"[0-9]+\.[0-9]+", item["python_version"]):
-                raise FixtureInputError(f"invalid fixture Python version: {name}")
-            artifacts = item.get("artifacts")
-            bootstrap = item.get("bootstrap_artifacts")
-            if (not isinstance(artifacts, list) or not isinstance(bootstrap, list)
-                    or not artifacts or not bootstrap or not set(bootstrap).issubset(artifacts)
-                    or item.get("pip_artifact") not in bootstrap):
-                raise FixtureInputError(f"invalid fixture Python artifact closure: {name}")
-            if not isinstance(item.get("packages"), dict) or not item["packages"]:
-                raise FixtureInputError(f"invalid fixture Python package versions: {name}")
-            if any(not isinstance(package, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", package)
-                   or not isinstance(version, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.!+_-]*", version)
-                   for package, version in item["packages"].items()):
-                raise FixtureInputError(f"invalid fixture Python package declaration: {name}")
-            package_artifacts = item.get("package_artifacts")
-            if (not isinstance(package_artifacts, dict) or set(package_artifacts) != set(item["packages"])
-                    or set(package_artifacts.values()) != set(artifacts)):
-                raise FixtureInputError(f"fixture Python package artifacts are incomplete: {name}")
-            for key in ("wheelhouse",):
-                value = item.get(key)
-                if not isinstance(value, str) or not value:
-                    raise FixtureInputError(f"missing fixture Python {key}: {name}")
-                require_relative(value)
-            if not isinstance(item.get("definition_files"), list) or not item["definition_files"]:
-                raise FixtureInputError(f"fixture Python environment lacks definition custody: {name}")
+            versions = item.get("python_versions", {})
+            if not isinstance(versions, dict) or item.get("python_version") in versions:
+                raise FixtureInputError(f"invalid fixture Python alternatives: {name}")
+            for version in (None, *versions):
+                validate_python_recipe(name, python_recipe(name, item, version), lock["artifacts"])
     return lock
 
 
 def resolve_inputs(
-    source: Mapping[str, Any], platform: str, *, consumer: str = "all"
+    source: Mapping[str, Any], platform: str, *, consumer: str = "all", oss_sdk_python: str | None = None
 ) -> dict[str, Any]:
     target = normalize_platform(platform)
     # Select variant facts before walking recipe dependencies. Missing variants
@@ -195,6 +225,9 @@ def resolve_inputs(
                 **{key: value for key, value in declaration.items() if key != "variants"},
                 **(variant or {}), "platform": target,
             }
+            if kind == "python_environments" and variant is not None:
+                requested = oss_sdk_python if name == "oss-sdk" else None
+                potential[kind][name] = python_recipe(name, potential[kind][name], requested)
     names = selected_input_names(potential, consumer)
     effective: dict[str, Any] = {"schema": 1, "platform": target}
     for kind, selected in names.items():
@@ -208,9 +241,10 @@ def resolve_inputs(
 
 
 def load_inputs(
-    path: Path, *, platform: str | None = None, consumer: str = "all"
+    path: Path, *, platform: str | None = None, consumer: str = "all", oss_sdk_python: str | None = None
 ) -> dict[str, Any]:
-    return resolve_inputs(read_recommendations(path), platform or native_platform(), consumer=consumer)
+    return resolve_inputs(read_recommendations(path), platform or native_platform(),
+                          consumer=consumer, oss_sdk_python=oss_sdk_python)
 
 
 # A consumer declares its runtime roots; build dependencies come from the lock.
