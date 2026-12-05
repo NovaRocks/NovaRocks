@@ -5,6 +5,6 @@
     {"paths": ["idl/novarocks/**", "novarocks/types/**", "novarocks/spi/**", "novarocks/constant-contract/**", "novarocks/execution-contract/**", "novarocks/scalar/expression-types/**", "novarocks/coordination/types/**", "novarocks/*-codec/**", "novarocks/rpc/proto/**"], "action": "broad", "reason": "Shared vocabulary and wire contracts have no bounded blast radius."},
     {"paths": ["docs/**", "README*", "NOTICE", "LICENSE", ".agents/**", ".claude/**", "AGENTS.md", "CLAUDE.md", "novarocks-fe.example/**", "novarocks-be.example/**"], "action": "documentation", "reason": "Documentation, agent guides, workflow text and the deployable role examples use owner review; executable stages still follow their declarations."},
     {"paths": ["tests/sql/correctness/README.md", "tests/functional-catalog/README.md"], "action": "documentation", "reason": "Generated functional catalog and SQL suite map. The native declarations and functional-catalog-map.py --check own consistency."},
-    {"paths": ["tools/ci/**", "docker/**", ".github/**"], "action": "declared", "reason": "Repository tooling uses declared stage, SQL and System domains."}
+    {"paths": ["tools/ci/**", "docker/**", ".github/**"], "action": "declared", "reason": "Repository tooling uses declared Workspace stage domains."}
   ]
 }

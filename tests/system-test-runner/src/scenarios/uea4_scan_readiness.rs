@@ -849,7 +849,7 @@ impl Scenario for ScanProducerReadiness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_scan_readiness",
             self.name(),
             self.is_explicit_stage(),
@@ -862,6 +862,10 @@ impl Scenario for ScanProducerReadiness {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -1106,7 +1110,7 @@ impl Scenario for ScanProducerCancel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_scan_readiness",
             self.name(),
             self.is_explicit_stage(),
@@ -1119,6 +1123,10 @@ impl Scenario for ScanProducerCancel {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {

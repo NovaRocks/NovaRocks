@@ -17,14 +17,6 @@
 
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
-
-[impact]
-paths = ["novarocks/sql/planner/src/optimizer/**"]
-
-[reuse]
-scope = "suite"
-initial_state = "isolated"
-basis = "The SQL runner starts and shuts down a private REST Catalog and MinIO for this suite; its Server and fixture lifecycle is recorded."
 env_inputs = []
 
 [functional]

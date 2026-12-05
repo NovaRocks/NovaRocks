@@ -41,19 +41,7 @@ impl Scenario for CatalogManifestPages {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_module("backend_membership", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/execution-contract/src/membership/catalog_manifest.rs".into(),
-            "novarocks/server/frontend/src/topology/catalog_manifest/**".into(),
-            "novarocks/server/frontend/src/topology/catalog_manifest.rs".into(),
-            "novarocks/native-adapter/src/backend_catalog_manifest.rs".into(),
-            "novarocks/proto-codec/src/catalog_manifest.rs".into(),
-            "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
-            "tests/system-test-runner/src/scenarios/rpc.rs".into(),
-        ]);
-        declaration.basis = Some("Fresh role configuration and isolated Hadoop warehouse");
-        declaration
+        super::declarations::for_container("backend_membership", self.name(), true)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {

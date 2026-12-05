@@ -1096,20 +1096,11 @@ impl Scenario for DistributedWriterConcurrentProgress {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "distributed_writer",
             self.name(),
             self.is_explicit_stage(),
-        );
-        declaration.impact.paths.extend([
-            "novarocks/resource/workload-control/**".into(),
-            "novarocks/result/types/**".into(),
-            "novarocks/type-contract/**".into(),
-            "novarocks-server/**".into(),
-            "tests/system-test-runner/src/scenarios/writer_statement_actor.rs".into(),
-            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs".into(),
-        ]);
-        declaration
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -1356,16 +1347,11 @@ impl Scenario for DistributedWriterDataflow {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "distributed_writer",
             self.name(),
             self.is_explicit_stage(),
-        );
-        declaration.impact.paths.extend([
-            "novarocks/native-adapter/src/metrics_encoding.rs".into(),
-            "tests/system-test-runner/src/scenarios/distributed_writer/**".into(),
-        ]);
-        declaration
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -1589,7 +1575,7 @@ impl Scenario for DistributedStatisticsDataflow {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "distributed_writer",
             self.name(),
             self.is_explicit_stage(),
@@ -2212,7 +2198,7 @@ impl Scenario for DistributedWriterRowLevel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "distributed_writer",
             self.name(),
             self.is_explicit_stage(),
@@ -2936,7 +2922,7 @@ impl Scenario for DistributedWriterFaults {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "distributed_writer",
             self.name(),
             self.is_explicit_stage(),

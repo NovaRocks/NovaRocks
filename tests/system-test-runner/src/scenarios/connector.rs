@@ -179,7 +179,7 @@ impl Scenario for Uea5dMultiSplitDop {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -343,7 +343,7 @@ impl Scenario for TypedReadData {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -515,7 +515,7 @@ impl Scenario for DistributedReaderCancel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -652,7 +652,7 @@ impl Scenario for DistributedReaderKillConnection {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -791,7 +791,7 @@ impl Scenario for CatalogReadyLifecycle {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -1232,7 +1232,7 @@ impl Scenario for CatalogReadWriteRuntime {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -1397,7 +1397,7 @@ impl Scenario for VendedRestReadWritePem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -1634,7 +1634,7 @@ impl Scenario for VendedRestWriteOutcomePem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -1935,7 +1935,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -2263,7 +2263,7 @@ impl Scenario for VendedRestRefreshPem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -2746,7 +2746,7 @@ impl Scenario for VendedCredentialFaultPem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -3337,7 +3337,7 @@ impl Scenario for CatalogFeRestartCache {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -3555,7 +3555,7 @@ impl Scenario for StaticCredentialGeneration {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -3617,7 +3617,7 @@ impl Scenario for AccessDomainCacheIsolation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -4173,7 +4173,7 @@ impl Scenario for StaticPageIndexDefaults {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("connector", self.name(), true)
+        crate::scenarios::declarations::for_container("connector", self.name(), true)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -4411,7 +4411,7 @@ impl Scenario for PredicatePageIndexPruning {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),
@@ -4500,7 +4500,7 @@ impl Scenario for CatalogVersionDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "connector",
             self.name(),
             self.is_explicit_stage(),

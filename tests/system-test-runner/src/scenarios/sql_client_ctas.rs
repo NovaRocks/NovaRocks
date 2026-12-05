@@ -50,11 +50,15 @@ impl Scenario for SharedCtasCount {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("sql_client_ctas", self.name(), true)
+        super::declarations::for_member("sql_client_ctas", self.name(), true)
     }
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {

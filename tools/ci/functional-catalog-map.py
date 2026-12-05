@@ -69,7 +69,7 @@ def collect_members(features, suites, scenarios):
     members = {feature_id: {group: [] for group in groups} for feature_id in features}
     seen = set()
 
-    def add(side, member_id, declaration):
+    def add(side, member_id, declaration, paused_reason):
         if member_id in seen:
             raise ValueError(f'duplicate native member: {member_id}')
         seen.add(member_id)
@@ -81,18 +81,31 @@ def collect_members(features, suites, scenarios):
             for feature_id in ids:
                 if feature_id not in members:
                     raise ValueError(f'unknown feature {feature_id!r} for {member_id}')
-                members[feature_id][f'{side} {group}'].append(member_id)
+                members[feature_id][f'{side} {group}'].append((member_id, paused_reason))
 
     for suite in suites:
+        if 'reuse' in suite or 'impact' in suite:
+            raise ValueError('obsolete SQL declarations: rebuild the SQL runner')
         for case in suite['cases']:
             member_id = f"sql-case:{suite['name']}/{case['case']}"
-            add('SQL', member_id, case['features'])
+            require_owned_inputs(member_id, case)
+            add('SQL', member_id, case['features'], suite.get('disabled_reason'))
     for scenario in scenarios:
-        add('System', f"system-scenario:{scenario['name']}", scenario['features'])
+        member_id = f"system-scenario:{scenario['name']}"
+        if {'impact', 'basis', 'initial_state'} & scenario.get('declaration', {}).keys():
+            raise ValueError('obsolete System declarations: rebuild the System runner')
+        require_owned_inputs(member_id, scenario)
+        add('System', member_id, scenario['features'], scenario.get('paused_reason'))
     unused = sorted(feature_id for feature_id, by_group in members.items() if not any(by_group.values()))
     if unused:
         raise ValueError('features with no SQL or System members: ' + ', '.join(unused))
     return members
+
+
+def require_owned_inputs(member_id, member):
+    inputs = member.get('owned_inputs')
+    if not isinstance(inputs, list) or not inputs:
+        raise ValueError(f'missing native owned_inputs for {member_id}')
 
 
 def table_escape(text):
@@ -100,8 +113,8 @@ def table_escape(text):
 
 
 def render_sql_table(suites, features):
-    rows = ['| Suite | Default primary feature | Tier and prerequisites | Reuse scope and initial state |',
-            '|---|---|---|---|']
+    rows = ['| Suite | Default primary feature | Tier and prerequisites |',
+            '|---|---|---|']
     seen = set()
     for suite in sorted(suites, key=lambda value: value['name']):
         name = suite['name']
@@ -119,11 +132,9 @@ def render_sql_table(suites, features):
             requirements.append(heavy['reason'] + ': ' + heavy['detail'])
         if suite.get('disabled_reason'):
             requirements.append('DISABLED: ' + suite['disabled_reason'])
-        reuse = suite['reuse']
-        state = reuse['scope'] + '; ' + (reuse.get('initial_state') or 'undeclared')
-        rows.append('| `{}` | {} | {} | {} |'.format(
+        rows.append('| `{}` | {} | {} |'.format(
             table_escape(name), f'`{primary}`' if primary is not None else '—',
-            '<br>'.join(map(table_escape, requirements)), table_escape(state)))
+            '<br>'.join(map(table_escape, requirements))))
     return '\n'.join(rows)
 
 
@@ -136,7 +147,11 @@ def render_functional_catalog(features, members):
         for group, identities in members[feature_id].items():
             if identities:
                 lines.extend([f'**{group}**', ''])
-                lines.extend(f'- `{identity}`' for identity in sorted(identities))
+                for identity, paused_reason in sorted(identities):
+                    row = f'- `{identity}`'
+                    if paused_reason:
+                        row += ' (paused: ' + paused_reason.replace('\n', ' ') + ')'
+                    lines.append(row)
                 lines.append('')
     return '\n'.join(lines).rstrip()
 

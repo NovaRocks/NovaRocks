@@ -43,7 +43,7 @@ impl Scenario for AggregateResetColdRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), true)
+        crate::scenarios::declarations::for_member("mv_recovery", self.name(), true)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {

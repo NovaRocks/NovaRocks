@@ -30,19 +30,6 @@ iceberg_rest_mv_target_catalog = [
     { schema = "default", view = "mv_bad_${uuid0}", operation = "create-materialized-view" },
 ]
 
-[impact]
-paths = [
-    "novarocks/connector/iceberg/**",
-    "novarocks/server/frontend/src/catalog_application/query_catalog/**",
-    "novarocks/server/frontend/src/catalog_application/query_bindings.rs",
-    "novarocks/server/frontend/src/query_execution/dml/ctas.rs",
-    "tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "iceberg.dml"
 

@@ -98,7 +98,7 @@ impl Scenario for LiveBackendPartition {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -501,7 +501,7 @@ impl Scenario for DistributedBaseline {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -571,7 +571,7 @@ impl Scenario for ClientAbandonment {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -691,7 +691,7 @@ impl Scenario for QueryTimeout {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -813,7 +813,7 @@ impl Scenario for NoEffectReadAfterBackendExit {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -1058,7 +1058,7 @@ impl Scenario for Nid2CreateRejected {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -1150,7 +1150,7 @@ impl Scenario for Nid2CreateReceiptForeignTask {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -1244,7 +1244,7 @@ impl Scenario for Nid2ForeignStatusProcess {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),

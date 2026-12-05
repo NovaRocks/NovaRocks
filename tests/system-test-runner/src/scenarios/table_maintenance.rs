@@ -46,7 +46,7 @@ impl Scenario for OptimizeTargetReplacement {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "table_maintenance",
             self.name(),
             self.is_explicit_stage(),

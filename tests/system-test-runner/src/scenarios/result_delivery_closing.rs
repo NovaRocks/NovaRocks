@@ -52,7 +52,7 @@ impl Scenario for Closing {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module(
+        super::declarations::for_container(
             "result_delivery_closing",
             self.name(),
             self.is_explicit_stage(),

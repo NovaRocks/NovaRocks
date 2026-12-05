@@ -1,10 +1,12 @@
 use anyhow::{Context, Result, bail};
+use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope, rejected};
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessCluster, CrossProcessConfigOverlay,
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
     PrelaunchConfigCheck, RpcTrustFixture, TestClusterOwner,
 };
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -18,7 +20,7 @@ pub trait Scenario: Send + Sync {
 
     fn features(&self) -> ScenarioFeatures;
 
-    /// Owner-declared impact and initial-state facts; absent contracts disable reuse.
+    /// Native input and execution declarations published by the scenario owner.
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::default()
     }
@@ -27,6 +29,29 @@ pub trait Scenario: Send + Sync {
     /// process. Scenarios with special profiles fail here.
     fn validate_runner_inputs(&self, _launch_profile: LaunchProfile) -> Result<()> {
         Ok(())
+    }
+
+    /// A profile fixed by this scenario's assertions or fixture. Unrestricted
+    /// scenarios use the caller's ordinary launch profile.
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        None
+    }
+
+    /// Check fixed external inputs without acquiring a resource or spawning a
+    /// program. Ordinary launch remains responsible for I/O and ownership.
+    fn check_static_run_inputs(
+        &self,
+        _cluster_size: usize,
+        _budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// A scenario may opt into the managed-runtime scope only when every
+    /// application process is registered by the harness and all other
+    /// effects are confined to the invocation's disposable local runtime.
+    fn managed_runtime_only(&self) -> bool {
+        false
     }
 
     /// Explicit stages with external fixtures
@@ -111,16 +136,47 @@ impl ScenarioFeatures {
 pub struct ScenarioDeclaration {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reference_inputs: Vec<ReferenceInput>,
-    pub impact: ScenarioImpact,
+    #[serde(skip_serializing)]
+    pub owned_inputs: Vec<OwnedInput>,
     pub env_inputs: Vec<ScenarioEnvironmentInput>,
-    pub initial_state: Option<&'static str>,
-    pub basis: Option<&'static str>,
     pub heavy: Option<ScenarioHeavyReason>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct ScenarioImpact {
-    pub paths: Vec<String>,
+pub(crate) fn definition_input(file: &str, kind: InputKind) -> OwnedInput {
+    const PACKAGE: &str = "tests/system-test-runner/";
+    let file = file.replace('\\', "/");
+    // Cargo normally emits a workspace-relative location. Package-relative
+    // and absolute locations can also be emitted by direct or remapped builds.
+    let relative = file
+        .strip_prefix(PACKAGE)
+        .or_else(|| {
+            file.split_once("/tests/system-test-runner/")
+                .map(|(_, path)| path)
+        })
+        .unwrap_or(&file);
+    assert!(
+        relative.starts_with("src/scenarios/"),
+        "scenario definition location is outside the System scenario source directory: {file}"
+    );
+    OwnedInput {
+        path: format!("{PACKAGE}{relative}"),
+        kind,
+    }
+}
+
+pub(crate) fn supplied_rest_publication(budget: &RunBudget) -> Result<(PathBuf, RunStorageScope)> {
+    let path = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            rejected(anyhow::anyhow!(
+                "missing generated REST fixture publication"
+            ))
+        })?
+        .canonicalize()
+        .context("resolve generated REST fixture publication")?;
+    anyhow::ensure!(path.is_file(), "REST fixture publication is not a file");
+    let storage = RunStorageScope::from_publication(&path, budget)?;
+    Ok((path, storage))
 }
 
 #[derive(Clone, Debug, Serialize)]

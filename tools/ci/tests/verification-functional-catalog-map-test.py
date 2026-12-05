@@ -40,16 +40,17 @@ def suite(name, cases, primary=None):
         'functional': {'primary': primary},
         'tier': 'admission',
         'explicit_only': False,
-        'reuse': {'scope': 'case', 'initial_state': 'isolated'},
     }
 
 
 def case(name, primary, *secondary):
-    return {'case': name, 'features': {'primary': primary, 'secondary': list(secondary)}}
+    return {'case': name, 'features': {'primary': primary, 'secondary': list(secondary)},
+            'owned_inputs': [{'path': f'sql/{name}.sql', 'kind': 'member'}]}
 
 
 def scenario(name, primary, *secondary):
-    return {'name': name, 'features': {'primary': primary, 'secondary': list(secondary)}}
+    return {'name': name, 'features': {'primary': primary, 'secondary': list(secondary)},
+            'owned_inputs': [{'path': f'scenarios/{name}.rs', 'kind': 'member'}]}
 
 
 class FunctionalCatalogMapTest(unittest.TestCase):
@@ -107,9 +108,35 @@ class FunctionalCatalogMapTest(unittest.TestCase):
         self.assertIn('**System primary**\n\n- `system-scenario:query/limit`', functional)
         self.assertIn('Use this for CTE consumers.', functional)
         self.assertIn('system-scenario:lifecycle/replacement', functional)
-        self.assertIn('| `relation` | `limit` | admission | case; isolated |', sql)
-        self.assertIn('| `mixed` | — | admission | case; isolated |', sql)
+        self.assertIn('| `relation` | `limit` | admission |', sql)
+        self.assertIn('| `mixed` | — | admission |', sql)
+        self.assertNotIn('Reuse scope', sql)
         self.generate('--check')
+
+    def test_preserves_paused_reasons_and_execution_prerequisites(self):
+        self.suites[0].update(tier='full', explicit_only=True, disabled_reason='unsupported input',
+                              heavy={'reason': 'fixture', 'detail': 'requires a prepared dataset'})
+        self.scenarios[0]['paused_reason'] = 'unavailable reference'
+        self.save_inputs()
+        self.generate()
+        functional, sql = self.contents()
+        self.assertIn('`sql-case:relation/offset` (paused: unsupported input)', functional)
+        self.assertIn('`system-scenario:lifecycle/replacement` (paused: unavailable reference)', functional)
+        self.assertIn('full<br>fixture: requires a prepared dataset<br>DISABLED: unsupported input', sql)
+        self.generate('--check')
+
+    def test_rejects_old_projection_without_writing(self):
+        previous = self.contents()
+        self.suites[0]['reuse'] = {'scope': 'case'}
+        self.save_inputs()
+        with self.assertRaisesRegex(ValueError, 'obsolete SQL declarations'):
+            self.generate()
+        del self.suites[0]['reuse']
+        self.scenarios[0]['declaration'] = {'initial_state': 'isolated'}
+        self.save_inputs()
+        with self.assertRaisesRegex(ValueError, 'obsolete System declarations'):
+            self.generate()
+        self.assertEqual(previous, self.contents())
 
     def test_reports_all_unused_features_before_writing(self):
         previous = self.contents()
@@ -141,6 +168,15 @@ class FunctionalCatalogMapTest(unittest.TestCase):
         self.assertEqual(expected, self.contents())
         self.generate('--check')
 
+    def test_refresh_preserves_prose_around_generated_blocks(self):
+        for path in (self.functional_readme, self.sql_readme):
+            path.write_text(path.read_text() + '\n## Manual instructions\n')
+        self.generate()
+        for text in self.contents():
+            self.assertTrue(text.startswith('# '))
+            self.assertTrue(text.endswith('\n\n## Manual instructions\n'))
+        self.generate('--check')
+
     def test_stale_check_and_failed_prepared_list_do_not_update_sections(self):
         previous = self.contents()
         with self.assertRaisesRegex(ValueError, 'stale generated sections'):
@@ -164,12 +200,20 @@ class FunctionalCatalogMapTest(unittest.TestCase):
         ])
         self.assertEqual(previous, self.contents())
 
-    def test_feature_filtered_input_is_rejected(self):
-        document = json.loads(self.sql_json.read_text())
-        document['selection'] = {'features': ['limit']}
-        self.sql_json.write_text(json.dumps(document))
-        with self.assertRaisesRegex(ValueError, 'unfiltered --list-declarations'):
-            self.generate()
+    def test_filtered_inputs_are_rejected(self):
+        selections = [(self.sql_json, {'features': ['limit']}),
+                      (self.system_json, {'explicit_members': ['system-scenario:query/limit']})]
+        for path, selection in selections:
+            with self.subTest(path=path):
+                original = path.read_text()
+                document = json.loads(original)
+                document['selection'] = selection
+                path.write_text(json.dumps(document))
+                try:
+                    with self.assertRaisesRegex(ValueError, 'unfiltered --list-declarations'):
+                        self.generate()
+                finally:
+                    path.write_text(original)
 
 
 if __name__ == '__main__':

@@ -25,11 +25,9 @@ from verification.scope import default_scope, required_scopes
 
 
 class Scopes(unittest.TestCase):
-    def test_case_scope_requires_state_contract(self):
+    def test_formal_sql_is_grouped_by_suite(self):
         unit = UnitKey('sql-case', 's/a')
         self.assertEqual(default_scope(unit), 'sql-suite:s')
-        self.assertEqual(default_scope(unit, {'scope': 'case'}), 'sql-suite:s')
-        self.assertEqual(default_scope(unit, {'scope': 'case', 'initial_state': 'reset'}), 'sql-case:s/a')
 
     def test_layer_membership_is_declaration_driven(self):
         regular = Scope('stage:fmt', ('stage:fmt',))

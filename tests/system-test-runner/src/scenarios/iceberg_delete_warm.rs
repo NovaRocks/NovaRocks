@@ -82,7 +82,7 @@ impl Scenario for IcebergDeleteWarmConcurrent {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "iceberg_delete_warm",
             self.name(),
             self.is_explicit_stage(),

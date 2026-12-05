@@ -36,10 +36,11 @@ impl RunnerConfig {
                 base_config_path.display()
             );
         }
-        let artifact_root = cli
-            .artifact_root
-            .clone()
-            .context("--artifact-root is required when running scenarios")?;
+        let artifact_root = match &cli.artifact_root {
+            Some(path) => path.clone(),
+            None if cli.check_run_inputs => PathBuf::new(),
+            None => bail!("--artifact-root is required when running scenarios"),
+        };
         Ok(Self {
             reference: Default::default(),
             build,

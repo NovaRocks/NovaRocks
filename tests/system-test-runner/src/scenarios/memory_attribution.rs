@@ -58,7 +58,7 @@ impl Scenario for ObservationFamilies {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "memory_attribution",
             self.name(),
             self.is_explicit_stage(),

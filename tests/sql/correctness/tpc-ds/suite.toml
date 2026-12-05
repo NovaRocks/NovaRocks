@@ -6,12 +6,5 @@ heavy = { reason = "dataset", detail = "Requires a READY scale 1GB TPC-DS datase
 dataset = "tpc-ds"
 scale = "1GB"
 
-[impact]
-paths = ["novarocks/sql/planner/**", "novarocks/sql/testkit/**", "novarocks/execution/kernel/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "workload-query"

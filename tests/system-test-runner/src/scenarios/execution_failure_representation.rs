@@ -68,7 +68,7 @@ impl Scenario for RepresentationRecoveryPolicy {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module(
+        super::declarations::for_container(
             "execution_failure_representation",
             self.name(),
             self.is_explicit_stage(),

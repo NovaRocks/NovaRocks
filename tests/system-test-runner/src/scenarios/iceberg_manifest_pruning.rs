@@ -228,7 +228,7 @@ impl Scenario for IcebergManifestPruning {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration =
-            super::declarations::for_module("iceberg_manifest_pruning", self.name(), true);
+            super::declarations::for_member("iceberg_manifest_pruning", self.name(), true);
         declaration.reference_inputs = self.reference_inputs().to_vec();
         declaration
             .env_inputs
@@ -238,9 +238,7 @@ impl Scenario for IcebergManifestPruning {
                     kind: "value",
                 }
             }));
-        declaration.basis = Some(
-            "Independent Iceberg writers publish fixed snapshots in a fresh private REST catalog. The actual FE split-open phase is isolated from statistics reads.",
-        );
+
         declaration
     }
 
@@ -254,6 +252,10 @@ impl Scenario for IcebergManifestPruning {
 
     fn reference_inputs(&self) -> &'static [ReferenceInput] {
         &[ReferenceInput::TrinoImage]
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {

@@ -21,6 +21,7 @@ coverage gaps. A complete execution domain does not require a complete batch.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -91,8 +92,8 @@ def scope_index(declarations):
     return result
 
 
-def _scope_for(unit, declarations, declaration=None):
-    return declarations.get(unit) or default_scope(unit, declaration)
+def _scope_for(unit, declarations):
+    return declarations.get(unit) or default_scope(unit)
 
 
 def resource_cleanup(resources):
@@ -238,6 +239,33 @@ def sql_obligation(run, case, suite=None):
     return True
 
 
+def _sql_functional_batches(run, records, invocation):
+    """Check the actual batch plan and entry facts against the frozen owners."""
+    expected = {}
+    for row in invocation["batch_requirements"]:
+        for case in row["cases"]:
+            expected[f"sql-case:{row['suite']}/{case}"] = (row["profile"], row["fixture"])
+    batches = run.get("selection", {}).get("batches", [])
+    actual = {}
+    for batch in batches:
+        for member in batch["members"]:
+            if member in actual:
+                return False
+            actual[member] = (batch["profile"], batch["fixture"])
+    if set(actual) != set(expected) or set(actual) != set(invocation["units"]):
+        return False
+    for member, (profile, fixture) in expected.items():
+        effective_profile, effective_fixture = actual[member]
+        if profile != effective_profile:
+            return False
+        if fixture == "private-rest-on-minio":
+            if effective_fixture not in {"shared-rest", "private-rest"}:
+                return False
+        elif fixture != effective_fixture:
+            return False
+    return [record["planned"] for record in records if record.get("kind") == "batch_start"] == batches
+
+
 def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None):
     """Return (observations, errors), preserving selected but unexecuted cases."""
     declarations = scope_index(declarations)
@@ -290,7 +318,6 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
             errors.append("invalid SQL suite selection")
             continue
         name = suite["suite"]
-        declaration = suite.get("declaration") or {}
         batch_records = [value for value in records if value.get("batch") == selection.get("batch")]
         cleanup = "violation" if scratch_cleanup == "failed" else sql_cleanup(batch_records)
         if invocation is not None and invocation.get("materials", {}).get("external_fixture"):
@@ -326,7 +353,7 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                                      and value.get("reason") not in {"suite_init_failed", "load_failed"}
                                      and failure.get("class") != "load")
                 complete = bool(end and selected["case"] in end.get("executed_cases", []) and actually_executed)
-                observations.append(Observation(unit, _scope_for(unit, declarations, declaration), attempt_id,
+                observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
                     (invocation["invocation_id"] + ":" if invocation else "") + lifecycle,
                     run_id, status, complete and schema_ok and not errors,
                     actually_executed, scope_cleanup,
@@ -345,6 +372,29 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                 {"reason": "selection was not reached", "raw": records}))
     # Fixture startup may fail before selection. The caller's saved selection
     # still defines required units; no phantom execution is invented here.
+    if invocation is not None and invocation.get("kind") == "functional-sql":
+        end = records[-1] if records and records[-1].get("kind") == "end" else {}
+        code = invocation.get("exit", {}).get("code")
+        expected = {UnitKey.parse(unit) for unit in invocation.get("units", [])}
+        if any(obs.unit not in expected for obs in observations):
+            errors.append("SQL results contain a member outside the frozen invocation")
+        complete = bool(end and end.get("completed") is True
+                        and type(code) is int and end.get("exit_code") == code and not errors)
+        if complete and code == 0 and not _sql_functional_batches(run, records, invocation):
+            errors.append("completed SQL invocation does not match the frozen native batches")
+        for obs in observations:
+            if obs.scope == "functional:sql":
+                obs.lifecycle = invocation["invocation_id"]
+            obs.detail.update(invocation=invocation, side_terminal=complete,
+                              side_passed=complete and code == 0 and not errors,
+                              budget={"request": run.get("fixture_budget_request"),
+                                      "effective": run.get("fixture_run")})
+        seen = {obs.unit for obs in observations}
+        for unit in sorted(expected - seen):
+            observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
+                invocation["invocation_id"], run_id, "not_run", False, False, "unknown",
+                "invalid", None, str(path), {"invocation": invocation, "side_terminal": complete,
+                    "reason": "member was not accounted for by a native batch"}))
     return observations, errors
 
 
@@ -456,6 +506,157 @@ def read_rust(root, attempt_id, declarations=(), *, run_id=None, preparation=Non
     return observations, errors
 
 
+def _system_process_owner(path, journal, invocation):
+    materials = invocation["materials"]
+    owner_facts = {}
+    for key in ("process_exit", "process_cleanup"):
+        if key in materials and journal.get(key) == materials[key]:
+            owner_facts[key] = _owned_material(path.parent, materials[key], path.parent.parent)
+    exited, cleanup = False, "unknown"
+    try:
+        native = json.loads(owner_facts["process_exit"].read_text())
+        waited = native.get("wait_status")
+        code = native.get("returncode")
+        exited = (native.get("argv") == invocation.get("native_argv")
+                  and type(waited) is int and type(code) is int
+                  and (os.WIFEXITED(waited) or os.WIFSIGNALED(waited))
+                  and os.waitstatus_to_exitcode(waited) == code
+                  and invocation.get("exit", {}).get("code") in {None, code}
+                  and bool(native.get("finished_at")))
+        if not exited:
+            return False, "unknown", owner_facts
+        summary = read_json(owner_facts["process_cleanup"])
+        if (summary.get("registration_closed") is True and summary.get("complete") is True
+                and summary.get("errors") == [] and summary.get("late_registrations") == []):
+            if summary.get("ok") is True:
+                cleanup = "ok"
+            elif summary.get("records") and all(
+                row.get("complete") is True
+                and row.get("final", {}).get("cleanup_complete") is True
+                and (not row.get("violations") or (
+                    row["violations"] == ["payload owner was lost"]
+                    and row["final"].get("owner_lost") is True
+                    and not row["final"].get("errors")))
+                for row in summary["records"]
+            ):
+                # The original monitor saw the caller disappear and still
+                # accounted for every registered managed process.
+                cleanup = "owner_lost_reaped"
+            else:
+                cleanup = "violation"
+    except (KeyError, OSError, ValueError):
+        pass
+    return exited, cleanup, owner_facts
+
+
+def _system_managed_only(artifact, row):
+    if row.get("resource_scope") != "managed-runtime" or row.get("fixture_registrations") != []:
+        return False
+    registration = _owned_material(artifact.parent, row["registrations"], artifact.parent)
+    try:
+        return not any(registration.iterdir())
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def read_functional_system(path, invocation, declarations):
+    attempt_id = invocation["attempt_id"]
+    run_id = invocation["run_id"]
+    invocation_id = invocation["invocation_id"]
+    units = {UnitKey.parse(value) for value in invocation["units"]}
+    exit_code = invocation.get("exit", {}).get("code")
+    exited = type(exit_code) is int and "ended_at" in invocation
+    artifact = _owned_material(
+        path.parent, invocation["materials"]["system_invocation"], path.parent.parent)
+    errors = []
+    try:
+        journal = read_json(artifact)
+    except MaterialError as error:
+        errors.append(str(error))
+        journal = {}
+    expected = {key: invocation[key] for key in ("run_id", "attempt_id", "invocation_id")}
+    if journal and journal.get("verification_run") != expected:
+        raise MaterialError("System journal belongs to another invocation: " + str(artifact))
+    witnessed_exit, process_cleanup, process_refs = _system_process_owner(path, journal, invocation)
+    rows = {}
+    for row in journal.get("members", []):
+        unit = UnitKey.parse(row["id"])
+        if (unit not in units or unit in rows or row.get("name") != unit.id
+                or row.get("state") not in {"not-started", "started", "finished"}):
+            raise MaterialError("invalid member in System invocation journal: " + str(artifact))
+        rows[unit] = row
+    if journal and rows.keys() != units:
+        raise MaterialError("System journal members differ from frozen selection: " + str(artifact))
+    status = journal.get("status")
+    terminal = exited and status in {"passed", "failed"}
+    batch_plan_matches = journal.get("batches") == invocation["batch_requirements"]
+    if status == "passed" and not batch_plan_matches:
+        errors.append("completed System invocation does not match the frozen native batches")
+    dispatch_complete = all(row.get("state") == "finished" and row.get("dispatch") == "passed"
+                            for row in rows.values())
+    if status == "passed" and not dispatch_complete:
+        errors.append("completed System invocation contains unsettled members")
+    side_passed = (terminal and status == "passed" and exit_code == 0 and batch_plan_matches
+                   and dispatch_complete and witnessed_exit and process_cleanup == "ok")
+    observations = []
+    for unit in sorted(units):
+        row = rows.get(unit, {})
+        state = row.get("state")
+        details = {"journal": str(artifact), "member": row,
+                   "invocation_exited": exited or witnessed_exit, "side_terminal": terminal,
+                   "side_passed": side_passed, "budget": journal.get("budget"),
+                   "process_cleanup": process_cleanup,
+                   "process_owner_refs": {key: str(value) for key, value in process_refs.items()}}
+        cleanup = "unknown"
+        result, settled, evidence = "not_run", False, None
+        material = {}
+        if state in {"started", "finished"}:
+            for key in ("evidence", "teardown"):
+                material[key] = str(_owned_material(artifact.parent, row[key], artifact.parent))
+            material["monitors"] = [str(_owned_material(artifact.parent, ref, artifact.parent))
+                                    for ref in row.get("monitors", [])]
+            try:
+                evidence = read_json(material["evidence"], 5, "schema_version")
+                if evidence.get("scenario") != unit.id:
+                    raise MaterialError("System material identifies a different scenario")
+                result = {"passed": "pass", "failed": "fail"}.get(evidence.get("outcome"), "unknown")
+            except MaterialError as error:
+                if state == "finished":
+                    errors.append(str(error))
+                result = "unknown"
+            try:
+                teardown = read_json(material["teardown"])
+                monitor_facts = [read_monitor_cleanup(ref) for ref in material["monitors"]]
+                if not monitor_facts and witnessed_exit and process_cleanup == "ok":
+                    monitor_facts = ["ok"]
+                cleanup = system_cleanup(teardown, monitor_facts)
+                settled = state == "finished" and evidence is not None
+            except MaterialError as error:
+                if state == "finished":
+                    errors.append(str(error))
+            if state == "started" and cleanup == "unknown" and witnessed_exit and (
+                    _system_managed_only(artifact, row)
+                    and process_cleanup in {"ok", "owner_lost_reaped"}):
+                cleanup = "ok"
+            elif process_cleanup == "violation" and cleanup != "violation":
+                cleanup = "violation"
+        elif state == "not-started" and (exited or witnessed_exit):
+            # The journal precedes the first effect of each member. A witnessed
+            # runner exit closes the dispatch boundary for the unstarted tail.
+            cleanup = "ok"
+        elif invocation.get("execution", {}).get("started") is False:
+            cleanup = "ok"
+        details.update(invocation=dict(invocation, materials=material), evidence=evidence)
+        observations.append(Observation(
+            unit, _scope_for(unit, declarations), attempt_id, invocation_id, run_id,
+            result, settled, settled, cleanup,
+            "canonical" if evidence and platform_recorded(invocation.get("platform")) else "diagnostic",
+            None, material.get("evidence", str(artifact)), details))
+    return observations, errors
+
+
 def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparation=None):
     declarations = scope_index(declarations)
     path = Path(path)
@@ -470,16 +671,26 @@ def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparati
             or (run_id is not None and run_id != native_run)):
         raise MaterialError("invocation belongs to another run or attempt: " + str(path))
     kind = invocation.get("kind")
-    if kind not in {"sql-suite", "system-scenario", "stage"}:
+    if kind not in {"sql-suite", "system-scenario", "stage", "functional-sql", "functional-system"}:
         return [], ["unsupported invocation kind"]
     complete = isinstance(invocation.get("exit", {}).get("code"), int) and "ended_at" in invocation
-    if kind == "sql-suite":
+    if kind == "functional-system":
+        return read_functional_system(path, invocation, declarations)
+    if kind in {"functional-sql", "sql-suite"}:
         ref = invocation.get("materials", {}).get("sql_results")
         if ref:
             output = _owned_material(path.parent, ref, path.parent.parent)
             if output.is_file():
                 return read_sql(output, attempt_id, declarations, invocation, run_id=native_run)
     units = [UnitKey.parse(value) for value in invocation.get("units", [])]
+    if kind == "functional-sql":
+        never_started = invocation.get("execution", {}).get("started") is False
+        return [
+            Observation(unit, _scope_for(unit, declarations), attempt_id, invocation_id, native_run,
+                        "not_run", False, False, "ok" if never_started else "unknown", "invalid",
+                        None, str(path), {"invocation": invocation, "reason": "native SQL results missing"})
+            for unit in units
+        ], ["native SQL results missing"]
     observations, errors = [], []
     code = invocation.get("exit", {}).get("code")
     cleanup = invocation.get("cleanup", {}).get("summary", "unknown")
@@ -519,7 +730,8 @@ def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparati
         observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
             invocation_id, native_run, result, complete and not errors, complete,
             cleanup if cleanup in {"ok", "violation", "unknown"} else "unknown",
-            "canonical" if platform_recorded(invocation.get("platform")) and kind != "sql-suite" else "diagnostic", None,
+            "canonical" if platform_recorded(invocation.get("platform"))
+            and kind not in {"functional-sql", "sql-suite"} else "diagnostic", None,
             str(path), {"invocation": invocation, "evidence": evidence}))
     if kind == "stage" and any(unit.id == "workspace nextest and doctests" for unit in units):
         index = {}

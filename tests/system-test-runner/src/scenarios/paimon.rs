@@ -116,7 +116,11 @@ impl Scenario for PaimonReadData {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "paimon",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -236,7 +240,11 @@ impl Scenario for PaimonSnapshotAndSchema {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "paimon",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -392,7 +400,11 @@ impl Scenario for PaimonMergeFilterCorrectness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "paimon",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -507,7 +519,11 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "paimon",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -605,7 +621,11 @@ impl Scenario for PaimonUnsupportedAndBinding {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "paimon",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -740,7 +760,11 @@ impl Scenario for IcebergPaimonRead {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "paimon",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {

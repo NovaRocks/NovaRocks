@@ -105,7 +105,7 @@ impl Scenario for TypedLayout {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), false)
+        crate::scenarios::declarations::for_container("query_output", self.name(), false)
     }
     fn name(&self) -> &'static str {
         "query-output/typed-layout"
@@ -1132,7 +1132,7 @@ impl Scenario for DeepWideTypes {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), true)
+        crate::scenarios::declarations::for_container("query_output", self.name(), true)
     }
 
     fn name(&self) -> &'static str {
@@ -1222,7 +1222,7 @@ impl Scenario for OrderedAggregateDepth {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), true)
+        crate::scenarios::declarations::for_container("query_output", self.name(), true)
     }
 
     fn name(&self) -> &'static str {
@@ -2070,7 +2070,7 @@ impl Scenario for SingleStatementEffects {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("query_output", self.name(), false)
+        crate::scenarios::declarations::for_container("query_output", self.name(), false)
     }
     fn name(&self) -> &'static str {
         "query-output/single-statement-and-effects"

@@ -42,7 +42,7 @@ impl Scenario for MvPendingReleaseProof {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
+        crate::scenarios::declarations::for_member("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {

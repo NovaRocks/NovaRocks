@@ -25,49 +25,5 @@ group_concat_persisted_semantics = [
     { schema = "${case_db}", view = "v_listagg" },
 ]
 
-[impact]
-paths = [
-    "novarocks/execution/local-compiler/src/lowering.rs",
-    "novarocks/execution/kernel/src/exec/hash_table/**",
-    "novarocks/execution/kernel/src/exec/operators/aggregate/**",
-    "novarocks/execution/kernel/src/exec/operators/compiled_aggregate*.rs",
-    "novarocks/scalar/functions/src/builtin/aggregate*.rs",
-    "novarocks/scalar/functions/src/aggregate*.rs",
-    "novarocks/scalar/functions/src/aggregate_*/**",
-    "novarocks/scalar/functions/src/builtin/parametric_aggregate_construction.rs",
-    "novarocks/scalar/functions/src/approx_*core.rs",
-    "novarocks/scalar/functions/src/exact_percentile_core.rs",
-    "novarocks/scalar/functions/src/bitmap_aggregate_core.rs",
-    "novarocks/scalar/functions/src/datasketches_hll.rs",
-    "novarocks/scalar/functions/src/hll*.rs",
-    "novarocks/execution/local-compiler/src/aggregate.rs",
-    "novarocks/scalar/functions/src/builtin/aggregate_*/**",
-    "novarocks/scalar/functions/src/approx_*.rs",
-    "novarocks/scalar/functions/src/exact_percentile*.rs",
-    "novarocks/scalar/functions/src/percentile_*.rs",
-    "novarocks/scalar/functions/src/bitmap*.rs",
-    "novarocks/scalar/functions/src/datasketches*.rs",
-    "novarocks/scalar/functions/src/math_numeric.rs",
-    "novarocks/scalar/functions/src/largeint.rs",
-    "novarocks/scalar/functions/src/lib.rs",
-    "novarocks/scalar/functions/src/evaluation.rs",
-    "novarocks/scalar/functions/src/kernel_input.rs",
-    "novarocks/scalar/expression-types/**",
-    "novarocks/scalar/expression/**",
-    "novarocks/scalar/functions/src/array_projection.rs",
-    "novarocks/scalar/functions/src/selected_copy.rs",
-    "novarocks/scalar/functions/src/selected_copy/guarded_nested.rs",
-    "novarocks/scalar/functions/src/arrow_result_custody.rs",
-    "novarocks/scalar/functions/src/array_backing_geometry.rs",
-    "novarocks/scalar/functions/src/source_custody_resources.rs",
-    "novarocks/sql/planner/src/optimizer/cascades_rules/push_topn_to_preagg.rs",
-    "novarocks/sql/planner/src/planner/distributed/build/contract_lowering/grouped_topn.rs",
-    "novarocks/execution/local-compiler/src/topn.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "aggregate"

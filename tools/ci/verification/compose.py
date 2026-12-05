@@ -84,6 +84,7 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
         for observation in attempt.observations:
             observed_by_scope[observation.scope].append(observation)
     for scope in scopes:
+        functional_side = scope.key.startswith("functional:")
         members = set(scope.units)
         observations = [obs for obs in observed_by_scope[scope.key] if obs.unit in members]
         quarantined = {unit: disposition.excluded(unit) for unit in scope.units if disposition.excluded(unit)}
@@ -135,6 +136,7 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
             if not all(source_valid and obs.record_complete and obs.terminated and obs.result in {"pass", "fail"}
                     and (obs.cleanup == "ok" or _confirmed_cleanup(obs, confirmations))
                     and obs.applicability == "canonical"
+                    and (not functional_side or obs.detail.get("side_passed") is True)
                     for obs in coverage):
                 continue
             eligible.append({"attempt": attempt_id, "lifecycle": lifecycle,
@@ -142,13 +144,17 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
                              "refs": [obs.ref for obs in coverage],
                              "scope": scope.key})
         all_counter = [obs for unit in gated for obs in counter[unit]]
-        undisposed = [obs for obs in all_counter if not
+        undisposed = [obs for obs in all_counter if functional_side or not
                       (layer in {"dev", "admission"} and disposition.match(obs))]
         if not gated:
             verdict = "excluded"
         elif any(counter[unit] and passes[unit] for unit in gated):
             verdict = "inconsistent"
         elif undisposed:
+            verdict = "failed"
+        elif functional_side and any(obs.detail.get("side_terminal") is True
+                                     and obs.detail.get("side_passed") is not True
+                                     for obs in observations):
             verdict = "failed"
         elif eligible:
             verdict = "known_failure" if all_counter else "satisfied"

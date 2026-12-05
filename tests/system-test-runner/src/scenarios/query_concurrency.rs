@@ -99,7 +99,7 @@ impl Scenario for WarehouseAdmission {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -145,7 +145,7 @@ impl Scenario for TerminalReleasesSlot {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -264,7 +264,7 @@ impl Scenario for RemoteCleanupRetires {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -378,7 +378,7 @@ impl Scenario for LateParticipationLeaseExpiry {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -484,7 +484,7 @@ impl Scenario for QueryConcurrency {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),

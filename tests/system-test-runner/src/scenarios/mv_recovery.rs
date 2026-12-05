@@ -109,7 +109,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
+        crate::scenarios::declarations::for_container("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {
@@ -838,7 +838,7 @@ impl Scenario for MvConcurrentExternalRefresh {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
+        crate::scenarios::declarations::for_container("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {
@@ -2168,7 +2168,7 @@ impl Scenario for MvNameGraceRestart {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -2452,7 +2452,7 @@ impl Scenario for MvContentEffect {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -3069,7 +3069,7 @@ impl Scenario for MvContentPendingRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -4044,7 +4044,7 @@ impl Scenario for MvStateStoreRestart {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -4428,7 +4428,7 @@ impl Scenario for MvRewriteBindingBarrier {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -5188,7 +5188,7 @@ impl Scenario for MvCurrentDependencyRecheck {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -5378,7 +5378,7 @@ impl Scenario for MvStagedPublishedRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -5588,7 +5588,7 @@ impl Scenario for MvFirstRefreshStaging {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -5819,7 +5819,7 @@ impl Scenario for MvBaseIdentityReplacement {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -6039,7 +6039,7 @@ impl Scenario for MvLakePublicationRestartRebuild {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),

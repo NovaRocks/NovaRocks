@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Development-only impact selection. Admission never calls this module."""
+"""Development Workspace impact selection. Native functional selection lives separately."""
 import fnmatch
 from pathlib import Path
 import subprocess
@@ -87,19 +87,21 @@ def ignored_scope_declarations(metadata):
     return result
 
 
-def select(paths, metadata, sql, system, stages, rules, repo):
+def select(paths, metadata, stages, rules, repo, *, native_inputs=()):
     paths = sorted(set(paths))
     directories = package_directories(metadata, repo)
     workspace = {package['id'] for package in metadata['packages'] if package['id'] in metadata['workspace_members']}
     runtime_inputs = {package['name']: (package.get('metadata') or {}).get('novarocks', {}).get('test', {}).get('runtime-inputs', [])
                       for package in metadata['packages'] if package['id'] in workspace}
-    selected_packages, selected_sql, selected_system, selected_stages = set(), {}, {}, {}
+    selected_packages, selected_stages = set(), {}
+    native_inputs = set(native_inputs)
     gaps, reasons, broad = [], [], False
     for path in paths:
         owners = [name for name, directory in directories.items()
                   if directory != '.' and (path == directory or path.startswith(directory + '/'))]
         owner = max(owners, key=lambda name: len(directories[name])) if owners else None
-        covered = False
+        covered = path in native_inputs or path.startswith((
+            'tests/sql/correctness/', 'tests/sql/fixtures/'))
         if owner:
             selected_packages.add(owner)
         for package, patterns in runtime_inputs.items():
@@ -108,20 +110,6 @@ def select(paths, metadata, sql, system, stages, rules, repo):
                 covered = True
                 reasons.append({'path':path,'kind':'rust-package','name':package,
                     'reason':'declared runtime input; native rdeps selection'})
-        # SQL files always select their native suite, even without an impact declaration.
-        parts = path.split('/')
-        native_suite = parts[3] if len(parts) > 3 and parts[:3] == ['tests', 'sql', 'correctness'] else None
-        for declaration in sql.get('suites', []):
-            name = declaration['name']
-            if name == native_suite or matches(path, declaration.get('impact', {}).get('paths', [])):
-                selected_sql[name] = declaration
-                covered = True
-                reasons.append({'path':path,'kind':'sql-suite','name':name,'reason':'native suite input' if name == native_suite else 'suite impact declaration'})
-        for declaration in system.get('scenarios', []):
-            if matches(path, declaration.get('declaration', {}).get('impact', {}).get('paths', [])):
-                selected_system[declaration['name']] = declaration
-                covered = True
-                reasons.append({'path':path,'kind':'system-scenario','name':declaration['name'],'reason':'scenario impact declaration'})
         for declaration in stages.get('stages', []):
             if matches(path, declaration.get('domain', [])):
                 selected_stages[declaration['name']] = declaration
@@ -149,24 +137,14 @@ def select(paths, metadata, sql, system, stages, rules, repo):
                 broad = True
             else:
                 directory = directories[owner]
-                groups = (
-                    ('sql-suite', sql.get('suites', []), selected_sql,
-                     lambda value: value.get('impact', {}).get('paths', [])),
-                    ('system-scenario', system.get('scenarios', []), selected_system,
-                     lambda value: value.get('declaration', {}).get('impact', {}).get('paths', [])),
-                    ('stage', stages.get('stages', []), selected_stages,
-                     lambda value: value.get('domain', [])))
-                for kind, declarations, selected, patterns in groups:
-                    for declaration in declarations:
-                        if domain_intersects(directory, patterns(declaration)):
-                            name = declaration['name']
-                            selected[name] = declaration
-                            reasons.append({'path':path,'kind':kind,'name':name,'owner':owner,
-                                'reason':'unmapped path widens to the Cargo package domain'})
+                for declaration in stages.get('stages', []):
+                    if domain_intersects(directory, declaration.get('domain', [])):
+                        name = declaration['name']
+                        selected_stages[name] = declaration
+                        reasons.append({'path':path,'kind':'stage','name':name,'owner':owner,
+                            'reason':'unmapped path widens to the Cargo package domain'})
     if broad:
         selected_packages.update(directories)
-        selected_sql = {item['name']: item for item in sql.get('suites', [])}
-        selected_system = {item['name']: item for item in system.get('scenarios', [])}
         selected_stages = {item['name']: item for item in stages.get('stages', [])}
     # Keep the native declaration intact; only the development projection changes.
     aggregate = selected_stages.pop(RUST_AGGREGATE, None)
@@ -180,19 +158,8 @@ def select(paths, metadata, sql, system, stages, rules, repo):
     rust_filter = ' | '.join('rdeps(={})'.format(name) for name in sorted(selected_packages))
     return {'schema':1,'changed_paths':sorted(paths),'packages':sorted(selected_packages),
             'rust_filterset':rust_filter or None,'doctest':bool(selected_packages),
-            'sql_suites':[selected_sql[name] for name in sorted(selected_sql)],
-            'system_scenarios':[selected_system[name] for name in sorted(selected_system)],
             'stages':[selected_stages[name] for name in sorted(selected_stages)],
             'deferred_stages':deferred_stages,
             'heavy_ignored':heavy,'heavy_ignored_summary_basis':'direct-owner',
             'heavy_ignored_requires_native_resolution':bool(rust_filter),
             'gaps':gaps,'broad':broad,'reasons':reasons}
-
-
-def sql_case_arguments(declaration, cases):
-    reuse = declaration.get('reuse') or declaration.get('declaration') or {}
-    if cases is None:
-        return []
-    if reuse.get('scope') != 'case' or reuse.get('initial_state') not in {'isolated','reset','immutable'}:
-        raise ValueError('shared-lifecycle SQL suite cannot use --only')
-    return ['--only', ','.join(cases)]

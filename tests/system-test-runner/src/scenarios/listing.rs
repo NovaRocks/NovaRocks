@@ -168,7 +168,11 @@ impl Scenario for CatalogListing {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "listing",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -584,7 +588,11 @@ impl Scenario for ObjectStoreListingBoundary {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "listing",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -672,7 +680,11 @@ impl Scenario for CatalogListingCancellation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "listing",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {

@@ -123,7 +123,7 @@ impl Scenario for AcceptedAfterAckDrop {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -165,7 +165,7 @@ impl Scenario for CancelWithTerminalAckReplay {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -204,7 +204,7 @@ impl Scenario for Ncp5PartitionedFeedbackPruning {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -231,7 +231,7 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -275,7 +275,7 @@ impl Scenario for Ncp5FeedbackUnavailable {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -317,7 +317,7 @@ impl Scenario for Nid2ForeignAttemptRejection {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -363,7 +363,7 @@ impl Scenario for RpcTrustDirectional {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),

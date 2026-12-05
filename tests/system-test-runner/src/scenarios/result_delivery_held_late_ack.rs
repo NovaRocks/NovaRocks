@@ -109,7 +109,7 @@ impl Scenario for HeldLateAck {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("result_delivery_held_late_ack", self.name(), true)
+        super::declarations::for_container("result_delivery_held_late_ack", self.name(), true)
     }
     fn name(&self) -> &'static str {
         NAME
@@ -117,6 +117,10 @@ impl Scenario for HeldLateAck {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,

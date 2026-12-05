@@ -49,17 +49,7 @@ impl Scenario for RoleLocalRestIdentity {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("connector", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/connector/iceberg/src/execution_authority.rs".into(),
-            "novarocks/connector/iceberg/src/rest_protocol/**".into(),
-            "tests/cluster-harness/src/vended_rest_catalog.rs".into(),
-            "tests/system-test-runner/src/scenarios/role_local_rest_identity.rs".into(),
-        ]);
-        declaration.basis = Some(
-            "Private REST and MinIO project with real STS sessions and scoped delegated table access",
-        );
-        declaration
+        super::declarations::for_member("connector", self.name(), true)
     }
 
     fn launch_config_with_fixture_run(

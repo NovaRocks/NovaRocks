@@ -829,10 +829,30 @@ def batch(root, arguments, *, prepared_inputs=None, run_id=None, attempt_id=None
     return index["exit_code"]
 
 
+def functional_side(root, arguments):
+    """Own the native System process and close its managed launch registry."""
+    if not arguments:
+        raise ValueError("functional-side requires a native command")
+    root = root.resolve()
+    environment = dict(os.environ, NOVAROCKS_TEST_RUN_ROOT=str(root))
+    executor = Executor()
+    executor.install()
+    try:
+        result, collected, _ = execute_domain(executor, root, arguments, "functional", environment)
+    finally:
+        executor.restore()
+    code = result.get("returncode")
+    if type(code) is not int:
+        return 2
+    if code < 0:
+        return 128 - code
+    return code if code or collected["ok"] and not result.get("errors") else 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("prepare", "select", "batch", "exec-argv"):
+    for name in ("prepare", "select", "batch", "exec-argv", "functional-side"):
         actions.add_parser(name).add_argument("--output", required=True, type=Path)
     prepare_options = actions.choices["prepare"]
     prepare_options.add_argument("--profile")
@@ -867,6 +887,8 @@ def main():
         if selection.get("schema") != 2:
             raise ValueError("unsupported native batch selection schema")
         os.execv(selection["run_argv"][0], selection["run_argv"])
+    if options.action == "functional-side":
+        return functional_side(options.output, arguments)
     return batch(options.output, arguments, prepared_inputs=options.prepared,
                  run_id=options.run_id, attempt_id=options.attempt_id,
                  skip_doctest=options.no_doctest, expected_selection=options.expected_selection)

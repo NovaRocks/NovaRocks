@@ -4,12 +4,5 @@ fixture_catalogs = ["ice_hms"]
 case_input = "hms-read-only-compatibility-v1"
 heavy = { reason = "fixture", detail = "Requires docker/iceberg-hive, Spark-authored HMS inputs, 1FE+3BE and serial execution; Spark owns writes and cleanup." }
 
-[impact]
-paths = ["novarocks/connector/iceberg/src/catalog/**", "novarocks/connector/iceberg/src/catalog_control/**", "novarocks/connector/iceberg/src/commit/**", "novarocks/server/frontend/src/query_execution/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "iceberg.interop"

@@ -24,7 +24,8 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification.select import (changed_paths, domain_intersects, ignored_scope_declarations,
-                                 select, sql_case_arguments)
+                                 select)
+from verification.functional import exact_members, owned_inputs, resolve, validate_declaration
 
 
 class Selection(unittest.TestCase):
@@ -36,13 +37,6 @@ class Selection(unittest.TestCase):
             self.package('sql-id','sql-owner','novarocks/sql/planner'),
             self.package('ice-id','ice-owner','novarocks/connector/iceberg'),
             self.package('server-id','server','novarocks-server')]}
-        self.sql = {'schema':1, 'suites':[
-            {'name':'optimizer', 'impact':{'paths':['novarocks/sql/planner/src/optimizer/**']}, 'explicit_only':False},
-            {'name':'sql-heavy', 'impact':{'paths':['novarocks/sql/planner/src/planner/**']}, 'explicit_only':True},
-            {'name':'ice-heavy', 'impact':{'paths':['novarocks/connector/iceberg/**']}, 'explicit_only':True}]}
-        self.system = {'schema':1, 'scenarios':[
-            {'name':'sql-system-heavy','default':False,'declaration':{'impact':{'paths':['novarocks/sql/planner/src/planner/**']}}},
-            {'name':'ice-system-heavy','default':False,'declaration':{'impact':{'paths':['novarocks/connector/iceberg/**']}}}]}
         self.stages = {'schema':1,'stages':[
             {'name':'generic','tier':'admission','domain':['**']},
             {'name':'sql-stage','tier':'admission','domain':['novarocks/sql/planner/src/optimizer/**']},
@@ -59,7 +53,7 @@ class Selection(unittest.TestCase):
                                           'requires':['fixture:external']}]}}}}
 
     def choose(self, paths):
-        return select(paths,self.metadata,self.sql,self.system,self.stages,self.rules,self.repo)
+        return select(paths,self.metadata,self.stages,self.rules,self.repo)
 
     def names(self, chosen, kind):
         return {value['name'] for value in chosen[kind]}
@@ -69,8 +63,6 @@ class Selection(unittest.TestCase):
         self.assertEqual(chosen['packages'],['sql-owner'])
         self.assertEqual(chosen['rust_filterset'],'rdeps(=sql-owner)')
         self.assertTrue(chosen['doctest'])
-        self.assertEqual(self.names(chosen,'sql_suites'),{'optimizer'})
-        self.assertEqual(self.names(chosen,'system_scenarios'),set())
         self.assertEqual(chosen['gaps'],[])
         self.assertFalse(chosen['broad'])
 
@@ -89,26 +81,20 @@ class Selection(unittest.TestCase):
                 self.assertTrue(chosen['rust_filterset'])
                 self.assertEqual(self.stages['stages'][-1],item)
 
-    def test_native_suite_input_selects_full_suite(self):
-        chosen=self.choose(['tests/sql/correctness/optimizer/sql/new_case.sql'])
-        self.assertEqual(self.names(chosen,'sql_suites'),{'optimizer'})
-        self.assertIsNone(chosen['rust_filterset'])
-        self.assertEqual(chosen['gaps'],[])
-
-    def test_shared_suite_cannot_be_reduced_to_cases(self):
-        with self.assertRaises(ValueError):
-            sql_case_arguments({'reuse':{'scope':'suite','initial_state':'isolated'}},['a'])
-        with self.assertRaises(ValueError):
-            sql_case_arguments({'reuse':{'scope':'case'}},['a'])
-        self.assertEqual(sql_case_arguments({'reuse':{'scope':'case','initial_state':'reset'}},['a','b']),['--only','a,b'])
-        self.assertEqual(sql_case_arguments({},None),[])
+    def test_known_sql_corpus_does_not_widen_workspace(self):
+        for path in ('tests/sql/correctness/optimizer/sql/new_case.sql',
+                     'tests/sql/fixtures/iceberg-delete-applicability/generate.scala'):
+            with self.subTest(path=path):
+                chosen = self.choose([path])
+                self.assertIsNone(chosen['rust_filterset'])
+                self.assertEqual(chosen['gaps'], [])
+                self.assertNotIn('sql_suites', chosen)
+                self.assertNotIn('system_scenarios', chosen)
 
     def test_unknown_owned_path_widens_only_known_package_domain(self):
         chosen=self.choose(['novarocks/sql/planner/src/new_unmapped/file.rs'])
         self.assertFalse(chosen['broad'])
         self.assertEqual(chosen['packages'],['sql-owner'])
-        self.assertEqual(self.names(chosen,'sql_suites'),{'optimizer','sql-heavy'})
-        self.assertEqual(self.names(chosen,'system_scenarios'),{'sql-system-heavy'})
         self.assertEqual(self.names(chosen,'stages'),{'generic','sql-stage'})
         self.assertEqual(chosen['gaps'][0]['owner'],'sql-owner')
         self.assertEqual(chosen['gaps'][0]['expansion'],'package-domain')
@@ -119,7 +105,6 @@ class Selection(unittest.TestCase):
         chosen=self.choose(['Cargo.toml'])
         self.assertTrue(chosen['broad'])
         self.assertEqual(chosen['packages'],['ice-owner','server','sql-owner'])
-        self.assertEqual(self.names(chosen,'sql_suites'),{'optimizer','sql-heavy','ice-heavy'})
         self.assertEqual(len(chosen['heavy_ignored']),3)
         self.assertEqual(chosen['gaps'],[])
 
@@ -149,7 +134,6 @@ class Selection(unittest.TestCase):
         self.assertFalse(chosen['broad'])
         self.assertEqual(chosen['gaps'], [])
         self.assertEqual(chosen['packages'], [])
-        self.assertEqual(self.names(chosen, 'sql_suites'), set())
         unknown = self.choose(['unregistered-deployment.toml.example'])
         self.assertTrue(unknown['broad'])
         self.assertEqual(unknown['gaps'][0]['path'], 'unregistered-deployment.toml.example')
@@ -173,8 +157,6 @@ class Selection(unittest.TestCase):
                 self.assertFalse(chosen['broad'])
                 self.assertEqual(chosen['gaps'], [])
                 self.assertEqual(chosen['packages'], [])
-                self.assertEqual(self.names(chosen, 'sql_suites'), set())
-                self.assertEqual(self.names(chosen, 'system_scenarios'), set())
         unknown = self.choose(['unregistered-root-guidance.md'])
         self.assertTrue(unknown['broad'])
         self.assertEqual(unknown['gaps'][0]['path'], 'unregistered-root-guidance.md')
@@ -201,7 +183,7 @@ class Selection(unittest.TestCase):
                 combined = self.choose(['AGENTS.md', 'CLAUDE.md', path])
                 self.assertTrue(combined['broad'])
                 self.assertEqual(combined['gaps'], [])
-                for key in ('packages', 'rust_filterset', 'sql_suites', 'system_scenarios', 'stages'):
+                for key in ('packages', 'rust_filterset', 'stages'):
                     self.assertEqual(combined[key], wire[key])
 
     def test_heavy_scope_declarations_preserve_native_identity_authority(self):
@@ -252,6 +234,91 @@ class Selection(unittest.TestCase):
         paths=changed_paths(self.repo,base)
         self.assertEqual(paths,['new-package/file.rs','new-untracked.data','old-package/file.rs'])
 
+
+
+class FunctionalSelection(unittest.TestCase):
+    manifest = 'tests/sql/correctness/a/suite.toml'
+    golden = 'tests/sql/correctness/a/result/u.result'
+    member = 'sql-case:a/u'
+
+    def listings(self, cases=('u',)):
+        return ({'suites': [{'name': 'a', 'cases': [{
+            'case': case,
+            'id': f'sql-case:a/{case}',
+            'owned_inputs': [
+                {'path': f'tests/sql/correctness/a/result/{case}.result', 'kind': 'member'},
+                {'path': self.manifest, 'kind': 'container'},
+            ],
+        } for case in cases]}]}, {'scenarios': []})
+
+    def test_deleted_native_golden_is_still_a_member_input(self):
+        owners = owned_inputs(*self.listings())
+        result = exact_members([self.golden], owners, [])
+        self.assertEqual(list(result['sql']), [self.member])
+        self.assertEqual(result['sql'][self.member][0]['path'], self.golden)
+        self.assertEqual(result['system'], {})
+
+    def test_container_use_stays_fixed_with_one_or_multiple_surviving_members(self):
+        for cases in (('u',), ('u', 'v')):
+            with self.subTest(cases=cases):
+                owners = owned_inputs(*self.listings(cases))
+                with self.assertRaisesRegex(ValueError, 'requires an explanation'):
+                    exact_members([self.manifest], owners, [])
+                for members, expected in (
+                    ('all', {f'sql-case:a/{case}' for case in cases}),
+                    ([self.member], {self.member}),
+                    ([], set()),
+                ):
+                    explained = [{'path': self.manifest, 'members': members,
+                                  'reason': 'Exercise the actual changed configuration'}]
+                    result = exact_members([self.manifest], owners, explained)
+                    self.assertEqual(set(result['sql']), expected)
+
+    def test_wrong_container_path_or_member_is_refused(self):
+        owners = owned_inputs(*self.listings())
+        for paths, path, members, error in (
+            ([], self.manifest, [], 'absent from the diff'),
+            ([self.golden], self.golden, [], 'not a target native container'),
+            ([self.manifest], self.manifest, ['sql-case:another/u'], 'do not belong'),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                exact_members(paths, owners, [{'path': path, 'members': members, 'reason': 'Changed'}])
+
+    def test_feature_expands_across_sides_and_keeps_exact_members(self):
+        declaration = validate_declaration({
+            'version': 1, 'features': [{'id': 'limit', 'kind': 'behavior', 'reason': 'Test LIMIT behavior'}],
+            'inputs': [],
+        })
+        sql, system = self.listings()
+        system['scenarios'].append({'name': 'limit/gather', 'id': 'system-scenario:limit/gather',
+                                    'owned_inputs': []})
+
+        def filtered(side, arguments):
+            if side == 'sql':
+                self.assertEqual(arguments, ['--feature', 'limit', '--member', self.member])
+                return {'selection': {'members': [{'id': self.member, 'reasons': [], 'explicit': True}],
+                                      'paused': [], 'empty': [{'feature': 'limit', 'reason': 'no members'}]}}
+            self.assertEqual(arguments, ['--feature', 'limit'])
+            return {'selection': {'members': [{'id': 'system-scenario:limit/gather', 'explicit': False,
+                                               'reasons': [{'feature': 'limit', 'role': 'primary'}]}],
+                                  'paused': [], 'empty': []}}
+
+        sides, recognized = resolve([self.golden], declaration, sql, system, filtered)
+        self.assertIn(self.golden, recognized)
+        self.assertTrue(sides['sql']['members'][0]['active'])
+        self.assertEqual(sides['sql']['members'][0]['input_reasons'][0]['kind'], 'member')
+        self.assertTrue(sides['system']['members'][0]['active'])
+        with self.assertRaisesRegex(ValueError, 'no active native members'):
+            resolve([self.golden], declaration, sql, system,
+                    lambda side, argv: filtered('sql', ['--feature', 'limit', '--member', self.member])
+                    if side == 'sql' else {'selection': {'members': [], 'paused': [], 'empty': []}})
+
+    def test_declaration_requires_a_reason_when_features_are_empty(self):
+        with self.assertRaisesRegex(ValueError, 'workspace_evidence'):
+            validate_declaration({'version': 1, 'features': [], 'inputs': []})
+        result = validate_declaration({'version': 1, 'features': [], 'inputs': [],
+                                       'workspace_evidence': 'Run the selector unit tests'})
+        self.assertEqual(result['features'], [])
 
 if __name__=='__main__':
     unittest.main()

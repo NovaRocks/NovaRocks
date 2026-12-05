@@ -42,14 +42,7 @@ impl Scenario for DrainAndReplacement {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            crate::scenarios::declarations::for_module("backend_membership", self.name(), false);
-        declaration.impact.paths.push(
-            "tests/system-test-runner/src/scenarios/backend_membership/drain_and_replacement.rs"
-                .into(),
-        );
-        declaration.basis = Some("Fresh 1FE+3BE deployment using one Server program");
-        declaration
+        crate::scenarios::declarations::for_container("backend_membership", self.name(), false)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

@@ -6,15 +6,5 @@ fixture_catalogs = ["ice_rest"]
 fixture_case_catalogs = { rwm17a_ctas_contracts = ["ice_rest_no_warehouse"] }
 heavy = { reason = "fixture", detail = "Requires a controlled publication Catalog fault fixture, 1FE+3BE and serial execution." }
 
-[impact]
-paths = [
-    "novarocks/server/frontend/src/**",
-    "novarocks/connector/iceberg/src/commit/**",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "iceberg.publication"

@@ -18,12 +18,9 @@
 from .model import Scope, UnitKey
 
 
-def default_scope(unit, declaration=None):
+def default_scope(unit):
     unit = UnitKey.parse(unit)
-    declaration = declaration or {}
-    if (unit.kind == "sql-case" and not
-            (declaration.get("scope") == "case" and declaration.get("initial_state")
-             in {"isolated", "reset", "immutable"})):
+    if unit.kind == "sql-case":
         return "sql-suite:" + unit.id.split("/", 1)[0]
     return str(unit)
 

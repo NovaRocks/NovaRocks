@@ -72,7 +72,11 @@ impl Scenario for ResourceRecoveryPolicy {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("execution_failure", self.name(), self.is_explicit_stage())
+        super::declarations::for_container(
+            "execution_failure",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
     fn name(&self) -> &'static str {
         "execution-failure/resource-recovery-policy"

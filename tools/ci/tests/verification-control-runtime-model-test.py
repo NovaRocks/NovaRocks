@@ -200,7 +200,7 @@ print(f'test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filt
         self.assertFalse((self.root / 'stage').exists(), 'description does not create runtime or compile')
         chosen = select(['novarocks/control-runtime/src/continuation.rs'],
                         {'version': 1, 'workspace_members': [], 'packages': []},
-                        {'suites': []}, {'scenarios': []}, stages, {'rules': []}, REPO)
+                        stages, {'rules': []}, REPO)
         selected = next(item for item in chosen['stages'] if item['name'] == stage['name'])
         self.assertEqual(selected['tier'], 'full')
         self.assertEqual(selected['mode'], 'loom')

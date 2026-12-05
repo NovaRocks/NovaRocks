@@ -17,22 +17,6 @@
 
 explicit_only = false
 
-[impact]
-paths = [
-    "novarocks/query/trino-http/**",
-    "novarocks/query/statements/src/**",
-    "novarocks-server/library/src/provider_manifest.rs",
-    "novarocks/connector/iceberg/src/catalog_config.rs",
-    "novarocks/connector/iceberg/src/typed_read/runtime.rs",
-    "novarocks/server/frontend/src/query_execution/required_constant_eval.rs",
-    "novarocks/server/frontend/src/query_execution/required_constant_eval/**",
-    "novarocks/server/frontend/src/query/session_property_computation.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [fixture_case_catalogs]
 iceberg_read_block_session_properties = ["ice_rest_parquet_session"]
 trc5e_trino_session_semantics = ["ice_rest"]
