@@ -36,6 +36,8 @@ impl IcebergRoleInputs {
             vended: self.vended,
             endpoint: self.value("s3.endpoint"),
             region: self.value("s3.region"),
+            protocol: self.value("s3.storage-protocol"),
+            oss_conditional_create: self.optional_boolean("s3.oss.conditional-create.enabled")?,
             path_style_access: self.optional_boolean("s3.path-style-access")?,
             access_key: self.value("s3.aws-access-key"),
             secret_key: self.value("s3.aws-secret-key"),

@@ -40,9 +40,13 @@ use url::{Host, Url};
 
 use crate::http_transport::Reqwest012Transport;
 
-#[path = "s3_signing.rs"]
-mod s3_signing;
-use s3_signing::{S3PresignLayer, S3RequestSigner, S3SigningTransport};
+#[path = "object_store_signing.rs"]
+mod object_store_signing;
+#[path = "oss_signing.rs"]
+mod oss_signing;
+use object_store_signing::{
+    ObjectStorePresignLayer, ObjectStoreRequestSigner, ObjectStoreSigningTransport,
+};
 
 use crate::storage_authority::{StorageAuthority, StorageAuthorityId};
 use crate::{FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue};
@@ -272,26 +276,25 @@ impl FsAccessHandle {
     ) -> Self {
         if request.io_admission().is_some() {
             let base = self.operator.base_context();
-            let transport = HttpTransporter::new(s3_signing::GovernedRequestTransport::new(
-                base.http_transport().clone(),
-                request,
-            ));
+            let transport =
+                HttpTransporter::new(object_store_signing::GovernedRequestTransport::new(
+                    base.http_transport().clone(),
+                    request,
+                ));
             let context = base.with_http_transport(transport);
             self.operator = self.operator.with_context(context);
         }
         self
     }
 
-    /// Observe the SDK multipart lifecycle of one conditional writer.
-    pub fn conditional_object_writer_operator(
-        &self,
-    ) -> FileResult<(Operator, crate::S3UploadWitness)> {
+    /// Observe the SDK multipart lifecycle of one object writer.
+    pub fn object_writer_operator(&self) -> FileResult<(Operator, crate::ObjectUploadWitness)> {
         if self.scheme != FsScheme::ObjectStore || self.paths.len() != 1 {
             return Err(FileError::invalid(
-                "conditional object writer requires one authorized S3 path",
+                "object writer requires one authorized object-store path",
             ));
         }
-        let witness = crate::S3UploadWitness::default();
+        let witness = crate::ObjectUploadWitness::default();
         Ok((witness.install(&self.operator), witness))
     }
 
@@ -1058,10 +1061,20 @@ pub struct ObjectStoreConfig {
     pub io_timeout_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ObjectStoreProtocol {
+    #[default]
+    S3,
+    Oss {
+        conditional_create: bool,
+    },
+}
+
 /// Non-secret object-store configuration that participates in provider reuse.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ObjectStoreEndpointConfig {
     pub endpoint: String,
+    pub protocol: ObjectStoreProtocol,
     pub enable_path_style_access: Option<bool>,
     pub region: Option<String>,
     pub retry_max_times: Option<usize>,
@@ -1080,6 +1093,7 @@ impl Debug for ObjectStoreEndpointConfig {
                 &endpoint.as_deref().unwrap_or("<invalid-endpoint>"),
             )
             .field("enable_path_style_access", &self.enable_path_style_access)
+            .field("protocol", &self.protocol)
             .field("region", &self.region)
             .field("retry_max_times", &self.retry_max_times)
             .field("retry_min_delay_ms", &self.retry_min_delay_ms)
@@ -1115,6 +1129,7 @@ impl ObjectStoreConfig {
     pub fn endpoint_config(&self) -> ObjectStoreEndpointConfig {
         ObjectStoreEndpointConfig {
             endpoint: self.endpoint.clone(),
+            protocol: ObjectStoreProtocol::S3,
             enable_path_style_access: self.enable_path_style_access,
             region: self.region.clone(),
             retry_max_times: self.retry_max_times,
@@ -1600,6 +1615,7 @@ fn run_object_store_provider_janitor(weak_state: Weak<ObjectStoreProviderPoolSta
 struct ObjectStoreEndpointIdentity {
     bucket: String,
     endpoint: String,
+    protocol: ObjectStoreProtocol,
     use_path_style: bool,
     region: String,
     retry_max_times: usize,
@@ -1616,18 +1632,26 @@ impl ObjectStoreEndpointIdentity {
             return Err(FileError::invalid("empty object-store bucket"));
         }
         let endpoint = normalize_s3_endpoint(&config.endpoint)?;
+        let region = config.region.as_deref().filter(|region| !region.is_empty());
+        let (region, path_style_default) = match config.protocol {
+            ObjectStoreProtocol::S3 => (
+                region.unwrap_or("us-east-1"),
+                !prefer_virtual_host_style(&endpoint),
+            ),
+            ObjectStoreProtocol::Oss { .. } => (
+                region
+                    .ok_or_else(|| FileError::invalid("OSS storage requires an explicit region"))?,
+                false,
+            ),
+        };
         Ok(Self {
             bucket: bucket.to_string(),
+            protocol: config.protocol,
             use_path_style: config
                 .enable_path_style_access
-                .unwrap_or_else(|| !prefer_virtual_host_style(&endpoint)),
+                .unwrap_or(path_style_default),
             endpoint,
-            region: config
-                .region
-                .as_deref()
-                .filter(|region| !region.is_empty())
-                .unwrap_or("us-east-1")
-                .to_string(),
+            region: region.to_string(),
             retry_max_times: config
                 .retry_max_times
                 .unwrap_or(DEFAULT_OBJECT_STORE_RETRY_MAX_TIMES),
@@ -2399,32 +2423,60 @@ fn build_object_store_operator(
     credentials: &ObjectStoreCredentialSource,
     transport: Reqwest012Transport,
 ) -> FileResult<Operator> {
-    // Signing belongs to the Provider transport, after it sees the actual
-    // SDK-selected request URI. The SDK must not load credentials first.
-    let mut builder = opendal::services::S3::default()
-        .endpoint(&endpoint.endpoint)
-        .bucket(&endpoint.bucket)
-        .region(&endpoint.region)
-        .skip_signature()
-        .disable_config_load()
-        .disable_ec2_metadata();
-    if !endpoint.use_path_style {
-        builder = builder.enable_virtual_host_style();
-    }
+    // Both SDKs delegate signing of the actual HTTP request to the provider.
     let denial = Arc::new(CredentialDenialLatch::default());
-    let signer = Arc::new(S3RequestSigner::new(
+    let signer = Arc::new(ObjectStoreRequestSigner::new(
         endpoint,
         credentials,
         Arc::clone(&denial),
     )?);
-    let mut operator = Operator::new(builder)
-        .map_err(|error| map_opendal_error("initialize object store operator", error))?
-        .layer(S3PresignLayer::new(Arc::clone(&signer)));
+    let mut operator = match endpoint.protocol {
+        ObjectStoreProtocol::S3 => {
+            let mut builder = opendal::services::S3::default()
+                .endpoint(&endpoint.endpoint)
+                .bucket(&endpoint.bucket)
+                .region(&endpoint.region)
+                .skip_signature()
+                .disable_config_load()
+                .disable_ec2_metadata();
+            if !endpoint.use_path_style {
+                builder = builder.enable_virtual_host_style();
+            }
+            Operator::new(builder)
+        }
+        ObjectStoreProtocol::Oss { conditional_create } => {
+            let builder = opendal::services::Oss::default()
+                .endpoint(&endpoint.endpoint)
+                .bucket(&endpoint.bucket)
+                .addressing_style(if endpoint.use_path_style {
+                    "path"
+                } else {
+                    "virtual"
+                })
+                .skip_signature();
+            Operator::new(builder).map(|op| {
+                op.layer(opendal::layers::CapabilityOverrideLayer::new(
+                    move |mut cap| {
+                        cap.write_with_if_not_exists = conditional_create;
+                        cap.presign = false;
+                        cap.presign_read = false;
+                        cap.presign_write = false;
+                        cap.presign_stat = false;
+                        cap.presign_delete = false;
+                        cap
+                    },
+                ))
+            })
+        }
+    }
+    .map_err(|error| map_opendal_error("initialize object store operator", error))?
+    .layer(ObjectStorePresignLayer::new(Arc::clone(&signer)));
     if matches!(credentials, ObjectStoreCredentialSource::Authority(_)) {
         // Preserve the original authority denial classifier below RetryLayer.
         operator = operator.layer(CredentialDenialLayer { denial });
     }
-    let signed_transport = HttpTransporter::new(S3SigningTransport::new(transport, signer));
+    let signed_transport =
+        HttpTransporter::new(ObjectStoreSigningTransport::new(transport, signer));
     let context = operator
         .base_context()
         .with_http_transport(signed_transport);
@@ -2468,7 +2520,7 @@ impl AuthoritySigningSource {
     async fn credential_for_request_in(
         &self,
         request: Option<&novarocks_spi::connector::ConnectorRequestContext>,
-    ) -> anyhow::Result<reqsign::AwsCredential> {
+    ) -> anyhow::Result<ObjectStoreSecretMaterial> {
         let now = Instant::now();
         let deadline = now.checked_add(self.budget).unwrap_or(now);
         let result = match request {
@@ -2480,17 +2532,10 @@ impl AuthoritySigningSource {
             None => self.authority.material_for_request(now, deadline).await,
         };
         match result {
-            Ok(material) => Ok(reqsign::AwsCredential {
-                access_key_id: material.access_key_id().expose_secret().to_string(),
-                secret_access_key: material.secret_access_key().expose_secret().to_string(),
-                session_token: material
-                    .session_token()
-                    .map(|token| token.expose_secret().to_string()),
-                // The authority is the only judge of validity. reqsign would
-                // otherwise apply its own two-minute buffer to a wall-clock
-                // expiry, which is a second, disagreeing opinion about the
-                // same material.
-                expires_in: None,
+            Ok(material) => Ok(ObjectStoreSecretMaterial {
+                access_key_id: material.access_key_id().clone(),
+                access_key_secret: material.secret_access_key().clone(),
+                session_token: material.session_token().cloned(),
             }),
             Err(error) => {
                 if error.kind() == FileErrorKind::Permission {
@@ -3183,6 +3228,7 @@ fn file_error_kind_for_opendal(kind: opendal::ErrorKind) -> FileErrorKind {
     match kind {
         opendal::ErrorKind::NotFound => FileErrorKind::NotFound,
         opendal::ErrorKind::AlreadyExists => FileErrorKind::AlreadyExists,
+        opendal::ErrorKind::Conflict => FileErrorKind::Conflict,
         opendal::ErrorKind::PermissionDenied => FileErrorKind::Permission,
         opendal::ErrorKind::Unsupported => FileErrorKind::Unsupported,
         opendal::ErrorKind::RateLimited
@@ -3893,6 +3939,7 @@ mod tests {
     fn endpoint_config(endpoint: &str) -> ObjectStoreEndpointConfig {
         ObjectStoreEndpointConfig {
             endpoint: endpoint.to_string(),
+            protocol: ObjectStoreProtocol::S3,
             enable_path_style_access: Some(true),
             region: Some("us-east-1".to_string()),
             retry_max_times: None,
@@ -4735,9 +4782,15 @@ mod tests {
             let credential = runtime
                 .block_on(loader.credential_for_request_in(None))
                 .expect("material in hand is served");
-            assert_eq!(credential.access_key_id, "access-live");
-            assert_eq!(credential.secret_access_key, "secret-live");
-            assert_eq!(credential.session_token.as_deref(), Some("token-live"));
+            assert_eq!(credential.access_key_id.expose_secret(), "access-live");
+            assert_eq!(credential.access_key_secret.expose_secret(), "secret-live");
+            assert_eq!(
+                credential
+                    .session_token
+                    .as_ref()
+                    .map(SecretValue::expose_secret),
+                Some("token-live")
+            );
         }
 
         // Every load was answered from the material already held: no

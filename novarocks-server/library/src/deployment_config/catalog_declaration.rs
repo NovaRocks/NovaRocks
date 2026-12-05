@@ -45,6 +45,8 @@ const CONNECTOR_NAME: &str = "connector.name";
 const CATALOG_TYPE: &str = "iceberg.catalog.type";
 const S3_ENABLED: &str = "fs.s3.enabled";
 const S3_PATH_STYLE: &str = "s3.path-style-access";
+const STORAGE_PROTOCOL: &str = "s3.storage-protocol";
+const OSS_CONDITIONAL_CREATE: &str = "s3.oss.conditional-create.enabled";
 const REST_SECURITY: &str = "iceberg.rest-catalog.security";
 const REST_SESSION: &str = "iceberg.rest-catalog.session";
 const REST_VENDING: &str = "iceberg.rest-catalog.vended-credentials-enabled";
@@ -199,8 +201,10 @@ fn read_definition(
                 );
             };
             (spelling.as_str(), sensitive)
-        } else if proprietary && spelling == "iceberg.catalog.warehouse" {
-            (spelling.as_str(), false)
+        } else if proprietary
+            && (spelling == "iceberg.catalog.warehouse" || is_storage_extension(&spelling))
+        {
+            (spelling.as_str(), private.unwrap_or(false))
         } else {
             if private.is_some() {
                 bail!("{} belongs in a NovaRocks catalog extension", source());
@@ -250,6 +254,8 @@ fn extension_key(key: &str) -> Option<bool> {
         "hms.warehouse"
         | "s3.credential-source"
         | "s3.role-name"
+        | STORAGE_PROTOCOL
+        | OSS_CONDITIONAL_CREATE
         | ICEBERG_METADATA_SCOPE_FILE
         | ICEBERG_DATA_SCOPE_FILE
         | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
@@ -258,6 +264,19 @@ fn extension_key(key: &str) -> Option<bool> {
         | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY => Some(false),
         _ => None,
     }
+}
+
+fn is_storage_extension(key: &str) -> bool {
+    matches!(
+        key,
+        "s3.session-token"
+            | "s3.credential-source"
+            | "s3.role-name"
+            | ICEBERG_METADATA_SCOPE_FILE
+            | ICEBERG_DATA_SCOPE_FILE
+            | STORAGE_PROTOCOL
+            | OSS_CONDITIONAL_CREATE
+    )
 }
 
 fn public_key<'a>(registry: &'a DeclarationRegistry, spelling: &'a str) -> Result<(&'a str, bool)> {
@@ -367,6 +386,9 @@ fn definition_value<'a>(
     use IcebergCatalogDefinitionValue::*;
     let references = References::scan(&property.text);
     if references.shape() != ReferenceShape::Literal {
+        if matches!(key, STORAGE_PROTOCOL | OSS_CONDITIONAL_CREATE) {
+            bail!("requires a literal value shared by all roles");
+        }
         if proprietary && key == CATALOG_TYPE {
             bail!("NovaRocks Iceberg definitions require literal iceberg.catalog.type=hadoop");
         }
@@ -412,6 +434,15 @@ fn definition_value<'a>(
             .map_err(|_| anyhow::anyhow!("unsupported Trino Iceberg catalog type"))?,
         REST_SECURITY => parse_enum(text, &["NONE", "OAUTH2"]).unwrap_or(text),
         REST_SESSION => parse_enum(text, &["NONE"]).unwrap_or(text),
+        STORAGE_PROTOCOL => match text {
+            "s3" | "oss" => text,
+            _ => bail!("requires s3 or oss"),
+        },
+        OSS_CONDITIONAL_CREATE => match parse_boolean(text) {
+            Ok(true) => "true",
+            Ok(false) => "false",
+            Err(_) => bail!("requires true or false"),
+        },
         REST_VIEW_ENDPOINTS_ENABLED_PROPERTY | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY => {
             match parse_boolean(text) {
                 Ok(true) => "true",

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider signing over the actual OpenDAL S3 request.
+//! Provider authorization and signing over actual OpenDAL object-store requests.
 //!
 //! This is not joint admission. The selected route is a pure fact; the original
 //! governed caller must bind all dependencies and physical resources before
@@ -38,7 +38,7 @@ use url::Url;
 
 use super::{
     AuthoritySigningSource, CredentialDenialLatch, ObjectStoreCredentialSource,
-    ObjectStoreEndpointIdentity,
+    ObjectStoreEndpointIdentity, ObjectStoreProtocol, ObjectStoreSecretMaterial,
 };
 use crate::{FileError, FileResult};
 
@@ -47,11 +47,11 @@ const MAX_REDIRECTS: usize = 10;
 
 /// Pure facts from the actual request, not a grant or a reconstructed endpoint.
 /// A future joint owner may pass service_base() to NetworkServiceOrigin.
-pub(super) struct SelectedS3Request {
+pub(super) struct SelectedObjectStoreRequest {
     actual: Url,
     service_base: Url,
 }
-impl SelectedS3Request {
+impl SelectedObjectStoreRequest {
     pub(super) fn actual(&self) -> &Url {
         &self.actual
     }
@@ -61,23 +61,32 @@ impl SelectedS3Request {
 }
 
 enum SigningMaterial {
-    Static(reqsign::AwsCredential),
+    Static(ObjectStoreSecretMaterial),
     Authority(AuthoritySigningSource),
 }
 
-pub(super) struct S3RequestSigner {
+enum ProtocolSigner {
+    S3(reqsign::AwsV4Signer),
+    Oss {
+        endpoint: Url,
+        signer: super::oss_signing::OssV4Signer,
+    },
+}
+
+pub(super) struct ObjectStoreRequestSigner {
     bucket: String,
     use_path_style: bool,
-    signer: reqsign::AwsV4Signer,
+    protocol: ProtocolSigner,
     material: SigningMaterial,
     denial: Arc<CredentialDenialLatch>,
 }
-impl fmt::Debug for S3RequestSigner {
+impl fmt::Debug for ObjectStoreRequestSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("S3RequestSigner").finish_non_exhaustive()
+        f.debug_struct("ObjectStoreRequestSigner")
+            .finish_non_exhaustive()
     }
 }
-impl S3RequestSigner {
+impl ObjectStoreRequestSigner {
     pub(super) fn new(
         endpoint: &ObjectStoreEndpointIdentity,
         source: &ObjectStoreCredentialSource,
@@ -90,20 +99,14 @@ impl S3RequestSigner {
             | ObjectStoreCredentialSource::DeploymentStatic {
                 material: value, ..
             } => {
-                let access_key_id = value.access_key_id.expose_secret().to_owned();
-                let secret_access_key = value.access_key_secret.expose_secret().to_owned();
-                if access_key_id.is_empty() || secret_access_key.is_empty() {
-                    return Err(FileError::invalid("static S3 signing requires both keys"));
+                if value.access_key_id.expose_secret().is_empty()
+                    || value.access_key_secret.expose_secret().is_empty()
+                {
+                    return Err(FileError::invalid(
+                        "static object-store signing requires both keys",
+                    ));
                 }
-                SigningMaterial::Static(reqsign::AwsCredential {
-                    access_key_id,
-                    secret_access_key,
-                    session_token: value
-                        .session_token
-                        .as_ref()
-                        .map(|token| token.expose_secret().to_owned()),
-                    expires_in: None,
-                })
+                SigningMaterial::Static(value.clone())
             }
             ObjectStoreCredentialSource::Authority(authority) => {
                 SigningMaterial::Authority(AuthoritySigningSource {
@@ -116,13 +119,28 @@ impl S3RequestSigner {
         Ok(Self {
             bucket: endpoint.bucket.clone(),
             use_path_style: endpoint.use_path_style,
-            signer: reqsign::AwsV4Signer::new("s3", &endpoint.region),
+            protocol: match endpoint.protocol {
+                ObjectStoreProtocol::S3 => {
+                    ProtocolSigner::S3(reqsign::AwsV4Signer::new("s3", &endpoint.region))
+                }
+                ObjectStoreProtocol::Oss { .. } => ProtocolSigner::Oss {
+                    endpoint: Url::parse(&endpoint.endpoint)
+                        .map_err(|_| FileError::invalid("invalid OSS endpoint"))?,
+                    signer: super::oss_signing::OssV4Signer::new(
+                        &endpoint.bucket,
+                        &endpoint.region,
+                    ),
+                },
+            },
             material,
             denial,
         })
     }
 
-    pub(super) fn selected_request(&self, uri: &Uri) -> opendal::Result<SelectedS3Request> {
+    pub(super) fn selected_request(
+        &self,
+        uri: &Uri,
+    ) -> opendal::Result<SelectedObjectStoreRequest> {
         let actual = Url::parse(&uri.to_string())
             .map_err(|error| invalid("invalid actual S3 request URI").set_source(error))?;
         if !matches!(actual.scheme(), "http" | "https")
@@ -134,21 +152,32 @@ impl S3RequestSigner {
                 "S3 request requires an HTTP origin without user information",
             ));
         }
+        let reserved_prefix = match self.protocol {
+            ProtocolSigner::S3(_) => "x-amz-",
+            ProtocolSigner::Oss { .. } => "x-oss-",
+        };
         if actual.query_pairs().any(|(name, _)| {
-            [
-                "X-Amz-Algorithm",
-                "X-Amz-Credential",
-                "X-Amz-Signature",
-                "X-Amz-Date",
-                "X-Amz-Expires",
-                "X-Amz-SignedHeaders",
-                "X-Amz-Security-Token",
-            ]
-            .iter()
-            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            let name = name.to_ascii_lowercase();
+            name.strip_prefix(reserved_prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "algorithm"
+                        | "credential"
+                        | "signature"
+                        | "date"
+                        | "expires"
+                        | "signedheaders"
+                        | "additional-headers"
+                        | "security-token"
+                )
+            }) || matches!(self.protocol, ProtocolSigner::Oss { .. })
+                && matches!(
+                    name.as_str(),
+                    "ossaccesskeyid" | "signature" | "expires" | "security-token"
+                )
         }) {
             return Err(invalid(
-                "an SDK S3 request must not already contain query authentication",
+                "an SDK object-store request must not contain query authentication",
             ));
         }
         let mut service_base = actual.clone();
@@ -172,7 +201,12 @@ impl S3RequestSigner {
         service_base.set_path("/");
         service_base.set_query(None);
         service_base.set_fragment(None);
-        Ok(SelectedS3Request {
+        if let ProtocolSigner::Oss { endpoint, .. } = &self.protocol
+            && service_base.origin() != endpoint.origin()
+        {
+            return Err(scope_denied());
+        }
+        Ok(SelectedObjectStoreRequest {
             actual,
             service_base,
         })
@@ -218,14 +252,7 @@ impl S3RequestSigner {
                 Err(scope_denied())
             }
         };
-        let raw_path = if self.use_path_style {
-            uri.path()
-                .strip_prefix(&format!("/{}", self.bucket))
-                .filter(|path| path.is_empty() || path.starts_with('/'))
-                .ok_or_else(scope_denied)?
-        } else {
-            uri.path()
-        };
+        let raw_path = self.object_path(uri)?;
         let path = percent_encoding::percent_decode_str(raw_path).collect::<Vec<_>>();
         let query = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
             .collect::<Vec<_>>();
@@ -273,7 +300,11 @@ impl S3RequestSigner {
         } else {
             check(&path)?;
         }
-        if let Some(copy) = headers.get("x-amz-copy-source") {
+        let copy_header = match self.protocol {
+            ProtocolSigner::S3(_) => "x-amz-copy-source",
+            ProtocolSigner::Oss { .. } => "x-oss-copy-source",
+        };
+        if let Some(copy) = headers.get(copy_header) {
             let copy = copy.to_str().map_err(|_| scope_denied())?;
             let copy = copy.split('?').next().unwrap_or_default();
             let copy = percent_encoding::percent_decode_str(copy).collect::<Vec<_>>();
@@ -290,10 +321,21 @@ impl S3RequestSigner {
         Ok(())
     }
 
+    fn object_path<'a>(&self, uri: &'a Uri) -> opendal::Result<&'a str> {
+        if self.use_path_style {
+            uri.path()
+                .strip_prefix(&format!("/{}", self.bucket))
+                .filter(|path| path.is_empty() || path.starts_with('/'))
+                .ok_or_else(scope_denied)
+        } else {
+            Ok(uri.path())
+        }
+    }
+
     async fn credential_in(
         &self,
         request: Option<&novarocks_spi::connector::ConnectorRequestContext>,
-    ) -> opendal::Result<Cow<'_, reqsign::AwsCredential>> {
+    ) -> opendal::Result<Cow<'_, ObjectStoreSecretMaterial>> {
         match &self.material {
             SigningMaterial::Static(value) => Ok(Cow::Borrowed(value)),
             SigningMaterial::Authority(loader) => {
@@ -302,9 +344,12 @@ impl S3RequestSigner {
                 match loader.credential_for_request_in(request).await {
                     Ok(value) => Ok(Cow::Owned(value)),
                     Err(error) => Err(self.denial.classify(
-                        Error::new(ErrorKind::Unexpected, "acquire S3 signing material")
-                            .set_temporary()
-                            .set_source(error),
+                        Error::new(
+                            ErrorKind::Unexpected,
+                            "acquire object-store signing material",
+                        )
+                        .set_temporary()
+                        .set_source(error),
                     )),
                 }
             }
@@ -315,15 +360,25 @@ impl S3RequestSigner {
         let selected = self.selected_request(request.uri())?;
         // Pure selected facts only. No admission has occurred in this slice.
         let _service_base = selected.service_base();
+        if matches!(self.protocol, ProtocolSigner::Oss { .. }) {
+            super::oss_signing::authorize_request_shape(
+                request.method(),
+                self.object_path(request.uri())?,
+                request.uri().query(),
+            )?;
+        }
         self.authorize_node_local_target(request.uri(), request.headers(), Some(request.body()))?;
         clear_signing_headers(request.headers_mut());
         let context = request
             .extensions()
             .get::<novarocks_spi::connector::ConnectorRequestContext>();
         let credential = self.credential_in(context).await?;
-        self.signer
-            .sign(request, credential.as_ref())
-            .map_err(|error| invalid("sign actual S3 request").set_source(error))?;
+        match &self.protocol {
+            ProtocolSigner::S3(signer) => signer
+                .sign(request, &aws_credential(&credential))
+                .map_err(|error| invalid("sign actual S3 request").set_source(error))?,
+            ProtocolSigner::Oss { signer, .. } => signer.sign(request, &credential).await?,
+        }
         // Match the SDK's original HTTP/2-compatible host handling.
         request.headers_mut().remove(header::HOST);
         Ok(())
@@ -340,8 +395,11 @@ impl S3RequestSigner {
         self.authorize_node_local_target(request.uri(), request.headers(), None)?;
         clear_signing_headers(request.headers_mut());
         let credential = self.credential_in(None).await?;
-        self.signer
-            .sign_query(&mut request, expiry, credential.as_ref())
+        let ProtocolSigner::S3(signer) = &self.protocol else {
+            return Err(presign_unsupported());
+        };
+        signer
+            .sign_query(&mut request, expiry, &aws_credential(&credential))
             .map_err(|error| invalid("presign actual S3 request").set_source(error))?;
         request.headers_mut().remove(header::HOST);
         let (parts, ()) = request.into_parts();
@@ -353,13 +411,29 @@ impl S3RequestSigner {
     }
 }
 
-fn invalid(message: &'static str) -> Error {
+fn aws_credential(material: &ObjectStoreSecretMaterial) -> reqsign::AwsCredential {
+    reqsign::AwsCredential {
+        access_key_id: material.access_key_id.expose_secret().to_owned(),
+        secret_access_key: material.access_key_secret.expose_secret().to_owned(),
+        session_token: material
+            .session_token
+            .as_ref()
+            .map(|token| token.expose_secret().to_owned()),
+        expires_in: None,
+    }
+}
+
+fn presign_unsupported() -> Error {
+    Error::new(ErrorKind::Unsupported, "OSS presign is not supported")
+}
+
+pub(super) fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::Unexpected, message).set_permanent()
 }
-fn scope_denied() -> Error {
+pub(super) fn scope_denied() -> Error {
     Error::new(
         ErrorKind::PermissionDenied,
-        "S3 request leaves its configured ECS scope",
+        "object-store request leaves its configured scope",
     )
     .set_permanent()
 }
@@ -369,22 +443,25 @@ fn clear_signing_headers(headers: &mut http::HeaderMap) {
         "host",
         "x-amz-date",
         "x-amz-security-token",
+        "x-oss-date",
+        "x-oss-security-token",
+        "x-oss-content-sha256",
     ] {
         headers.remove(name);
     }
 }
 
 /// The supplied inner client must have automatic redirection disabled.
-pub(super) struct S3SigningTransport<T> {
+pub(super) struct ObjectStoreSigningTransport<T> {
     inner: T,
-    signer: Arc<S3RequestSigner>,
+    signer: Arc<ObjectStoreRequestSigner>,
 }
-impl<T> S3SigningTransport<T> {
-    pub(super) fn new(inner: T, signer: Arc<S3RequestSigner>) -> Self {
+impl<T> ObjectStoreSigningTransport<T> {
+    pub(super) fn new(inner: T, signer: Arc<ObjectStoreRequestSigner>) -> Self {
         Self { inner, signer }
     }
 }
-impl<T: HttpTransport> HttpTransport for S3SigningTransport<T> {
+impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
     async fn fetch(&self, mut request: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
         // Redirects cannot acquire a different object, version or subresource
         // using the original handle's permission.
@@ -402,11 +479,12 @@ impl<T: HttpTransport> HttpTransport for S3SigningTransport<T> {
                             selected.service_base(),
                         )
                         .map(novarocks_spi::connector::SharedDependency::Network)
-                        .map_err(|e| invalid("invalid selected S3 service origin").set_source(e))?;
-                    context
-                        .admit_selected_io(dependency)
-                        .await
-                        .map_err(|e| invalid("original S3 I/O admission refused").set_source(e))?
+                        .map_err(|e| {
+                            invalid("invalid selected object-store service origin").set_source(e)
+                        })?;
+                    context.admit_selected_io(dependency).await.map_err(|e| {
+                        invalid("original object-store I/O admission refused").set_source(e)
+                    })?
                 }
                 None => None,
             };
@@ -442,7 +520,7 @@ impl<T: HttpTransport> HttpTransport for S3SigningTransport<T> {
                 return Ok(response);
             };
             if redirects == MAX_REDIRECTS {
-                return Err(invalid("S3 redirect limit exceeded"));
+                return Err(invalid("object-store redirect limit exceeded"));
             }
             // Do not silently turn a write into a GET after 301/302/303.
             if matches!(
@@ -451,16 +529,15 @@ impl<T: HttpTransport> HttpTransport for S3SigningTransport<T> {
             ) && !matches!(*replay.method(), Method::GET | Method::HEAD)
             {
                 return Err(invalid(
-                    "S3 redirect cannot change a mutating request method",
+                    "object-store redirect cannot change a mutating request method",
                 ));
             }
-            let location = location
-                .to_str()
-                .map_err(|error| invalid("invalid S3 redirect Location").set_source(error))?;
-            let mut next = selected
-                .actual()
-                .join(location)
-                .map_err(|error| invalid("invalid S3 redirect target").set_source(error))?;
+            let location = location.to_str().map_err(|error| {
+                invalid("invalid object-store redirect Location").set_source(error)
+            })?;
+            let mut next = selected.actual().join(location).map_err(|error| {
+                invalid("invalid object-store redirect target").set_source(error)
+            })?;
             next.set_fragment(None);
             // A future original joint owner must authorize a new service route
             // before credentials or dispatch. Do not leak authentication now.
@@ -470,17 +547,16 @@ impl<T: HttpTransport> HttpTransport for S3SigningTransport<T> {
             {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
-                    "cross-origin S3 redirect requires governed target admission",
+                    "cross-origin object-store redirect requires governed target admission",
                 )
                 .set_permanent());
             }
-            *replay.uri_mut() = next
-                .as_str()
-                .parse()
-                .map_err(|error| invalid("invalid S3 redirect request URI").set_source(error))?;
+            *replay.uri_mut() = next.as_str().parse().map_err(|error| {
+                invalid("invalid object-store redirect request URI").set_source(error)
+            })?;
             if replay.uri().path_and_query() != frozen_target.as_ref() {
                 return Err(Error::new(ErrorKind::Unsupported,
-                    "S3 redirect changes the frozen object target; scoped target authorization is required")
+                    "object-store redirect changes the frozen object target; scoped target authorization is required")
                     .set_permanent());
             }
             clear_signing_headers(replay.headers_mut());
@@ -496,28 +572,28 @@ impl<T: HttpTransport> HttpTransport for S3SigningTransport<T> {
 /// SDK skip_signature also affects presign, which never calls HttpTransport.
 /// Forward the SDK's actual unsigned request through the same Provider signer.
 #[derive(Clone, Debug)]
-pub(super) struct S3PresignLayer {
-    signer: Arc<S3RequestSigner>,
+pub(super) struct ObjectStorePresignLayer {
+    signer: Arc<ObjectStoreRequestSigner>,
 }
-impl S3PresignLayer {
-    pub(super) fn new(signer: Arc<S3RequestSigner>) -> Self {
+impl ObjectStorePresignLayer {
+    pub(super) fn new(signer: Arc<ObjectStoreRequestSigner>) -> Self {
         Self { signer }
     }
 }
-impl Layer for S3PresignLayer {
+impl Layer for ObjectStorePresignLayer {
     fn apply_service(&self, inner: Servicer) -> Servicer {
-        Arc::new(S3PresignService {
+        Arc::new(ObjectStorePresignService {
             inner,
             signer: Arc::clone(&self.signer),
         })
     }
 }
 #[derive(Debug)]
-struct S3PresignService {
+struct ObjectStorePresignService {
     inner: Servicer,
-    signer: Arc<S3RequestSigner>,
+    signer: Arc<ObjectStoreRequestSigner>,
 }
-impl Service for S3PresignService {
+impl Service for ObjectStorePresignService {
     type Reader = oio::Reader;
     type Writer = oio::Writer;
     type Lister = oio::Lister;
@@ -606,6 +682,9 @@ impl Service for S3PresignService {
         path: &str,
         args: OpPresign,
     ) -> opendal::Result<RpPresign> {
+        if !matches!(self.signer.protocol, ProtocolSigner::S3(_)) {
+            return Err(presign_unsupported());
+        }
         let expiry = args.expire();
         let unsigned = self
             .inner
@@ -734,6 +813,7 @@ mod tests {
             bucket,
             &ObjectStoreEndpointConfig {
                 endpoint: address.to_owned(),
+                protocol: super::super::ObjectStoreProtocol::S3,
                 enable_path_style_access: Some(path_style),
                 region: Some("us-east-1".to_owned()),
                 retry_max_times: None,
@@ -763,9 +843,9 @@ mod tests {
         endpoint: &ObjectStoreEndpointIdentity,
         material: &ObjectStoreCredentialSource,
         capture: CapturedHttp,
-    ) -> (Operator, Arc<S3RequestSigner>) {
+    ) -> (Operator, Arc<ObjectStoreRequestSigner>) {
         let signer = Arc::new(
-            S3RequestSigner::new(
+            ObjectStoreRequestSigner::new(
                 endpoint,
                 material,
                 Arc::new(CredentialDenialLatch::default()),
@@ -784,10 +864,10 @@ mod tests {
         }
         let operator = Operator::new(builder)
             .unwrap()
-            .layer(S3PresignLayer::new(Arc::clone(&signer)));
+            .layer(ObjectStorePresignLayer::new(Arc::clone(&signer)));
         let context = operator
             .base_context()
-            .with_http_transport(HttpTransporter::new(S3SigningTransport::new(
+            .with_http_transport(HttpTransporter::new(ObjectStoreSigningTransport::new(
                 capture,
                 Arc::clone(&signer),
             )));

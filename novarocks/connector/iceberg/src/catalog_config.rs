@@ -1333,6 +1333,7 @@ pub fn object_store_endpoint_config_from_catalog_properties(
 
     Ok(Some(ObjectStoreEndpointConfig {
         endpoint: endpoint.to_string(),
+        protocol: novarocks_fs::ObjectStoreProtocol::S3,
         enable_path_style_access: parse_bool("aws.s3.enable_path_style_access")?,
         region: optional("aws.s3.region").map(str::to_string),
         retry_max_times,

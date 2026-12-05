@@ -18,7 +18,8 @@
 use std::fmt;
 
 use novarocks_fs::{
-    AliyunEcsRamRoleConfig, ObjectStoreSecretMaterial, SecretValue, normalize_s3_endpoint,
+    AliyunEcsRamRoleConfig, ObjectStoreProtocol, ObjectStoreSecretMaterial, SecretValue,
+    normalize_s3_endpoint,
 };
 use novarocks_types::ClusterRole;
 
@@ -32,6 +33,8 @@ pub struct IcebergS3DeploymentInput<'a> {
     pub vended: bool,
     pub endpoint: Option<&'a str>,
     pub region: Option<&'a str>,
+    pub protocol: Option<&'a str>,
+    pub oss_conditional_create: Option<bool>,
     pub path_style_access: Option<bool>,
     pub access_key: Option<&'a str>,
     pub secret_key: Option<&'a str>,
@@ -48,6 +51,7 @@ pub struct IcebergS3Deployment {
     role: ClusterRole,
     endpoint: Option<String>,
     region: Option<String>,
+    protocol: ObjectStoreProtocol,
     path_style_access: bool,
     authority: IcebergS3DeploymentAuthority,
 }
@@ -72,6 +76,10 @@ impl IcebergS3Deployment {
 
     pub fn region(&self) -> Option<&str> {
         self.region.as_deref()
+    }
+
+    pub const fn protocol(&self) -> ObjectStoreProtocol {
+        self.protocol
     }
 
     pub fn path_style_access(&self) -> bool {
@@ -118,6 +126,8 @@ pub fn prepare_s3_deployment(
     const TOKEN: &str = "s3.session-token";
     const ROLE: &str = "s3.role-name";
     const SCOPE: &str = "s3.metadata.scope-prefixes-file";
+    const PROTOCOL: &str = "s3.storage-protocol";
+    const CONDITIONAL: &str = "s3.oss.conditional-create.enabled";
 
     let first_static = [
         (ACCESS, input.access_key),
@@ -140,12 +150,39 @@ pub fn prepare_s3_deployment(
             .or(role_setting)
             .or_else(|| input.endpoint.map(|_| "s3.endpoint"))
             .or_else(|| input.region.map(|_| "s3.region"))
+            .or_else(|| input.protocol.map(|_| PROTOCOL))
+            .or_else(|| input.oss_conditional_create.map(|_| CONDITIONAL))
             .or_else(|| input.path_style_access.map(|_| "s3.path-style-access"));
         if let Some(key) = specified {
             return Err(Error::new(key, "requires fs.s3.enabled=true"));
         }
         return Ok(None);
     }
+
+    let protocol = match (input.protocol, input.oss_conditional_create) {
+        (None | Some("s3"), None) => ObjectStoreProtocol::S3,
+        (None | Some("s3"), Some(_)) => {
+            return Err(Error::new(CONDITIONAL, "requires s3.storage-protocol=oss"));
+        }
+        (Some("oss"), declared) => {
+            if input.endpoint.is_none() {
+                return Err(Error::new(
+                    "s3.endpoint",
+                    "OSS storage requires an explicit endpoint",
+                ));
+            }
+            if input.region.is_none() {
+                return Err(Error::new(
+                    "s3.region",
+                    "OSS storage requires an explicit region",
+                ));
+            }
+            ObjectStoreProtocol::Oss {
+                conditional_create: declared.unwrap_or(false),
+            }
+        }
+        (Some(_), _) => return Err(Error::new(PROTOCOL, "requires s3 or oss")),
+    };
 
     let authority = match (input.vended, input.credential_source, first_static) {
         (true, Some(_), _) | (true, None, Some(_)) => {
@@ -230,6 +267,7 @@ pub fn prepare_s3_deployment(
         role: input.role,
         endpoint,
         region,
+        protocol,
         path_style_access: input.path_style_access.unwrap_or(false),
         authority,
     }))
@@ -259,6 +297,8 @@ mod tests {
             endpoint: None,
             region: None,
             path_style_access: None,
+            protocol: None,
+            oss_conditional_create: None,
             access_key: None,
             secret_key: None,
             session_token: None,

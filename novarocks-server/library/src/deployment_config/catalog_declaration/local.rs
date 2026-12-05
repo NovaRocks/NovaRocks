@@ -231,8 +231,15 @@ impl PreparedIcebergDeclaration {
             };
 
             let consume = match key.as_str() {
-                CONNECTOR_NAME | CATALOG_TYPE | S3_PATH_STYLE | "s3.endpoint" | "s3.region"
-                | "s3.aws-access-key" | "s3.aws-secret-key" => true,
+                CONNECTOR_NAME
+                | CATALOG_TYPE
+                | S3_PATH_STYLE
+                | "s3.endpoint"
+                | "s3.region"
+                | "s3.aws-access-key"
+                | "s3.aws-secret-key"
+                | STORAGE_PROTOCOL
+                | OSS_CONDITIONAL_CREATE => true,
                 REST_URI => consumes_rest_identity,
                 "iceberg.rest-catalog.warehouse"
                 | "iceberg.rest-catalog.prefix"
@@ -395,6 +402,8 @@ fn inactive_extension(
         | "s3.session-token"
         | "s3.credential-source"
         | "s3.role-name"
+        | STORAGE_PROTOCOL
+        | OSS_CONDITIONAL_CREATE
             if !s3_enabled =>
         {
             Some(S3_ENABLED)

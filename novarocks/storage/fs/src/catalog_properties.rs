@@ -189,6 +189,7 @@ pub fn object_store_endpoint_config_from_aws_s3_catalog_property_pairs(
 
     Ok(Some(ObjectStoreEndpointConfig {
         endpoint: endpoint.to_string(),
+        protocol: crate::ObjectStoreProtocol::S3,
         enable_path_style_access,
         region: first_nonempty_property(&properties, REGION_KEYS).map(str::to_string),
         retry_max_times: parse_usize(RETRY_MAX_TIMES_KEYS, "aws.s3.max_retries")?,

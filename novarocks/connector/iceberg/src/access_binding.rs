@@ -1677,6 +1677,7 @@ fn deployment_s3_endpoint(
     Ok(ObjectStoreEndpointConfig {
         endpoint,
         enable_path_style_access: Some(storage.path_style_access()),
+        protocol: storage.protocol(),
         region: storage.region().map(str::to_owned),
         retry_max_times: None,
         retry_min_delay_ms: None,
@@ -3123,6 +3124,8 @@ mod deployment_tests {
             endpoint: Some(endpoint),
             region: Some("local-signing-region"),
             path_style_access: Some(true),
+            protocol: None,
+            oss_conditional_create: None,
             access_key: None,
             secret_key: None,
             session_token: None,

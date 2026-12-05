@@ -132,7 +132,7 @@ impl ManagedWriteObjects {
 enum WriteStream {
     Object {
         writer: crate::opendal::Writer,
-        uploads: novarocks_fs::S3UploadWitness,
+        uploads: novarocks_fs::ObjectUploadWitness,
     },
     #[cfg(unix)]
     Local(novarocks_fs::ConditionalLocalFile),
@@ -153,7 +153,7 @@ impl WriteStream {
             .map_err(|error| storage_error("open managed object", error))?;
         let path = relative_path(access)?;
         let (operator, uploads) = access
-            .conditional_object_writer_operator()
+            .object_writer_operator()
             .map_err(|error| storage_error("bind managed object upload", error))?;
         let writer = operator
             .writer_with(path)
