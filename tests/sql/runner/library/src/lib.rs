@@ -7898,7 +7898,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             .with_work_deadline_limit(controls.deadline)
                     },
                 );
-                hms_consumers_may_exist.store(true, Ordering::Release);
+                if !cli.dry_run {
+                    hms_consumers_may_exist.store(true, Ordering::Release);
+                }
                 let cluster_owner = launch_server(
                     launch_cluster_mode,
                     launch_cluster_size,
