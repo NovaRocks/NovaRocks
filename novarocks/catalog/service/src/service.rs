@@ -1561,9 +1561,10 @@ fn materialization_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_iceberg::access_binding::{IcebergCredentialResolver, IcebergRestAuthMaterial};
     use novarocks_spi::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-        CredentialConsumerRole, StaticCredentialReference,
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorError,
+        ConnectorErrorKind, CredentialConsumerRole, StaticCredentialReference,
     };
 
     #[tokio::test]
@@ -2245,24 +2246,54 @@ mod tests {
         );
     }
 
-    // Lifecycle integration uses the production Iceberg role factory and real
-    // generation leases. Local Hadoop construction performs no remote I/O;
-    // test-owned runtimes and warehouses are released after every lease exits.
+    struct IcebergTestCredentialResolver;
+
+    impl IcebergCredentialResolver for IcebergTestCredentialResolver {
+        fn resolve_object_store_static(
+            &self,
+            _: &StaticCredentialReference,
+        ) -> Result<novarocks_fs::ObjectStoreSecretMaterial, ConnectorError> {
+            Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "No object-store identity in this local fixture",
+            ))
+        }
+
+        fn resolve_catalog_control(
+            &self,
+            reference: &StaticCredentialReference,
+        ) -> Result<IcebergRestAuthMaterial, ConnectorError> {
+            Ok(IcebergRestAuthMaterial::Bearer {
+                token: novarocks_fs::SecretValue::new(format!(
+                    "generation-{}",
+                    reference.generation()
+                )),
+            })
+        }
+    }
+
+    // Lifecycle integration uses the production Iceberg role factory, a local
+    // REST catalog and real generation leases.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn catalog_owner_spans_real_iceberg_generations_and_freshness_outage() {
         use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_iceberg::IcebergControlRoleBindingFactory;
         use novarocks_iceberg::access_binding::IcebergReadBinding;
         use novarocks_iceberg::resources::IcebergMetadataResources;
+        use novarocks_iceberg::testkit::rest_catalog::RestTestCatalog;
 
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let catalog = RestTestCatalog::start();
         let runtime = tokio::runtime::Handle::current();
-        let access = IcebergReadBinding::new(
-            None,
+        let resources = novarocks_fs::FsAccessResources::new(
+            Arc::new(novarocks_fs::ObjectStoreProviderPool::new(Default::default()).unwrap()),
             FsAccessResolver::new(),
             Arc::new(TokioFileIoRuntime::new(runtime.clone())),
             novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
             Arc::new(TokioFileIoSpawner::new(runtime.clone())),
+        );
+        let access = IcebergReadBinding::with_metadata_credential_resolver(
+            resources,
+            Arc::new(IcebergTestCredentialResolver),
         );
         let factory = Arc::new(IcebergControlRoleBindingFactory::new(
             IcebergMetadataResources::new(access, runtime.clone()),
@@ -2284,10 +2315,7 @@ mod tests {
                     instance.clone(),
                     ConnectorProviderId::parse("iceberg").unwrap(),
                     "Lifecycle",
-                    vec![(
-                        "iceberg.catalog.warehouse".to_string(),
-                        warehouse.path().display().to_string(),
-                    )],
+                    catalog.catalog_properties().into(),
                     vec![
                         CatalogCredentialBinding::try_new(
                             CatalogCredentialPurpose::CatalogControl,
@@ -2437,17 +2465,15 @@ mod tests {
     mod generation_expiry_ref {
         use super::*;
         use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-        use novarocks_iceberg::access_binding::{
-            IcebergCredentialResolver, IcebergReadBinding, IcebergRestAuthMaterial,
-        };
+        use novarocks_iceberg::access_binding::IcebergReadBinding;
         use novarocks_iceberg::{IcebergControlRoleBindingFactory, iceberg};
         use novarocks_spi::connector::{
             CatalogActivityPhase, ConnectorCatalogMutationOperation,
             ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorError,
-            ConnectorErrorKind, ConnectorMetadataMaintenanceExecuteRequest,
-            ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceResolver,
-            ConnectorMutationFailureKind, ConnectorMutationOperationId, ConnectorRefAction,
-            ConnectorRefKind, ConnectorRequestContext, ConnectorStopOwner, ConnectorTableHandle,
+            ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation,
+            ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind,
+            ConnectorMutationOperationId, ConnectorRefAction, ConnectorRefKind,
+            ConnectorRequestContext, ConnectorStopOwner, ConnectorTableHandle,
             ConnectorTableIdentity, CreateOrReplacePolicy, ExternalMutationEffect,
             ExternalMutationOutcome,
         };
@@ -2456,29 +2482,6 @@ mod tests {
         use std::net::{TcpListener, TcpStream};
         use std::sync::{Condvar, atomic::AtomicBool};
 
-        struct Identity;
-        impl IcebergCredentialResolver for Identity {
-            fn resolve_object_store_static(
-                &self,
-                _: &StaticCredentialReference,
-            ) -> Result<novarocks_fs::ObjectStoreSecretMaterial, ConnectorError> {
-                Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    "No object-store identity in this local fixture",
-                ))
-            }
-            fn resolve_catalog_control(
-                &self,
-                reference: &StaticCredentialReference,
-            ) -> Result<IcebergRestAuthMaterial, ConnectorError> {
-                Ok(IcebergRestAuthMaterial::Bearer {
-                    token: novarocks_fs::SecretValue::new(format!(
-                        "generation-{}",
-                        reference.generation()
-                    )),
-                })
-            }
-        }
         #[derive(Clone)]
         struct Request {
             method: String,
@@ -2858,8 +2861,10 @@ mod tests {
                 novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
                 Arc::new(TokioFileIoSpawner::new(runtime.clone())),
             );
-            let access =
-                IcebergReadBinding::with_metadata_credential_resolver(fs, Arc::new(Identity));
+            let access = IcebergReadBinding::with_metadata_credential_resolver(
+                fs,
+                Arc::new(IcebergTestCredentialResolver),
+            );
             let factory = Arc::new(IcebergControlRoleBindingFactory::new(
                 novarocks_iceberg::resources::IcebergMetadataResources::new(
                     access,
