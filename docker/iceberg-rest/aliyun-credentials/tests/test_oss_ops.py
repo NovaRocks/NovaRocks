@@ -206,6 +206,24 @@ class OssOperationsTest(unittest.TestCase):
                 self.ops.delete(uri)
         self.assertEqual(self.bucket.calls, [])
 
+    def test_cleanup_validates_directories_then_removes_and_confirms_exact_keys(self):
+        root = "s3://fixture-bucket/test-root/"
+        directory = root + "run/"
+        key = "test-root/run/event=23%3A59/data.parquet"
+        sibling = "test-root/run-sibling/data.parquet"
+        self.bucket.objects.update({key: b"remove", sibling: b"keep"})
+        with self.assertRaises(OPS.OpsError):
+            self.ops.cleanup(root, [directory, root + "run/child/"])
+        self.assertEqual(self.bucket.calls, [])
+        obj = SimpleNamespace(key=key, size=6, etag="etag", last_modified=1)
+        upload = SimpleNamespace(key="test-root/run/multipart", upload_id="owned", initiation_date=10)
+        self.bucket.pages = [SimpleNamespace(object_list=rows, is_truncated=False) for rows in ([obj], [])]
+        self.bucket.upload_pages = [SimpleNamespace(upload_list=rows, is_truncated=False) for rows in ([upload], [])]
+        self.assertEqual(self.ops.cleanup(root, [directory]),
+                         {"removed": [{"directory": directory, "objects": 1, "uploads": 1}]})
+        self.assertEqual(self.bucket.objects, {sibling: b"keep"})
+        self.assertIn(("abort", upload.key, "owned"), self.bucket.calls)
+
     def test_multipart_listing_and_abort_use_exact_upload_identity(self):
         upload = SimpleNamespace(key="test-root/run/part", upload_id="original-upload", initiation_date=10)
         self.bucket.upload_pages = [SimpleNamespace(upload_list=[upload], is_truncated=False)]

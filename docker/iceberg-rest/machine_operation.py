@@ -346,8 +346,8 @@ def validate_sdk_arguments(arguments):
             or len(arguments) > 7 or not all(isinstance(value, str) and value and "\x00" not in value for value in arguments)):
         raise runtime.RuntimeFailure("InvalidConfiguration", "invalid host SDK arguments")
     command = arguments[0]
-    extra = {"put": "--input", "get": "--output", "abort-multipart": "--upload-id", "delete-batch": "--objects"}
-    if command not in {"put", "get", "stat", "list", "list-prefix", "delete", "delete-batch",
+    extra = {"put": "--input", "get": "--output", "abort-multipart": "--upload-id", "cleanup-directories": "--directories"}
+    if command not in {"put", "get", "stat", "list", "list-prefix", "delete", "cleanup-directories",
                        "list-multipart", "list-multipart-prefix", "abort-multipart"}:
         raise runtime.RuntimeFailure("InvalidConfiguration", "unsupported host SDK operation")
     expected = 5 if command in extra else 3
@@ -371,8 +371,10 @@ def run_owned_host_sdk_operation(backend, record, args, *, deadline=None):
     try:
         with OssOperations(record["config"]["object_store"], bucket=object()) as scope:
             scope._key(arguments[2], literal_object_key=arguments[0] in {"delete", "abort-multipart"})
-            if arguments[0] == "delete-batch":
-                scope.delete_batch_keys(arguments[2], json.loads(arguments[4]))
+            if arguments[0] == "cleanup-directories":
+                if arguments[2] != f"s3://{owner['bucket']}/{owner['root_prefix']}":
+                    raise OpsError("InvalidCleanupDirectories")
+                scope.cleanup_directories(arguments[2], json.loads(arguments[4]))
     except (OpsError, ValueError) as error:
         raise runtime.RuntimeFailure("InvalidScratchScope", "host SDK target leaves the closed cloud owner") from error
     limits = [time.monotonic() + backend.timeout]
@@ -394,7 +396,7 @@ def run_owned_host_sdk_operation(backend, record, args, *, deadline=None):
     runtime.atomic_json(journal, dict(schema=1, operation="host-sdk", kind="host-sdk", phase="intent",
         control_root=record["control_root"], machine=record["id"],
         generation=record["generation"], storage_owner=owner,
-        mutating=arguments[0] in {"put", "delete", "delete-batch", "abort-multipart"}))
+        mutating=arguments[0] in {"put", "delete", "cleanup-directories", "abort-multipart"}))
     environment = dict(backend.environment)
     for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE",
                  "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):

@@ -70,7 +70,7 @@ class CloudAdapterTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_cloud_work_rejects_partial_prefix_discovery(self):
-        for operation in ['list-prefix', 'list-multipart-prefix', 'delete-batch']:
+        for operation in ['list-prefix', 'list-multipart-prefix', 'cleanup-directories']:
             request = json.loads(self.request(self.identity.scope_root))
             request['args'][0] = operation
             status, out, _ = self.invoke(json.dumps(request), ['--oss-operation'])
