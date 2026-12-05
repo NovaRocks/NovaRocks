@@ -1471,7 +1471,7 @@ impl CatalogRelationFact {
                         id: need.id,
                     });
                 }
-                source.set_mv_read_selection(read_selection);
+                source.set_mv_read_selection(read_selection, selection.clone());
                 Some(selected_snapshot)
             }
             _ => return Err(CompletionProtocolError::CatalogLookupTargetMismatch { id: need.id }),

@@ -146,6 +146,15 @@ impl KeyedProjectionFixture {
         if let Some(p) = self.publication.as_mut() {
             p.definition_revision = versions.definition_revision();
             p.interpretation_revision = versions.interpretation_revision();
+            if let Some(public) = &public {
+                p.refresh_state = Some(super::fixture_refresh_state(
+                    &versions.binding_document,
+                    &p.inputs,
+                    public.version.version_id,
+                    p.publication_prepared_at_ms,
+                ));
+                view.current_refresh_state = Ok(p.refresh_state.clone());
+            }
             view.current_records = keyed_publication_document_set(&versions, p)
                 .map_err(|e| e.to_string())?
                 .records;
@@ -181,13 +190,7 @@ pub fn fixture_public_view(
         uuid: Sha256::digest(locator.as_bytes())[..16].try_into().unwrap(),
         version_id: 1,
     };
-    let digest = Sha256::digest(
-        crate::persistence::codec::encode_definition(definition)
-            .expect("fixture definition")
-            .as_bytes(),
-    )
-    .into();
-    fixture_view_with_observation(storage, definition, identity, version, digest)
+    fixture_view_with_observation(storage, definition, identity, version)
 }
 
 fn fixture_view_with_observation(
@@ -195,7 +198,6 @@ fn fixture_view_with_observation(
     definition: &crate::persistence::codec::DefinitionDocument,
     identity: novarocks_spi::connector::ConnectorViewIdentity,
     version: novarocks_spi::connector::ConnectorIcebergViewVersion,
-    definition_digest: [u8; 32],
 ) -> novarocks_spi::connector::ConnectorCurrentView {
     use novarocks_spi::connector::{
         ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier,
@@ -214,7 +216,6 @@ fn fixture_view_with_observation(
             },
         },
         storage_catalog_present: false,
-        definition_digest: Ok(definition_digest),
         metadata: Ok(ConnectorViewMetadataValue {
             identity,
             definition: ConnectorViewDefinition {
@@ -269,7 +270,6 @@ pub(crate) fn prepare_fixture_view_binding(
         }
     };
     binding.view = Some(ViewBindingFacts {
-        definition_digest: *public.definition_digest.as_ref().expect("fixture digest"),
         view_uuid: Some(public.version.uuid),
         reset_operation_id: None,
         uses: vec![BoundFieldUse {
@@ -326,6 +326,7 @@ pub fn observed_current_keyed(
         .into_values()
         .next()
         .unwrap();
+    view.current_refresh_state = Ok(facts.publication().and_then(|p| p.refresh_state.clone()));
     view.current_records = facts
         .publication()
         .map(|p| {
@@ -341,7 +342,6 @@ pub fn observed_current_keyed(
                 facts.definition(),
                 public.identity.clone(),
                 public.version,
-                public.definition_digest,
             );
             resolve_current_view_documents(view, catalog, &current)
         }

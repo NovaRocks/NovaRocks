@@ -63,3 +63,24 @@ pub(crate) fn decode_record(
     }
     Ok(record)
 }
+
+/// Exact summary strings shared by the write recipe and original dispatch proof.
+pub(crate) fn publication_summary(
+    intent: &novarocks_spi::connector::KeyedPublicationIntent,
+) -> Result<std::collections::BTreeMap<String, String>, novarocks_spi::connector::ConnectorError> {
+    use crate::document_storage::refresh_state;
+
+    let mut records = intent.documents.records.iter().map(|record| {
+        Ok((
+            super::keys::record_key(&record.owner, &record.name),
+            encode_record(record)?,
+        ))
+    }).collect::<Result<std::collections::BTreeMap<_, _>, novarocks_spi::connector::ConnectorError>>()?;
+    if let Some(refresh) = &intent.refresh_state {
+        records.insert(
+            refresh_state::SUMMARY_KEY.into(),
+            refresh_state::encode(refresh)?,
+        );
+    }
+    Ok(records)
+}

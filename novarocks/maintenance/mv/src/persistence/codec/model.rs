@@ -343,6 +343,4 @@ pub struct PublicationStatistics {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ConfigurationDocument {
-    pub max_staleness_ms: Option<u64>,
-}
+pub struct ConfigurationDocument {}

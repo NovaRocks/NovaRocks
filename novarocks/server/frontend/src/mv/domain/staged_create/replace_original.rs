@@ -16,9 +16,8 @@
 // under the License.
 
 use super::*;
-use crate::mv::domain::{
-    iceberg_refresh::create_configuration_document,
-    staged_create::reset_storage::{ResultStorageResetInput, prepare_result_storage_reset},
+use crate::mv::domain::staged_create::reset_storage::{
+    ResultStorageResetInput, prepare_result_storage_reset,
 };
 use crate::query_execution::mv_assembly::create_preparation::ObservedMvReplacement;
 use novarocks_mv::management::EffectResponsibility;
@@ -93,8 +92,7 @@ impl Body {
             .map_err(invalid)?,
         )
         .map_err(|error| invalid(error.to_string()))?;
-        let configuration =
-            create_configuration_document(&self.input.seed.refresh).map_err(invalid)?;
+        let configuration = novarocks_mv::persistence::codec::ConfigurationDocument::default();
         let admission = self
             .admission
             .as_ref()

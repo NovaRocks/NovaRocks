@@ -100,6 +100,7 @@ pub struct MvCreateStatement {
     pub if_not_exists: bool,
     pub replace: bool,
     pub comment: Option<String>,
+    pub policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
     pub refresh: InitialMvRefreshConfiguration,
     pub select_sql: String,
     pub select_query: Query,

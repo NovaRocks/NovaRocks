@@ -27,9 +27,8 @@ use crate::persistence::codec::binding_model::BindingDocument;
 use crate::persistence::codec::mapping_codec::StorageMappingDocument;
 
 use crate::persistence::codec::{
-    ApplyKeyKind, ConfigurationDocument, DefinitionDocument,
-    INTERNAL_RETRACTION_COUNT_FUNCTION_IDENTITY, InterpretationDocument,
-    PhysicalFieldLogicalIdentity, StateRole, TargetPartitionTransform,
+    ApplyKeyKind, DefinitionDocument, INTERNAL_RETRACTION_COUNT_FUNCTION_IDENTITY,
+    InterpretationDocument, PhysicalFieldLogicalIdentity, StateRole, TargetPartitionTransform,
     internal_retraction_count_aggregate_identity,
 };
 use crate::persistence::identity::{DocumentRevision, FieldIdentity};
@@ -529,16 +528,6 @@ fn validate_retraction_count_owner(
         return Err(ValidationError::new(
             "interpretation.aggregate.state_slot_ids",
             "only the canonical internal retraction-count aggregate may reference the automatic retraction-count state slot",
-        ));
-    }
-    Ok(())
-}
-
-pub fn validate_configuration(document: &ConfigurationDocument) -> Result<(), ValidationError> {
-    if document.max_staleness_ms.is_some_and(|value| value == 0) {
-        return Err(ValidationError::new(
-            "configuration.max_staleness_ms",
-            "maximum staleness must be positive when present",
         ));
     }
     Ok(())

@@ -442,7 +442,7 @@ fn preparation_plan(
         Prep::ShowCreateMaterializedView(_) => {
             CommandPlan::management(ShowCreateMaterializedView, ResultSet)
         }
-        Prep::CreateMaterializedView(_) => management(CreateMaterializedView),
+        Prep::CreateMaterializedView { .. } => management(CreateMaterializedView),
         Prep::DropMaterializedView(_) => management(DropMaterializedView),
         Prep::RenameMaterializedView(_) => management(RenameMaterializedView),
         Prep::CommentMaterializedView(_) => management(CommentMaterializedView),
@@ -971,11 +971,17 @@ impl FrontendQuerySession {
                     .execute_trino_show_create_mv(source, node, CommandEntry { statement, input })
                     .await;
             }
-            Prep::CreateMaterializedView(node) => {
+            Prep::CreateMaterializedView {
+                statement: node,
+                policy,
+            } => {
                 return self
                     .execute_observed_trino_mv_properties(
                         source,
-                        TrinoMvProperties::Create(Box::new(node)),
+                        TrinoMvProperties::Create {
+                            statement: Box::new(node),
+                            policy,
+                        },
                         input.request,
                         input.command,
                         input.deadline,

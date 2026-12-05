@@ -43,6 +43,7 @@ pub(crate) mod model;
 pub(crate) mod mv_dispatch;
 pub mod mv_publication_fence;
 pub mod mv_refresh_ref;
+pub(crate) mod mv_view_version_carry;
 mod new_manifests;
 pub(crate) use new_manifests::PendingNewFiles;
 pub(crate) use new_manifests::{RegisteredFile, RegisteredNewFiles, RegisteredPaths};

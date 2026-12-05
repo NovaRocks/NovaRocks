@@ -764,7 +764,9 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
         use crate::commit::staging::PreparedChange;
         let metadata = view.metadata();
         view.artifacts().check_active()?;
-        let carry = crate::commit::slot_change::carry_records_and_closure(metadata)?;
+        let carry = crate::commit::slot_change::carry_records_and_closure(metadata, || {
+            view.artifacts().check_active()
+        })?;
         let parent = metadata.snapshot_for_ref(intent.target_ref());
         let no_op = || PreparedChange {
             requirements: vec![TableRequirement::RefSnapshotIdMatch {
@@ -938,7 +940,14 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
             manifests.extend(reusable.outputs);
             (manifests, properties)
         };
-        let properties = finalize_snapshot_summary(properties, Some(parent.summary()))?;
+        let mut properties = finalize_snapshot_summary(properties, Some(parent.summary()))?;
+        let carried_record_bytes = carry
+            .summary
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum();
+        properties.extend(carry.summary);
+
         let mut change = crate::commit::overwrite::prepare_snapshot_change(
             view,
             intent,
@@ -957,11 +966,7 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
         crate::document_storage::keyed::write::trace_updates(
             metadata.properties(),
             &change.updates,
-            carry
-                .summary
-                .iter()
-                .map(|(key, value)| key.len() + value.len())
-                .sum(),
+            carried_record_bytes,
         );
         Ok(change)
     }

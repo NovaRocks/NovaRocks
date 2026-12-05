@@ -36,6 +36,7 @@ pub enum ConnectorDocumentManagementOperation {
     Create,
     SingleTargetUpdate,
     Publication,
+    CarryMvViewVersion,
     Drop,
 }
 
@@ -698,6 +699,26 @@ impl ConnectorDocumentStorage {
         Ok(view)
     }
 
+    pub async fn observe_mv_publication_async(
+        &self,
+        request: super::KeyedDocumentObservationRequest,
+    ) -> Result<super::KeyedMvPublicationObservation, super::KeyedDocumentReadError> {
+        self.validate_keyed_request(&request)?;
+        let observed = self
+            .observation()?
+            .observe_mv_publication_async(request.clone())
+            .await?;
+        observed.view.validate_for(&request)?;
+        if observed
+            .snapshot_path
+            .first()
+            .is_some_and(|snapshot| Some(snapshot.snapshot_id) != observed.view.current_snapshot)
+        {
+            return Err(invalid("MV publication path starts at another snapshot").into());
+        }
+        Ok(observed)
+    }
+
     /// Observe the private state object and its ancestry on one fresh load.
     pub async fn observe_aggregate_state(
         &self,
@@ -830,10 +851,75 @@ impl ConnectorDocumentStorage {
         )
     }
 
+    pub async fn prepare_mv_partition_removal(
+        &self,
+        table: &crate::connector::ConnectorTableMetadata,
+        selection: &crate::connector::read_stack::ConnectorMvTargetPartitionSelection,
+        context: ConnectorRequestContext,
+    ) -> Result<super::ConnectorMvPartitionRemoval, ConnectorError> {
+        if table.identity.instance_id != self.owner().instance_id {
+            return Err(invalid("MV partition removal targets another connector"));
+        }
+        let evidence = self
+            .observation()?
+            .prepare_mv_partition_removal(table, selection, context)
+            .await?;
+        if evidence.selection() != selection {
+            return Err(invalid(
+                "MV partition removal returned a different selection",
+            ));
+        }
+        evidence.payload().validate_owner(self.owner())?;
+        Ok(evidence)
+    }
+
+    /// Read a single summary from this lease's original table metadata.
+    pub fn project_keyed_snapshot(
+        &self,
+        table: &crate::connector::ConnectorTableMetadata,
+        snapshot_id: i64,
+        include_private_records: bool,
+        context: ConnectorRequestContext,
+    ) -> Result<Option<super::KeyedSnapshotObservation>, super::KeyedDocumentReadError> {
+        if table.identity.instance_id != self.owner().instance_id {
+            return Err(invalid("snapshot observation targets another connector").into());
+        }
+        let observed = self.observation()?.project_keyed_snapshot(
+            table,
+            snapshot_id,
+            include_private_records,
+            &context,
+        )?;
+        if observed
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.snapshot_id != snapshot_id)
+        {
+            return Err(invalid("snapshot projection returned a different snapshot").into());
+        }
+        Ok(observed)
+    }
+
     pub fn project_keyed_documents_from_observed(
         &self,
         table: &crate::connector::ConnectorTableMetadata,
         context: ConnectorRequestContext,
+    ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
+        self.project_keyed_observed_scope(table, context, false)
+    }
+
+    pub fn project_keyed_rebuild_documents_from_observed(
+        &self,
+        table: &crate::connector::ConnectorTableMetadata,
+        context: ConnectorRequestContext,
+    ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
+        self.project_keyed_observed_scope(table, context, true)
+    }
+
+    fn project_keyed_observed_scope(
+        &self,
+        table: &crate::connector::ConnectorTableMetadata,
+        context: ConnectorRequestContext,
+        rebuild_only: bool,
     ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
         let request = super::KeyedDocumentDefinitionRequest {
             owner: self.owner().clone(),
@@ -842,9 +928,12 @@ impl ConnectorDocumentStorage {
             context,
         };
         request.validate()?;
-        let view = self
-            .observation()?
-            .project_keyed_documents_from_observed(&request, table)?;
+        let provider = self.observation()?;
+        let view = if rebuild_only {
+            provider.project_keyed_rebuild_documents_from_observed(&request, table)?
+        } else {
+            provider.project_keyed_documents_from_observed(&request, table)?
+        };
         view.validate_for(&super::KeyedDocumentObservationRequest {
             owner: request.owner,
             catalog_handle: request.catalog_handle,

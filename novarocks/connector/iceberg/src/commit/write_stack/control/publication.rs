@@ -360,6 +360,7 @@ struct WriteRecipe<'a> {
     keyed_documents: Option<novarocks_spi::connector::KeyedPublication>,
     full_refresh_markers: Option<KeyedFullRefreshMarkers>,
     partition_replace: Option<Arc<ConnectorMvTargetPartitionSelection>>,
+    partition_removal_proof: Option<crate::commit::filter_delete::PartitionRemovalProof>,
     repartition: Option<managed_repartition::RepartitionPublication<'a>>,
 }
 
@@ -411,6 +412,28 @@ impl<'a> WriteRecipe<'a> {
         let keyed_documents = documents.map(|intent| intent.documents.clone());
         let full_refresh_markers = documents.and_then(|intent| intent.full_refresh_markers.clone());
         let partition_replace = documents.and_then(|intent| intent.partition_replace.as_ref());
+        let partition_removal_proof = documents
+            .and_then(|intent| intent.partition_removal.as_ref())
+            .map(|evidence| {
+                let declaration =
+                    documents.expect("partition evidence comes from a document intent");
+                let owner = declaration.declaration.admission().owner();
+                evidence.payload().validate_owner(owner)?;
+                let proof = evidence
+                    .payload()
+                    .value::<crate::commit::filter_delete::PartitionRemovalProof>(
+                    owner.instance_id.as_str(),
+                )?;
+                if evidence.removed_rows() != proof.visible_rows()
+                    || evidence.selection() != proof.selection()
+                {
+                    return Err(invalid(
+                        "Iceberg partition removal row count differs from its proof",
+                    ));
+                }
+                Ok(proof.as_ref().clone())
+            })
+            .transpose()?;
         let mut session_protocol = handle.commit_protocol();
         if let Some(selection) = partition_replace {
             use crate::commit::model::MvRefreshMode;
@@ -429,11 +452,9 @@ impl<'a> WriteRecipe<'a> {
                 MvRefreshMode::PartitionReplace,
             );
         }
-        if let Some(keyed) = &keyed_documents {
-            for record in &keyed.records {
-                let key =
-                    crate::document_storage::keyed::keys::record_key(&record.owner, &record.name);
-                let value = crate::document_storage::keyed::record::encode_record(record)?;
+        if let Some(intent) = documents {
+            for (key, value) in crate::document_storage::keyed::record::publication_summary(intent)?
+            {
                 if summary.insert(key, value).is_some() {
                     return Err(invalid(
                         "keyed record conflicts with a provider summary field",
@@ -585,6 +606,7 @@ impl<'a> WriteRecipe<'a> {
             keyed_documents,
             full_refresh_markers,
             partition_replace: partition_replace.cloned().map(Arc::new),
+            partition_removal_proof,
             repartition,
         })
     }
@@ -670,7 +692,16 @@ impl<'a> WriteRecipe<'a> {
         .and_then(|intent| {
             let intent = intent.with_compact_stage(self.leading_stage().as_slice().len())?;
             let intent = match &self.partition_replace {
-                Some(selection) => intent.with_partition_replace(Arc::clone(selection))?,
+                Some(selection) => {
+                    let proof = self.partition_removal_proof.as_ref().ok_or_else(|| {
+                        format_error(internal(
+                            "Iceberg partition replacement has no visible removal evidence",
+                        ))
+                    })?;
+                    intent
+                        .with_partition_replace(Arc::clone(selection))?
+                        .with_partition_removal_proof(proof.clone())?
+                }
                 None => intent,
             };
             Ok(

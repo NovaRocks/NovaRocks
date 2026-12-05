@@ -637,7 +637,7 @@ pub(crate) fn source_schema_observation(
     context: &ConnectorRequestContext,
 ) -> Result<IcebergStorageSourceSchemaObservation, ConnectorError> {
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::{
-        IcebergObservedSourceReadFacts, frozen_current_source_schema, frozen_snapshot_schema,
+        frozen_current_source_schema, frozen_snapshot_schema,
     };
     use crate::metadata::TableMetadataProjection;
     validate_context(context)?;
@@ -648,7 +648,34 @@ pub(crate) fn source_schema_observation(
             "source schema observation belongs to another connector",
         ));
     }
-    let projection = match admitted.source_read_facts() {
+    let projection = retained_source_projection(table, admitted, owner)?;
+    let observed = match projection {
+        TableMetadataProjection::Current => return create_source_observation(table, context),
+        TableMetadataProjection::SnapshotTo(snapshot) => {
+            let schema = frozen_snapshot_schema(table, snapshot, table.current_schema_id())?;
+            selected_source_schema_observation(table, &schema, snapshot, admitted, context)?
+        }
+        TableMetadataProjection::CurrentSnapshotTo(snapshot) => {
+            let schema = frozen_current_source_schema(table, snapshot)?;
+            selected_source_schema_observation(table, &schema, snapshot, admitted, context)?
+        }
+    };
+    if admitted.version.as_ref() != Some(&observed.schema_version) {
+        return Err(corrupt(
+            "source schema observation differs from the admitted schema version",
+        ));
+    }
+    Ok(observed)
+}
+
+fn retained_source_projection(
+    table: &TableMetadata,
+    admitted: &ConnectorTableMetadata,
+    owner: &novarocks_spi::connector::ConnectorProviderBindingKey,
+) -> Result<crate::metadata::TableMetadataProjection, ConnectorError> {
+    use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+    use crate::metadata::TableMetadataProjection;
+    Ok(match admitted.source_read_facts() {
         Some(marker) => {
             marker.validate_owner(owner)?;
             let facts =
@@ -667,24 +694,7 @@ pub(crate) fn source_schema_observation(
         // An unmarked ordinary observation retains its original CREATE path.
         // Only the private SnapshotTo provenance selects a historical schema.
         None => TableMetadataProjection::Current,
-    };
-    let observed = match projection {
-        TableMetadataProjection::Current => return create_source_observation(table, context),
-        TableMetadataProjection::SnapshotTo(snapshot) => {
-            let schema = frozen_snapshot_schema(table, snapshot, table.current_schema_id())?;
-            selected_source_schema_observation(table, &schema, snapshot, admitted, context)?
-        }
-        TableMetadataProjection::CurrentSnapshotTo(snapshot) => {
-            let schema = frozen_current_source_schema(table, snapshot)?;
-            selected_source_schema_observation(table, &schema, snapshot, admitted, context)?
-        }
-    };
-    if admitted.version.as_ref() != Some(&observed.schema_version) {
-        return Err(corrupt(
-            "source schema observation differs from the admitted schema version",
-        ));
-    }
-    Ok(observed)
+    })
 }
 
 fn selected_source_schema_observation(

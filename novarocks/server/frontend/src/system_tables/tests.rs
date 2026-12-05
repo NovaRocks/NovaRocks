@@ -159,7 +159,6 @@ impl StatementSystemTableSource for Source {
             version_timestamp_ms: Some(4),
             kind,
             storage_catalog_present: false,
-            definition_digest: Err(unavailable()),
             metadata: Err(unavailable()),
         }))
     }

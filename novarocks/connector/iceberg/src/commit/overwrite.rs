@@ -329,7 +329,9 @@ pub(super) async fn prepare_snapshot_change_with_summary(
     if let Some(total) = exact_records {
         finalized.insert("total-records".into(), total);
     }
-    let properties = if matches!(summary_mode, SnapshotSummaryMode::FullRefreshDelete) {
+    let intermediate_delete = matches!(summary_mode, SnapshotSummaryMode::FullRefreshDelete)
+        || (operation == Operation::Delete && intent.protocol().is_partition_replace());
+    let properties = if intermediate_delete {
         finalized
     } else {
         merge_snapshot_summary_properties(finalized, intent.summary())

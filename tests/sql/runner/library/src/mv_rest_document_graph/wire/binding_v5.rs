@@ -3,7 +3,7 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-//! Structural B4 reads used by the independent lake graph oracle.
+//! Structural B5 reads used by the independent lake graph oracle.
 
 use super::{Cursor, Field, Occurrence, proto, required};
 use anyhow::{Context, Result, bail, ensure};
@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub(in crate::mv_rest_document_graph) struct ViewBinding<'a> {
-    pub definition_digest: [u8; 32],
     pub view_uuid: Option<[u8; 16]>,
     pub reset_operation_id: Option<[u8; 16]>,
     pub uses: Vec<FieldUse>,
@@ -62,7 +61,7 @@ pub(super) fn view_binding<'a>(
     resolution: Resolution,
     expected_digest: &[u8],
 ) -> Result<ViewBinding<'a>> {
-    let fields = proto(data, &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2)], &[4, 5])?;
+    let fields = proto(data, &[(2, 2), (3, 2), (4, 2), (5, 2)], &[4, 5])?;
     let uses = fields
         .iter()
         .filter(|(tag, _)| *tag == 4)
@@ -73,7 +72,7 @@ pub(super) fn view_binding<'a>(
             && uses.windows(2).all(|pair| {
                 (&pair[0].query_path, pair[0].location) < (&pair[1].query_path, pair[1].location)
             }),
-        "B4 use addresses are missing, duplicated or out of order"
+        "B5 use addresses are missing, duplicated or out of order"
     );
     let source_nodes = fields
         .iter()
@@ -81,7 +80,7 @@ pub(super) fn view_binding<'a>(
         .map(|(_, field)| source_node(field.bytes()?))
         .collect::<Result<Vec<_>>>()?;
     check_sources(&source_nodes, &uses, occurrences)?;
-    // The canonical source-use slice starts after the V-only tags 1–3.
+    // The canonical source-use slice starts after the V UUID and reset generation.
     // The structural parser already requires ascending tags and shortest integers.
     let mut cursor = Cursor::new(data);
     let start = loop {
@@ -95,10 +94,9 @@ pub(super) fn view_binding<'a>(
     };
     ensure!(
         resolution.digest(&data[start..]).as_slice() == expected_digest,
-        "B4 resolution digest differs from its typed sources"
+        "B5 resolution digest differs from its typed sources"
     );
     Ok(ViewBinding {
-        definition_digest: required(&fields, 1)?.try_into()?,
         view_uuid: optional_bytes(&fields, 2)?
             .map(TryInto::try_into)
             .transpose()?,
@@ -119,7 +117,7 @@ fn optional_uint(fields: &[(u32, Field<'_>)], tag: u32) -> Result<Option<u32>> {
 }
 
 fn uint(fields: &[(u32, Field<'_>)], tag: u32) -> Result<u32> {
-    optional_uint(fields, tag)?.with_context(|| format!("missing B4 protobuf integer {tag}"))
+    optional_uint(fields, tag)?.with_context(|| format!("missing B5 protobuf integer {tag}"))
 }
 
 pub(super) fn optional_bytes<'a>(
@@ -144,7 +142,7 @@ fn field_use(raw: &[u8]) -> Result<FieldUse> {
             let ordinal = optional_uint(&step, 2)?;
             ensure!(
                 matches!((kind, ordinal), (1..=5, None) | (6 | 7, Some(_))),
-                "B4 query path is not a known addressed step"
+                "B5 query path is not a known addressed step"
             );
             Ok((kind, ordinal))
         })
@@ -161,7 +159,7 @@ fn field_use(raw: &[u8]) -> Result<FieldUse> {
                 | (2 | 4 | 6, None, None)
                 | (8, Some(_), Some(_))
         ),
-        "B4 use location has an invalid ordinal shape"
+        "B5 use location has an invalid ordinal shape"
     );
     Ok(FieldUse {
         query_path,
@@ -183,7 +181,7 @@ fn source_node(raw: &[u8]) -> Result<SourceNode<'_>> {
                 .collect::<Result<Vec<_>>>()?;
             ensure!(
                 !path.is_empty() && path.iter().all(|id| !id.is_empty()),
-                "B4 source field has an empty path or component"
+                "B5 source field has an empty path or component"
             );
             SourceNode::Field {
                 occurrence: uint(&field, 1)?,
@@ -197,14 +195,14 @@ fn source_node(raw: &[u8]) -> Result<SourceNode<'_>> {
             while packed.position < packed.raw.len() {
                 nodes.push(u32::try_from(packed.varint()?)?);
             }
-            ensure!(!nodes.is_empty(), "B4 arguments have no positions");
+            ensure!(!nodes.is_empty(), "B5 arguments have no positions");
             SourceNode::Arguments(nodes)
         }
         [(4, Field::Bytes(raw))] => {
             let union = proto(raw, &[(1, 0), (2, 0)], &[])?;
             SourceNode::UnionAll([uint(&union, 1)?, uint(&union, 2)?])
         }
-        _ => bail!("B4 source node must have one known content shape"),
+        _ => bail!("B5 source node must have one known content shape"),
     })
 }
 
@@ -221,25 +219,25 @@ fn check_sources(
     for (ordinal, node) in nodes.iter().enumerate() {
         ensure!(
             interned.insert(node),
-            "B4 contains a duplicate interned source node"
+            "B5 contains a duplicate interned source node"
         );
         ensure!(
             node.children()
                 .iter()
                 .all(|child| (*child as usize) < ordinal),
-            "B4 source node has a later or recursive edge"
+            "B5 source node has a later or recursive edge"
         );
         if let SourceNode::Field { occurrence, path } = node {
             let candidates = occurrences
                 .get(occurrence)
-                .context("B4 leaves name another occurrence")?;
+                .context("B5 leaves name another occurrence")?;
             ensure!(
                 candidates
                     .iter()
                     .filter(|declared| declared.fields == *path)
                     .count()
                     == 1,
-                "B4 leaf does not resolve to one exact Provider field path"
+                "B5 leaf does not resolve to one exact Provider field path"
             );
         }
     }
@@ -251,11 +249,11 @@ fn check_sources(
             if index < next {
                 continue;
             }
-            let node = nodes.get(index).context("B4 use has no source node")?;
+            let node = nodes.get(index).context("B5 use has no source node")?;
             if completed {
                 ensure!(
                     index == next,
-                    "B4 source nodes violate ordered first postorder"
+                    "B5 source nodes violate ordered first postorder"
                 );
                 next += 1;
             } else {
@@ -269,7 +267,7 @@ fn check_sources(
             }
         }
     }
-    ensure!(next == nodes.len(), "B4 has unreachable source nodes");
+    ensure!(next == nodes.len(), "B5 has unreachable source nodes");
     Ok(())
 }
 
@@ -287,7 +285,7 @@ pub(super) fn read_path(raw: &[u8]) -> Result<ReadPath<'_>> {
                     && !name.is_empty()
                     && uint(&node, 2)? <= 1
                     && (1..=4).contains(&uint(&node, 3)?),
-                "B4 path contains invalid structural field facts"
+                "B5 path contains invalid structural field facts"
             );
             Ok(id)
         })
@@ -299,7 +297,7 @@ pub(super) fn read_path(raw: &[u8]) -> Result<ReadPath<'_>> {
             && !required(&fields, 2)?.is_empty()
             && !declaration.is_empty()
             && whole_subtree <= 1,
-        "invalid B4 path or Provider read declaration"
+        "invalid B5 path or Provider read declaration"
     );
     Ok(ReadPath {
         fields: names,
@@ -311,7 +309,7 @@ pub(super) fn visibility(raw: &[u8]) -> Result<UnprovenAtPublicationEndpoint> {
     let fields = proto(raw, &[(3, 0)], &[])?;
     ensure!(
         matches!(fields.as_slice(), [(3, Field::Int(1))]),
-        "B4 visibility is missing its static publication-endpoint marker"
+        "B5 visibility is missing its static publication-endpoint marker"
     );
     Ok(UnprovenAtPublicationEndpoint)
 }

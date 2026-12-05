@@ -30,6 +30,7 @@ pub(crate) mod extract;
 pub(crate) mod logical_props;
 pub(crate) mod memo;
 pub(crate) mod memo_copy;
+mod mv_read_consistency;
 pub(crate) mod operator;
 pub(crate) mod opt_expr;
 pub(crate) mod optimized_tree;
@@ -386,6 +387,7 @@ fn optimize_with_root_property(
     // 7. Explore: apply transformation rules (logical -> logical). When the
     //    caller supplied usable MV candidates, append the MvRewrite rule so it
     //    can inject MV-scan alternatives alongside the other transformations.
+    let check_mv_reads = !mv_candidates.is_empty();
     let mut transform_rules = cascades_rules::all_transformation_rules();
     if !mv_candidates.is_empty() {
         transform_rules.push(Box::new(
@@ -407,15 +409,27 @@ fn optimize_with_root_property(
     control.checkpoint(CompilePhase::Validate, 0)?;
 
     // 10. Top-down search with property enforcement.
-    let mut ctx =
-        search::SearchContext::new(stats_input.clone(), options.cost_options.clone(), control);
-    ctx.optimize_group(&memo, root_group, &root_required)?;
-
-    control.checkpoint(CompilePhase::Validate, 0)?;
-
-    // 11. Extract best plan.
-    let mut optimized_tree =
-        extract::extract_best(&mut memo, root_group, &root_required, &ctx.winners, control)?;
+    let mut optimized_tree = if check_mv_reads {
+        mv_read_consistency::search(
+            &mut memo,
+            root_group,
+            &root_required,
+            &stats_input,
+            &options.cost_options,
+            control,
+        )?
+    } else {
+        let mut context =
+            search::SearchContext::new(stats_input, options.cost_options.clone(), control);
+        context.optimize_group(&memo, root_group, &root_required)?;
+        extract::extract_best(
+            &mut memo,
+            root_group,
+            &root_required,
+            &context.winners,
+            control,
+        )?
+    };
 
     // Optimizer output contract: the physical tree produced here carries no
     // runtime-filter annotations. CSE and pure physical/scalar rewrites may

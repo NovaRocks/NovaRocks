@@ -91,7 +91,10 @@ impl ConnectorDocumentStorageManagement for IcebergDocumentStorage {
             ConnectorDocumentManagementOperation::SingleTargetUpdate => {
                 CatalogOperation::UpdateDocuments
             }
-            ConnectorDocumentManagementOperation::Publication => CatalogOperation::PublishDocuments,
+            ConnectorDocumentManagementOperation::Publication
+            | ConnectorDocumentManagementOperation::CarryMvViewVersion => {
+                CatalogOperation::PublishDocuments
+            }
             ConnectorDocumentManagementOperation::Drop => CatalogOperation::DropDocuments,
         };
         self.runtime
@@ -109,6 +112,7 @@ impl ConnectorDocumentStorageManagement for IcebergDocumentStorage {
             ConnectorDocumentManagementOperation::Create => "create",
             ConnectorDocumentManagementOperation::SingleTargetUpdate => "single-target-update",
             ConnectorDocumentManagementOperation::Publication => "publication",
+            ConnectorDocumentManagementOperation::CarryMvViewVersion => "carry-mv-view-version",
             ConnectorDocumentManagementOperation::Drop => "drop",
         };
         let token = AdmissionTokenV1 {
@@ -148,6 +152,7 @@ fn validate_admission_token(
         ConnectorDocumentManagementOperation::Create => "create",
         ConnectorDocumentManagementOperation::SingleTargetUpdate => "single-target-update",
         ConnectorDocumentManagementOperation::Publication => "publication",
+        ConnectorDocumentManagementOperation::CarryMvViewVersion => "carry-mv-view-version",
         ConnectorDocumentManagementOperation::Drop => "drop",
     };
     if token.version != 1

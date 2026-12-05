@@ -72,7 +72,7 @@ fn current_key_classifier_is_closed_and_rejects_legacy_runtime_families() {
     let projection = projection_by_id_key(9).expect("projection key");
     assert_eq!(
         std::str::from_utf8(projection.as_bytes()).unwrap(),
-        "novarocks/frontend/mv/accelerator/v3/projection/by-id/0000000000000009"
+        "novarocks/frontend/mv/accelerator/v4/projection/by-id/0000000000000009"
     );
     assert_eq!(decode_key(&projection).unwrap().kind, MvKeyKind::Projection);
     assert_eq!(
@@ -90,6 +90,7 @@ fn current_key_classifier_is_closed_and_rejects_legacy_runtime_families() {
         "novarocks/frontend/mv/accelerator/v2/projection/by-id/0000000000000001",
         "novarocks/frontend/mv/accelerator/v2/refresh/by-id/0000000000000001",
         "novarocks/frontend/mv/accelerator/v2/unknown/value",
+        "novarocks/frontend/mv/accelerator/v3/projection/by-id/0000000000000001",
     ] {
         let key = Key::try_from(Bytes::from(raw)).unwrap();
         assert!(decode_key(&key).is_err(), "{raw} must remain unreachable");
@@ -112,13 +113,16 @@ fn dependency_indexes_share_one_canonical_identity() {
 
 #[test]
 fn projection_codec_round_trips_complete_source_revision_and_waterline() {
-    let expected = projection();
+    let mut expected = projection();
+    expected.facts.publication_carrier_snapshot = Some(9);
     let key = projection_by_id_key(expected.mv_id).unwrap();
     let operation_id = Uuid::now_v7();
     let value = encode_keyed_projection(operation_id, &expected).unwrap();
     let decoded = decode_keyed_projection(&key, &value).unwrap();
     assert_eq!(decoded.operation_id, operation_id);
     assert_eq!(decoded.value, expected);
+    assert_eq!(decoded.value.facts.publication_carrier_snapshot(), Some(9));
+    assert_eq!(decoded.value.facts.publication_snapshot(), Some(11));
     let source = decoded.value.facts.source_revision();
     assert_eq!(source.target.instance_id.as_str(), "ice");
     assert_eq!(source.target.namespace.as_ref(), "sales");
@@ -379,6 +383,19 @@ fn keyed_projection_requires_binding_and_preserves_file_total_semantics() {
     altered_source.source_revision.metadata_version.digest = "00".repeat(32);
     let value = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &altered_source).unwrap();
     assert!(decode_keyed_projection(&key, &value).is_err());
+    let mut altered_watermark = projection_dto(&expected);
+    altered_watermark
+        .publication_refresh_state
+        .as_mut()
+        .unwrap()
+        .refresh_start_timestamp_ms += 1;
+    let value =
+        encode_record(MvRecordKind::Projection, Uuid::now_v7(), &altered_watermark).unwrap();
+    assert!(
+        decode_keyed_projection(&key, &value)
+            .unwrap_err()
+            .contains("source revision does not match exact document facts")
+    );
 }
 
 #[test]

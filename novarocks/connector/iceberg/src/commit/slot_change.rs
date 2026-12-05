@@ -23,11 +23,13 @@ use super::{
     staging::{PreparedChange, Preparer, StagedView},
 };
 use crate::document_storage::keyed::{envelope, keys, record, view};
-use crate::iceberg::spec::{Operation, TableMetadata};
+use crate::document_storage::refresh_state;
+use crate::iceberg::spec::{Operation, Snapshot, TableMetadata};
 use crate::iceberg::{Error, ErrorKind, Result, TableUpdate};
 use async_trait::async_trait;
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, KeyedDocumentReadError, KeyedSlotChange,
+    ConnectorError, ConnectorErrorKind, ConnectorSnapshotRecord, KeyedDocumentReadError,
+    KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER, MV_STORAGE_RESET_RECORD_NAME,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -47,15 +49,103 @@ fn read_error(error: KeyedDocumentReadError) -> Error {
     }
 }
 
+pub(crate) struct ResultPublicationCarrier<'a> {
+    pub snapshot: i64,
+    pub standard: &'a str,
+    pub records: Vec<ConnectorSnapshotRecord>,
+}
+
+pub(crate) fn result_publication_carrier(
+    metadata: &TableMetadata,
+    check_active: impl Fn() -> Result<()>,
+) -> Result<Option<ResultPublicationCarrier<'_>>> {
+    let mut next: Option<&Snapshot> = metadata
+        .current_snapshot()
+        .map(|snapshot| snapshot.as_ref());
+    let mut visited = BTreeSet::new();
+    while let Some(snapshot) = next {
+        check_active()?;
+        if !visited.insert(snapshot.snapshot_id()) {
+            return Err(invalid_publication("MV snapshot ancestry is cyclic"));
+        }
+        let summary = &snapshot.summary().additional_properties;
+        let records = view::parse_snapshot_records(
+            summary,
+            metadata.current_snapshot_id() == Some(snapshot.snapshot_id()),
+        )
+        .map_err(read_error)?;
+        let own = |record: &&ConnectorSnapshotRecord| record.owner == MV_RESULT_DOCUMENT_OWNER;
+        let retired = records.iter().filter(own).any(|record| {
+            matches!(
+                record.name.as_str(),
+                "retirement" | MV_STORAGE_RESET_RECORD_NAME
+            )
+        });
+        let publications = records
+            .into_iter()
+            .filter(|record| {
+                record.owner == MV_RESULT_DOCUMENT_OWNER
+                    && matches!(record.name.as_str(), "publication" | "recovery")
+            })
+            .collect::<Vec<_>>();
+        let private = publications
+            .iter()
+            .any(|record| record.name == "publication");
+        let standard = summary.get(refresh_state::SUMMARY_KEY);
+        if retired {
+            if standard.is_some() || !publications.is_empty() {
+                return Err(invalid_publication(
+                    "retired or reset MV snapshot carries publication records",
+                ));
+            }
+            return Ok(None);
+        }
+        match (standard, private) {
+            (Some(standard), true) => {
+                refresh_state::decode(standard).map_err(document_error)?;
+                return Ok(Some(ResultPublicationCarrier {
+                    snapshot: snapshot.snapshot_id(),
+                    standard,
+                    records: publications,
+                }));
+            }
+            (None, false) if publications.is_empty() => {}
+            _ => {
+                return Err(invalid_publication(
+                    "MV snapshot has an incomplete publication pair",
+                ));
+            }
+        }
+        if snapshot.summary().operation != Operation::Replace {
+            break;
+        }
+        next = snapshot
+            .parent_snapshot_id()
+            .and_then(|parent| metadata.snapshot_by_id(parent))
+            .map(|parent| parent.as_ref());
+    }
+    Ok(None)
+}
+
+fn invalid_publication(message: &str) -> Error {
+    document_error(ConnectorError::new(
+        ConnectorErrorKind::CorruptData,
+        message,
+    ))
+}
+
 pub(crate) struct RecordCarry {
     pub summary: HashMap<String, String>,
     pub properties: HashMap<String, String>,
 }
-/// Reassert the exact parent's record and root closures. A stale root is
-/// repaired only from a carried binding belonging to that root's owner.
-pub(crate) fn carry_records_and_closure(metadata: &TableMetadata) -> Result<RecordCarry> {
+/// Reassert the parent's records and root closures. A managed MV carries
+/// its applicable publication across content-preserving replacement ancestry.
+pub(crate) fn carry_records_and_closure(
+    metadata: &TableMetadata,
+    check_active: impl Fn() -> Result<()>,
+) -> Result<RecordCarry> {
     let properties = view::parse_properties(metadata.properties()).map_err(read_error)?;
-    let records = metadata
+    let mut records = metadata
         .current_snapshot()
         .map(|snapshot| {
             view::parse_snapshot_records(&snapshot.summary().additional_properties, true)
@@ -66,6 +156,27 @@ pub(crate) fn carry_records_and_closure(metadata: &TableMetadata) -> Result<Reco
     let mut live = BTreeSet::new();
     let mut rewrites = HashMap::new();
     let mut summary = HashMap::new();
+    if let Some(root) = properties.roots.get(MV_RESULT_DOCUMENT_OWNER)
+        && let Some(carrier) = result_publication_carrier(metadata, check_active)?
+    {
+        if !root.dangling
+            && !carrier
+                .records
+                .iter()
+                .any(|record| record.name == "publication" && record.binding == Some(root.identity))
+        {
+            return Err(invalid_publication(
+                "MV publication binding no longer matches its storage root",
+            ));
+        }
+        if Some(carrier.snapshot) != metadata.current_snapshot_id() {
+            records.extend(carrier.records);
+        }
+        summary.insert(
+            refresh_state::SUMMARY_KEY.to_owned(),
+            carrier.standard.to_owned(),
+        );
+    }
     for entry in &records {
         live.extend(
             view::reference_closure(&properties.versions, entry.binding).map_err(document_error)?,
@@ -142,11 +253,11 @@ impl Preparer for SlotChangePreparer {
                 "Slot change requires a zero-file alter materialized view properties intent on main",
             ));
         }
-        if intent
-            .summary()
-            .keys()
-            .any(|key| key.starts_with(keys::PREFIX) || keys::is_legacy_key(key))
-        {
+        if intent.summary().keys().any(|key| {
+            key.starts_with(keys::PREFIX)
+                || keys::is_legacy_key(key)
+                || key == refresh_state::SUMMARY_KEY
+        }) {
             return Err(Error::new(
                 ErrorKind::DataInvalid,
                 "Slot change summary cannot introduce document records or legacy document state",
@@ -165,7 +276,7 @@ impl Preparer for SlotChangePreparer {
             vec![]
         };
         let snapshot_id = view.stage_snapshot_id()?;
-        let mut carry = carry_records_and_closure(metadata)?;
+        let mut carry = carry_records_and_closure(metadata, || view.artifacts().check_active())?;
         let mut rewrites = carry.properties;
         for (name, value) in &self.change.slots {
             rewrites.insert(
@@ -360,11 +471,14 @@ mod tests {
         assert_eq!(parsed.slots[&name].value, change().change.slots[&name]);
     }
     #[tokio::test]
-    async fn carry_preserves_record_bytes_and_repairs_dangling_root() {
+    async fn slot_change_carries_the_publication_before_a_replace_and_retirement_stops_history() {
         let fixture = Fixture::new();
         let base = fixture.metadata(FormatVersion::V3);
         let (first, _) = fixture
             .stage(base.clone(), &intent(&fixture, &base), &change())
+            .await;
+        let (replacement, _) = fixture
+            .stage(first.clone(), &intent(&fixture, &first), &change())
             .await;
         let version = ConnectorDocumentVersion::try_new(
             "novarocks.mv",
@@ -382,14 +496,22 @@ mod tests {
         };
         let record_key = keys::record_key(&record.owner, &record.name);
         let frame = record::encode_record(&record).unwrap();
-        let mut json = serde_json::to_value(&first).unwrap();
+        let mut json = serde_json::to_value(&replacement).unwrap();
         json["properties"][keys::version_key(version.identity())] =
             envelope::encode_version(&version).unwrap().into();
         json["properties"][keys::root_key("novarocks.mv")] =
             DocumentIdentity::from_bytes([9; 32]).to_hex().into();
+        let standard = r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#;
         for snapshot in json["snapshots"].as_array_mut().unwrap() {
             if snapshot["snapshot-id"].as_i64() == first.current_snapshot_id() {
                 snapshot["summary"][&record_key] = frame.clone().into();
+                snapshot["summary"][refresh_state::SUMMARY_KEY] = standard.into();
+            }
+            if snapshot["snapshot-id"].as_i64() == replacement.current_snapshot_id() {
+                snapshot["summary"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(SLOT_CHANGE_SNAPSHOT_SUMMARY_KEY);
             }
         }
         let bound: TableMetadata = serde_json::from_value(json).unwrap();
@@ -403,6 +525,14 @@ mod tests {
                 .summary()
                 .additional_properties[&record_key],
             frame
+        );
+        assert_eq!(
+            after
+                .current_snapshot()
+                .unwrap()
+                .summary()
+                .additional_properties[refresh_state::SUMMARY_KEY],
+            standard
         );
         assert_eq!(
             after.properties()[&keys::root_key("novarocks.mv")],
@@ -419,6 +549,29 @@ mod tests {
         assert_eq!(
             rewrites[&keys::version_key(version.identity())],
             envelope::encode_version(&version).unwrap()
+        );
+
+        let mut json = serde_json::to_value(&after).unwrap();
+        let retirement = ConnectorSnapshotRecord {
+            name: "retirement".into(),
+            ..record
+        };
+        for snapshot in json["snapshots"].as_array_mut().unwrap() {
+            if snapshot["snapshot-id"].as_i64() == after.current_snapshot_id() {
+                let summary = snapshot["summary"].as_object_mut().unwrap();
+                summary.remove(&record_key);
+                summary.remove(refresh_state::SUMMARY_KEY);
+                summary.insert(
+                    keys::record_key(&retirement.owner, &retirement.name),
+                    record::encode_record(&retirement).unwrap().into(),
+                );
+            }
+        }
+        let retired: TableMetadata = serde_json::from_value(json).unwrap();
+        assert!(
+            result_publication_carrier(&retired, || Ok(()))
+                .unwrap()
+                .is_none()
         );
     }
 

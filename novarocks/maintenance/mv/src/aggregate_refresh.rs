@@ -144,6 +144,8 @@ impl AggregateRefreshBaseline {
         binding_revision: DocumentIdentity,
         binding: &BindingDocument,
         first_publication: bool,
+        current_view_version_id: i32,
+        published_view_version_id: Option<i32>,
     ) {
         let Some(latest) = self
             .latest
@@ -154,15 +156,28 @@ impl AggregateRefreshBaseline {
             self.published = PublishedState::Replace;
             return;
         };
-        if (first_publication || !matches!(self.published, PublishedState::Unchanged(_)))
-            && ((first_publication && latest.update != AggregateStateUpdate::Complete)
-                || latest
-                    .validate_against_binding(binding_revision, binding)
-                    .is_err())
-        {
-            // A full replacement still owes the original leading-window
-            // withdrawal verification when that window is available.
+        let exact_published_state = matches!(self.published, PublishedState::Unchanged(_));
+        let publication_matches = published_view_version_id == Some(current_view_version_id);
+        if exact_published_state && publication_matches {
+            // A successful COMMENT carry changes only the published V version.
+            return;
+        }
+        if exact_published_state {
+            self.published = PublishedState::Replace;
             self.from = None;
+            return;
+        }
+        if latest.view_version_id != Some(current_view_version_id)
+            || ((first_publication || !publication_matches)
+                && latest.update != AggregateStateUpdate::Complete)
+            || latest
+                .validate_against_binding(binding_revision, binding)
+                .is_err()
+        {
+            // Preserve an already proved leading window for withdrawal verification.
+            self.from = None;
+        } else if !publication_matches {
+            self.published = PublishedState::Replace;
         }
     }
 
@@ -328,6 +343,7 @@ mod tests {
             head: Some(6),
             latest: Some(AggregateStateRecord {
                 generation: AggregateStateGeneration::from_binding(&original),
+                view_version_id: Some(1),
                 operation,
                 update: AggregateStateUpdate::Incremental,
                 binding: identity(&original),
@@ -339,10 +355,10 @@ mod tests {
             published: PublishedState::Incremental(window),
         };
         let mut exact = baseline.clone();
-        exact.require_view_generation(identity(&original), &original, false);
+        exact.require_view_generation(identity(&original), &original, false, 1, Some(1));
         assert_eq!(exact.from, baseline.from);
 
-        baseline.require_view_generation(identity(&binding), &binding, false);
+        baseline.require_view_generation(identity(&binding), &binding, false, 1, Some(1));
         assert!(baseline.from.is_none());
         assert_eq!(baseline.head, Some(window.to));
         assert!(

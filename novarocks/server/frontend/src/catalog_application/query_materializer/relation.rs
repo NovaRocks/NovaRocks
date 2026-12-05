@@ -169,17 +169,19 @@ impl CatalogServiceMaterializer<'_> {
                                 .map_err(MvApplicationError::from_compile)?,
                         ))
                     }
-                    Some(candidate) => optional_read(candidate.bind(
-                        storage.as_ref(),
-                        &self.bindings,
-                        None,
-                        Default::default(),
-                        Vec::new(),
-                        context,
-                    ))
-                    .map_err(MvApplicationError::from_compile)?
-                    .map(Arc::new),
-                    None => None,
+                    Some(candidate) if candidate.usable_refresh_dependency() => {
+                        optional_read(candidate.bind(
+                            storage.as_ref(),
+                            &self.bindings,
+                            None,
+                            Default::default(),
+                            Vec::new(),
+                            context,
+                        ))
+                        .map_err(MvApplicationError::from_compile)?
+                        .map(Arc::new)
+                    }
+                    Some(_) | None => None,
                 };
                 self.bindings
                     .mv_view_reads

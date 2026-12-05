@@ -210,9 +210,12 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
         "select 2 as a"
     );
     let restored = replace(&definition.raw_sql);
-    assert_ne!(second.definition_digest, first.definition_digest);
+    assert_ne!(second.version.version_id, first.version.version_id);
     assert_ne!(restored.version.version_id, first.version.version_id);
-    assert_eq!(restored.definition_digest, first.definition_digest);
+    assert_eq!(
+        restored.metadata.as_ref().unwrap().definition,
+        first.metadata.as_ref().unwrap().definition
+    );
     let wire = independently_read(&restored);
     let version = current_version(&wire);
     assert_eq!(
@@ -231,7 +234,10 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
         });
         assert_ne!(updated.version.version_id, version_id);
         version_id = updated.version.version_id;
-        assert_eq!(updated.definition_digest, first.definition_digest);
+        assert_eq!(
+            updated.metadata.as_ref().unwrap().definition,
+            first.metadata.as_ref().unwrap().definition
+        );
         let wire = independently_read(&updated);
         let version = current_version(&wire);
         let schema = wire["schemas"]

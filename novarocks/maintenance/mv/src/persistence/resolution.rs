@@ -13,9 +13,132 @@ use super::documents::MvDocumentError;
 use super::identity::{DocumentRevision, PublicationIdentity};
 use super::keyed_documents::{MV_DOCUMENT_OWNER, never_published};
 use novarocks_spi::connector::{
-    ConnectorMarkerKey, ConnectorSnapshotRecord, KeyedDocumentView, KeyedFullRefreshMarkers,
+    ConnectorMarkerKey, ConnectorMvRefreshState, ConnectorSnapshotOperation,
+    ConnectorSnapshotRecord, KeyedDocumentReadError, KeyedDocumentView, KeyedFullRefreshMarkers,
+    KeyedSnapshotObservation,
 };
 use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MvPublicationUnavailable {
+    NoSnapshot,
+    MissingSnapshot(i64),
+    NoParent,
+    ContentChange,
+    Retired,
+    Reset,
+}
+
+#[derive(Debug)]
+pub struct MvPublicationSearch<T> {
+    pub scan_snapshot: Option<i64>,
+    pub visited: Vec<i64>,
+    pub resolution: Result<T, MvPublicationUnavailable>,
+}
+
+#[derive(Debug)]
+pub struct MvStandardPublication {
+    pub carrier_snapshot: i64,
+    pub refresh_state: ConnectorMvRefreshState,
+}
+
+pub(super) struct MvNativeCarrier {
+    pub(super) observation: KeyedSnapshotObservation,
+    pub(super) refresh_state: ConnectorMvRefreshState,
+}
+
+/// Resolve a standard-only reader using one retained table observation. The
+/// caller projects snapshots with private record projection disabled.
+pub fn resolve_standard_publication(
+    start: Option<i64>,
+    observe: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError>,
+) -> Result<MvPublicationSearch<MvStandardPublication>, MvDocumentError> {
+    let found = resolve_refresh_state(start, observe, false)?;
+    Ok(MvPublicationSearch {
+        scan_snapshot: found.scan_snapshot,
+        visited: found.visited,
+        resolution: found.resolution.map(|carrier| MvStandardPublication {
+            carrier_snapshot: carrier.observation.snapshot_id,
+            refresh_state: carrier.refresh_state,
+        }),
+    })
+}
+
+pub(super) fn resolve_refresh_state(
+    start: Option<i64>,
+    mut observe: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError>,
+    native: bool,
+) -> Result<MvPublicationSearch<MvNativeCarrier>, MvDocumentError> {
+    let mut visited = Vec::new();
+    let mut seen = BTreeSet::new();
+    let resolution = match start {
+        None => Err(MvPublicationUnavailable::NoSnapshot),
+        Some(mut requested) => loop {
+            if !seen.insert(requested) {
+                return Err(MvDocumentError::Contract(
+                    "cyclic MV snapshot history".into(),
+                ));
+            }
+            let Some(observation) = observe(requested)? else {
+                break Err(MvPublicationUnavailable::MissingSnapshot(requested));
+            };
+            if observation.snapshot_id != requested {
+                return Err(MvDocumentError::Contract(
+                    "MV snapshot projection returned a different identity".into(),
+                ));
+            }
+            visited.push(requested);
+            let refresh_state = observation.refresh_state.as_ref().map_err(Clone::clone)?;
+            if native {
+                let records = current_publication_records(Some(requested), &observation.records)?;
+                check_publication_pair(refresh_state.is_some(), records.publication.is_some())?;
+                if records.retirement.is_some() {
+                    break Err(MvPublicationUnavailable::Retired);
+                }
+                if observation.records.iter().any(|record| {
+                    record.owner == MV_DOCUMENT_OWNER
+                        && record.name == novarocks_spi::connector::MV_STORAGE_RESET_RECORD_NAME
+                }) {
+                    if refresh_state.is_some() {
+                        return Err(MvDocumentError::Contract(
+                            "MV reset snapshot carries an active publication".into(),
+                        ));
+                    }
+                    break Err(MvPublicationUnavailable::Reset);
+                }
+            }
+            if let Some(refresh_state) = refresh_state.clone() {
+                break Ok(MvNativeCarrier {
+                    observation,
+                    refresh_state,
+                });
+            }
+            if observation.operation != ConnectorSnapshotOperation::Replace {
+                break Err(MvPublicationUnavailable::ContentChange);
+            }
+            let Some(parent) = observation.parent else {
+                break Err(MvPublicationUnavailable::NoParent);
+            };
+            requested = parent;
+        },
+    };
+    Ok(MvPublicationSearch {
+        scan_snapshot: start,
+        visited,
+        resolution,
+    })
+}
+
+pub(super) fn check_publication_pair(standard: bool, private: bool) -> Result<(), MvDocumentError> {
+    if standard == private {
+        return Ok(());
+    }
+    Err(MvDocumentError::Contract(if standard {
+        "MV refresh-state has no matching private publication record".into()
+    } else {
+        "MV private publication record has no matching refresh-state".into()
+    }))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplicablePublication {

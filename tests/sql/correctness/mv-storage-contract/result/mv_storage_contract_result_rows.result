@@ -9,13 +9,13 @@ k	v
 north	30
 west	20
 
--- query 18
+-- query 19
 -- types	varchar	bigint
 k	v
 north	30
 west	20
 
--- query 23
+-- query 24
 -- types	bigint
 row_count
 0

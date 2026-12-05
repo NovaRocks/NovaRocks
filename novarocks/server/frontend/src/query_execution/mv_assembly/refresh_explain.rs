@@ -99,7 +99,7 @@ async fn explain_original_inner(
         &input.current_database,
         &input.statement.name_parts,
     )?;
-    let (binding, current) = io.named_mv_current(ports, &target, context).await?;
+    let (binding, current) = io.named_mv_current(ports, &target, false, context).await?;
     let schema = crate::mv::domain::storage_observation::observe_schema_validation(
         ports.storage_observation(),
         binding.planning_pin(),

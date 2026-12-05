@@ -819,6 +819,9 @@ fn parse_meta_with_name_binding(
             "restart_fe_after_step" => {
                 meta.restart_fe_after_step = parse_bool(&raw_value)?;
             }
+            "kill_fe_after_step" => {
+                meta.kill_fe_after_step = parse_bool(&raw_value)?;
+            }
             "cleanup_fault" => {
                 if parse_cleanup_fault_directive(&raw_value).is_none() {
                     bail!(
@@ -1359,6 +1362,7 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .restart_be_after_establish_participation_index
             .or(base.restart_be_after_establish_participation_index),
         restart_fe_after_step: override_meta.restart_fe_after_step || base.restart_fe_after_step,
+        kill_fe_after_step: override_meta.kill_fe_after_step || base.kill_fe_after_step,
         cleanup_fault: override_meta
             .cleanup_fault
             .clone()
@@ -2678,6 +2682,16 @@ mod opt5_directive_tests {
             },
         );
         assert!(inherited.restart_fe_after_step);
+    }
+
+    #[test]
+    fn parse_meta_parses_post_step_frontend_kill() {
+        let meta = parse_meta(&["-- @kill_fe_after_step=true".to_string()], &meta_re())
+            .expect("parse frontend kill directive");
+        assert!(meta.kill_fe_after_step);
+        assert!(!meta.restart_fe_after_step);
+        let inherited = merge_meta(&meta, &QueryMeta::default());
+        assert!(inherited.kill_fe_after_step);
     }
 
     #[test]

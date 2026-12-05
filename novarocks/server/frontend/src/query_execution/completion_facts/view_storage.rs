@@ -3,8 +3,13 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
+
+use novarocks_mv::freshness::{
+    MvNamedRead, MvReadFreshness, MvStaleReason, rewrite_eligible, route_named_read,
+};
 
 use futures::future::BoxFuture;
 use novarocks_spi::connector::ConnectorOperationControl;
@@ -20,7 +25,8 @@ use crate::mv::domain::{
     analysis_adapter::analyze_mv_select_with_captured_catalog,
     refresh::definition::read_stored_mv_query,
     view_read::{
-        QualifiedMvStorageRead, observe_mv_storage_candidate, optional_read, provider_error,
+        MvHistoricalRead, QualifiedMvStorageRead, observe_mv_storage_candidate_in_query,
+        provider_error,
     },
 };
 use crate::query_execution::planning::sql_compile_control_from_connector_request;
@@ -31,6 +37,13 @@ use super::FrontendCatalogFacts;
 pub(super) struct ViewReadFunctions {
     pub(super) catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     pub(super) policy: novarocks_functions::ConstantValidation,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum ViewStorageUse {
+    NamedRead,
+    Historical(MvHistoricalRead),
+    Rewrite,
 }
 
 impl FrontendCatalogFacts {
@@ -59,12 +72,58 @@ impl FrontendCatalogFacts {
                 return Ok(fact);
             }
             let Some(storage) = self
-                .qualify_view_storage(materializer, view, active)
+                .qualify_view_storage(materializer, view, ViewStorageUse::NamedRead, active)
                 .await?
             else {
                 return Ok(fact);
             };
             CatalogRelationFact::resolved(need, storage.public_table.clone())
+                .map_err(|error| SqlCompileError::Compilation(error.to_string()))
+        })
+    }
+
+    fn resolve_historical_dependency<'a>(
+        &'a self,
+        materializer: &'a CatalogServiceMaterializer<'_>,
+        need: &'a CatalogRelationNeed,
+        complete_first: bool,
+        children: &'a HashMap<TableIdentity, MvHistoricalRead>,
+        active: &'a mut HashSet<TableIdentity>,
+    ) -> BoxFuture<'a, Result<Option<CatalogRelationFact>, SqlCompileError>> {
+        Box::pin(async move {
+            let fact = materializer
+                .resolve_relation_fact_with_coverage(need, complete_first)
+                .await?;
+            let expected = children.get(need.relation());
+            let CatalogRelationOutcome::View(definition) = fact.outcome() else {
+                return Ok(expected.is_none().then_some(fact));
+            };
+            if need.version().is_some() {
+                return Ok(expected.is_none().then_some(fact));
+            }
+            let Some(view) = materializer.retained_view(need)? else {
+                return Ok(expected.is_none().then_some(fact));
+            };
+            let expected = expected.or_else(|| children.get(&view.definition.identity));
+            let Some(expected) = expected else {
+                return Ok(Some(fact));
+            };
+            if !Arc::ptr_eq(definition, &view.definition) {
+                return Ok(None);
+            }
+            let Some(storage) = self
+                .qualify_view_storage(
+                    materializer,
+                    view,
+                    ViewStorageUse::Historical(expected.clone()),
+                    active,
+                )
+                .await?
+            else {
+                return Ok(None);
+            };
+            CatalogRelationFact::resolved(need, storage.public_table.clone())
+                .map(Some)
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))
         })
     }
@@ -91,14 +150,20 @@ impl FrontendCatalogFacts {
         {
             return Ok(None);
         }
-        self.qualify_view_storage(&materializer, view, &mut HashSet::new())
-            .await
+        self.qualify_view_storage(
+            &materializer,
+            view,
+            ViewStorageUse::Rewrite,
+            &mut HashSet::new(),
+        )
+        .await
     }
 
     async fn qualify_view_storage(
         &self,
         materializer: &CatalogServiceMaterializer<'_>,
         view: ConnectorQueryViewMaterialization,
+        usage: ViewStorageUse,
         active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<Arc<QualifiedMvStorageRead>>, SqlCompileError> {
         let key = view.definition.identity.clone();
@@ -106,23 +171,56 @@ impl FrontendCatalogFacts {
         let control = context.original_operation_control();
         control.check_active().map_err(provider_error)?;
         let bindings = &self.scope.bindings;
-        if let Some(result) = bindings.mv_view_reads.lock().await.get(&key).cloned() {
+        let cached = match &usage {
+            ViewStorageUse::Historical(edge) => {
+                bindings.mv_historical_reads.lock().await.get(edge).cloned()
+            }
+            ViewStorageUse::NamedRead => bindings.mv_view_reads.lock().await.get(&key).cloned(),
+            ViewStorageUse::Rewrite => bindings.mv_rewrite_reads.lock().await.get(&key).cloned(),
+        };
+        if let Some(result) = cached {
             return Ok(result);
         }
-        // Raw view expansion still owns the diagnosed cycle. An optional
-        // storage proof cannot bypass it or leave an in-progress entry pinned.
         if !active.insert(key.clone()) {
-            return Ok(None);
+            return Err(SqlCompileError::Analyze(
+                novarocks_sql::analyze_error::AnalyzeError::view_is_recursive(
+                    format!(
+                        "Materialized view '{}' recursively depends on itself",
+                        key.fqn()
+                    ),
+                    None,
+                ),
+            ));
         }
-        let result = self.prove_view_storage(materializer, &view, active).await;
+        let result = self
+            .prove_view_storage(materializer, &view, &usage, active)
+            .await;
         active.remove(&key);
         control.check_active().map_err(provider_error)?;
-        let qualified = optional_read(result)?.flatten().map(Arc::new);
-        bindings
-            .mv_view_reads
-            .lock()
-            .await
-            .insert(key, qualified.clone());
+        let qualified = result?.map(Arc::new);
+        match usage {
+            ViewStorageUse::Historical(edge) => {
+                bindings
+                    .mv_historical_reads
+                    .lock()
+                    .await
+                    .insert(edge, qualified.clone());
+            }
+            ViewStorageUse::NamedRead => {
+                bindings
+                    .mv_view_reads
+                    .lock()
+                    .await
+                    .insert(key, qualified.clone());
+            }
+            ViewStorageUse::Rewrite => {
+                bindings
+                    .mv_rewrite_reads
+                    .lock()
+                    .await
+                    .insert(key, qualified.clone());
+            }
+        }
         Ok(qualified)
     }
 
@@ -130,17 +228,46 @@ impl FrontendCatalogFacts {
         &self,
         materializer: &CatalogServiceMaterializer<'_>,
         view: &ConnectorQueryViewMaterialization,
+        usage: &ViewStorageUse,
         active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<QualifiedMvStorageRead>, SqlCompileError> {
         let Some(functions) = &self.owners.view_read_functions else {
             return Ok(None);
         };
         let context = &self.scope.connector_context;
-        let Some(candidate) = observe_mv_storage_candidate(view, context.clone(), None).await?
+        let expected = match usage {
+            ViewStorageUse::Historical(edge) => Some(edge),
+            ViewStorageUse::NamedRead | ViewStorageUse::Rewrite => None,
+        };
+        let Some(candidate) = observe_mv_storage_candidate_in_query(
+            view,
+            expected,
+            &self.scope.bindings,
+            context.clone(),
+        )
+        .await?
         else {
             return Ok(None);
         };
+        let policy = match usage {
+            ViewStorageUse::Historical(_) => None,
+            ViewStorageUse::NamedRead | ViewStorageUse::Rewrite => Some(candidate.read_policy()?),
+        };
         let definition = &view.definition;
+        if candidate.current.servable_publication().is_none()
+            || candidate.current.scan_snapshot.is_none()
+        {
+            if matches!(usage, ViewStorageUse::NamedRead) {
+                self.apply_named_policy(
+                    &definition.identity,
+                    MvReadFreshness::Unavailable,
+                    policy,
+                )?;
+            }
+            return Ok(None);
+        }
+        let children = candidate.historical_children()?;
+
         let query = read_stored_mv_query(&definition.raw_sql, &definition.identity)?;
         let catalog = Some(definition.default_catalog.as_ref());
         let database = definition.default_database.as_ref();
@@ -173,16 +300,20 @@ impl FrontendCatalogFacts {
                 let complete = preparation.needs().iter().any(|request| {
                     request.version().is_some() && request.relation() == need.relation()
                 });
-                facts.push(
-                    self.resolve_view_storage(
-                        materializer,
-                        need,
-                        complete,
-                        need.version().is_none(),
-                        active,
-                    )
-                    .await?,
-                );
+                let Some(fact) = self
+                    .resolve_historical_dependency(materializer, need, complete, &children, active)
+                    .await?
+                else {
+                    if matches!(usage, ViewStorageUse::NamedRead) {
+                        self.apply_named_policy(
+                            &definition.identity,
+                            MvReadFreshness::Unavailable,
+                            policy,
+                        )?;
+                    }
+                    return Ok(None);
+                };
+                facts.push(fact);
             }
             preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
         }
@@ -205,8 +336,37 @@ impl FrontendCatalogFacts {
             .prove_sources(storage, &sql, bindings, context.clone())
             .await?
         else {
+            if matches!(usage, ViewStorageUse::NamedRead) {
+                self.apply_named_policy(
+                    &definition.identity,
+                    MvReadFreshness::Unavailable,
+                    policy,
+                )?;
+            }
             return Ok(None);
         };
+        let freshness = candidate.read_freshness(&revisions);
+        let serving = match usage {
+            ViewStorageUse::Historical(_) => matches!(
+                freshness,
+                MvReadFreshness::Exact
+                    | MvReadFreshness::Stale {
+                        reason: MvStaleReason::SourcesOlder,
+                        ..
+                    }
+            ),
+            ViewStorageUse::NamedRead => {
+                self.apply_named_policy(&definition.identity, freshness, policy)?
+            }
+            ViewStorageUse::Rewrite => rewrite_eligible(
+                freshness,
+                policy.expect("rewrite has its view policy"),
+                self.mv_query_started_at(freshness)?,
+            ),
+        };
+        if !serving {
+            return Ok(None);
+        }
         candidate
             .bind(
                 storage,
@@ -217,5 +377,43 @@ impl FrontendCatalogFacts {
                 context.clone(),
             )
             .map(Some)
+    }
+
+    fn apply_named_policy(
+        &self,
+        view: &TableIdentity,
+        freshness: MvReadFreshness,
+        policy: Option<novarocks_mv::freshness::MvRefreshPolicy>,
+    ) -> Result<bool, SqlCompileError> {
+        let policy = policy.expect("named read has its view policy");
+        Ok(
+            match route_named_read(freshness, policy, self.mv_query_started_at(freshness)?) {
+                MvNamedRead::Storage => true,
+                MvNamedRead::Inline => false,
+                MvNamedRead::Fail => {
+                    return Err(SqlCompileError::Analyze(
+                        novarocks_sql::analyze_error::AnalyzeError::view_is_stale(
+                            format!("Materialized view '{}' is stale", view.fqn()),
+                            None,
+                        ),
+                    ));
+                }
+            },
+        )
+    }
+
+    fn mv_query_started_at(&self, freshness: MvReadFreshness) -> Result<Duration, SqlCompileError> {
+        if !matches!(freshness, MvReadFreshness::Stale { .. }) {
+            return Ok(Duration::ZERO);
+        }
+        let start = self.scope.statement_start.ok_or_else(|| {
+            SqlCompileError::InvalidRequest(
+                "MV staleness requires the original statement time".into(),
+            )
+        })?;
+        let seconds = u64::try_from(start.seconds()).map_err(|_| {
+            SqlCompileError::InvalidRequest("MV statement start precedes the Unix epoch".into())
+        })?;
+        Ok(Duration::new(seconds, start.nanos()))
     }
 }

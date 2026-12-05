@@ -55,6 +55,41 @@ pub use crate::compiler::SqlMvRelationOccurrenceId;
 pub use crate::planner::table::SqlMvReadSelection;
 pub use crate::planning::catalog::SqlMvViewDependency;
 
+/// Bind the interval from a materialized view's GRACE PERIOD to its fixed duration.
+pub fn materialized_view_grace_period(
+    literal: &ast::Literal,
+) -> Result<std::time::Duration, AnalyzeError> {
+    use crate::analyze_error::AnalyzeErrorKind;
+    use novarocks_type_contract::TemporalValue;
+
+    let ast::LiteralKind::Interval(interval) = &literal.kind else {
+        return Err(AnalyzeError::type_mismatch(
+            "Expected a day-time interval for GRACE PERIOD",
+            literal.span,
+        ));
+    };
+    let negative = || {
+        AnalyzeError::at(
+            AnalyzeErrorKind::InvalidGracePeriod,
+            "Grace period cannot be negative",
+            literal.span,
+        )
+    };
+    if interval.sign == ast::IntervalSign::Negative {
+        return Err(negative());
+    }
+    let parsed = novarocks_expression::typing::parse_interval_literal(interval)
+        .map_err(|error| AnalyzeError::invalid_literal(error.to_string(), literal.span))?;
+    let TemporalValue::IntervalDayTime(value) = parsed.value else {
+        return Err(AnalyzeError::type_mismatch(
+            "Unsupported grace period type, expected a day-time interval",
+            literal.span,
+        ));
+    };
+    let micros = u64::try_from(value.micros()).map_err(|_| negative())?;
+    Ok(std::time::Duration::from_micros(micros))
+}
+
 /// Refuse private result domains before a persistence facade discards their
 /// query-local identities or converts their physical storage into SQL DDL.
 /// Ordinary Binary never establishes an opaque domain. Existing schema

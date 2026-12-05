@@ -18,13 +18,13 @@ message BindingDocument {
   repeated BoundOutput outputs = 4;
   repeated BindingDependency dependencies = 5;
   optional BindingDigests digests = 6;
-  // Required for v3 and present for aggregate v4 bindings.
+  // Required for v3 and present for aggregate v5 bindings.
   optional AggregateStateBinding aggregate_state = 7;
   optional ViewBindingFacts view = 8;
 }
 
 message ViewBindingFacts {
-  optional bytes definition_digest = 1;
+  reserved 1;
   optional bytes view_uuid = 2;
   optional bytes reset_operation_id = 3;
   repeated FieldUse uses = 4;
@@ -168,6 +168,7 @@ message AggregateStateRecord {
   optional AggregateStateEndpoints from = 7;
   optional AggregateStateEndpoints to = 8;
   optional bytes reset_operation_id = 9;
+  optional sint32 view_version_id = 10;
 }
 
 message AggregateStateEndpoints {

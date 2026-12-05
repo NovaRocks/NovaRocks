@@ -71,6 +71,7 @@ use std::{
 pub(super) enum Phase {
     Prepare,
     RetirePublicStorage,
+    CarryCommentPublication,
     Project,
 }
 type OriginalFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -95,6 +96,7 @@ pub(super) struct ControlSource {
     call: CatalogCall,
     result_purge: CatalogCall,
     state_drop: CatalogCall,
+    comment_carry: CatalogCall,
     finite: OnceLock<ConnectorRequestContext>,
     business_refusal: OnceLock<novarocks_workload_control::WorkError>,
 }
@@ -108,6 +110,7 @@ struct Body {
     public_mutation: Vec<PublicMvMutationObligation>,
     public_noop: bool,
     public_drop: Option<public_drop::PublicDrop>,
+    comment_storage: Option<public_ddl::CommentStorageObservation>,
     public_view: Option<novarocks_spi::connector::ConnectorCurrentView>,
     exact_management_target: Option<novarocks_mv::management::ManagedMvTarget>,
     management_marked: bool,
@@ -231,6 +234,7 @@ impl ControlSource {
                 public_mutation: Vec::new(),
                 public_noop: false,
                 public_drop: None,
+                comment_storage: None,
                 public_view: None,
                 exact_management_target: None,
                 management_marked: false,
@@ -260,6 +264,7 @@ impl ControlSource {
             call: CatalogCall::new(),
             result_purge: CatalogCall::new(),
             state_drop: CatalogCall::new(),
+            comment_carry: CatalogCall::new(),
             finite: OnceLock::new(),
             business_refusal: OnceLock::new(),
         }))
@@ -340,6 +345,7 @@ impl ControlSource {
                 self.retire_public_drop_storage(&body).await;
                 Ok(())
             }
+            Phase::CarryCommentPublication => self.carry_comment_publication(&mut body).await,
             Phase::Project => {
                 let context = self
                     .finite
@@ -439,6 +445,7 @@ impl ControlSource {
         self.call.poll_progress(cx);
         self.result_purge.poll_progress(cx);
         self.state_drop.poll_progress(cx);
+        self.comment_carry.poll_progress(cx);
     }
     pub(super) fn applied(&self) -> bool {
         effect(&self.call.receiving) == Some(StatementExternalEffectDisposition::KnownCommitted)
@@ -578,12 +585,17 @@ impl ControlSource {
     }
     pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
-            || [&self.call, &self.result_purge, &self.state_drop]
-                .into_iter()
-                .any(|call| {
-                    call.state.lock().unwrap_or_else(|p| p.into_inner()).busy
-                        || call.receiving.foreign_exit_unproven()
-                })
+            || [
+                &self.call,
+                &self.result_purge,
+                &self.state_drop,
+                &self.comment_carry,
+            ]
+            .into_iter()
+            .any(|call| {
+                call.state.lock().unwrap_or_else(|p| p.into_inner()).busy
+                    || call.receiving.foreign_exit_unproven()
+            })
         {
             return Some(self.health.clone());
         }
@@ -607,7 +619,11 @@ impl ControlSource {
             return Poll::Pending;
         }
         let calls = [&self.call, &self.result_purge, &self.state_drop];
-        for call in calls.into_iter().filter(|call| call.started()) {
+        for call in calls
+            .into_iter()
+            .chain(std::iter::once(&self.comment_carry))
+            .filter(|call| call.started())
+        {
             if !call.state.lock().unwrap_or_else(|p| p.into_inner()).exited {
                 return Poll::Pending;
             }

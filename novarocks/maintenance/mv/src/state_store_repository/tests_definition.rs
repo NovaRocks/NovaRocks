@@ -337,7 +337,7 @@ async fn whole_family_wipe_allows_internal_id_reallocation() {
 async fn whole_family_wipe_removes_an_unknown_current_record_without_decoding_it() {
     let (store, repository) = repository().await;
     let key = Key::try_from(Bytes::from_static(
-        b"novarocks/frontend/mv/accelerator/v3/unknown/future-record",
+        b"novarocks/frontend/mv/accelerator/v4/unknown/future-record",
     ))
     .unwrap();
     let value = Value::try_from(Bytes::from_static(b"opaque-corrupt-record")).unwrap();

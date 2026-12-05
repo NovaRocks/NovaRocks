@@ -4235,6 +4235,7 @@ mod tests {
                 ConnectorDocumentManagementOperation::Create => "create",
                 ConnectorDocumentManagementOperation::SingleTargetUpdate => "single-target-update",
                 ConnectorDocumentManagementOperation::Publication => "publication",
+                ConnectorDocumentManagementOperation::CarryMvViewVersion => "carry-mv-view-version",
                 ConnectorDocumentManagementOperation::Drop => "drop",
             };
             serde_json::to_vec(&serde_json::json!({
@@ -12180,7 +12181,7 @@ mod tests {
                     assert_eq!(storage_table.name.as_ref(), "event_agg_mv__storage");
                     assert!(
                         current
-                            .definition_digest
+                            .metadata
                             .as_ref()
                             .is_err_and(|error| error.kind() == ConnectorErrorKind::Unsupported)
                     );

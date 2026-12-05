@@ -140,6 +140,7 @@ impl FrontendQueryCompiler {
                 let catalog = crate::query_execution::completion_facts::FrontendCatalogFacts::new(
                     self.completion_fact_owners(),
                     scope
+                        .with_statement_time(execution.sql_semantics().statement_time())
                         .with_query_local_overlays(ports.query_local_overlays)
                         .with_snapshot_planning(
                             sql_compile_control_from_execution(execution),
@@ -255,6 +256,7 @@ impl FrontendQueryCompiler {
                 )
                 .map_err(|error| FrontendQueryCompilerError::Engine(error.to_string()))?
                 .with_query_local_overlays(query_local_overlays)
+                .with_statement_time(execution.sql_semantics().statement_time())
                 .with_snapshot_planning(
                     sql_compile_control_from_execution(execution),
                     execution.cancellation().clone(),
@@ -369,6 +371,7 @@ impl FrontendQueryCompiler {
                     state_store,
                 )
                 .map_err(|error| FrontendQueryCompilerError::Engine(error.to_string()))?
+                .with_statement_time(execution.sql_semantics().statement_time())
                 .with_ordinary_query_reads(execution.prepared_parameters().is_none())
                 .with_snapshot_planning(
                     sql_compile_control_from_execution(execution),

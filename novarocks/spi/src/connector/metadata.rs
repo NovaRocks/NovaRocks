@@ -1789,6 +1789,13 @@ pub type ConnectorTableObjectSnapshotFuture<'a> = std::pin::Pin<
     >,
 >;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorMvSourceWindow {
+    Equivalent,
+    Advanced,
+    Unproven,
+}
+
 pub trait ConnectorMetadata: Send + Sync {
     /// Project managed document envelopes from the retained original Current
     /// metadata. Ordinary tables have no keyed management documents.
@@ -2067,6 +2074,25 @@ pub trait ConnectorMetadata: Send + Sync {
         _context: &ConnectorRequestContext,
     ) -> Result<bool, ConnectorError> {
         Ok(false)
+    }
+
+    /// Distinguish a verified data change from an unproven relation between
+    /// a materialized input and the current read of the same table.
+    fn mv_source_window_relation(
+        &self,
+        observed: &ConnectorTableMetadata,
+        from: &super::ConnectorExactSemanticRevision,
+        to: &super::ConnectorExactSemanticRevision,
+        context: &ConnectorRequestContext,
+    ) -> Result<ConnectorMvSourceWindow, ConnectorError> {
+        self.proves_replace_only_source_window(observed, from, to, context)
+            .map(|equivalent| {
+                if equivalent {
+                    ConnectorMvSourceWindow::Equivalent
+                } else {
+                    ConnectorMvSourceWindow::Unproven
+                }
+            })
     }
 
     /// Interpret a provider-issued exact revision against the same frozen

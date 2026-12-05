@@ -34,7 +34,7 @@ pub enum SqlTableVersionSelector {
 
 /// Original SQL read choice for an MV source occurrence. A branch or tag
 /// can share the same executable snapshot binding as an explicit snapshot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SqlMvReadSelection {
     Current,
     Snapshot,
@@ -317,6 +317,7 @@ pub struct SqlScanSource {
     pub(crate) mv_occurrence: Option<crate::compiler::SqlMvRelationOccurrenceId>,
     pub(crate) mv_view: Option<SqlMvViewProjection>,
     mv_read_selection: SqlMvReadSelection,
+    mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
     pub(crate) retired_read_fields: Vec<novarocks_spi::connector::ConnectorRetiredReadField>,
 }
@@ -334,6 +335,7 @@ impl SqlScanSource {
             mv_occurrence: None,
             mv_view: None,
             mv_read_selection: SqlMvReadSelection::Current,
+            mv_read_selection_key: None,
             ukfk_facts: SqlUkFkTableFacts::default(),
             retired_read_fields: Vec::new(),
         }
@@ -343,8 +345,19 @@ impl SqlScanSource {
         self.mv_read_selection
     }
 
-    pub(crate) fn set_mv_read_selection(&mut self, selection: SqlMvReadSelection) {
+    pub(crate) fn set_mv_read_selection(
+        &mut self,
+        selection: SqlMvReadSelection,
+        key: crate::planning::catalog::SqlTimeTravelSelection,
+    ) {
         self.mv_read_selection = selection;
+        self.mv_read_selection_key = Some(key);
+    }
+
+    pub(crate) fn mv_read_selection_key(
+        &self,
+    ) -> Option<&crate::planning::catalog::SqlTimeTravelSelection> {
+        self.mv_read_selection_key.as_ref()
     }
 
     /// Attach normalized constraint facts captured from the exact admission

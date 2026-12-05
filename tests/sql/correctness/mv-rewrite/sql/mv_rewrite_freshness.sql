@@ -105,21 +105,69 @@ SELECT region, SUM(amount) FROM orders GROUP BY region;
 SELECT region, SUM(amount) AS s FROM orders GROUP BY region ORDER BY region;
 
 -- query 16
+-- The same MV can explicitly grant a window for using a valid older publication.
+-- @skip_result_check=true
+CREATE OR REPLACE MATERIALIZED VIEW agg_mv GRACE PERIOD INTERVAL '1' DAY AS
+SELECT region, day, COUNT(*) AS c, SUM(amount) AS s
+FROM orders GROUP BY region, day;
+REFRESH MATERIALIZED VIEW agg_mv;
+
+-- query 17
+-- @skip_result_check=true
+INSERT INTO orders VALUES ROW(100002, 'east', 'd3', 6);
+
+-- query 18
+-- @skip_result_check=true
+-- @result_rows_where=total=5406
+-- @result_rows_count=1
+SELECT SUM(s) AS total FROM agg_mv;
+
+-- query 19
+-- @skip_result_check=true
+-- @explain_contains=rewritten with mv: agg_mv
+SELECT region, SUM(amount) AS s FROM orders GROUP BY region;
+
+-- query 20
+-- @skip_result_check=true
+-- @result_rows_where=region=east
+-- @result_rows_count=1
+-- @result_rows_expect=s=1806
+SELECT region, SUM(amount) AS s FROM orders GROUP BY region;
+
+-- query 21
+-- @skip_result_check=true
+-- @result_rows_where=kind=total
+-- @result_rows_count=1
+-- @result_rows_expect=value=1812
+SELECT 'total' AS kind, SUM(amount) AS value FROM orders WHERE region = 'east'
+UNION ALL
+SELECT 'detail' AS kind, amount AS value FROM orders WHERE id = 100002;
+
+-- query 22
+-- @skip_result_check=true
+-- @result_rows_where=kind=detail
+-- @result_rows_count=1
+-- @result_rows_expect=value=6
+SELECT 'total' AS kind, SUM(amount) AS value FROM orders WHERE region = 'east'
+UNION ALL
+SELECT 'detail' AS kind, amount AS value FROM orders WHERE id = 100002;
+
+-- query 23
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv;
 
--- query 17
+-- query 24
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
 
--- query 18
+-- query 25
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
--- query 19
+-- query 26
 -- @cleanup=true
 -- @skip_result_check=true

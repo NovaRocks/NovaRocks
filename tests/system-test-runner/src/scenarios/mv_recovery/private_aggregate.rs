@@ -1460,7 +1460,7 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .context("S binding version is absent")?,
     )?;
     let body = version.bytes()?;
-    ensure!(version.id == root && version.identity()? == root && version.format.version == 4);
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 5);
     binding_view_anchor(&body)?;
     let nested = proto_fields(&body)?
         .into_iter()
@@ -1530,21 +1530,23 @@ pub(in crate::scenarios) fn publication_points(snapshot_summary: &Value) -> Resu
             .as_str()
             .context("S has no publication record")?,
     )?;
-    let bytes = &p.payload;
-    ensure!(
-        bytes.len() >= 36 && bytes[0] == 2,
-        "S publication is not v2"
-    );
-    let t = i64::from_be_bytes(bytes[1..9].try_into()?);
-    let offset = match bytes[33] {
-        0 => 34,
-        1 => 42,
-        _ => bail!("invalid S statistics count flag"),
+    use novarocks_cluster_harness::mv_snapshot_oracle::{
+        RefreshState, SourceState, compact_publication,
     };
-    let input = bytes.get(offset..).context("S statistics are truncated")?;
-    ensure!(
-        input.len() == 13 && input[..5] == [0, 1, 0, 9, 1],
-        "P has no exact source snapshot"
-    );
-    Ok((t, i64::from_be_bytes(input[5..].try_into()?)))
+    let publication = compact_publication(&p.payload, true)?;
+    let t = publication
+        .state_snapshot
+        .context("aggregate P is missing its T snapshot")?;
+    let refresh = RefreshState::from_summary(snapshot_summary)?
+        .context("S publication has no standard refresh-state")?;
+    let [
+        SourceState::Table {
+            snapshot_id: Some(source),
+            ..
+        },
+    ] = refresh.source_states.as_slice()
+    else {
+        bail!("S refresh-state has no single exact table source snapshot");
+    };
+    Ok((t, *source))
 }

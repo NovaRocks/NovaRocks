@@ -488,10 +488,23 @@ pub(crate) async fn plan_private_aggregate_refresh(
             Err(error) => return Err(error.into()),
         }
     }
+    let current_version = input
+        .target_binding
+        .require_public_view()?
+        .version
+        .version_id;
+    let published_version = input
+        .observed_current
+        .publication
+        .as_ref()
+        .and_then(|publication| publication.refresh_state.as_ref())
+        .map(|state| state.view_version_id);
     baseline.require_view_generation(
         candidate.versions.binding.identity(),
         &candidate.versions.binding_document,
         first_view_publication,
+        current_version,
+        published_version,
     );
     let requires_view_replacement = replace_state_layout
         || (!first_view_publication
@@ -594,7 +607,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
     if matches!(
         write,
         AggregateStateWrite::None | AggregateStateWrite::Incremental
-    ) && let Some(publication) = publication
+    ) && published_version == Some(current_version)
+        && let Some(publication) = publication
         && baseline.from.as_deref() != Some(publication.inputs.as_slice())
     {
         let published = with_source_baseline(
@@ -889,6 +903,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
             },
         },
         canonical_query: candidate.query.clone(),
+        refresh_start_ms: candidate.refresh_start_ms,
+        view_sources: candidate.observed.view_sources.clone(),
         target_binding: input.target_binding_key,
         storage_target: input.target_binding.clone(),
         full_overwrite: effects.publication == AggregateResultPublication::Replace,

@@ -25,8 +25,8 @@ use novarocks_state_store_runtime::PersistentStateFamily;
 /// No older physical family is registered or read by the application.
 pub const MV_ACCELERATOR_STATE_FAMILY: PersistentStateFamily = PersistentStateFamily::new(
     "mv-application/accelerator",
-    "novarocks/frontend/mv/accelerator/v3",
-    3,
+    "novarocks/frontend/mv/accelerator/v4",
+    4,
 );
 
 #[cfg(test)]
@@ -37,8 +37,8 @@ mod tests {
     fn accelerator_family_exposes_only_the_current_identity() {
         assert_eq!(
             MV_ACCELERATOR_STATE_FAMILY.prefix(),
-            "novarocks/frontend/mv/accelerator/v3"
+            "novarocks/frontend/mv/accelerator/v4"
         );
-        assert_eq!(MV_ACCELERATOR_STATE_FAMILY.record_version(), 3);
+        assert_eq!(MV_ACCELERATOR_STATE_FAMILY.record_version(), 4);
     }
 }

@@ -257,7 +257,6 @@ impl SourceFixture {
             context.clone(),
             MvViewBindingInput {
                 target: MvViewBindingTarget {
-                    definition_digest: public.definition_digest,
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,
                 },

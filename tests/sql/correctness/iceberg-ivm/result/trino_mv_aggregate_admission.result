@@ -1,21 +1,21 @@
--- query 9
--- types	integer	bigint
-k	n
-1	1
-
--- query 10
--- types	integer	bigint
-k	n
-1	1
-
 -- query 11
+-- types	integer	bigint
+k	n
+1	1
+
+-- query 14
+-- types	integer	bigint
+k	n
+1	1
+
+-- query 15
 -- types	varchar
 table_name
 trc_l7_approx_distinct
 trc_l7_approx_distinct_explicit
 trc_l7_count_control
 
--- query 12
+-- query 16
 -- types	varchar	bigint
 name	last_refresh_rows
 trc_l7_approx_distinct	1

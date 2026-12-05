@@ -41,9 +41,9 @@ use novarocks_proto_codec::connector_write::{
 };
 use novarocks_spi::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity,
-    ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor, ConnectorWriteSessionPlan,
-    ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan, UniqueWriterHandleLedger,
-    WriteRowCountAccumulator, WriteTargetOrdinal,
+    ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor,
+    ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan,
+    UniqueWriterHandleLedger, WriteRowCountAccumulator, WriteTargetOrdinal,
 };
 use novarocks_spi::connector::{
     ConnectorDocumentPublicationDeclaration, ConnectorError, ConnectorErrorKind,
@@ -112,6 +112,7 @@ pub(crate) struct ConnectorWriteSession {
     write_stack_pin: ConnectorWriteStackPin,
     plan: ConnectorWriteSessionPlan,
     metadata_only_publication: bool,
+    mv_command_rows: std::sync::OnceLock<u64>,
     /// The application-owned publication attached to the provider's single
     /// external commit. Its declaration is frozen at begin, while its exact
     /// payload may be bound once after the data plane closes.
@@ -530,6 +531,7 @@ impl ConnectorWriteSession {
             write_stack_pin,
             plan,
             metadata_only_publication,
+            mv_command_rows: std::sync::OnceLock::new(),
             finish_publication: Mutex::new(finish_publication),
             catalog_properties,
             accumulated: Mutex::new(AccumulatedWriteSet::default()),
@@ -691,45 +693,22 @@ impl ConnectorWriteSession {
         ))
     }
 
-    pub(crate) fn logical_rows_after_empty_publication(
-        &self,
-        previous: Option<u64>,
-        context: &ConnectorRequestContext,
-    ) -> Result<Option<u64>, ConnectorError> {
-        if !self.metadata_only_publication {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "only a metadata-only publication may project an implicit empty write",
-            ));
-        }
-        self.logical_rows_after_provider_receiving(previous, context)
-    }
-
-    fn logical_rows_after_provider_receiving(
-        &self,
-        previous: Option<u64>,
-        context: &ConnectorRequestContext,
-    ) -> Result<Option<u64>, ConnectorError> {
-        ensure_finish_context_active(context)?;
-        match self
-            .write_stack_pin
-            .session()
-            .received_logical_row_change(self.plan.commit_session(), context)?
-        {
-            Some(change) => change.apply(previous),
-            None => Ok(None),
-        }
-    }
-
     /// Project the exact already-received union without decoding it again.
     /// The caller's original CPU Source owns actual call/exit and panic health.
-    pub(crate) fn logical_rows_after_received_write(
+    pub(crate) fn received_mv_row_change(
         &self,
-        previous: Option<u64>,
+        metadata_only: bool,
         context: &ConnectorRequestContext,
-    ) -> Result<Option<u64>, ConnectorError> {
+    ) -> Result<Option<ConnectorWriteRowChange>, ConnectorError> {
         ensure_finish_context_active(context)?;
-        {
+        if metadata_only {
+            if !self.metadata_only_publication {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "only a metadata-only publication may project an implicit empty write",
+                ));
+            }
+        } else {
             let terminal = self.lock_terminal()?;
             if terminal.is_some() {
                 return Err(ConnectorError::new(
@@ -740,9 +719,40 @@ impl ConnectorWriteSession {
             self.require_received_productions()?;
             self.freeze_received_input()?;
         }
-        // The Provider owns the fragment payload. Keep its projection outside
-        // the FE terminal and statistics locks, including on unwind.
-        self.logical_rows_after_provider_receiving(previous, context)
+        self.write_stack_pin
+            .session()
+            .received_logical_row_change(self.plan.commit_session(), context)
+    }
+
+    #[cfg(test)]
+    fn logical_rows_after_received_write(
+        &self,
+        previous: Option<u64>,
+        context: &ConnectorRequestContext,
+    ) -> Result<Option<u64>, ConnectorError> {
+        self.received_mv_row_change(false, context)?
+            .map(|change| change.apply(previous))
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    pub(crate) fn freeze_mv_command_rows(&self, rows: u64) -> Result<(), ConnectorError> {
+        i64::try_from(rows).map_err(|_| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "MV command count exceeds signed bigint",
+            )
+        })?;
+        self.mv_command_rows.set(rows).map_err(|_| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "MV command count already frozen for this session",
+            )
+        })
+    }
+
+    pub(crate) fn mv_command_rows(&self) -> Option<u64> {
+        self.mv_command_rows.get().copied()
     }
 
     fn freeze_received_input(&self) -> Result<Arc<ReceivedWriteInput>, ConnectorError> {

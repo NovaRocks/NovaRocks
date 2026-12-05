@@ -1592,6 +1592,7 @@ fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_bar
                             envelope: bytes::Bytes::from_static(b"2.-.b3JpZ2luYWw"),
                         }],
                         repartition_effect: None,
+                        refresh_state_digest: None,
                     },
                 )),
             },

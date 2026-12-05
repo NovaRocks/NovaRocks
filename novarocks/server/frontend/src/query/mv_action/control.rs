@@ -272,6 +272,29 @@ impl MvControlStepOriginal {
             }
             self.published = true;
         }
+        if matches!(
+            self.request,
+            MvControlRequest::PublicView {
+                action: PublicMvDdl::CommentColumn { .. },
+                ..
+            }
+        ) && source.applied()
+        {
+            let result = std::task::ready!(poll_phase(
+                &source,
+                &mut self.phase,
+                Phase::CarryCommentPublication,
+                cx,
+            ));
+            if let Err(error) = result {
+                tracing::warn!(
+                    outcome = ?error.kind(),
+                    detail = %error.message(),
+                    "MV column comment committed without carrying the result publication",
+                );
+            }
+            return self.select(Ok(()));
+        }
         // NoOp has no necessary Current authority and no false committed marker.
         if matches!(self.request, MvControlRequest::PublicView { .. }) || !source.applied() {
             return self.select(Ok(()));

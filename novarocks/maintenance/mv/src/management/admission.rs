@@ -1603,6 +1603,7 @@ impl ManagementEntranceObligation {
                 }
             }
             ConnectorDocumentManagementOperation::SingleTargetUpdate
+            | ConnectorDocumentManagementOperation::CarryMvViewVersion
             | ConnectorDocumentManagementOperation::Publication
             | ConnectorDocumentManagementOperation::Drop => {
                 let current = state
@@ -2329,6 +2330,7 @@ fn validate_request_against_state(
             }
         }
         ConnectorDocumentManagementOperation::SingleTargetUpdate
+        | ConnectorDocumentManagementOperation::CarryMvViewVersion
         | ConnectorDocumentManagementOperation::Publication
         | ConnectorDocumentManagementOperation::Drop => {
             let current = state
@@ -2368,7 +2370,8 @@ fn validate_request_against_state(
 fn activity_owner(operation: ConnectorDocumentManagementOperation) -> MvActivityOwner {
     match operation {
         ConnectorDocumentManagementOperation::Create => MvActivityOwner::Create,
-        ConnectorDocumentManagementOperation::SingleTargetUpdate => MvActivityOwner::Alter,
+        ConnectorDocumentManagementOperation::SingleTargetUpdate
+        | ConnectorDocumentManagementOperation::CarryMvViewVersion => MvActivityOwner::Alter,
         ConnectorDocumentManagementOperation::Publication => MvActivityOwner::ManualRefresh,
         ConnectorDocumentManagementOperation::Drop => MvActivityOwner::Drop,
     }

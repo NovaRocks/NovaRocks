@@ -13,6 +13,13 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+use novarocks_cluster_harness::mv_snapshot_oracle::{
+    RefreshState, compact_publication, definition_revision,
+};
+
+#[cfg(test)]
+use novarocks_cluster_harness::mv_snapshot_oracle::REFRESH_STATE;
+
 pub(in crate::scenarios) const ROOT: &str = "novarocks.doc.v2.root.novarocks.mv";
 pub(in crate::scenarios) const CONFIG: &str = "novarocks.doc.v2.slot.novarocks.mv~configuration";
 pub(in crate::scenarios) const MANAGEMENT: &str =
@@ -290,6 +297,7 @@ pub(in crate::scenarios) const AGGREGATE_STATE_RECORD: &str =
 
 pub(in crate::scenarios) struct AggregateStateEvidence {
     pub format: u8,
+    pub view_version_id: i32,
     pub reset_operation_id: Option<[u8; 16]>,
     pub update: u8,
     pub from: Option<Vec<i64>>,
@@ -318,8 +326,15 @@ pub(in crate::scenarios) fn aggregate_state_evidence(
         .find(|(tag, _)| *tag == 9)
         .map(|(_, value)| value.as_slice().try_into())
         .transpose()?;
+    let encoded_version = u32::try_from(scalar(document_field(&fields, 10)?))?;
+    let view_version_id = ((encoded_version >> 1) as i32) ^ -((encoded_version & 1) as i32);
+    ensure!(
+        view_version_id > 0,
+        "T record has an invalid V computation version"
+    );
     Ok(AggregateStateEvidence {
         format,
+        view_version_id,
         reset_operation_id,
         update,
         from,
@@ -344,12 +359,13 @@ fn aggregate_state_fields(frame: &str) -> Result<Vec<(u64, Vec<u8>)>> {
             (7, 2, false),
             (8, 2, false),
             (9, 2, false),
+            (10, 0, false),
         ],
-        &[1, 2, 4, 5, 6, 8],
+        &[1, 2, 4, 5, 6, 8, 10],
     )?;
     let fields = proto_fields(&record.payload)?;
     ensure!(
-        document_field(&fields, 1)? == [2],
+        document_field(&fields, 1)? == [3],
         "unknown T record format"
     );
     if let Some((_, generation)) = fields.iter().find(|(tag, _)| *tag == 9) {
@@ -546,17 +562,23 @@ fn check_retirement_or_attempt_marker(marker: &Marker) -> Result<Option<Retireme
                 (5, 0, false),
                 (6, 2, false),
                 (7, 2, false),
+                (8, 0, false),
+                (9, 2, false),
+                (10, 2, false),
+                (11, 0, false),
+                (12, 0, false),
             ][..],
-            &[1, 2, 3, 4, 5, 6, 7][..],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12][..],
         ),
         "pending-released" => (5, &[(1, 2, false)][..], &[1][..]),
         "invalid" => (8, &[(1, 2, false)][..], &[1][..]),
         _ => return Ok(None),
     };
+    let version = if body_tag == 4 { 2_u32 } else { 1_u32 };
     ensure!(
         marker.format.owner == marker.owner
             && marker.format.name == marker.name
-            && marker.format.version == 1,
+            && marker.format.version == version,
         "wrong MV effect marker format"
     );
     let raw = decode64(&marker.content)?;
@@ -566,7 +588,7 @@ fn check_retirement_or_attempt_marker(marker: &Marker) -> Result<Option<Retireme
         &[1, 2, body_tag],
     )?;
     let value = proto_fields(&raw)?;
-    ensure!(value[0].1 == [1], "unknown MV marker version");
+    ensure!(value[0].1 == [version as u8], "unknown MV marker version");
     let publication: [u8; 16] = value[1]
         .1
         .as_slice()
@@ -577,7 +599,7 @@ fn check_retirement_or_attempt_marker(marker: &Marker) -> Result<Option<Retireme
     let proof = &body[0].1;
     let mut key = Vec::new();
     content(&mut key, b"novarocks.mv.marker-binding");
-    key.extend_from_slice(&1u32.to_be_bytes());
+    key.extend_from_slice(&version.to_be_bytes());
     key.extend_from_slice(&1u32.to_be_bytes());
     content(&mut key, &publication);
     if body_tag != 8 {
@@ -612,6 +634,7 @@ pub(in crate::scenarios) struct Graph {
     pub slots: BTreeMap<String, Slot>,
     pub roots: BTreeMap<String, String>,
     pub snapshots: Vec<(i64, Option<Record>)>,
+    refresh_states: BTreeMap<i64, RefreshState>,
     pub current: Option<i64>,
     pub diagnostics: Vec<String>,
     pub private_bytes: usize,
@@ -629,6 +652,7 @@ impl Graph {
             slots: BTreeMap::new(),
             roots: BTreeMap::new(),
             snapshots: Vec::new(),
+            refresh_states: BTreeMap::new(),
             current: metadata["current-snapshot-id"]
                 .as_i64()
                 .filter(|i| *i != -1),
@@ -748,6 +772,14 @@ impl Graph {
             if Some(id) == graph.current {
                 current_retirement = retirement;
             }
+            let refresh_state = RefreshState::from_summary(&snapshot["summary"])?;
+            ensure!(
+                refresh_state.is_some() == publication.is_some(),
+                "snapshot {id} has an incomplete standard/private publication pair"
+            );
+            if let Some(refresh_state) = refresh_state {
+                graph.refresh_states.insert(id, refresh_state);
+            }
             graph.snapshots.push((id, publication));
         }
         let active = graph
@@ -809,7 +841,7 @@ impl Graph {
             .get(CONFIG)
             .context("missing configuration slot")?;
         ensure!(
-            configuration.format.version == 2,
+            configuration.format.version == 3,
             "invalid configuration version"
         );
         ensure!(
@@ -828,16 +860,25 @@ impl Graph {
                 && b.name == "binding"
                 && b.format.owner == "novarocks.mv"
                 && b.format.name == "binding"
-                && b.format.version == 4,
+                && b.format.version == 5,
             "invalid B format"
         );
         let bytes = b.bytes()?;
         let anchor = binding_view_anchor(&bytes)?;
-        let b4_fields = proto_fields(&bytes)?;
-        let t = b4_fields.iter().find(|(tag, _)| *tag == 7);
+        let b_fields = proto_fields(&bytes)?;
+        let digests = proto_fields(required_proto(&b_fields, 6)?)?;
+        let d = definition_revision(
+            [
+                required_proto(&digests, 1)?,
+                required_proto(&digests, 2)?,
+                required_proto(&digests, 3)?,
+            ],
+            anchor.reset_operation_id,
+        )?;
+        let t = b_fields.iter().find(|(tag, _)| *tag == 7);
         ensure!(
             b.refs.len() == 2 + usize::from(t.is_some()),
-            "B4 has an invalid relationship set"
+            "B5 has an invalid relationship set"
         );
         let find = |name: &str| -> Result<String> {
             Ok(b.refs
@@ -864,7 +905,6 @@ impl Graph {
                 "B names a different aggregate layout than its document relationship"
             );
         }
-        let d = hex(anchor.definition_digest);
         let l = find("interpretation")?;
         let m = find("mapping")?;
         let lv = self
@@ -878,7 +918,7 @@ impl Graph {
                     == Format {
                         owner: "novarocks.mv".into(),
                         name: "interpretation".into(),
-                        version: 4,
+                        version: 5,
                     }
                 && lv.refs.is_empty(),
             "invalid L"
@@ -888,23 +928,23 @@ impl Graph {
             &lbytes,
             &[
                 (1, 0, false),
+                (2, 2, false),
                 (4, 2, true),
                 (5, 2, true),
                 (6, 2, false),
                 (7, 2, true),
                 (8, 2, true),
                 (9, 2, false),
-                (10, 2, false),
             ],
-            &[1, 4, 9, 10],
+            &[1, 2, 4, 9],
         )?;
         let fields = proto_fields(&lbytes)?;
         ensure!(
-            required_proto(&fields, 1)? == [4],
+            required_proto(&fields, 1)? == [5],
             "L content version differs from its envelope"
         );
         ensure!(
-            required_proto(&fields, 10)? == anchor.definition_digest,
+            required_proto(&fields, 2)? == d,
             "L embeds a different definition identity than B"
         );
         let mv = self
@@ -925,7 +965,7 @@ impl Graph {
         );
         binding_bounds(&bytes)?;
         validate_mapping(&mv.bytes()?, &bytes)?;
-        Ok((d, l, m))
+        Ok((hex(d), l, m))
     }
     /// Independent decoding of the original publication inputs for publication
     /// window tests; this never imports the product document/revision codec.
@@ -933,24 +973,33 @@ impl Graph {
         let binding = p.binding.as_ref().context("MV publication missing B")?;
         self.closure(binding)?;
         let bytes = self.versions[binding].bytes()?;
-        let bounds = binding_bounds(&bytes)?;
-        let descriptors = binding_descriptors(&bytes)?;
-        for descriptor in &descriptors {
-            let fields = proto_fields(descriptor)?;
-            ensure!(
-                fields.len() == 4
-                    && std::str::from_utf8(&fields[0].1)? == "iceberg"
-                    && std::str::from_utf8(&fields[1].1)? == "connector-snapshot-id"
-                    && scalar(&fields[2].1) == 1
-                    && scalar(&fields[3].1) == 9,
-                "Publication window oracle requires the exact Iceberg snapshot format declaration"
-            );
-        }
-        let body = publication_same_layout(&bytes, &p.payload)?;
-        let (_, values) = publication_payload_parts(body, bounds.len(), &bounds)?;
-        values
+        let state = self
+            .snapshots
             .iter()
-            .map(|value| decode_snapshot_watermark(value))
+            .rev()
+            .find_map(|(snapshot, record)| {
+                record
+                    .as_ref()
+                    .filter(|record| record.frame == p.frame)
+                    .and_then(|_| self.refresh_states.get(snapshot))
+            })
+            .context("publication has no retained standard refresh-state")?;
+        let objects = self.record_iceberg_source_uuids(p)?;
+        let occurrences = proto_fields(&bytes)?
+            .into_iter()
+            .filter_map(|(field, bytes)| (field == 3).then_some(bytes));
+        occurrences
+            .zip(objects)
+            .map(|(occurrence, uuid)| {
+                let fields = proto_fields(&occurrence)?;
+                let catalog = std::str::from_utf8(required_proto(&fields, 2)?)?;
+                let reference = match required_proto(&fields, 7)? {
+                    [1] => Some("main"),
+                    [2] => None,
+                    _ => bail!("oracle lacks exact B source ref"),
+                };
+                state.table_snapshot(catalog, &uuid, reference)
+            })
             .collect()
     }
 
@@ -985,9 +1034,12 @@ impl Graph {
         let b = p.binding.as_ref().context("MV publication missing B")?;
         self.closure(b)?;
         let bytes = self.versions[b].bytes()?;
-        let bounds = binding_bounds(&bytes)?;
-        let body = publication_same_layout(&bytes, &p.payload)?;
-        validate_payload(body, bounds.len(), &bounds)
+        let has_state = proto_fields(&bytes)?.iter().any(|(tag, _)| *tag == 7);
+        ensure!(
+            binding_view_anchor(&bytes)?.view_uuid.is_some(),
+            "P is missing its B5's V UUID"
+        );
+        Ok(Some(compact_publication(&p.payload, has_state)?.rows))
     }
 }
 /// Parse just protobuf wire fields, retaining scalar's canonical varint bytes.
@@ -1084,7 +1136,6 @@ fn required_proto(fields: &[(u64, Vec<u8>)], tag: u64) -> Result<&[u8]> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::scenarios) struct ViewBindingAnchor {
-    pub definition_digest: [u8; 32],
     pub view_uuid: Option<[u8; 16]>,
     pub reset_operation_id: Option<[u8; 16]>,
 }
@@ -1092,20 +1143,14 @@ pub(in crate::scenarios) struct ViewBindingAnchor {
 pub(in crate::scenarios) fn binding_view_anchor(bytes: &[u8]) -> Result<ViewBindingAnchor> {
     let fields = proto_fields(bytes)?;
     ensure!(
-        required_proto(&fields, 1)? == [4],
+        required_proto(&fields, 1)? == [5],
         "B has an incompatible format"
     );
     let view = required_proto(&fields, 8)?;
     idl_shape(
         view,
-        &[
-            (1, 2, false),
-            (2, 2, false),
-            (3, 2, false),
-            (4, 2, true),
-            (5, 2, true),
-        ],
-        &[1, 4, 5],
+        &[(2, 2, false), (3, 2, false), (4, 2, true), (5, 2, true)],
+        &[4, 5],
     )?;
     let facts = proto_fields(view)?;
     let fixed = |tag| -> Result<Option<[u8; 16]>> {
@@ -1116,39 +1161,14 @@ pub(in crate::scenarios) fn binding_view_anchor(bytes: &[u8]) -> Result<ViewBind
             .transpose()
     };
     let anchor = ViewBindingAnchor {
-        definition_digest: required_proto(&facts, 1)?.try_into()?,
         view_uuid: fixed(2)?,
         reset_operation_id: fixed(3)?,
     };
     ensure!(
         anchor.reset_operation_id.is_none() || anchor.view_uuid.is_some(),
-        "B4 reset record lacks V identity"
+        "B5 reset record lacks V identity"
     );
     Ok(anchor)
-}
-
-fn publication_same_layout<'a>(binding: &[u8], publication: &'a [u8]) -> Result<&'a [u8]> {
-    let fields = proto_fields(binding)?;
-    let has_state = fields.iter().any(|(tag, _)| *tag == 7);
-    ensure!(
-        binding_view_anchor(binding)?.view_uuid.is_some(),
-        "P is missing its B4's V UUID"
-    );
-    let expected = if has_state { 2 } else { 1 };
-    ensure!(
-        publication.first() == Some(&expected),
-        "P wire format disagrees with its B"
-    );
-    if has_state {
-        let snapshot = publication
-            .get(1..9)
-            .context("aggregate P has no T snapshot")?;
-        ensure!(
-            i64::from_be_bytes(snapshot.try_into()?) > 0,
-            "aggregate P has an invalid T snapshot"
-        );
-    }
-    Ok(publication)
 }
 
 fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
@@ -1205,14 +1225,14 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
             let visible = proto_fields(visibility)?;
             ensure!(
                 matches!(visible.as_slice(), [(3, present)] if present == &[1]),
-                "B4 visibility is missing its static publication-endpoint marker"
+                "B5 visibility is missing its static publication-endpoint marker"
             );
             let mut fields = occurrence_fields.into_iter();
             ensure!(
                 fields
                     .nth(6)
-                    .is_some_and(|(n, value)| n == 7 && value == [1]),
-                "B occurrence must be a current read"
+                    .is_some_and(|(n, value)| n == 7 && matches!(value.as_slice(), [1] | [2])),
+                "B occurrence must have an admitted current or fixed read selection"
             );
             fields
                 .next()
@@ -1315,14 +1335,12 @@ pub(in crate::scenarios) fn binding_bounds(bytes: &[u8]) -> Result<Vec<usize>> {
     }
     Ok(out)
 }
-pub(in crate::scenarios) fn validate_payload(
-    bytes: &[u8],
-    count: usize,
-    bounds: &[usize],
-) -> Result<Option<u64>> {
+#[cfg(test)]
+fn validate_payload(bytes: &[u8], count: usize, bounds: &[usize]) -> Result<Option<u64>> {
     publication_payload_parts(bytes, count, bounds).map(|(rows, _)| rows)
 }
 
+#[cfg(test)]
 fn decode_snapshot_watermark(value: &[u8]) -> Result<Option<i64>> {
     match value {
         [0] => Ok(None),
@@ -1334,6 +1352,7 @@ fn decode_snapshot_watermark(value: &[u8]) -> Result<Option<i64>> {
     }
 }
 
+#[cfg(test)]
 fn publication_payload_parts(
     bytes: &[u8],
     count: usize,
@@ -1422,7 +1441,7 @@ mod tests {
         }
         fn frame(bare: bool, wrong_kind: bool) -> String {
             let revision = [3; 32];
-            let mut payload = vec![8, 2];
+            let mut payload = vec![8, 3];
             field(2, &[1; 16], &mut payload);
             payload.extend_from_slice(&[32, 1]);
             field(5, &[2; 32], &mut payload);
@@ -1432,18 +1451,22 @@ mod tests {
             field(6, &layout, &mut payload);
             field(7, &vector(41, false, false), &mut payload);
             field(8, &vector(51, bare, wrong_kind), &mut payload);
+            payload.extend([80, 10]); // T computed with V version 5.
             format!("2.{}.{}", hex(revision), URL_SAFE_NO_PAD.encode(payload))
         }
         let expected = [(0, LEFT), (1, RIGHT)];
         let original = frame(false, false);
         let result = aggregate_state_evidence(&original, &expected).unwrap();
-        assert_eq!(result.format, 2);
+        assert_eq!(result.format, 3);
+        assert_eq!(result.view_version_id, 5);
         assert_eq!(result.reset_operation_id, None);
         let mut reset = record(&original).unwrap().payload;
+        let version = reset.split_off(reset.len() - 2);
         field(9, &[8; 16], &mut reset);
+        reset.extend(version);
         let encoded = |body: &[u8]| format!("2.{}.{}", hex([3; 32]), URL_SAFE_NO_PAD.encode(body));
         let after_reset = aggregate_state_evidence(&encoded(&reset), &expected).unwrap();
-        assert_eq!(after_reset.format, 2);
+        assert_eq!(after_reset.format, 3);
         assert_eq!(after_reset.reset_operation_id, Some([8; 16]));
         assert_eq!(after_reset.to, [51, 52]);
         reset[1] = 1;
@@ -1555,10 +1578,9 @@ mod tests {
         encode_varint(value.len() as u64, out);
         out.extend_from_slice(value);
     }
-    const FIXTURE_DEFINITION_DIGEST: [u8; 32] = [7; 32];
 
     fn binding_fixture(qualifiers: &[&[u8]]) -> Vec<u8> {
-        let mut b = vec![8, 4];
+        let mut b = vec![8, 5];
         for (index, qualifier) in qualifiers.iter().enumerate() {
             let mut occurrence = vec![8, u8::try_from(index).unwrap()];
             for (tag, value) in [
@@ -1593,7 +1615,6 @@ mod tests {
         }
         fixture_bytes(6, &digests, &mut b);
         let mut view = Vec::new();
-        fixture_bytes(1, &FIXTURE_DEFINITION_DIGEST, &mut view);
         fixture_bytes(2, &[9; 16], &mut view);
         fixture_bytes(4, &[16, 1, 24, 0, 40, 0], &mut view);
         fixture_bytes(5, &[8, 1], &mut view);
@@ -1618,7 +1639,7 @@ mod tests {
             damaged[offset + 3..offset + 5].copy_from_slice(&invalid);
             assert!(
                 binding_bounds(&damaged).is_err(),
-                "accepted B4 visibility {invalid:?}"
+                "accepted B5 visibility {invalid:?}"
             );
         }
         let mut wrong_kind = vec![10, 1, 1];
@@ -1663,8 +1684,10 @@ mod tests {
         assert!(canonical::<Marker>(&format!(" {encoded}")).is_err());
     }
     fn interpretation_fixture(schema: u8) -> Vec<u8> {
-        let mut l = vec![8, 4, 34, 0, 74, 3, 10, 1, schema];
-        fixture_bytes(10, &FIXTURE_DEFINITION_DIGEST, &mut l);
+        let d = definition_revision([&[b'r'; 32], &[b'd'; 32], &[b'o'; 32]], None).unwrap();
+        let mut l = vec![8, 5];
+        fixture_bytes(2, &d, &mut l);
+        l.extend([34, 0, 74, 3, 10, 1, schema]);
         l
     }
 
@@ -1679,7 +1702,7 @@ mod tests {
         let l = Version::new(
             "novarocks.mv",
             "interpretation",
-            format("interpretation", 4),
+            format("interpretation", 5),
             vec![],
             &interpretation_fixture(1),
         )
@@ -1698,7 +1721,7 @@ mod tests {
         let b = Version::new(
             "novarocks.mv",
             "binding",
-            format("binding", 4),
+            format("binding", 5),
             vec![
                 Reference {
                     rel: "interpretation".into(),
@@ -1716,15 +1739,15 @@ mod tests {
             v: 2,
             owner: "novarocks.mv".into(),
             name: "configuration".into(),
-            format: format("configuration", 2),
+            format: format("configuration", 3),
             writer: None,
             content: String::new(),
             digest: String::new(),
         };
         c.replace_content(&[8, 1, 16, 1, 24, 0]).unwrap();
-        let p =
-            bytes("0111111111111111111111111111111111000000000000002a0000010009010000000000000011");
-        serde_json::json!({"properties":{(l.key()):l.encoded().unwrap(),(m.key()):m.encoded().unwrap(),(b.key()):b.encoded().unwrap(),(ROOT):b.id,(CONFIG):c.encoded().unwrap()},"current-snapshot-id":1,"snapshots":[{"snapshot-id":1,"summary":{"operation":"append","total-data-files":"1","total-delete-files":"0",(RECORD):record_frame(&b.id,&p)}}]})
+        let p = bytes("03111111111111111111111111111111110000000000000007");
+        let refresh = r#"{"view-version-id":1,"refresh-start-timestamp-ms":42,"source-states":[]}"#;
+        serde_json::json!({"properties":{(l.key()):l.encoded().unwrap(),(m.key()):m.encoded().unwrap(),(b.key()):b.encoded().unwrap(),(ROOT):b.id,(CONFIG):c.encoded().unwrap()},"current-snapshot-id":1,"snapshots":[{"snapshot-id":1,"summary":{"operation":"append","total-data-files":"1","total-delete-files":"0",(RECORD):record_frame(&b.id,&p),(REFRESH_STATE):refresh}}]})
     }
     #[test]
     fn current_corruption_names_the_key_and_history_is_only_diagnostic() {
@@ -1790,6 +1813,10 @@ mod tests {
             .unwrap()
             .remove(RECORD);
         assert!(Graph::from_metadata(&metadata).is_err());
+        metadata["snapshots"][0]["summary"]
+            .as_object_mut()
+            .unwrap()
+            .remove(REFRESH_STATE);
         metadata["snapshots"][0]["summary"]["total-data-files"] = serde_json::json!("0");
         assert!(Graph::from_metadata(&metadata).is_ok());
         metadata["snapshots"][0]["summary"]

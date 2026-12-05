@@ -282,17 +282,37 @@ pub(crate) async fn observe_public_view_storage(
     context: ConnectorRequestContext,
     io: Option<&MvRefreshPreparationIo>,
 ) -> Result<NamedViewStorage, novarocks_mv::persistence::documents::MvDocumentError> {
+    observe_public_view_storage_for_operation(planning, view, context, io, false)
+        .await
+        .map(|(storage, _)| storage)
+}
+
+/// An explicit rebuild may retain an independently proven root after
+/// publication damage on the same original table observation.
+pub(crate) async fn observe_public_view_storage_for_operation(
+    planning: &ConnectorControlPlanningPin,
+    view: &ConnectorCurrentView,
+    context: ConnectorRequestContext,
+    io: Option<&MvRefreshPreparationIo>,
+    explicit_rebuild: bool,
+) -> Result<
+    (
+        NamedViewStorage,
+        Option<novarocks_mv::persistence::documents::MvDocumentError>,
+    ),
+    novarocks_mv::persistence::documents::MvDocumentError,
+> {
     use crate::connector::schema_creation::load_frontend_table_async;
     use crate::mv::domain::lake_rebuild::named_document_view;
 
     let ConnectorObjectKind::MaterializedView { storage_table } = &view.kind else {
-        return Ok(NamedViewStorage::OrdinaryView);
+        return Ok((NamedViewStorage::OrdinaryView, None));
     };
     let [namespace] = storage_table.namespace.as_ref() else {
-        return Ok(NamedViewStorage::CannotResolve);
+        return Ok((NamedViewStorage::CannotResolve, None));
     };
     if storage_table.catalog.is_some() {
-        return Ok(NamedViewStorage::CannotResolve);
+        return Ok((NamedViewStorage::CannotResolve, None));
     }
     if view.identity.instance_id != planning.binding().descriptor().instance_id {
         return Err(ConnectorError::new(
@@ -341,17 +361,93 @@ pub(crate) async fn observe_public_view_storage(
             .into());
         }
         Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
-            return Ok(NamedViewStorage::CannotResolve);
+            return Ok((NamedViewStorage::CannotResolve, None));
         }
         Err(error) => return Err(error.into()),
     };
-    match named_document_view(planning, &original, context)? {
-        Some(documents) => Ok(NamedViewStorage::Managed {
-            original: Box::new(original),
-            documents: Box::new(documents),
-        }),
-        None => Ok(NamedViewStorage::Foreign(Box::new(original))),
+    match named_document_view(planning, &original, context.clone()) {
+        Ok(Some(documents)) => {
+            let original =
+                complete_mv_storage_ancestry(planning, original, &documents, &context, io).await?;
+            Ok((
+                NamedViewStorage::Managed {
+                    original: Box::new(original),
+                    documents: Box::new(documents),
+                },
+                None,
+            ))
+        }
+        Ok(None) => Ok((NamedViewStorage::Foreign(Box::new(original)), None)),
+        Err(error) if explicit_rebuild && error.is_publication_damage() => {
+            use novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER;
+            let lease = planning.derive_document_storage_lease()?;
+            let documents =
+                match lease.project_keyed_rebuild_documents_from_observed(&original, context) {
+                    Ok(documents) if documents.roots.contains_key(MV_DOCUMENT_OWNER) => documents,
+                    _ => return Err(error),
+                };
+            Ok((
+                NamedViewStorage::Managed {
+                    original: Box::new(original),
+                    documents: Box::new(documents),
+                },
+                Some(error),
+            ))
+        }
+        Err(error) => Err(error),
     }
+}
+
+/// A refs-only load can describe main without retaining the parents needed
+/// by an unadorned compaction. Complete that same observed metadata revision.
+async fn complete_mv_storage_ancestry(
+    planning: &ConnectorControlPlanningPin,
+    original: ConnectorTableMetadata,
+    documents: &KeyedDocumentView,
+    context: &ConnectorRequestContext,
+    io: Option<&MvRefreshPreparationIo>,
+) -> Result<ConnectorTableMetadata, novarocks_mv::persistence::documents::MvDocumentError> {
+    use crate::connector::schema_creation::{connector_schema_error, with_schema_creation};
+
+    let Some(snapshot) = documents.current_snapshot else {
+        return Ok(original);
+    };
+    if original.source_read_facts().is_none()
+        || documents
+            .current_refresh_state
+            .as_ref()
+            .map_or(true, Option::is_some)
+        || documents
+            .current_records
+            .iter()
+            .any(|record| record.owner == MV_RESULT_DOCUMENT_OWNER)
+    {
+        return Ok(original);
+    }
+    let provider = planning.binding().metadata();
+    if provider.observed_read_references(&original, context)?.1 {
+        return Ok(original);
+    }
+    let storage = planning.derive_document_storage_lease()?;
+    let snapshot = storage.project_keyed_snapshot(&original, snapshot, true, context.clone())?;
+    if !snapshot.is_some_and(|snapshot| snapshot.operation == ConnectorSnapshotOperation::Replace) {
+        return Ok(original);
+    }
+    let prepared = match io {
+        Some(io) => {
+            io.complete_table_observation(planning, &original, context.clone())
+                .await?
+        }
+        None => {
+            provider
+                .complete_table_observation(&original, context.clone())
+                .await?
+        }
+    };
+    with_schema_creation(context, |creation| {
+        provider.create_prepared_table(prepared, creation)
+    })
+    .map_err(|error| connector_schema_error(error).into())
 }
 
 async fn capture_statement_relation(

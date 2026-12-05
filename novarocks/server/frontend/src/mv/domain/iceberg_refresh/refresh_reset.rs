@@ -26,7 +26,6 @@ use crate::query_execution::mv_assembly::refresh_preparation::pure_reader::captu
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedObservedCurrentDocuments, decode_view_keyed_versions,
 };
-use novarocks_mv::persistence::resolution::ApplicablePublication;
 use novarocks_spi::connector::{
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
     ConnectorMutationOperationId, ConnectorRequestContext, ConnectorTableObjectId,
@@ -47,16 +46,20 @@ pub(super) fn requires_result_reset(
         .view
         .as_ref()
         .ok_or_else(|| RefreshError::user("S root has no public definition proof"))?;
-    if definition.definition_digest != public.definition_digest {
-        return Ok(true);
+    if definition
+        .view_uuid
+        .is_some_and(|uuid| uuid != public.version.uuid)
+    {
+        return Err(RefreshError::user(
+            "MV storage is bound to a different public view",
+        ));
     }
     let target = schema.exact_schema();
-    Ok(matches!(
-        current.applicable_publication(),
-        ApplicablePublication::Unattributed
-    ) && (target.schema_version != interpretation.target.schema_version
-        || target.partition_spec_version != interpretation.target.partition_spec_version
-        || target.sort_order_version != interpretation.target.sort_order_version))
+    Ok(
+        target.schema_version != interpretation.target.schema_version
+            || target.partition_spec_version != interpretation.target.partition_spec_version
+            || target.sort_order_version != interpretation.target.sort_order_version,
+    )
 }
 
 pub(super) async fn reset_to_current_view(
@@ -112,7 +115,6 @@ pub(super) async fn reset_to_current_view(
         context.clone(),
         MvViewBindingInput {
             target: MvViewBindingTarget {
-                definition_digest: *public.definition_digest.as_ref().map_err(Clone::clone)?,
                 view_uuid: Some(public.version.uuid),
                 reset_operation_id: Some(operation.to_bytes()),
             },
@@ -146,6 +148,7 @@ pub(super) async fn reset_to_current_view(
         if_not_exists: false,
         replace: true,
         comment: None,
+        policy: Default::default(),
         refresh: Default::default(),
         select_sql: sql.clone(),
         select_query: query,

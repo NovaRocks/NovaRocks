@@ -39,6 +39,8 @@ FROM ${case_db}.show_create_base;
 -- @result_contains=partitioning = ARRAY['id']
 -- @result_not_contains=refresh_policy
 -- @result_not_contains=refresh_paused
+-- @result_contains=GRACE PERIOD INTERVAL '0 0:00:00' DAY TO SECOND
+-- @result_contains=WHEN STALE INLINE
 -- @result_contains=SELECT /* saved query body */ id,  value
 -- @result_not_contains=extra_properties
 SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
@@ -61,8 +63,104 @@ SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_view;
 SHOW CREATE MATERIALIZED VIEW ${case_db}.missing_mv;
 
 -- query 7
+-- The public strategy is present even before the first S publication.
+-- @result_contains=MV_READ_RECEIPTS_STRATEGY
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" strategy '${iceberg_rest_uri}' '${case_db}' show_create_mv PT0S INLINE
+
+-- query 8
+-- @skip_result_check=true
+CREATE OR REPLACE MATERIALIZED VIEW ${case_db}.show_create_mv
+GRACE PERIOD INTERVAL '1' DAY WHEN STALE FAIL
+WITH (partitioning = ARRAY['id'], gc_enabled = false)
+AS SELECT id, value FROM ${case_db}.show_create_base;
+
+-- query 9
+-- @result_contains=GRACE PERIOD INTERVAL '1 0:00:00' DAY TO SECOND
+-- @result_contains=WHEN STALE FAIL
+SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
+
+-- query 10
+-- @skip_result_check=true
+CREATE OR REPLACE MATERIALIZED VIEW ${case_db}.show_create_mv
+GRACE PERIOD INTERVAL '1' MINUTE
+WITH (partitioning = ARRAY['id'], gc_enabled = false)
+AS SELECT id, value FROM ${case_db}.show_create_base;
+COMMENT ON COLUMN ${case_db}.show_create_mv.value IS 'retains the current policy';
+
+-- query 11
+-- @result_contains=GRACE PERIOD INTERVAL '0 0:01:00' DAY TO SECOND
+-- @result_contains=WHEN STALE INLINE
+SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
+
+-- query 12
+-- @skip_result_check=true
+CREATE OR REPLACE MATERIALIZED VIEW ${case_db}.show_create_mv
+WHEN STALE FAIL
+WITH (partitioning = ARRAY['id'], gc_enabled = false)
+AS SELECT id, value FROM ${case_db}.show_create_base;
+REFRESH MATERIALIZED VIEW ${case_db}.show_create_mv;
+INSERT INTO ${case_db}.show_create_base VALUES ROW(2, 20);
+
+-- query 13
+-- @result_contains=GRACE PERIOD INTERVAL '0 0:00:00' DAY TO SECOND
+-- @result_contains=WHEN STALE FAIL
+SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
+
+-- query 14
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+SELECT * FROM ${case_db}.show_create_mv;
+
+-- query 15
+-- @skip_result_check=true
+CREATE OR REPLACE MATERIALIZED VIEW ${case_db}.show_create_mv
+WITH (partitioning = ARRAY['id'], gc_enabled = false)
+AS SELECT id, value FROM ${case_db}.show_create_base;
+
+-- query 16
+-- @result_contains=GRACE PERIOD INTERVAL '0 0:00:00' DAY TO SECOND
+-- @result_contains=WHEN STALE INLINE
+SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;
+
+-- query 17
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.route_source (amount BIGINT) WITH (format_version = 3);
+INSERT INTO ${case_db}.route_source VALUES ROW(10), ROW(20);
+CREATE MATERIALIZED VIEW ${case_db}.route_upstream WHEN STALE FAIL AS
+SELECT sum(amount) AS total FROM ${case_db}.route_source;
+REFRESH MATERIALIZED VIEW ${case_db}.route_upstream;
+CREATE MATERIALIZED VIEW ${case_db}.route_downstream GRACE PERIOD INTERVAL '1' DAY AS
+SELECT total FROM ${case_db}.route_upstream;
+REFRESH MATERIALIZED VIEW ${case_db}.route_downstream;
+INSERT INTO ${case_db}.route_source VALUES ROW(6);
+
+-- query 18
+-- An upstream FAIL belongs to a named read of U, while D can serve its own
+-- publication inside its grace period.
+-- @skip_result_check=true
+-- @result_rows_where=total=30
+-- @result_rows_count=1
+SELECT total FROM ${case_db}.route_downstream;
+
+-- query 19
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+SELECT total FROM ${case_db}.route_upstream;
+
+-- query 20
+-- @skip_result_check=true
+CREATE OR REPLACE MATERIALIZED VIEW ${case_db}.route_downstream AS
+SELECT total FROM ${case_db}.route_upstream;
+
+-- query 21
+-- Expansion now directly reads the upstream MV and applies its FAIL policy.
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+SELECT total FROM ${case_db}.route_downstream;
+
+-- query 22
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS ${case_db}.route_downstream;
+DROP MATERIALIZED VIEW IF EXISTS ${case_db}.route_upstream;
+DROP TABLE IF EXISTS ${case_db}.route_source;
 DROP VIEW IF EXISTS ${case_db}.show_create_view;
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.show_create_mv;
 DROP TABLE IF EXISTS ${case_db}.show_create_base;

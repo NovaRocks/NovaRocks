@@ -31,7 +31,7 @@ use crate::planner::table::TableDef;
 ///
 /// The anchor column is allocated uniquely for that scan by one planning
 /// session, so two aliases of the same binding remain distinct.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SqlScanOccurrence {
     binding: SqlTableBindingId,
     anchor: ColumnId,
@@ -46,7 +46,6 @@ impl SqlScanOccurrence {
         (anchor != ColumnId::UNSET).then_some(Self { binding, anchor })
     }
 
-    #[cfg(test)]
     pub const fn binding(self) -> SqlTableBindingId {
         self.binding
     }
@@ -59,12 +58,15 @@ pub struct MvRewriteInputSelection {
 }
 
 impl MvRewriteInputSelection {
+    pub(crate) const fn occurrence(self) -> SqlScanOccurrence {
+        self.occurrence
+    }
+
     #[cfg(test)]
     pub const fn binding(self) -> SqlTableBindingId {
         self.occurrence.binding()
     }
 
-    #[cfg(test)]
     pub const fn definition_occurrence_id(self) -> crate::compiler::SqlMvRelationOccurrenceId {
         self.definition_occurrence_id
     }
@@ -161,7 +163,6 @@ impl MvRewriteSelection {
         self.publication_provenance.as_deref()
     }
 
-    #[cfg(test)]
     pub(crate) fn input_mapping(&self) -> &[MvRewriteInputSelection] {
         &self.input_mapping
     }

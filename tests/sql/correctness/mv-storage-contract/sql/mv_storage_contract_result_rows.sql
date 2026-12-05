@@ -44,6 +44,9 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- The MV delta deletes one logical row. SHOW and P must report the one
 -- visible row for either legal file layout. Spark checks the actual files below.
 -- @skip_result_check=true
+-- @expect_update_count=1
+-- @result_rows_where=rows=1
+-- @result_rows_count=1
 -- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=2,view=true,slot-changes=0,logical-rows=1,full-refreshes=1,table-commits=4
 REFRESH MATERIALIZED VIEW rows_mv;
 
@@ -70,6 +73,9 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- query 13
 -- This refresh accepts one new row, while the complete target contains two.
 -- @skip_result_check=true
+-- @expect_update_count=1
+-- @result_rows_where=rows=1
+-- @result_rows_count=1
 -- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=3,view=true,slot-changes=0,logical-rows=2,full-refreshes=1,table-commits=6
 REFRESH MATERIALIZED VIEW rows_mv;
 
@@ -88,46 +94,55 @@ SELECT k, v FROM rows_mv ORDER BY k;
 -- The metadata-only publication accepts zero rows and preserves the complete
 -- target's logical row count and physical files.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,view=true,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=8
 INSERT INTO fact (k, v) VALUES ROW('ignored', -1);
 DELETE FROM fact WHERE k = 'quiet';
-REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 17
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @result_rows_where=rows=0
+-- @result_rows_count=1
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,view=true,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=8
+REFRESH MATERIALIZED VIEW rows_mv;
+
+-- query 18
 -- @skip_result_check=true
 -- @result_rows_where=name=rows_mv
 -- @result_rows_count=1
 -- @result_rows_expect=last_refresh_rows=2
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
--- query 18
+-- query 19
 SELECT k, v FROM rows_mv ORDER BY k;
 
--- query 19
+-- query 20
 -- @skip_result_check=true
 DELETE FROM fact WHERE k IN ('west', 'north');
 
--- query 20
+-- query 21
 -- @result_contains=MV refresh: ContentLocate
 EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 
--- query 21
+-- query 22
 -- Deleting both remaining rows accepts two changes, but leaves zero target rows.
 -- @skip_result_check=true
+-- @expect_update_count=2
+-- @result_rows_where=rows=2
+-- @result_rows_count=1
 -- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=5,view=true,slot-changes=0,logical-rows=0,full-refreshes=1,table-commits=10
 REFRESH MATERIALIZED VIEW rows_mv;
 
--- query 22
+-- query 23
 -- @skip_result_check=true
 -- @result_rows_where=name=rows_mv
 -- @result_rows_count=1
 -- @result_rows_expect=last_refresh_rows=0
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
--- query 23
+-- query 24
 SELECT COUNT() AS row_count FROM rows_mv;
 
--- query 24
+-- query 25
 -- @result_contains=MV_RESULT_ROWS_FILE_CENSUS_OK
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-result-rows-XXXXXX.scala")"
@@ -196,7 +211,7 @@ try {
 SPARK_SCALA
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala"
 
--- query 25
+-- query 26
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};

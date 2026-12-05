@@ -5963,6 +5963,7 @@ fn cases_have_fault_directives(cases: &[SqlCase]) -> bool {
     cases.iter().flat_map(|case| case.steps.iter()).any(|step| {
         fault_injection::has_fault(&step.meta)
             || step.meta.restart_fe_after_step
+            || step.meta.kill_fe_after_step
             || step.meta.imv_accelerator_wipe_restart.is_some()
     })
 }
@@ -6070,6 +6071,7 @@ fn run_post_step_server_actions(
             restart_frontend_after_step(
                 step,
                 &ctx.cluster_owner,
+                step_deadline,
                 session,
                 Some(&mut after_exit),
                 log,
@@ -6087,7 +6089,7 @@ fn run_post_step_server_actions(
             "frontend restart did not invoke its required after-exit hook"
         );
     } else {
-        restart_frontend_after_step(step, &ctx.cluster_owner, session, None, log)?;
+        restart_frontend_after_step(step, &ctx.cluster_owner, step_deadline, session, None, log)?;
     }
     resume_mv_management_after_step(step, session, log)
 }
@@ -6167,30 +6169,51 @@ fn resume_mv_management_after_step(
 fn restart_frontend_after_step(
     step: &SqlStep,
     cluster_owner: &Arc<Mutex<Box<dyn TestClusterOwner>>>,
+    step_deadline: Instant,
     session: &mut TrinoCaseSession,
     after_exit: Option<&mut dyn FnMut() -> Result<()>>,
     log: &mut String,
 ) -> Result<()> {
     let Some(wipe) = step.meta.imv_accelerator_wipe_restart.as_ref() else {
-        if !step.meta.restart_fe_after_step {
+        let directive = if step.meta.kill_fe_after_step {
+            "@kill_fe_after_step"
+        } else if step.meta.restart_fe_after_step {
+            "@restart_fe_after_step"
+        } else {
             return Ok(());
-        }
+        };
         let mut server = cluster_owner
             .lock()
             .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
-        if server.be_count() == 0 {
-            bail!("@restart_fe_after_step requires a runner-owned cross-process frontend");
-        }
-        match after_exit {
-            Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
-            None => server.restart_fe(),
+        ensure!(
+            server.be_count() != 0,
+            "{directive} requires a runner-owned cross-process frontend"
+        );
+        if step.meta.kill_fe_after_step {
+            let receipt = server.kill_fe_until(step_deadline)?;
+            let _ = writeln!(log, "    {directive} original frontend exit: {receipt:?}");
+            ensure!(
+                receipt.signal == Some(9)
+                    && receipt.group_exit_observed
+                    && receipt.cleanup_complete
+                    && !receipt.owner_lost
+                    && !receipt.lifetime_expired
+                    && receipt.errors.is_empty(),
+                "the original frontend must have a clean, observed SIGKILL exit"
+            );
+            server.restart_fe_until(step_deadline)
+        } else {
+            match after_exit {
+                Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
+                None => server.restart_fe(),
+            }
         }
         .context("restart frontend after successful SQL step")?;
         drop(server);
         session
             .reconnect()
             .context("reconnect target SQL session after frontend restart")?;
-        let _ = writeln!(log, "    @restart_fe_after_step PASS");
+        let _ = writeln!(log, "    {directive} PASS");
         return Ok(());
     };
 
@@ -7613,6 +7636,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     suite.name, case.case_id, step.query_number
                                 );
                                 return Ok(1);
+                            }
+                            if step.meta.kill_fe_after_step {
+                                ensure!(
+                                    selected_cluster_mode == ClusterMode::CrossProcess,
+                                    "@kill_fe_after_step requires --cluster-mode cross-process"
+                                );
+                                ensure!(
+                                    !step.meta.restart_fe_after_step
+                                        && step.meta.imv_accelerator_wipe_restart.is_none(),
+                                    "@kill_fe_after_step already restarts the frontend"
+                                );
                             }
                         }
                     }

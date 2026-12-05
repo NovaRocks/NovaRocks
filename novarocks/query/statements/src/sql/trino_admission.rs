@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::session_error::QueryServiceError;
 use novarocks_sql_parser::Span;
@@ -280,7 +280,10 @@ pub enum TrinoStatementPreparation {
     DropView(ast::TrinoDropView),
     ShowCreateView(ast::TrinoShowCreate),
     ShowCreateMaterializedView(ast::TrinoShowCreate),
-    CreateMaterializedView(ast::TrinoCreateMaterializedView),
+    CreateMaterializedView {
+        statement: ast::TrinoCreateMaterializedView,
+        policy: TrinoMvPolicy,
+    },
     DropMaterializedView(ast::TrinoDropMaterializedView),
     RenameMaterializedView(ast::TrinoRenameMaterializedView),
     CommentMaterializedView(ast::TrinoComment),
@@ -295,6 +298,43 @@ pub enum TrinoStatementPreparation {
     },
 }
 
+/// Effective policy of this CREATE or CREATE OR REPLACE statement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrinoMvPolicy {
+    pub grace_period: Duration,
+    pub when_stale: ast::MaterializedViewWhenStale,
+}
+
+impl Default for TrinoMvPolicy {
+    fn default() -> Self {
+        Self {
+            grace_period: Duration::ZERO,
+            when_stale: ast::MaterializedViewWhenStale::Inline,
+        }
+    }
+}
+
+impl TrinoMvPolicy {
+    fn from_statement(
+        source: &str,
+        statement: &ast::TrinoCreateMaterializedView,
+    ) -> Result<Self, QueryServiceError> {
+        let grace_period = statement
+            .grace_period
+            .as_ref()
+            .map(novarocks_sql::planning::mv::materialized_view_grace_period)
+            .transpose()
+            .map_err(|error| QueryServiceError::from_user_error(error.to_user_error(Some(source))))?
+            .unwrap_or_default();
+        Ok(Self {
+            grace_period,
+            when_stale: statement
+                .when_stale
+                .unwrap_or(ast::MaterializedViewWhenStale::Inline),
+        })
+    }
+}
+
 /// Refuse uncaptured settings before publishing a definition or replaying its query.
 pub fn admit_persisted_definition_semantics(
     source: &str,
@@ -305,7 +345,9 @@ pub fn admit_persisted_definition_semantics(
 
     let (definition, span) = match preparation {
         Preparation::CreateView(node) => (Some(&node.query), node.span),
-        Preparation::CreateMaterializedView(node) => (Some(&node.query), node.span),
+        Preparation::CreateMaterializedView { statement, .. } => {
+            (Some(&statement.query), statement.span)
+        }
         Preparation::RefreshMaterializedView(node) => (None, node.span),
         Preparation::MaterializedViewExecute(node) => (None, node.span),
         Preparation::ExplainRefreshMaterializedView(_, span) => (None, *span),
@@ -532,13 +574,11 @@ fn select_trino_statement_owner(
                         .into(),
                 ));
             }
-            if node.grace_period.is_some() {
-                return unsupported("CREATE MATERIALIZED VIEW GRACE PERIOD");
-            }
-            if node.when_stale.is_some() {
-                return unsupported("CREATE MATERIALIZED VIEW WHEN STALE");
-            }
-            Prepare(Preparation::CreateMaterializedView(node))
+            let policy = TrinoMvPolicy::from_statement(source, &node)?;
+            Prepare(Preparation::CreateMaterializedView {
+                statement: node,
+                policy,
+            })
         }
         Statement::DropMaterializedView(node) => Prepare(Preparation::DropMaterializedView(node)),
         Statement::RefreshMaterializedView(node) => {
@@ -1140,15 +1180,19 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_mv_profiles_are_refused_without_a_catalog_binding() {
+    fn materialized_view_policy_and_ddl_are_admitted_without_a_catalog_binding() {
         use TrinoStatementPreparation::CreateMaterializedView;
         let sql = "CREATE OR REPLACE MATERIALIZED VIEW mv COMMENT 'description' AS SELECT 1";
-        let TrinoStatementAction::Prepare(CreateMaterializedView(node)) = admit(sql).unwrap()
+        let TrinoStatementAction::Prepare(CreateMaterializedView {
+            statement: node,
+            policy,
+        }) = admit(sql).unwrap()
         else {
             panic!("CREATE prepares the exact MV AST");
         };
         assert!(node.replace);
         assert_eq!(node.comment.as_deref(), Some("description"));
+        assert_eq!(policy, TrinoMvPolicy::default());
         let sql = "CREATE OR REPLACE MATERIALIZED VIEW IF NOT EXISTS mv AS SELECT 1";
         let error = admit(sql).unwrap_err();
         let user = error.user_error().unwrap();
@@ -1157,20 +1201,47 @@ mod tests {
             user.message(),
             "'CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together"
         );
-        for (sql, subject) in [
+        for (sql, expected_grace, expected_stale) in [
             (
                 "CREATE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL '1' DAY AS SELECT 1",
-                "CREATE MATERIALIZED VIEW GRACE PERIOD",
+                Duration::from_secs(86_400),
+                ast::MaterializedViewWhenStale::Inline,
             ),
             (
                 "CREATE MATERIALIZED VIEW mv WHEN STALE FAIL AS SELECT 1",
-                "CREATE MATERIALIZED VIEW WHEN STALE",
+                Duration::ZERO,
+                ast::MaterializedViewWhenStale::Fail,
+            ),
+            (
+                "CREATE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL '0.0000009' SECOND AS SELECT 1",
+                Duration::ZERO,
+                ast::MaterializedViewWhenStale::Inline,
+            ),
+            (
+                "CREATE OR REPLACE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL '0.0000019' SECOND WHEN STALE FAIL AS SELECT 1",
+                Duration::from_micros(1),
+                ast::MaterializedViewWhenStale::Fail,
             ),
         ] {
-            let error = admit(sql).unwrap_err();
-            let user = error.user_error().unwrap();
-            assert_eq!(user.code(), UNSUPPORTED_STATEMENT.code);
-            assert_eq!(user.message(), format!("{subject} is not supported"));
+            let TrinoStatementAction::Prepare(CreateMaterializedView { policy, .. }) =
+                admit(sql).unwrap()
+            else {
+                panic!("expected prepared CREATE MATERIALIZED VIEW: {sql}");
+            };
+            assert_eq!(policy.grace_period, expected_grace);
+            assert_eq!(policy.when_stale, expected_stale);
+        }
+        for (interval, code) in [
+            ("INTERVAL - '1' DAY", "sql.analyze.invalid_grace_period"),
+            (
+                "INTERVAL '-0.0000001' SECOND",
+                "sql.analyze.invalid_grace_period",
+            ),
+            ("INTERVAL '1' MONTH", "sql.analyze.type_mismatch"),
+        ] {
+            let sql = format!("CREATE MATERIALIZED VIEW mv GRACE PERIOD {interval} AS SELECT 1");
+            let error = admit(&sql).unwrap_err();
+            assert_eq!(error.user_error().unwrap().code(), ErrorCodeId::new(code));
         }
         assert!(matches!(
             admit("ALTER MATERIALIZED VIEW mv EXECUTE rebuild").unwrap(),

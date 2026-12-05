@@ -103,7 +103,7 @@ pub(crate) fn metadata_only_current_matches(
     observed.view.table == source.target
         && observed.view.object_id == source.target_object_id
         && observed.view.current_snapshot == expected.metadata_version().snapshot_id()
-        && observed.publication_snapshot == expected.publication_snapshot()
+        && observed.publication_snapshot == expected.publication_carrier_snapshot()
         && observed.configuration_revision == source.configuration_revision
         && observed.publication_revision == source.publication_revision
         && &observed.definition == expected.definition()
@@ -906,7 +906,14 @@ impl AdmittedMvPublication {
         inputs: &MvPublicationInputs,
         logical_result_rows: Option<u64>,
         aggregate_state: Option<AggregatePublicationSnapshot>,
-    ) -> Result<novarocks_spi::connector::KeyedPublication, String> {
+        refresh_start_ms: u64,
+    ) -> Result<
+        (
+            novarocks_spi::connector::KeyedPublication,
+            novarocks_spi::connector::ConnectorMvRefreshState,
+        ),
+        String,
+    > {
         let base_versions = self.replacement.as_ref().unwrap_or(&self.versions);
         let versions = if self.repartitioned {
             base_versions
@@ -929,11 +936,20 @@ impl AdmittedMvPublication {
         {
             return Err("MV publication D/L identities changed after admission".into());
         }
+        let public = self
+            .public_view
+            .as_ref()
+            .ok_or("MV publication has no original view version")?;
+        let refresh_state = inputs
+            .refresh_state(
+                &versions.binding_document,
+                public.version.version_id,
+                refresh_start_ms,
+            )
+            .map_err(|error| error.to_string())?;
         let publication = novarocks_mv::persistence::codec::keyed::KeyedPublicationDocument {
-            publication_prepared_at_ms: match aggregate_state {
-                Some(state) => state.prepared_at_ms,
-                None => now_unix_millis()?,
-            },
+            publication_prepared_at_ms: refresh_start_ms,
+            refresh_state: Some(refresh_state.clone()),
             publication_id: novarocks_mv::persistence::identity::PublicationIdentity::try_new(
                 publication_id.to_bytes().to_vec(),
             )
@@ -960,7 +976,7 @@ impl AdmittedMvPublication {
         if let Some(released) = self.released_pending.get() {
             documents.markers_remove.extend(released.iter().cloned());
         }
-        Ok(documents)
+        Ok((documents, refresh_state))
     }
 
     /// Close either the local admission or the dispatched publication with
@@ -994,19 +1010,20 @@ impl AdmittedMvPublication {
 pub(crate) struct AdmittedMvDataPublication {
     publication: AdmittedMvPublication,
     inputs: MvPublicationInputs,
+    refresh_start_ms: Option<u64>,
     aggregate_state: Option<AggregatePublicationSnapshot>,
+    partition_removal: Option<novarocks_spi::connector::ConnectorMvPartitionRemoval>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct AggregatePublicationSnapshot {
     pub(crate) snapshot_id: i64,
-    pub(crate) prepared_at_ms: u64,
 }
 
 impl AdmittedMvDataPublication {
     pub(crate) fn bind_partition_replace(
         &mut self,
-        selection: novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection,
+        removal: novarocks_spi::connector::ConnectorMvPartitionRemoval,
     ) -> Result<(), String> {
         if self.publication.interpretation.is_aggregate()
             || self.publication.content_pending.is_some()
@@ -1014,7 +1031,8 @@ impl AdmittedMvDataPublication {
         {
             return Err("MV publication cannot bind this partition replacement scope".into());
         }
-        self.publication.partition_replace = Some(selection);
+        self.publication.partition_replace = Some(removal.selection().clone());
+        self.partition_removal = Some(removal);
         Ok(())
     }
 
@@ -1022,6 +1040,12 @@ impl AdmittedMvDataPublication {
         &self,
     ) -> Option<&novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection> {
         self.publication.partition_replace.as_ref()
+    }
+
+    pub(crate) fn partition_removal(
+        &self,
+    ) -> Option<&novarocks_spi::connector::ConnectorMvPartitionRemoval> {
+        self.partition_removal.as_ref()
     }
 
     pub(crate) fn bind_full_refresh_markers(
@@ -1067,8 +1091,22 @@ impl AdmittedMvDataPublication {
         Ok(Self {
             publication,
             inputs,
+            refresh_start_ms: None,
             aggregate_state: None,
+            partition_removal: None,
         })
+    }
+
+    pub(crate) fn bind_refresh_record_inputs(
+        &mut self,
+        start_ms: u64,
+        view_sources: Vec<(novarocks_spi::connector::ConnectorMvSourceName, i32)>,
+    ) -> Result<(), String> {
+        if self.refresh_start_ms.replace(start_ms).is_some() {
+            return Err("MV write already carries its original refresh start".into());
+        }
+        self.inputs.set_view_sources(view_sources);
+        Ok(())
     }
 
     pub(crate) fn bind_aggregate_snapshot(
@@ -1122,12 +1160,20 @@ impl AdmittedMvDataPublication {
         &self,
         publication_id: LakePublicationId,
         logical_result_rows: Option<u64>,
-    ) -> Result<novarocks_spi::connector::KeyedPublication, String> {
+    ) -> Result<
+        (
+            novarocks_spi::connector::KeyedPublication,
+            novarocks_spi::connector::ConnectorMvRefreshState,
+        ),
+        String,
+    > {
         self.publication.publication_document_set(
             publication_id,
             &self.inputs,
             logical_result_rows,
             self.aggregate_state,
+            self.refresh_start_ms
+                .ok_or("MV write has no original refresh start")?,
         )
     }
 

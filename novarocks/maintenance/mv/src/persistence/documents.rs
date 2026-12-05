@@ -30,6 +30,19 @@ pub enum MvDocumentError {
     Validation(ValidationError),
 }
 
+impl MvDocumentError {
+    pub fn is_publication_damage(&self) -> bool {
+        use novarocks_spi::connector::{ConnectorErrorKind, KeyedDocumentReadError};
+        match self {
+            Self::KeyedStorage(KeyedDocumentReadError::Invalid(error)) | Self::Connector(error) => {
+                error.kind() == ConnectorErrorKind::CorruptData
+            }
+            Self::Codec(_) | Self::Contract(_) => true,
+            _ => false,
+        }
+    }
+}
+
 impl std::fmt::Display for MvDocumentError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

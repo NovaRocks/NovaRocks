@@ -488,7 +488,6 @@ fn strict_wire_rejects_unknown_duplicate_missing_and_unknown_enum() {
 
     let unknown_version = super::proto::ConfigurationDocument {
         format_version: Some(99),
-        max_staleness_ms: None,
     }
     .encode_to_vec();
     assert!(matches!(

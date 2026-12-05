@@ -28,7 +28,6 @@ pub struct BindingDocument {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewBindingFacts {
-    pub definition_digest: [u8; 32],
     pub view_uuid: Option<[u8; 16]>,
     pub reset_operation_id: Option<[u8; 16]>,
     pub uses: Vec<BoundFieldUse>,
@@ -221,6 +220,22 @@ pub struct BindingDigests {
 }
 
 impl BindingDocument {
+    /// The private definition revision binds B's interpretation across the
+    /// first publication's assignment of the public view UUID.
+    pub fn view_definition_revision(&self) -> Option<DocumentRevision> {
+        let view = self.view.as_ref()?;
+        let digests = self.digests();
+        let mut fact = CanonicalFactWriter::new("novarocks.mv.view-definition-revision", 1);
+        for digest in [digests.resolution, digests.dependencies, digests.outputs] {
+            fact.bytes(digest.as_bytes());
+        }
+        fact.boolean(view.reset_operation_id.is_some());
+        if let Some(operation) = view.reset_operation_id {
+            fact.bytes(&operation);
+        }
+        Some(DocumentRevision::from_canonical_bytes(&fact.finish()))
+    }
+
     pub fn digests(&self) -> BindingDigests {
         let mut resolution = CanonicalFactWriter::new(
             "novarocks.mv.binding-resolution",
@@ -253,7 +268,6 @@ impl BindingDocument {
             // document revision. Changing a source snapshot alone does not
             // change the resolution of expressions.
             let mut sources = super::binding_v4::encode_view(view);
-            sources.definition_digest = None;
             sources.view_uuid = None;
             sources.reset_operation_id = None;
             resolution.bytes(&sources.encode_to_vec());

@@ -27,9 +27,12 @@ use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedReadOnlyCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
+use novarocks_spi::connector::{
+    ConnectorControlPlanningPin, ConnectorCurrentView, ConnectorRequestContext,
+    ConnectorTableIdentity, ConnectorTableMetadata, KeyedDocumentView,
+};
 #[cfg(test)]
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_spi::connector::{ConnectorRequestContext, ConnectorTableIdentity};
 
 #[cfg(test)]
 pub(crate) fn current_from_named_table(
@@ -66,12 +69,33 @@ pub(crate) fn current_for_observed_storage(
     novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     MvDocumentError,
 > {
-    let view = named_document_view(planning, metadata, context)?.ok_or_else(|| {
+    let view = named_document_view(planning, metadata, context.clone())?.ok_or_else(|| {
         MvDocumentError::Contract("Materialized view storage has no managed binding".into())
     })?;
+    current_from_storage_documents(planning, metadata, view, public, context)
+}
+
+/// Resolve a previously classified managed object from its original metadata.
+pub(crate) fn current_from_storage_documents(
+    planning: &ConnectorControlPlanningPin,
+    metadata: &ConnectorTableMetadata,
+    view: KeyedDocumentView,
+    public: &ConnectorCurrentView,
+    context: ConnectorRequestContext,
+) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
     let catalog = planning.binding().catalog_handle()?.clone();
-    novarocks_mv::persistence::keyed_documents::resolve_current_view_documents(
-        view, catalog, public,
+    let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
+    let storage = planning.derive_document_storage_lease()?;
+    if metadata.identity != view.table || storage.owner() != &view.owner {
+        return Err(MvDocumentError::Contract(
+            "MV publication history and documents belong to different table observations".into(),
+        ));
+    }
+    novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history(
+        view,
+        catalog,
+        public,
+        |snapshot| storage.project_keyed_snapshot(metadata, snapshot, true, context.clone()),
     )
 }
 
@@ -84,9 +108,24 @@ pub(crate) async fn reread_view_storage(
     MvDocumentError,
 > {
     let catalog = request.catalog_handle.clone();
-    let view = storage.observe_keyed_documents_async(request).await?;
-    novarocks_mv::persistence::keyed_documents::resolve_current_view_documents(
-        view, catalog, public,
+    let observed = storage.observe_mv_publication_async(request).await?;
+    if observed.snapshot_path.is_empty() {
+        return novarocks_mv::persistence::keyed_documents::resolve_current_view_documents(
+            observed.view,
+            catalog,
+            public,
+        );
+    }
+    let mut snapshots = observed.snapshot_path.into_iter();
+    novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history(
+        observed.view,
+        catalog,
+        public,
+        |id| {
+            Ok(snapshots
+                .next()
+                .filter(|snapshot| snapshot.snapshot_id == id))
+        },
     )
 }
 

@@ -28,8 +28,9 @@ use crate::rest_protocol::endpoints::LoadedViewDocument;
 use crate::rest_protocol::mutation::CommitViewRequest;
 use crate::rest_protocol::view_metadata::{ViewMetadata, ViewObjectKind};
 use novarocks_spi::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorCurrentView, ConnectorViewCapabilities,
-    ConnectorViewIdentity, ConnectorViewMetadata, ConnectorViewRequest,
+    ConnectorCatalogMutationReceiving, ConnectorCurrentView, ConnectorProviderBindingKey,
+    ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewIdentity,
+    ConnectorViewMetadata, ConnectorViewRequest,
 };
 use uuid::Uuid;
 
@@ -39,6 +40,18 @@ use ConnectorMaterializedViewMutation as Mutation;
 enum Prepared {
     NoOp(Option<Box<Result<ConnectorCurrentView, ConnectorError>>>),
     Publish(Box<CatalogPublicationRequest>),
+    PublishColumnComment(Box<CatalogPublicationRequest>, ColumnCommentTemplate),
+}
+
+struct ColumnCommentTemplate {
+    view_uuid: Uuid,
+    storage_table: ConnectorStorageTableIdentifier,
+    version_id: i32,
+}
+
+pub(super) struct ReturningView {
+    identity: ConnectorViewIdentity,
+    column_comment: Option<ColumnCommentTemplate>,
 }
 
 fn require_capability(value: bool, description: &'static str) -> Result<(), ConnectorError> {
@@ -139,7 +152,10 @@ fn replacement(
     operation: &Mutation,
     request: &ConnectorViewRequest,
     loaded: &ViewMetadata,
-) -> PreparationResult<(ValidatedViewReplace, [u8; 32])> {
+) -> PreparationResult<(
+    ValidatedViewReplace,
+    Arc<[novarocks_spi::connector::ConnectorViewColumn]>,
+)> {
     let Mutation::Replace {
         definition,
         properties,
@@ -156,7 +172,7 @@ fn replacement(
         &request.context,
     )?;
     let storage = view_request::owned_storage_table(storage_table).map_err(PreparationFailure)?;
-    let digest = current::new_definition_digest(&definition, &storage);
+    let columns = current::declaration_columns(&definition.schema, &request.context)?;
     let validated = ValidatedViewReplace::validate_materialized(
         crate::catalog::delegate::table_ident(&catalog_name(&request.view))?,
         loaded,
@@ -165,14 +181,14 @@ fn replacement(
         storage,
     )
     .map_err(PreparationFailure)?;
-    Ok((validated, digest))
+    Ok((validated, columns))
 }
 
 pub(in crate::catalog_control) async fn preflight_replace(
     provider: &IcebergMetadata,
     operation: Mutation,
     context: ConnectorRequestContext,
-) -> Result<[u8; 32], ConnectorError> {
+) -> Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError> {
     let result = async {
         let Mutation::Replace { expected_uuid, .. } = &operation else {
             return Err(invalid("materialized view replacement requires a replace intent").into());
@@ -182,8 +198,8 @@ pub(in crate::catalog_control) async fn preflight_replace(
             observed.ok_or_else(|| not_found("Iceberg materialized view does not exist"))?;
         existing_materialized_view(&observed, *expected_uuid, &context)?;
         let loaded = observed.decode(&context)?;
-        let (_, digest) = replacement(&operation, &request, &loaded)?;
-        Ok::<_, PreparationFailure>(digest)
+        let (_, columns) = replacement(&operation, &request, &loaded)?;
+        Ok::<_, PreparationFailure>(columns)
     }
     .await;
     result.map_err(|PreparationFailure(failure)| {
@@ -391,14 +407,27 @@ async fn prepare(
         | Mutation::CompensateCreate { .. }
         | Mutation::Rename { .. } => unreachable!(),
     };
-    match commit.filter(|commit| !commit.is_empty()) {
-        Some(commit) => Ok(Prepared::Publish(Box::new(
-            CatalogPublicationRequest::CommitMaterializedView(commit),
-        ))),
-        None => Ok(Prepared::NoOp(Some(Box::new(current::project(
+    let Some(commit) = commit.filter(|commit| !commit.is_empty()) else {
+        return Ok(Prepared::NoOp(Some(Box::new(current::project(
             request, &loaded,
-        ))))),
+        )))));
+    };
+    let publication = Box::new(CatalogPublicationRequest::CommitMaterializedView(commit));
+    if let Mutation::SetColumnComment { .. } = operation
+        && let Some(storage) = loaded.current_version().storage_table()
+        && let ConnectorObjectKind::MaterializedView { storage_table } =
+            storage.materialized_view_kind()
+    {
+        return Ok(Prepared::PublishColumnComment(
+            publication,
+            ColumnCommentTemplate {
+                view_uuid: loaded.uuid(),
+                storage_table,
+                version_id: loaded.current_version_id(),
+            },
+        ));
     }
+    Ok(Prepared::Publish(publication))
 }
 
 pub(super) async fn execute(
@@ -421,8 +450,9 @@ pub(super) async fn execute(
         Ok(seed) => seed,
         Err(error) => return Ok(known_uncommitted(error)),
     };
-    let publication = match prepared {
-        Ok(Prepared::Publish(publication)) => *publication,
+    let (publication, column_comment) = match prepared {
+        Ok(Prepared::Publish(publication)) => (*publication, None),
+        Ok(Prepared::PublishColumnComment(publication, template)) => (*publication, Some(template)),
         Ok(Prepared::NoOp(view)) => {
             let receipt = match view {
                 Some(view) => seed.with_committed_view(*view),
@@ -468,7 +498,10 @@ pub(super) async fn execute(
         operation,
         Mutation::Drop { .. } | Mutation::CompensateCreate { .. } | Mutation::Rename { .. }
     ))
-    .then(|| view.clone());
+    .then(|| ReturningView {
+        identity: view.clone(),
+        column_comment,
+    });
     publish_catalog_request(
         original,
         receiving,
@@ -480,18 +513,62 @@ pub(super) async fn execute(
     .await
 }
 
-pub(super) fn project_response(
-    view: ConnectorViewIdentity,
-    bytes: Option<Vec<u8>>,
-    context: ConnectorRequestContext,
-) -> Result<ConnectorCurrentView, ConnectorError> {
-    let bytes = bytes.ok_or_else(|| {
-        ConnectorError::new(
-            ConnectorErrorKind::CorruptData,
-            "Iceberg view mutation omitted applied response metadata",
-        )
-    })?;
-    let ident = crate::catalog::delegate::table_ident(&catalog_name(&view))?;
-    let document = LoadedViewDocument::from_response(ident, bytes);
-    current::project_document(ConnectorViewRequest { view, context }, &document)
+impl ReturningView {
+    pub(super) fn project_receipt(
+        self,
+        mut receipt: ConnectorCatalogMutationReceipt,
+        bytes: Option<Vec<u8>>,
+        context: ConnectorRequestContext,
+    ) -> ConnectorCatalogMutationReceipt {
+        let operation_id = receipt.operation_id();
+        let result = (|| {
+            let bytes = bytes.ok_or_else(|| {
+                ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "Iceberg view mutation omitted applied response metadata",
+                )
+            })?;
+            let ident = crate::catalog::delegate::table_ident(&catalog_name(&self.identity))?;
+            let document = LoadedViewDocument::from_response(ident, bytes);
+            let request = ConnectorViewRequest {
+                view: self.identity,
+                context,
+            };
+            let Some(template) = self.column_comment else {
+                return current::project_document(request, &document);
+            };
+            let metadata = document.decode_response()?;
+            let version = metadata.current_version();
+            let marker = Uuid::from_bytes(operation_id.to_bytes()).to_string();
+            if metadata.uuid() == template.view_uuid
+                && version.version_id() != template.version_id
+                && version
+                    .summary()
+                    .get(view_request::OPERATION_ID_SUMMARY_KEY)
+                    == Some(&marker)
+                && version.storage_table().is_some_and(|storage| {
+                    storage.materialized_view_kind()
+                        == (ConnectorObjectKind::MaterializedView {
+                            storage_table: template.storage_table.clone(),
+                        })
+                })
+            {
+                let owner = ConnectorProviderBindingKey {
+                    instance_id: receipt.descriptor().instance_id.clone(),
+                    incarnation: receipt.incarnation(),
+                };
+                let change = crate::commit::mv_view_version_carry::ViewVersionConfirmation::capture(
+                    owner,
+                    *template.view_uuid.as_bytes(),
+                    template.storage_table,
+                    template.version_id,
+                    version.version_id(),
+                    operation_id,
+                );
+                receipt = receipt.clone().with_mv_view_version_change(change);
+            }
+            current::project(request, &metadata)
+        })();
+        receipt.with_committed_view(result)
+    }
 }

@@ -1,6 +1,6 @@
 {
   "type": "record",
-  "name": "StoredMvProjectionV3",
+  "name": "StoredMvProjectionV4",
   "namespace": "org.apache.novarocks.mv.accelerator",
   "fields": [
     {
@@ -209,7 +209,7 @@
         "null",
         {
           "type": "record",
-          "name": "MvPublicViewObservationV10",
+          "name": "MvPublicViewObservationV11",
           "fields": [
             {
               "name": "namespace",
@@ -228,12 +228,92 @@
               "type": "int"
             },
             {
-              "name": "definition_digest",
-              "type": "bytes"
-            },
-            {
               "name": "root_binding",
               "type": "bytes"
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "publication_carrier_snapshot",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "publication_refresh_state",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "MvRefreshStateV11",
+          "fields": [
+            {
+              "name": "view_version_id",
+              "type": "int"
+            },
+            {
+              "name": "refresh_start_timestamp_ms",
+              "type": "long"
+            },
+            {
+              "name": "sources",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "MvRefreshSourceV11",
+                  "fields": [
+                    {
+                      "name": "catalog",
+                      "type": "string"
+                    },
+                    {
+                      "name": "namespace",
+                      "type": {
+                        "type": "array",
+                        "items": "string"
+                      }
+                    },
+                    {
+                      "name": "name",
+                      "type": "string"
+                    },
+                    {
+                      "name": "uuid",
+                      "type": "bytes"
+                    },
+                    {
+                      "name": "snapshot_id",
+                      "type": [
+                        "null",
+                        "long"
+                      ],
+                      "default": null
+                    },
+                    {
+                      "name": "reference",
+                      "type": [
+                        "null",
+                        "string"
+                      ],
+                      "default": null
+                    },
+                    {
+                      "name": "view_version_id",
+                      "type": [
+                        "null",
+                        "int"
+                      ],
+                      "default": null
+                    }
+                  ]
+                }
+              }
             }
           ]
         }

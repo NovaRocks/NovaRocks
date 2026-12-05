@@ -1608,7 +1608,14 @@ fn prove_expected_publication(
             bag
         }
     };
-    let payload = &published.payload;
+    use novarocks_cluster_harness::mv_snapshot_oracle::{RefreshState, compact_publication};
+    let compact = compact_publication(&published.payload, true)?;
+    let refresh =
+        RefreshState::from_summary(s_summary)?.context("S has no standard refresh-state")?;
+    ensure!(
+        RefreshState::from_summary(t_summary)?.is_none(),
+        "private T contains a public refresh-state"
+    );
     Ok(Publication {
         s,
         t,
@@ -1618,13 +1625,13 @@ fn prove_expected_publication(
             .context("S has no UUID")?
             .to_owned(),
         binding: published.binding.context("S P does not bind B")?,
-        publication_uuid: format_uuid(&payload[9..25]),
-        prepared_ms: i64::from_be_bytes(payload[25..33].try_into()?),
+        publication_uuid: format_uuid(&compact.id),
+        prepared_ms: i64::try_from(refresh.refresh_start_timestamp_ms)?,
         record_sha256: hex_digest(p_frame),
         t_record_sha256: hex_digest(t_frame),
         ordered_inputs_sha256: format!(
             "{:x}",
-            Sha256::digest(&payload[if payload[33] == 1 { 42 } else { 34 }..])
+            Sha256::digest(serde_json::to_vec(&refresh.source_states)?)
         ),
         full_refresh_stages,
         bag,

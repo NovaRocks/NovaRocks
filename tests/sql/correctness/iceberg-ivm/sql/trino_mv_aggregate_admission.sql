@@ -64,27 +64,37 @@ CREATE MATERIALIZED VIEW ${case_db}.trc_l7_unnamed_avg AS
 SELECT k, AVG(v) FROM ${case_db}.trc_l7_measurements GROUP BY k;
 
 -- query 9
+-- @skip_result_check=true
 CREATE MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct AS
 SELECT k, approx_distinct(v) AS n FROM ${case_db}.trc_l7_measurements GROUP BY k;
 
+-- query 10
+-- @expect_update_count=1
 REFRESH MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct;
+
+-- query 11
 SELECT k, n FROM ${case_db}.trc_l7_approx_distinct;
 
--- query 10
+-- query 12
+-- @skip_result_check=true
 CREATE MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct_explicit AS
 SELECT k, approx_distinct(v, DOUBLE '0.023') AS n
 FROM ${case_db}.trc_l7_measurements GROUP BY k;
 
+-- query 13
+-- @expect_update_count=1
 REFRESH MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct_explicit;
+
+-- query 14
 SELECT k, n FROM ${case_db}.trc_l7_approx_distinct_explicit;
 
--- query 11
+-- query 15
 SELECT table_name
 FROM ice_rest.information_schema.tables
 WHERE table_schema = '${case_db}'
   AND table_name IN ('trc_l7_count_control', 'trc_l7_count_filtered', 'trc_l7_approx_distinct', 'trc_l7_approx_distinct_explicit');
 
--- query 12
+-- query 16
 -- The two HLL views have a publication. The COUNT control has only its definition.
 SELECT name, last_refresh_rows
 FROM system.runtime.materialized_view_states
@@ -92,7 +102,7 @@ WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}'
   AND name IN ('trc_l7_count_control', 'trc_l7_count_filtered', 'trc_l7_approx_distinct', 'trc_l7_approx_distinct_explicit');
 
--- query 13
+-- query 17
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_bad_avg_star;

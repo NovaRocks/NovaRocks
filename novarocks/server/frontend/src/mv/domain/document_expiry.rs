@@ -12,7 +12,7 @@ use novarocks_mv::management::{
     EffectDisposition, EffectIdentity, EffectResponsibility, EffectScope, ManagementRequest,
     ManagementTimestamp,
 };
-use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents;
+use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
 use novarocks_mv::readiness::MvCurrentProjectionRequest;
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::sql::PreparedMaintenanceCall;
@@ -20,14 +20,14 @@ use novarocks_spi::connector::{
     ConnectorCatalogMutationOperation, ConnectorControlResolver,
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
     ConnectorInstanceId, ConnectorMutationOperationId, ConnectorRequestContext,
-    ConnectorViewIdentity, ExternalMutationFinalization, FullKeyedDocumentView,
-    KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
-    KeyedSnapshotObservation,
+    ConnectorViewIdentity, ExternalMutationFinalization, KeyedDocumentObservationRequest,
+    KeyedExpiry, KeyedMutation, KeyedMutationIntent, KeyedSnapshotObservation,
 };
 use novarocks_sql_parser::ast::LiteralKind;
 use uuid::Uuid;
 
 use super::iceberg_refresh::IcebergMvCorePorts;
+use super::lake_rebuild::current_from_storage_documents;
 use super::staged_create::install_configured_current_projection;
 use crate::catalog_application::query_catalog::relation::{
     NamedViewStorage, observe_public_view, observe_public_view_storage,
@@ -133,23 +133,17 @@ fn decode_call(call: &PreparedMaintenanceCall) -> Result<Option<ExpiryCall>, Str
     }))
 }
 
-/// Preserve every named ref head and the newest N snapshots on main's parent
-/// chain. An already-expired parent ends that chain; an absent ref head or a
-/// cycle cannot be planned safely.
+/// Preserve every named ref head, the newest N snapshots on main's parent
+/// chain, and any older carrier still needed to prove main's publication.
 fn plan_remove_snapshots(
-    snapshots: &[KeyedSnapshotObservation],
+    by_id: &BTreeMap<i64, &KeyedSnapshotObservation>,
     refs: &BTreeMap<String, i64>,
     current: Option<i64>,
     keep_last: usize,
+    publication_path: &[i64],
 ) -> Result<BTreeSet<i64>, String> {
     if keep_last == 0 {
         return Err("MV document expiry keep_last must be positive".into());
-    }
-    let mut by_id = BTreeMap::new();
-    for snapshot in snapshots {
-        if by_id.insert(snapshot.snapshot_id, snapshot).is_some() {
-            return Err("MV document expiry full observation has duplicate snapshot IDs".into());
-        }
     }
     if refs.get("main").is_some_and(|main| Some(*main) != current) {
         return Err("MV document expiry main ref disagrees with Current".into());
@@ -161,6 +155,7 @@ fn plan_remove_snapshots(
         }
         retain.insert(*head);
     }
+    retain.extend(publication_path.iter().copied());
     let mut next = current;
     let mut visited = BTreeSet::new();
     for _ in 0..keep_last {
@@ -179,6 +174,19 @@ fn plan_remove_snapshots(
         .filter(|id| !retain.contains(id))
         .copied()
         .collect())
+}
+
+fn snapshots_by_id(
+    snapshots: &[KeyedSnapshotObservation],
+) -> Result<BTreeMap<i64, &KeyedSnapshotObservation>, String> {
+    let by_id = snapshots
+        .iter()
+        .map(|snapshot| (snapshot.snapshot_id, snapshot))
+        .collect::<BTreeMap<_, _>>();
+    if by_id.len() != snapshots.len() {
+        return Err("MV document expiry full observation has duplicate snapshot IDs".into());
+    }
+    Ok(by_id)
 }
 
 pub(crate) fn try_execute_document_expiry(
@@ -223,8 +231,8 @@ pub(crate) fn try_execute_document_expiry(
     };
     let public = observe_view(context.clone())?;
     let NamedViewStorage::Managed {
+        original: initial_metadata,
         documents: initial_documents,
-        ..
     } = readiness
         .block_on_test_observation(observe_public_view_storage(
             &control,
@@ -236,8 +244,14 @@ pub(crate) fn try_execute_document_expiry(
     else {
         return Err("MV document expiry requires a managed public View and storage table".into());
     };
-    let initial = resolve_current_view_documents(*initial_documents, catalog.clone(), &public)
-        .map_err(|error| format!("decode original MV document expiry Current: {error}"))?;
+    let initial = current_from_storage_documents(
+        &control,
+        &initial_metadata,
+        *initial_documents,
+        &public,
+        context.clone(),
+    )
+    .map_err(|error| format!("decode original MV document expiry Current: {error}"))?;
     let table = initial.view.table.clone();
     let storage_target = novarocks_mv::product::MvTarget::from_parts(
         Some(table.instance_id.as_str()),
@@ -282,14 +296,26 @@ pub(crate) fn try_execute_document_expiry(
             },
         ))
         .map_err(|e| format!("load full MV document expiry observation: {e}"))?;
-    let observed = resolve_current_view_documents(full.current.clone(), catalog.clone(), &public)
-        .map_err(|e| format!("decode MV document expiry Current: {e}"))?;
+    let snapshots = snapshots_by_id(&full.snapshots)?;
+    let observed = resolve_current_view_documents_with_history(
+        full.current.clone(),
+        catalog.clone(),
+        &public,
+        |snapshot| Ok(snapshots.get(&snapshot).copied().cloned()),
+    )
+    .map_err(|e| format!("decode MV document expiry Current: {e}"))?;
     if observed.management_target != initial.management_target
         || observed.management_dependencies(control.control_runtime_id()) != dependencies
     {
         return Err("MV document expiry target or dependencies changed during admission".into());
     }
-    let remove_snapshots = plan_full_expiry(&full, call.keep_last)?;
+    let remove_snapshots = plan_remove_snapshots(
+        &snapshots,
+        &full.refs,
+        full.current.current_snapshot,
+        call.keep_last,
+        &observed.publication_snapshot_path,
+    )?;
     let operation_uuid = Uuid::now_v7();
     let operation_id = ConnectorMutationOperationId::from_bytes(*operation_uuid.as_bytes());
     let admission = documents
@@ -385,17 +411,6 @@ pub(crate) fn try_execute_document_expiry(
     }
 }
 
-fn plan_full_expiry(
-    full: &FullKeyedDocumentView,
-    keep_last: usize,
-) -> Result<BTreeSet<i64>, String> {
-    plan_remove_snapshots(
-        &full.snapshots,
-        &full.refs,
-        full.current.current_snapshot,
-        keep_last,
-    )
-}
 fn disposition(resolved: &ResolvedCatalogMutation) -> EffectDisposition {
     match resolved {
         ResolvedCatalogMutation::KnownCommitted(_) => EffectDisposition::KnownCommitted,
@@ -415,6 +430,15 @@ fn disposition(resolved: &ResolvedCatalogMutation) -> EffectDisposition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan_remove_snapshots(
+        snapshots: &[KeyedSnapshotObservation],
+        refs: &BTreeMap<String, i64>,
+        current: Option<i64>,
+        keep_last: usize,
+    ) -> Result<BTreeSet<i64>, String> {
+        super::plan_remove_snapshots(&snapshots_by_id(snapshots)?, refs, current, keep_last, &[])
+    }
 
     fn call(sql: &str) -> PreparedMaintenanceCall {
         use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
@@ -504,6 +528,9 @@ mod tests {
         KeyedSnapshotObservation {
             snapshot_id: id,
             parent,
+            operation: novarocks_spi::connector::ConnectorSnapshotOperation::Append,
+            refresh_state: Ok(None),
+            refresh_state_digest: None,
             slot_storage_effect_digest: None,
             full_refresh_stage_witness: None,
             managed_repartition_effect: None,
@@ -575,5 +602,26 @@ mod tests {
             .is_err()
         );
         assert!(plan_remove_snapshots(&[], &BTreeMap::new(), None, 0).is_err());
+    }
+
+    #[test]
+    fn document_expiry_preserves_the_current_publication_prefix() {
+        let snapshots = [
+            snapshot(1, None),
+            snapshot(2, Some(1)),
+            snapshot(3, Some(2)),
+            snapshot(4, Some(3)),
+        ];
+        assert_eq!(
+            super::plan_remove_snapshots(
+                &snapshots_by_id(&snapshots).unwrap(),
+                &BTreeMap::from([("main".into(), 4)]),
+                Some(4),
+                1,
+                &[4, 3, 2],
+            )
+            .unwrap(),
+            BTreeSet::from([1]),
+        );
     }
 }

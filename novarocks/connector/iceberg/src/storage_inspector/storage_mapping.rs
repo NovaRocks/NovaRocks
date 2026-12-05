@@ -8,9 +8,9 @@
 use bytes::Bytes;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata,
-    MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration,
-    MvStorageColumnRequest, MvStoragePushdownClass, ProviderSourceType,
+    ConnectorPreparedCreateDocumentTarget, ConnectorProviderBindingKey, ConnectorRequestContext,
+    ConnectorTableMetadata, MvCurrentStorageMapping, MvObservedStorageMapping,
+    MvStorageColumnDeclaration, MvStorageColumnRequest, MvStoragePushdownClass, ProviderSourceType,
 };
 use novarocks_type_contract::{CanonicalFactWriter, CharacterKind, ValueKind, ValueTypeRef};
 
@@ -18,9 +18,13 @@ use crate::iceberg::spec::{FormatVersion, NestedField, TableMetadata};
 use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
 use crate::typed_read::runtime::IcebergReadProjection;
 
+use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_snapshot_schema;
+use crate::metadata::TableMetadataProjection;
+
 use super::{
     IcebergStorageInspector, corrupt, decoded_table_generation, exact_schema_version,
     iceberg_object_id_from_uuid, invalid, project_source_type, reserve_bytes,
+    retained_source_projection,
 };
 
 impl IcebergStorageInspector {
@@ -72,6 +76,28 @@ impl IcebergStorageInspector {
         columns: &[MvStorageColumnRequest],
         context: ConnectorRequestContext,
     ) -> Result<MvCurrentStorageMapping, ConnectorError> {
+        self.observe_storage_mapping(exact_lease, metadata, None, columns, context)
+    }
+
+    pub fn observe_snapshot_storage_mapping(
+        &self,
+        exact_lease: &ConnectorControlPlanningPin,
+        metadata: &ConnectorTableMetadata,
+        snapshot: i64,
+        columns: &[MvStorageColumnRequest],
+        context: ConnectorRequestContext,
+    ) -> Result<MvCurrentStorageMapping, ConnectorError> {
+        self.observe_storage_mapping(exact_lease, metadata, Some(snapshot), columns, context)
+    }
+
+    fn observe_storage_mapping(
+        &self,
+        exact_lease: &ConnectorControlPlanningPin,
+        metadata: &ConnectorTableMetadata,
+        snapshot: Option<i64>,
+        columns: &[MvStorageColumnRequest],
+        context: ConnectorRequestContext,
+    ) -> Result<MvCurrentStorageMapping, ConnectorError> {
         let (table, location) = decoded_table_generation(exact_lease, metadata, &context)?;
         let location = location
             .as_deref()
@@ -79,14 +105,30 @@ impl IcebergStorageInspector {
             .ok_or_else(|| {
                 corrupt("current MV storage mapping requires committed Iceberg metadata")
             })?;
-        let schema = table.current_schema();
+        let schema = if let Some(snapshot) = snapshot {
+            let owner = ConnectorProviderBindingKey {
+                instance_id: exact_lease.binding().descriptor().instance_id.clone(),
+                incarnation: exact_lease.binding().incarnation(),
+            };
+            if !matches!(
+                retained_source_projection(&table, metadata, &owner)?,
+                TableMetadataProjection::SnapshotTo(selected) if selected == snapshot
+            ) {
+                return Err(invalid(
+                    "MV storage mapping requires its original historical schema projection",
+                ));
+            }
+            frozen_snapshot_schema(&table, snapshot, table.current_schema_id())?
+        } else {
+            table.current_schema().clone()
+        };
         if metadata.version.as_ref() != Some(&exact_schema_version(schema.schema_id())) {
             return Err(corrupt(
                 "MV mapping differs from the originally observed Iceberg schema",
             ));
         }
         crate::commit::validation::deny_unwritable_data_files(
-            schema,
+            &schema,
             &format!(
                 "{}.{}.{}",
                 metadata.identity.instance_id.as_str(),

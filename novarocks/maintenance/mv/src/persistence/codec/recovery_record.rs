@@ -4,14 +4,16 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use bytes::Bytes;
-use novarocks_spi::connector::{ConnectorMutationOperationId, ConnectorSnapshotRecord};
+use novarocks_spi::connector::{
+    ConnectorMutationOperationId, ConnectorSnapshotRecord, DocumentIdentity,
+};
 use prost::Message;
 
 use super::{PersistenceCodecError, encode_message, proto, required, wire};
 use crate::persistence::{identity::PublicationIdentity, keyed_documents::MV_DOCUMENT_OWNER};
 
 pub const RECOVERY_RECORD_NAME: &str = "recovery";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RecoverySource {
@@ -21,6 +23,10 @@ pub enum RecoverySource {
     Pending {
         publication: PublicationIdentity,
         attempt: [u8; 16],
+    },
+    DamagedPublication {
+        snapshot: i64,
+        root_binding: DocumentIdentity,
     },
 }
 
@@ -41,18 +47,27 @@ impl RecoveryRecord {
         }
         let recovered_from = sources
             .into_iter()
-            .map(|source| {
-                let (publication, pending_attempt) = match source {
-                    RecoverySource::Invalid { publication } => (publication, None),
-                    RecoverySource::Pending {
-                        publication,
-                        attempt,
-                    } => (publication, Some(attempt.to_vec())),
-                };
-                proto::RecoverySource {
+            .map(|source| match source {
+                RecoverySource::Invalid { publication } => proto::RecoverySource {
                     publication: Some(publication.as_bytes().to_vec()),
-                    pending_attempt,
-                }
+                    ..Default::default()
+                },
+                RecoverySource::Pending {
+                    publication,
+                    attempt,
+                } => proto::RecoverySource {
+                    publication: Some(publication.as_bytes().to_vec()),
+                    pending_attempt: Some(attempt.to_vec()),
+                    ..Default::default()
+                },
+                RecoverySource::DamagedPublication {
+                    snapshot,
+                    root_binding,
+                } => proto::RecoverySource {
+                    damaged_snapshot: Some(*snapshot),
+                    damaged_root_binding: Some(root_binding.to_bytes().to_vec()),
+                    ..Default::default()
+                },
             })
             .collect();
         let payload = encode_message(proto::RecoveryRecord {
@@ -93,18 +108,32 @@ impl RecoveryRecord {
             .recovered_from
             .into_iter()
             .map(|source| {
-                let publication = PublicationIdentity::try_new(required(
+                match (
                     source.publication,
-                    "recovery.source.publication",
-                )?)?;
-                match source.pending_attempt {
-                    Some(attempt) => Ok(RecoverySource::Pending {
-                        publication,
+                    source.pending_attempt,
+                    source.damaged_snapshot,
+                    source.damaged_root_binding,
+                ) {
+                    (Some(publication), Some(attempt), None, None) => Ok(RecoverySource::Pending {
+                        publication: PublicationIdentity::try_new(publication)?,
                         attempt: attempt
                             .try_into()
                             .map_err(|_| malformed("recovery pending attempt must be 16 bytes"))?,
                     }),
-                    None => Ok(RecoverySource::Invalid { publication }),
+                    (Some(publication), None, None, None) => Ok(RecoverySource::Invalid {
+                        publication: PublicationIdentity::try_new(publication)?,
+                    }),
+                    (None, None, Some(snapshot), Some(root_binding)) => {
+                        Ok(RecoverySource::DamagedPublication {
+                            snapshot,
+                            root_binding: DocumentIdentity::from_bytes(
+                                root_binding.try_into().map_err(|_| {
+                                    malformed("recovery root binding identity must be 32 bytes")
+                                })?,
+                            ),
+                        })
+                    }
+                    _ => Err(malformed("invalid MV recovery source")),
                 }
             })
             .collect::<Result<Vec<_>, PersistenceCodecError>>()?;
@@ -138,7 +167,14 @@ mod tests {
             attempt: [4; 16],
         };
         let mut value = RecoveryRecord {
-            recovered_from: vec![invalid.clone(), pending],
+            recovered_from: vec![
+                invalid.clone(),
+                pending,
+                RecoverySource::DamagedPublication {
+                    snapshot: 17,
+                    root_binding: DocumentIdentity::from_bytes([4; 32]),
+                },
+            ],
             operation: ConnectorMutationOperationId::from_bytes([3; 16]),
             recovered_at_ms: 123,
         };

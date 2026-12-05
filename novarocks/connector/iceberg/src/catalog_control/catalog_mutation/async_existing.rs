@@ -24,7 +24,6 @@ use crate::commit::attempt::observation::{
 };
 use novarocks_spi::connector::{
     ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-    ConnectorViewIdentity,
 };
 use std::{future::Future, pin::Pin, sync::OnceLock};
 
@@ -339,7 +338,7 @@ pub(super) async fn publish_catalog_request(
     frozen: crate::catalog::catalog_request::FrozenCatalogPublication,
     external: ExternalMutationEvidence,
     receipts: PublicationReceipts<ConnectorCatalogMutationReceipt>,
-    returning_view: Option<ConnectorViewIdentity>,
+    returning_view: Option<super::materialized_views::ReturningView>,
 ) -> Result<Outcome, ConnectorError> {
     use crate::catalog::catalog_request::CatalogResponseDocument;
     let provider = &original.provider;
@@ -390,12 +389,11 @@ pub(super) async fn publish_catalog_request(
                 ..
             } = outcome
         {
-            let result = super::materialized_views::project_response(
-                view,
+            *receipt = view.project_receipt(
+                receipt.clone(),
                 response.take(),
                 original.request.context.clone(),
             );
-            *receipt = receipt.clone().with_committed_view(result);
         }
     })
     .await

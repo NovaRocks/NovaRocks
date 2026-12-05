@@ -94,9 +94,17 @@ impl Preparer for RetirementPreparer {
                 "Materialized view main already carries a retirement",
             ));
         }
-        let mut carried = carry_records_and_closure(metadata)?;
-        carried.summary.remove(&retired_key);
+        let mut carried = carry_records_and_closure(metadata, || view.artifacts().check_active())?;
+        let carried_publication = carried.summary.remove(&retired_key);
         if retired.owner == "novarocks.mv" && retired.name == "publication" {
+            let refresh_key = crate::document_storage::refresh_state::SUMMARY_KEY;
+            if carried.summary.remove(refresh_key).is_some()
+                && carried_publication.as_ref() != Some(&exact)
+            {
+                return Err(conflict(
+                    "Materialized view main has a different applicable publication",
+                ));
+            }
             carried
                 .summary
                 .remove(&keys::record_key(&retired.owner, "recovery"));
@@ -201,6 +209,8 @@ mod tests {
             .unwrap();
         parent["summary"][keys::record_key(&retired_record.owner, &retired_record.name)] =
             record::encode_record(&retired_record).unwrap().into();
+        parent["summary"][crate::document_storage::refresh_state::SUMMARY_KEY] =
+            r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into();
         let invalid_marker = (
             ConnectorMarkerKey {
                 owner: "novarocks.mv".into(),
@@ -410,6 +420,8 @@ mod tests {
             match case {
                 Current::Unattributed => {}
                 Current::Carried => {
+                    snapshot["summary"][crate::document_storage::refresh_state::SUMMARY_KEY] =
+                        r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into();
                     snapshot["summary"][&publication_key] =
                         record::encode_record(&retirement.retired_record)
                             .unwrap()

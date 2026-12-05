@@ -2069,11 +2069,18 @@ mod tests {
         assert!(selected_candidate_marker("spj_mv", &query, &selection).is_some());
 
         let ScanSource::Sql(source) = &mut query.table.source;
-        source.set_mv_read_selection(SqlMvReadSelection::Snapshot);
+        source.set_mv_read_selection(
+            SqlMvReadSelection::Snapshot,
+            crate::planning::catalog::SqlTimeTravelSelection::SnapshotId(7),
+        );
         assert!(selected_candidate_marker("spj_mv", &query, &selection).is_none());
 
         let ScanSource::Sql(source) = &mut query.table.source;
-        source.set_mv_read_selection(SqlMvReadSelection::Current);
+        *source = crate::planner::table::SqlScanSource::new(
+            source.binding,
+            source.table.clone(),
+            source.kind.clone(),
+        );
         source.binding = crate::binding::SqlTableBindingId::new_for_test(991);
         assert!(selected_candidate_marker("spj_mv", &query, &selection).is_none());
     }

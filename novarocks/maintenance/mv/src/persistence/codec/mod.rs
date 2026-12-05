@@ -57,7 +57,7 @@ use crate::persistence::identity::{
     SortOrderVersion, StateSlotIdentity,
 };
 use crate::persistence::validation::{
-    ValidationError, validate_configuration, validate_definition, validate_interpretation,
+    ValidationError, validate_definition, validate_interpretation,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,12 +208,11 @@ pub use keyed::{
     encode_keyed_interpretation as encode_interpretation,
 };
 
-pub const CONFIGURATION_FORMAT_VERSION: u32 = 2;
+pub const CONFIGURATION_FORMAT_VERSION: u32 = 3;
 
 pub fn encode_configuration(
     document: &ConfigurationDocument,
 ) -> Result<EncodedDocument, PersistenceCodecError> {
-    validate_configuration(document)?;
     encode_message(configuration_to_proto(document))
 }
 
@@ -228,10 +227,7 @@ pub fn decode_configuration(bytes: &[u8]) -> Result<ConfigurationDocument, Persi
             version,
         });
     }
-    let document = ConfigurationDocument {
-        max_staleness_ms: dto.max_staleness_ms,
-    };
-    validate_configuration(&document)?;
+    let document = ConfigurationDocument {};
     ensure_canonical(bytes, configuration_to_proto(&document))?;
     Ok(document)
 }
@@ -344,7 +340,6 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
     proto::InterpretationDocument {
         format_version: Some(keyed::KEYED_INTERPRETATION_FORMAT_VERSION),
         definition_revision: Some(document.definition_revision.as_bytes().to_vec()),
-        view_definition_digest: None,
         outputs: document
             .outputs
             .iter()
@@ -739,10 +734,9 @@ fn interpretation_from_proto(
     })
 }
 
-fn configuration_to_proto(document: &ConfigurationDocument) -> proto::ConfigurationDocument {
+fn configuration_to_proto(_: &ConfigurationDocument) -> proto::ConfigurationDocument {
     proto::ConfigurationDocument {
         format_version: Some(CONFIGURATION_FORMAT_VERSION),
-        max_staleness_ms: document.max_staleness_ms,
     }
 }
 

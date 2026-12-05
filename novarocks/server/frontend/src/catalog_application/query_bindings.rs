@@ -691,6 +691,31 @@ pub struct QueryTableBindingStore {
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
         >,
     >,
+    pub(crate) mv_storage_pins: tokio::sync::Mutex<
+        HashMap<
+            (novarocks_types::naming::TableIdentity, [u8; 16], i32),
+            Arc<
+                tokio::sync::OnceCell<
+                    Result<
+                        Option<crate::mv::domain::view_read::MvObservedStorageForRead>,
+                        novarocks_sql::compiler::SqlCompileError,
+                    >,
+                >,
+            >,
+        >,
+    >,
+    pub(crate) mv_historical_reads: tokio::sync::Mutex<
+        HashMap<
+            crate::mv::domain::view_read::MvHistoricalRead,
+            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+        >,
+    >,
+    pub(crate) mv_rewrite_reads: tokio::sync::Mutex<
+        HashMap<
+            novarocks_types::naming::TableIdentity,
+            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+        >,
+    >,
     pub(crate) retained_mv_views: tokio::sync::Mutex<
         HashMap<
             novarocks_types::naming::TableIdentity,
@@ -767,6 +792,9 @@ impl QueryTableBindingStore {
             observed_relations: tokio::sync::Mutex::new(Default::default()),
             catalog_observations_sealed: AtomicBool::new(false),
             mv_view_reads: tokio::sync::Mutex::new(HashMap::new()),
+            mv_storage_pins: tokio::sync::Mutex::new(HashMap::new()),
+            mv_historical_reads: tokio::sync::Mutex::new(HashMap::new()),
+            mv_rewrite_reads: tokio::sync::Mutex::new(HashMap::new()),
             retained_mv_views: tokio::sync::Mutex::new(HashMap::new()),
             nested_mv_view_reads: Mutex::new(BTreeMap::new()),
             local_views: Mutex::new(None),

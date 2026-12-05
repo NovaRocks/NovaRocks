@@ -33,6 +33,7 @@ use crate::mv::domain::{
         CurrentSourceCapture, CurrentSourceObservationError, observe_current_source_with_pin,
         observe_current_sources,
     },
+    lake_rebuild::current_from_storage_documents,
     staged_create::{CurrentMetadataCapture, CurrentProjectionMetadataCpu},
 };
 use crate::system_tables::{
@@ -42,7 +43,7 @@ use crate::system_tables::{
 };
 use crate::wake::NotifyWake;
 use novarocks_mv::{
-    freshness::{MvSourceObservation, MvSourceState},
+    freshness::{MvReadFreshness, MvSourceObservation, MvSourceState},
     persistence::{
         codec::{BindingDependency, BindingDocument, BindingOccurrence},
         exact_revision::restore_persisted_object,
@@ -874,7 +875,14 @@ impl FrontendSystemTableFacts {
         let Some(public) = &current.public_view else {
             return Ok("UNKNOWN");
         };
-        if current.servable_publication().is_none() {
+        let Some(publication) = current.servable_publication() else {
+            return Ok("STALE");
+        };
+        if publication
+            .refresh_state
+            .as_ref()
+            .is_none_or(|state| state.view_version_id != public.version.version_id)
+        {
             return Ok("STALE");
         }
         if self.owners.view_read_functions.is_none() {
@@ -908,10 +916,12 @@ impl FrontendSystemTableFacts {
             })?;
         self.scope.connector_context.check_active()?;
         if qualified.is_some_and(|qualified| {
-            qualified.current.public_view.as_ref() == Some(public)
+            qualified.freshness == MvReadFreshness::Exact
+                && qualified.current.public_view.as_ref() == Some(public)
                 && qualified.current.view.object_id == current.view.object_id
                 && qualified.current.publication_revision == current.publication_revision
                 && qualified.current.publication_snapshot == current.publication_snapshot
+                && qualified.current.scan_snapshot == current.scan_snapshot
         }) {
             return Ok("FRESH");
         }
@@ -956,10 +966,7 @@ impl FrontendSystemTableFacts {
             }
         };
         use novarocks_mv::freshness::{MvPublicationFreshness, mv_publication_freshness};
-        let publication = current
-            .servable_publication()
-            .map(|publication| publication.inputs.as_slice());
-        match mv_publication_freshness(publication, occurrences, &observed) {
+        match mv_publication_freshness(Some(&publication.inputs), occurrences, &observed) {
             Ok(MvPublicationFreshness::Stale) => Ok("STALE"),
             Ok(MvPublicationFreshness::Fresh) => Ok("UNKNOWN"),
             Err(error) => Err(SystemTableError::Internal(error.to_string())),
@@ -975,10 +982,7 @@ impl FrontendSystemTableFacts {
         states: bool,
     ) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
         use novarocks_mv::{
-            management::MvManagementPhase,
-            persistence::keyed_documents::{
-                MvKeyedDocumentProjection, resolve_current_view_documents,
-            },
+            management::MvManagementPhase, persistence::keyed_documents::MvKeyedDocumentProjection,
             readiness::MvListedManageability,
         };
         let ConnectorObjectKind::MaterializedView { storage_table } = &public.kind else {
@@ -1065,13 +1069,21 @@ impl FrontendSystemTableFacts {
                 .map_err(|_| SystemTableError::Internal("invalid MV storage UUID".into()))?
                 .to_owned(),
         );
-        let current = match resolve_current_view_documents(
+        let current = match current_from_storage_documents(
+            pin.pin(),
+            &original,
             *documents,
-            pin.pin().binding().catalog_handle()?.clone(),
             &public,
+            context.clone(),
         ) {
             Ok(current) => current,
             Err(error) => {
+                let error = system_mv_document_error(error);
+                if matches!(&error, SystemTableError::Provider(cause) if matches!(cause.kind(),
+                    ConnectorErrorKind::Cancelled | ConnectorErrorKind::DeadlineExceeded | ConnectorErrorKind::ResourceExhausted))
+                {
+                    return Err(error);
+                }
                 row.unavailable = true;
                 row.manageability = Some(MvListedManageability::Unavailable(error.to_string()));
                 return Ok(Some(row));

@@ -74,6 +74,7 @@ pub struct OperationIntent {
     snapshot_loading: crate::catalog::SnapshotLoading,
     compact_stage: Option<usize>,
     partition_replace: Option<Arc<ConnectorMvTargetPartitionSelection>>,
+    partition_removal_proof: Option<super::super::filter_delete::PartitionRemovalProof>,
 }
 
 impl OperationIntent {
@@ -153,6 +154,7 @@ impl OperationIntent {
             snapshot_loading: crate::catalog::SnapshotLoading::All,
             compact_stage: None,
             partition_replace: None,
+            partition_removal_proof: None,
         })
     }
     pub(crate) fn with_compact_stage(mut self, stage: usize) -> Result<Self> {
@@ -182,6 +184,25 @@ impl OperationIntent {
         }
         self.partition_replace = Some(selection);
         Ok(self)
+    }
+
+    pub(crate) fn with_partition_removal_proof(
+        mut self,
+        proof: super::super::filter_delete::PartitionRemovalProof,
+    ) -> Result<Self> {
+        if self.partition_replace.as_deref() != Some(proof.selection()) {
+            return Err(invalid(
+                "Partition removal evidence differs from the replacement selection",
+            ));
+        }
+        self.partition_removal_proof = Some(proof);
+        Ok(self)
+    }
+
+    pub(crate) fn partition_removal_proof(
+        &self,
+    ) -> Option<&super::super::filter_delete::PartitionRemovalProof> {
+        self.partition_removal_proof.as_ref()
     }
 
     pub(crate) fn partition_replace(&self) -> Option<&ConnectorMvTargetPartitionSelection> {

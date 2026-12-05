@@ -196,6 +196,7 @@ pub(crate) struct StatementFactScope {
     system_table_sources: SystemTableSourcePolicy,
     creator_mode: ProviderCreatorMode,
     ordinary_query_reads: bool,
+    statement_start: Option<novarocks_type_contract::StatementStartUtc>,
     bindings: Arc<QueryTableBindingStore>,
     connector_context: ConnectorRequestContext,
     current_catalog: Option<Arc<str>>,
@@ -226,6 +227,14 @@ impl StatementFactScope {
         self
     }
 
+    pub(crate) fn with_statement_time(
+        mut self,
+        time: Option<novarocks_type_contract::StatementTimeEnvironment>,
+    ) -> Self {
+        self.statement_start = time.map(|environment| environment.start);
+        self
+    }
+
     pub(crate) fn with_query_observer_principal(mut self, principal: Option<Arc<str>>) -> Self {
         self.query_observer_principal = principal;
         self
@@ -244,6 +253,7 @@ impl StatementFactScope {
         Ok(Self {
             creator_mode: ProviderCreatorMode::BindingOnly,
             ordinary_query_reads: false,
+            statement_start: None,
             state_store: StatementStateStore::Legacy,
             system_table_sources: SystemTableSourcePolicy::Query,
             bindings,

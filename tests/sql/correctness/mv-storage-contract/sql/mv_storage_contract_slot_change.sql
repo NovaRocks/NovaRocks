@@ -77,7 +77,8 @@ new_id = max(s["snapshot-id"] for s in meta["snapshots"]) + 1
 publication = "novarocks.doc.v2.record.novarocks.mv~publication"
 config = "novarocks.doc.v2.slot.novarocks.mv~configuration"
 summary = {k: v for k, v in parent["summary"].items() if k.startswith("total-")}
-summary.update({"operation": "replace", publication: parent["summary"][publication]})
+summary.update({"operation": "replace", publication: parent["summary"][publication],
+                "refresh-state": parent["summary"]["refresh-state"]})
 external = {
     "snapshot-id": new_id, "parent-snapshot-id": parent["snapshot-id"],
     "sequence-number": meta["last-sequence-number"] + 1,
@@ -132,6 +133,7 @@ assert slot == old["slot"]
 assert meta["properties"]["gc.enabled"] == "false"
 assert current["snapshot-id"] == external["snapshot-id"]
 assert current["summary"]["operation"] == "replace"
+assert current["summary"]["refresh-state"] == external["summary"]["refresh-state"]
 assert len(meta["snapshots"]) == old["snapshots"] + 1
 prefix = "novarocks.doc.v2.record."
 assert {k: v for k, v in current["summary"].items() if k.startswith(prefix)} == {

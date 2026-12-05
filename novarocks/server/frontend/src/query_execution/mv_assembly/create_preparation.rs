@@ -32,9 +32,7 @@ use crate::mv::domain::{
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
 use novarocks_mv::{
     management::{PublicMvMutationKey, PublicMvMutationObligation},
-    persistence::keyed_documents::{
-        MvKeyedObservedCurrentDocuments, resolve_current_view_documents,
-    },
+    persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
 };
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorCurrentView, ConnectorError, ConnectorErrorKind,
@@ -238,7 +236,6 @@ async fn prepare_create_inner(
         input.context.clone(),
         MvViewBindingInput {
             target: MvViewBindingTarget {
-                definition_digest: public.digest(),
                 view_uuid: replacement
                     .as_ref()
                     .map(|replacement| replacement.public.version.uuid),
@@ -304,12 +301,10 @@ async fn observe_replace_target(
     use crate::catalog_application::query_catalog::relation::{
         NamedViewStorage, observe_public_view_storage,
     };
-    let NamedViewStorage::Managed {
-        original,
-        documents,
-    } = observe_public_view_storage(lease, &public, context, Some(io))
-        .await
-        .map_err(super::refresh_preparation::io_gate::document_error)?
+    let NamedViewStorage::Managed { original, .. } =
+        observe_public_view_storage(lease, &public, context.clone(), Some(io))
+            .await
+            .map_err(super::refresh_preparation::io_gate::document_error)?
     else {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -317,10 +312,8 @@ async fn observe_replace_target(
         )
         .into());
     };
-    let current = resolve_current_view_documents(
-        *documents,
-        lease.binding().catalog_handle()?.clone(),
-        &public,
+    let current = crate::mv::domain::lake_rebuild::current_for_observed_storage(
+        lease, &original, &public, context,
     )
     .map_err(super::refresh_preparation::io_gate::document_error)?;
     Ok(ObservedMvReplacement {
@@ -393,6 +386,7 @@ impl NamedCreate {
                 &replacement.public,
                 definition,
                 comment,
+                input.statement.policy,
                 input.context.clone(),
                 io,
             )
@@ -404,6 +398,7 @@ impl NamedCreate {
             self.storage,
             definition,
             comment,
+            input.statement.policy,
             &input.context,
         )
     }
@@ -630,6 +625,7 @@ mod tests {
             if_not_exists: false,
             replace: false,
             comment: None,
+            policy: Default::default(),
             refresh: Default::default(),
             select_sql: sql.into(),
             select_query: crate::mv::domain::refresh::definition::read_stored_mv_query(

@@ -342,7 +342,6 @@ impl ConnectorViewMetadata for ObservedView {
                     },
                 },
                 storage_catalog_present: false,
-                definition_digest: Ok([6; 32]),
                 metadata: Ok(metadata),
             }))
         })

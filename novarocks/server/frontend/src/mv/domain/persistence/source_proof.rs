@@ -23,7 +23,6 @@ pub(super) type ObservedFieldPaths = BTreeMap<(u32, SqlMvFieldPath), Vec<FieldId
 /// Facts frozen on the original view operation before observing its sources.
 #[derive(Clone, Copy)]
 pub(crate) struct MvViewBindingTarget {
-    pub(crate) definition_digest: [u8; 32],
     pub(crate) view_uuid: Option<[u8; 16]>,
     pub(crate) reset_operation_id: Option<[u8; 16]>,
 }
@@ -56,7 +55,6 @@ pub(super) fn bind_field_uses(
         })
         .collect::<Result<_, MvApplicationError>>()?;
     Ok(ViewBindingFacts {
-        definition_digest: target.definition_digest,
         view_uuid: target.view_uuid,
         reset_operation_id: target.reset_operation_id,
         uses,

@@ -225,7 +225,7 @@ impl MaintenanceEngine {
                 &namespace,
                 &table_name,
                 &request.context,
-                maintenance_snapshot_loading(request.operation().kind()),
+                SnapshotLoading::All,
             )
             .await
             .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
@@ -493,7 +493,7 @@ impl MaintenanceEngine {
                             &payload.namespace,
                             &payload.table,
                             context,
-                            maintenance_snapshot_loading(plan.operation_kind()),
+                            SnapshotLoading::All,
                         )
                         .await
                         .map_err(|(kind, message)| ConnectorError::new(kind, message))
@@ -506,10 +506,11 @@ impl MaintenanceEngine {
                 "Iceberg maintenance table UUID was replaced",
             )));
         }
-        if plan.operation_kind() == novarocks_spi::connector::REWRITE_METADATA_LAYOUT_KIND {
-            crate::document_storage::keyed::view::mv_binding_root(initial.table.metadata())
-                .map_err(crate::document_storage::observation::keyed_read_error)?;
-        }
+        let managed_mv = plan.operation_kind()
+            == novarocks_spi::connector::REWRITE_METADATA_LAYOUT_KIND
+            && crate::document_storage::keyed::view::mv_binding_root(initial.table.metadata())
+                .map_err(crate::document_storage::observation::keyed_read_error)?
+                .is_some();
         let policy = RetryPolicy::from_properties(initial.table.metadata().properties())
             .map_err(iceberg_error)?;
         let context = context.clone().with_earlier_deadline(
@@ -549,16 +550,29 @@ impl MaintenanceEngine {
                 uuid: Some(initial.table.metadata().uuid()),
             },
             target_ref: "main".into(),
-            start: None,
+            start: if managed_mv {
+                initial.table.metadata().current_snapshot().map(|snapshot| {
+                    crate::commit::model::StartSnapshot {
+                        snapshot_id: snapshot.snapshot_id(),
+                        sequence_number: snapshot.sequence_number(),
+                    }
+                })
+            } else {
+                None
+            },
             changes: FileChanges::default(),
-            dependencies: vec![Dependency::NoRead],
+            dependencies: vec![if managed_mv {
+                Dependency::RefUnchanged
+            } else {
+                Dependency::NoRead
+            }],
             protocol: crate::commit::model::CommitProtocol::Legacy,
             shape: RequestShape::SnapshotProducing,
             summary: BTreeMap::from([(MARKER_PROPERTY.into(), marker)]),
             token,
         })
         .map_err(iceberg_error)?
-        .with_snapshot_loading(SnapshotLoading::Refs);
+        .with_snapshot_loading(SnapshotLoading::All);
         let evidence = self.evidence(plan, payload)?;
         let seed = ReceiptSeed {
             descriptor: self.descriptor.clone(),
@@ -1286,16 +1300,6 @@ impl ReceiptSeed {
         )
     }
 }
-/// Current manifest layout uses ref heads; expiry and positive historical
-/// adjudication continue to use the complete representation.
-fn maintenance_snapshot_loading(operation_kind: &str) -> SnapshotLoading {
-    if operation_kind == novarocks_spi::connector::REWRITE_METADATA_LAYOUT_KIND {
-        SnapshotLoading::Refs
-    } else {
-        SnapshotLoading::All
-    }
-}
-
 fn rewrite_summary(
     request: &FrozenRequest,
     sql_execute: bool,

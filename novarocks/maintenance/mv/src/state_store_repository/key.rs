@@ -329,15 +329,15 @@ mod tests {
     fn key_bytes_are_stable_under_the_registered_prefix() {
         assert_eq!(
             accelerator_prefix().expect("family prefix").as_bytes(),
-            b"novarocks/frontend/mv/accelerator/v3/"
+            b"novarocks/frontend/mv/accelerator/v4/"
         );
         assert_eq!(
             projection_prefix().expect("projection prefix").as_bytes(),
-            b"novarocks/frontend/mv/accelerator/v3/projection/by-id/"
+            b"novarocks/frontend/mv/accelerator/v4/projection/by-id/"
         );
         assert_eq!(
             sequence_key().expect("sequence key").as_bytes(),
-            b"novarocks/frontend/mv/accelerator/v3/sequence/mv-id"
+            b"novarocks/frontend/mv/accelerator/v4/sequence/mv-id"
         );
     }
 }

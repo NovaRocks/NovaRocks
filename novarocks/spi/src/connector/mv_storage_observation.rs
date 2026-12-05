@@ -1004,6 +1004,18 @@ pub trait MvStorageObservationPort: Send + Sync {
         Err(unavailable())
     }
 
+    /// Projects storage declarations from an already selected historical schema.
+    fn observe_snapshot_storage_mapping(
+        &self,
+        _exact_lease: &ConnectorControlPlanningPin,
+        _metadata: &ConnectorTableMetadata,
+        _snapshot: i64,
+        _columns: &[super::MvStorageColumnRequest],
+        _context: ConnectorRequestContext,
+    ) -> Result<super::MvCurrentStorageMapping, ConnectorError> {
+        Err(unavailable())
+    }
+
     /// Projects A1–A4 from the original observed table generation, without
     /// resolving another table or acquiring any I/O capability.
     fn observe_source_binding(

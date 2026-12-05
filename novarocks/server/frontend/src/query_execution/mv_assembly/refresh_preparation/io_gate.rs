@@ -200,7 +200,9 @@ enum Response {
     MetadataReady,
     ViewMetadataReady,
     ViewCapabilities(Result<novarocks_spi::connector::ConnectorViewCapabilities, ConnectorError>),
-    ViewReplacePreflight(Result<[u8; 32], ConnectorError>),
+    ViewReplacePreflight(
+        Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError>,
+    ),
     CurrentView(
         Box<Result<Option<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError>>,
     ),
@@ -1517,7 +1519,7 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         operation: novarocks_spi::connector::ConnectorMaterializedViewMutation,
         context: ConnectorRequestContext,
-    ) -> Result<[u8; 32], ConnectorError> {
+    ) -> Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {

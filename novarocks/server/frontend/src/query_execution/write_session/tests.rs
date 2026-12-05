@@ -1353,8 +1353,10 @@ fn application_document_publication_for(
     let publication = KeyedPublicationIntent {
         declaration: declaration.clone(),
         documents: keyed,
+        refresh_state: None,
         full_refresh_markers: None,
         partition_replace: None,
+        partition_removal: None,
     };
     (declaration, publication)
 }

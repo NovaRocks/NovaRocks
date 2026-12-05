@@ -80,6 +80,14 @@ Iru5SparkCommitInterop.checked("MV_FULL_REBASED") {
     !external.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     current.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     current.summary().get("novarocks.doc.v2.record.novarocks.mv~publication") != original.summary().get("novarocks.doc.v2.record.novarocks.mv~publication"))
+  val publicState = "refresh-state"
+  val privatePublication = "novarocks.doc.v2.record.novarocks.mv~publication"
+  require(Seq(oldDelete, external, rebuiltDelete).forall(s =>
+    !s.summary().containsKey(publicState) && !s.summary().containsKey(privatePublication)),
+    "No intermediate or external snapshot may claim a complete publication")
+  require(Seq(original, current).forall(s =>
+    s.summary().containsKey(publicState) && s.summary().containsKey(privatePublication)),
+    "Each final append must carry the complete public and private record pair")
   require(oldDelete.summary().containsKey("novarocks.mv.full-refresh-stage.v1") &&
     rebuiltDelete.summary().containsKey("novarocks.mv.full-refresh-stage.v1"))
   val rows = spark.sql(s"SELECT k, v FROM $qualified ORDER BY k, v").collect().toVector

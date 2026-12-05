@@ -164,8 +164,8 @@ impl ControlSource {
         use crate::catalog_application::query_catalog::relation::{
             NamedViewStorage, observe_public_view, observe_public_view_storage,
         };
+        use crate::mv::domain::lake_rebuild::current_from_storage_documents;
         use novarocks_mv::management::PublicMvMutationKey;
-        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents;
         use novarocks_spi::connector::{
             ConnectorErrorKind, ConnectorObjectKind, ConnectorViewIdentity,
         };
@@ -225,18 +225,26 @@ impl ControlSource {
                 .await
                 .map_err(management_failure)?,
         );
-        let NamedViewStorage::Managed { documents, .. } =
-            observe_public_view_storage(planning, &public, body.context.clone(), None)
-                .await
-                .map_err(|error| projection_failure(error.into()))?
+        let NamedViewStorage::Managed {
+            original,
+            documents,
+        } = observe_public_view_storage(planning, &public, body.context.clone(), None)
+            .await
+            .map_err(|error| projection_failure(error.into()))?
         else {
             return Err(connector(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
                 "Materialized view storage properties require exact NovaRocks-managed storage",
             )));
         };
-        let current = resolve_current_view_documents(*documents, catalog.clone(), &public)
-            .map_err(|error| projection_failure(error.into()))?;
+        let current = current_from_storage_documents(
+            planning,
+            &original,
+            *documents,
+            &public,
+            body.context.clone(),
+        )
+        .map_err(|error| projection_failure(error.into()))?;
         let runtime = planning.control_runtime_id();
         let dependencies = current.management_dependencies(runtime);
         entrance.bind_named_current(&current, runtime);

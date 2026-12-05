@@ -12,8 +12,50 @@ use crate::persistence::identity::NativeDataVersion;
 use crate::persistence::keyed_documents::{
     keyed_recovery_publication_document_set, keyed_view_fixture, resolve_current_keyed_documents,
 };
-use novarocks_spi::connector::{ConnectorMutationOperationId, SnapshotFileTotals};
+use novarocks_spi::connector::{
+    ConnectorMutationOperationId, DocumentIdentity, SnapshotFileTotals,
+};
 use uuid::Uuid;
+
+#[test]
+fn foreign_standard_reader_stops_at_the_real_carrier_and_native_reader_requires_p() {
+    let mut seen = Vec::new();
+    let state = ConnectorMvRefreshState {
+        view_version_id: 3,
+        refresh_start_timestamp_ms: 12,
+        source_states: Vec::new(),
+    };
+    let mut observe = |id| {
+        seen.push(id);
+        let (operation, refresh_state) = match id {
+            11 => (ConnectorSnapshotOperation::Replace, None),
+            10 => (ConnectorSnapshotOperation::Append, Some(state.clone())),
+            _ => panic!("an older summary must not be requested"),
+        };
+        Ok(Some(KeyedSnapshotObservation {
+            snapshot_id: id,
+            parent: Some(id - 1),
+            operation,
+            refresh_state: Ok(refresh_state),
+            refresh_state_digest: None,
+            records: Vec::new(),
+            slot_storage_effect_digest: None,
+            full_refresh_stage_witness: None,
+            managed_repartition_effect: None,
+        }))
+    };
+    let standard = resolve_standard_publication(Some(11), &mut observe).unwrap();
+    assert_eq!(standard.scan_snapshot, Some(11));
+    assert_eq!(standard.visited, vec![11, 10]);
+    let publication = standard.resolution.unwrap();
+    assert_eq!(publication.carrier_snapshot, 10);
+    assert_eq!(publication.refresh_state, state);
+    assert!(matches!(
+        resolve_refresh_state(Some(11), observe, true),
+        Err(MvDocumentError::Contract(_))
+    ));
+    assert_eq!(seen, [11, 10, 11, 10]);
+}
 
 fn add_marker(view: &mut KeyedDocumentView, marker: Marker) -> ConnectorMarkerKey {
     let (key, value) = marker.encode().unwrap();
@@ -34,6 +76,11 @@ fn pending(publication: PublicationIdentity, attempt: u8) -> Marker {
             }],
             storage_uuid: [4; 16],
             baseline_snapshot: 17,
+            record_carrier: 17,
+            binding_ref: DocumentIdentity::from_bytes([7; 32]),
+            view_uuid: [9; 16],
+            view_version_id: 1,
+            refresh_start_ms: 20,
             mapping_revision: DocumentRevision::from_canonical_bytes(b"mapping"),
             verification_requirement: PendingVerificationRequirement::content_locate(30, 40)
                 .unwrap(),

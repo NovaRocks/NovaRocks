@@ -41,13 +41,24 @@ REFRESH MATERIALIZED VIEW orders_projection;
 SELECT order_key, region, amount FROM orders_projection ORDER BY order_key;
 ```
 
-CREATE 建立目标及定义、解释和配置。首次成功 REFRESH 发布结果快照及其 P。健康发布的全部源端点未变时，REFRESH 返回零行更新计数。
-若源端点已推进且内容净零，刷新发布新 P 记录该进度。通过同一会话的 `SET SESSION ice_rest.incremental_refresh_enabled = false` 可执行全量覆盖。
+CREATE 建立公开定义和私有存储。REFRESH 在同一结果提交保存数据、标准 `refresh-state` 与私有发布记录。定义版本和源端点均未变化时，普通 REFRESH 返回 0 且不提交。源端点推进但结果净零时，REFRESH 仍发布新水位。
 
+成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。会话设置 `ice_rest.incremental_refresh_enabled = false` 可要求全量覆盖。
 由外部按依赖顺序显式刷新。下游读取上游已有且可服务的发布。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
 重启和升级参见[物化视图刷新、启动与升级](../deployment/mv-management-continuation.md)。
 
-## 查询改写
+## 点名读取与查询改写
+
+默认宽限为零，过时行为为 `INLINE`。可以在定义中显式设定：
+
+```sql
+CREATE MATERIALIZED VIEW orders_with_grace
+GRACE PERIOD INTERVAL '5' MINUTE
+WHEN STALE FAIL
+AS SELECT order_key, amount FROM ice_rest.analytics.orders;
+```
+
+语句按自己的开始时刻比较宽限，时间起点为适用发布的刷新开始时刻。超过宽限后，`INLINE` 展开当前定义，`FAIL` 返回 `VIEW_IS_STALE`。版本不符也适用点名读取的宽限，但透明改写只使用版本相符的候选。`SHOW CREATE MATERIALIZED VIEW` 显示有效策略。替换定义时，省略的策略项恢复各自的默认值；改列注释保留策略。
 
 查询改写只在候选 MV 的定义、输入与输出版本、列绑定和查询语义都能证明匹配时使用。可以在 session 中开启并用 `EXPLAIN` 检查是否命中：
 
@@ -59,6 +70,12 @@ GROUP BY region;
 ```
 
 命中时计划包含 `rewritten with mv: <name>`。没有充分证明时保留基表计划；开启开关不保证每条查询都命中。当前匹配范围以 [`mv-rewrite` 用例](../../../tests/sql/correctness/mv-rewrite/sql/) 为准。
+
+## 互通与升级
+
+NovaRocks 在结果表快照上发布标准 `refresh-state`，在公开 View 上写入显式宽限与过时策略。实现相同记录约定的外部读者可使用这些事实读取 NovaRocks 的发布。NovaRocks 读取外来 MV 的查询入口由后续版本提供。创建、刷新、修改和删除 NovaRocks MV 均通过 NovaRocks 执行。
+
+新版采用新的私有文档格式。升级前暂停旧版 MV 的创建、刷新与修改，等在途语句退出，再用旧版本删除此前创建的全部 MV。清理经核实的旧私有表后部署新版，按保存的定义重建和刷新。[部署顺序](../deployment/mv-management-continuation.md#旧对象与名字重用)
 
 ## 日期时间函数语义切换与回退
 

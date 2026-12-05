@@ -472,28 +472,6 @@ pub(crate) fn stateless_mv_runtime_layout()
     .expect("empty aggregate layout is a valid stateless MV carrier")
 }
 
-/// Project the CREATE-time refresh configuration into its canonical document.
-///
-/// C carries the optional maximum staleness independently of computation and publication.
-pub(crate) fn create_configuration_document(
-    refresh: &novarocks_mv::repository::InitialMvRefreshConfiguration,
-) -> Result<novarocks_mv::persistence::codec::ConfigurationDocument, String> {
-    use novarocks_mv::persistence::codec::ConfigurationDocument;
-
-    fn non_negative(value: Option<i64>, what: &str) -> Result<Option<u64>, String> {
-        value
-            .map(|value| {
-                u64::try_from(value)
-                    .map_err(|_| format!("MV CREATE {what} must not be negative, got {value}"))
-            })
-            .transpose()
-    }
-
-    Ok(ConfigurationDocument {
-        max_staleness_ms: non_negative(refresh.max_staleness_ms, "max staleness")?,
-    })
-}
-
 /// Build this CREATE's canonical D/L/C from the facts frozen during
 /// preparation and the provider's own prepared staged target.
 ///
@@ -521,7 +499,7 @@ pub(crate) fn build_create_documents_for_prepared_target(
                 query_definition: seed.definition.query_definition.clone(),
                 sql_facts: &prepared.create_persistence_facts,
                 prepared_target,
-                configuration: create_configuration_document(&seed.refresh)?,
+                configuration: novarocks_mv::persistence::codec::ConfigurationDocument::default(),
             },
         );
     }
@@ -537,7 +515,7 @@ pub(crate) fn build_create_documents_for_prepared_target(
             target_identity: &prepared.property.identity,
             apply_key_column_name: None,
             branch_column_name: None,
-            configuration: create_configuration_document(&seed.refresh)?,
+            configuration: novarocks_mv::persistence::codec::ConfigurationDocument::default(),
         },
     )
 }

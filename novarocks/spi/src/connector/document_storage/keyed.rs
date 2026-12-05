@@ -502,17 +502,26 @@ pub struct KeyedDocumentView {
     pub versions: BTreeMap<DocumentIdentity, ConnectorDocumentVersion>,
     pub roots: BTreeMap<String, KeyedDocumentRoot>,
     pub current_records: Vec<ConnectorSnapshotRecord>,
+    pub current_refresh_state: Result<Option<super::ConnectorMvRefreshState>, ConnectorError>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyedSnapshotObservation {
     pub snapshot_id: i64,
     pub parent: Option<i64>,
+    pub operation: super::ConnectorSnapshotOperation,
+    pub refresh_state: Result<Option<super::ConnectorMvRefreshState>, ConnectorError>,
+    pub refresh_state_digest: Option<[u8; 32]>,
     pub records: Vec<ConnectorSnapshotRecord>,
     /// Immutable provider witness on a combined slot and table-property snapshot.
     pub slot_storage_effect_digest: Option<[u8; 32]>,
     pub full_refresh_stage_witness: Option<String>,
     pub managed_repartition_effect: Option<String>,
 }
+pub struct KeyedMvPublicationObservation {
+    pub view: KeyedDocumentView,
+    pub snapshot_path: Vec<KeyedSnapshotObservation>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FullKeyedDocumentView {
     pub current: KeyedDocumentView,
@@ -545,6 +554,7 @@ pub struct KeyedSnapshotDispatch {
     pub delete_stage: Option<KeyedDispatchDeleteStage>,
     pub records: Vec<KeyedDispatchRecord>,
     pub repartition_effect: Option<String>,
+    pub refresh_state_digest: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -595,6 +605,15 @@ pub struct KeyedWriteObservation {
     pub observed_current_snapshot: Option<i64>,
 }
 
+/// A version-only update to an applicable result publication.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMvVersionCarry {
+    pub view: crate::connector::ConnectorMvViewVersionChange,
+    pub publication_snapshot: i64,
+    pub publication: ConnectorSnapshotRecord,
+    pub refresh_state: super::ConnectorMvRefreshState,
+}
+
 /// The exact admission remains attached to every catalog mutation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyedMutation {
@@ -610,6 +629,7 @@ pub enum KeyedMutation {
     Expiry(KeyedExpiry),
     Retirement(Box<KeyedRetirement>),
     StorageReset(Box<super::KeyedMvStorageReset>),
+    CarryMvViewVersion(Box<ConnectorMvVersionCarry>),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyedMutationIntent {
@@ -623,6 +643,9 @@ impl KeyedMutationIntent {
         match self.mutation {
             KeyedMutation::Retirement(_) | KeyedMutation::StorageReset(_) => {
                 super::ConnectorDocumentManagementOperation::Publication
+            }
+            KeyedMutation::CarryMvViewVersion(_) => {
+                super::ConnectorDocumentManagementOperation::CarryMvViewVersion
             }
             _ => super::ConnectorDocumentManagementOperation::SingleTargetUpdate,
         }
@@ -694,6 +717,27 @@ impl KeyedMutationIntent {
                 {
                     return Err(invalid(
                         "MV storage reset changed its original prepared base",
+                    ));
+                }
+                Ok(())
+            }
+            KeyedMutation::CarryMvViewVersion(carry) => {
+                carry.publication.validate()?;
+                let view = &carry.view;
+                if self.expected_snapshot.is_none()
+                    || self.expected_snapshot != self.expected_metadata.snapshot_id()
+                    || view.view_operation_id == operation_id
+                    || view.storage_table.catalog.is_some()
+                    || view.storage_table.name != self.admission.target().table
+                    || carry.publication_snapshot <= 0
+                    || carry.publication.owner != super::MV_RESULT_DOCUMENT_OWNER
+                    || carry.publication.name != "publication"
+                    || carry.publication.binding.is_none()
+                    || carry.refresh_state.view_version_id != view.template_version_id
+                    || view.committed_version_id == view.template_version_id
+                {
+                    return Err(invalid(
+                        "MV view version carry differs from its exact publication or operation",
                     ));
                 }
                 Ok(())
@@ -773,9 +817,11 @@ pub enum KeyedFullRefreshMarkers {
 pub struct KeyedPublicationIntent {
     pub declaration: super::ConnectorDocumentPublicationDeclaration,
     pub documents: KeyedPublication,
+    pub refresh_state: Option<super::ConnectorMvRefreshState>,
     pub full_refresh_markers: Option<KeyedFullRefreshMarkers>,
     pub partition_replace:
         Option<crate::connector::read_stack::ConnectorMvTargetPartitionSelection>,
+    pub partition_removal: Option<super::ConnectorMvPartitionRemoval>,
 }
 impl KeyedPublicationIntent {
     pub fn validate_for(
@@ -789,6 +835,32 @@ impl KeyedPublicationIntent {
             ));
         }
         super::aggregate_state::validate_aggregate_state_publication(self)?;
+        let is_result_storage =
+            super::is_mv_storage_table_name(&declaration.admission().target().table);
+        let has_publication = self.documents.records.iter().any(|record| {
+            record.owner == super::MV_RESULT_DOCUMENT_OWNER && record.name == "publication"
+        });
+        if is_result_storage != self.refresh_state.is_some() || is_result_storage != has_publication
+        {
+            return Err(invalid(
+                "an MV result publication requires paired standard and private records",
+            ));
+        }
+        if self
+            .partition_removal
+            .as_ref()
+            .map(|evidence| evidence.selection())
+            != self.partition_replace.as_ref()
+        {
+            return Err(invalid(
+                "partition replacement requires its exact visible removal evidence",
+            ));
+        }
+        if let Some(evidence) = &self.partition_removal {
+            evidence
+                .payload()
+                .validate_owner(declaration.admission().owner())?;
+        }
         if let Some(selection) = &self.partition_replace
             && (declaration.technique()
                 != crate::connector::ConnectorManagedPublicationTechnique::Full

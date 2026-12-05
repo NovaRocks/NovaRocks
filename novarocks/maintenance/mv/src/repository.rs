@@ -149,9 +149,7 @@ pub struct MvTargetLookup {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InitialMvRefreshConfiguration {
-    pub max_staleness_ms: Option<i64>,
-}
+pub struct InitialMvRefreshConfiguration {}
 
 /// Opaque StateStore version returned only by a successful repository read.
 #[derive(Clone, Debug, Eq, PartialEq)]

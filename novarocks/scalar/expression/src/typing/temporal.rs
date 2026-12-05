@@ -362,7 +362,7 @@ pub fn temporal_function_value_type(
     Ok(FunctionValueType::try_from_value(semantic, layout)?)
 }
 
-pub(super) fn parse_interval_literal(
+pub fn parse_interval_literal(
     literal: &ast::IntervalLiteral,
 ) -> Result<ParsedTemporal, TypingError> {
     let (start, end, leading) = match &literal.qualifier {

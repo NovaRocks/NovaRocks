@@ -86,6 +86,7 @@ sql.analyze.internal	Analyze	Active
 sql.analyze.invalid_analyze_property	Analyze	Active
 sql.analyze.invalid_argument	Analyze	Active
 sql.analyze.invalid_function_argument	Analyze	Active
+sql.analyze.invalid_grace_period	Analyze	Active
 sql.analyze.invalid_json_path	Analyze	Active
 sql.analyze.invalid_literal	Analyze	Active
 sql.analyze.invalid_query_shape	Analyze	Active

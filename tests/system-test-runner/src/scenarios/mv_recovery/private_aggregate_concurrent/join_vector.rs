@@ -364,6 +364,7 @@ fn expected_bag((count, total): (i64, i64)) -> [Vec<TrinoValue>; 1] {
 pub(in crate::scenarios::mv_recovery) struct BoundOccurrence {
     ordinal: Vec<u8>,
     name: String,
+    catalog: String,
     object: Vec<u8>,
 }
 
@@ -371,19 +372,18 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
     metadata: &Value,
     id: i64,
 ) -> Result<(i64, SourcePair, [BoundOccurrence; 2])> {
-    use crate::scenarios::mv_uea7_documents::wire::Version;
-    let p = record(
-        summary(metadata, id)?[RECORD]
-            .as_str()
-            .context("missing P")?,
-    )?;
+    use crate::scenarios::mv_uea7_documents::wire::{Version, iceberg_object_fact_value};
+    use novarocks_cluster_harness::mv_snapshot_oracle::{RefreshState, compact_publication};
+
+    let summary = summary(metadata, id)?;
+    let p = record(summary[RECORD].as_str().context("missing P")?)?;
     let binding = p.binding.context("aggregate publication lacks a binding")?;
     let version: Version = serde_json::from_str(
         metadata["properties"][format!("novarocks.doc.v2.rev.{binding}")]
             .as_str()
             .context("missing durable B")?,
     )?;
-    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 4);
+    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 5);
     let bound = proto_fields(&version.bytes()?)?
         .into_iter()
         .filter(|(tag, _)| *tag == 3)
@@ -392,6 +392,7 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
             Ok(BoundOccurrence {
                 ordinal: field(&fields, 1)?.to_vec(),
                 name: String::from_utf8(field(&fields, 4)?.to_vec())?,
+                catalog: String::from_utf8(field(&fields, 2)?.to_vec())?,
                 object: field(&fields, 6)?.to_vec(),
             })
         })
@@ -399,22 +400,20 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
     let [l, r] = bound.try_into().map_err(|_: Vec<BoundOccurrence>| {
         anyhow::anyhow!("B does not have exactly two source occurrences")
     })?;
-    let bytes = p.payload.as_slice();
-    ensure!(
-        bytes.len() >= 36 && bytes[0] == 2 && bytes[33] <= 1,
-        "invalid private publication header"
-    );
-    let at = if bytes[33] == 1 { 42 } else { 34 };
-    let vector = bytes.get(at..).context("truncated private publication")?;
-    ensure!(
-        vector.len() == 24 && vector[..5] == [0, 2, 0, 9, 1] && vector[13..16] == [0, 9, 1],
-        "P did not retain two complete Iceberg endpoints"
-    );
+    let compact = compact_publication(&p.payload, true)?;
+    let standard =
+        RefreshState::from_summary(summary)?.context("S has no standard refresh-state")?;
+    let endpoint = |source: &BoundOccurrence| -> Result<i64> {
+        let uuid = std::str::from_utf8(iceberg_object_fact_value(&source.object)?)?;
+        standard
+            .table_snapshot(&source.catalog, uuid, Some("main"))?
+            .context("refresh-state has no source snapshot for B occurrence")
+    };
     Ok((
-        i64::from_be_bytes(bytes[1..9].try_into()?),
+        compact.state_snapshot.context("aggregate P lacks T")?,
         SourcePair {
-            left: i64::from_be_bytes(vector[5..13].try_into()?),
-            right: i64::from_be_bytes(vector[16..24].try_into()?),
+            left: endpoint(&l)?,
+            right: endpoint(&r)?,
         },
         [l, r],
     ))

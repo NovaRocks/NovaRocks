@@ -21,7 +21,7 @@ use crate::persistence::{
 
 pub const BINDING_FORMAT_VERSION: u32 = 2;
 pub const AGGREGATE_BINDING_FORMAT_VERSION: u32 = 3;
-pub const VIEW_BINDING_FORMAT_VERSION: u32 = 4;
+pub const VIEW_BINDING_FORMAT_VERSION: u32 = 5;
 
 impl BindingDocument {
     pub const fn format_version(&self) -> u32 {
