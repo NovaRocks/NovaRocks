@@ -5507,14 +5507,11 @@ mod public_read_schema_tests {
     }
     fn installed_adapter(
         runtime: &tokio::runtime::Runtime,
-        warehouse: &tempfile::TempDir,
+        warehouse: &crate::testkit::rest_catalog::RestTestCatalog,
     ) -> ReadRuntimeAdapter<IcebergTypedBoundary> {
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -5557,7 +5554,7 @@ mod public_read_schema_tests {
     #[test]
     fn installed_read_metadata_publishes_the_provider_authored_schema() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let adapter = installed_adapter(&runtime, &warehouse);
         let handle = final_static_facts_tests::table_handle();
         let schema = handle.parse_table_schema().expect("schema");
@@ -5633,7 +5630,7 @@ mod public_read_schema_tests {
     #[test]
     fn installed_read_metadata_refuses_a_relation_without_a_field_author() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let adapter = installed_adapter(&runtime, &warehouse);
         let base = final_static_facts_tests::table_handle();
         let schema = base.parse_table_schema().expect("schema");
@@ -5751,13 +5748,10 @@ mod attempt_access_tests {
     fn mv_target_refs_observation_stays_request_local_and_historical_reads_use_all() {
         use novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata;
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let warehouse = tempfile::tempdir().unwrap();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .unwrap();
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -6019,13 +6013,10 @@ mod attempt_access_tests {
     #[test]
     fn attempt_boundary_uses_the_new_request_scope_and_exact_pinned_table() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -6666,7 +6657,7 @@ mod prepared_source_relation_tests {
 
     type InventoryFixture = (
         tokio::runtime::Runtime,
-        tempfile::TempDir,
+        crate::testkit::rest_catalog::RestTestCatalog,
         Arc<IcebergTypedBoundary>,
         Arc<IcebergPreparedSourceRead>,
     );
@@ -6688,13 +6679,10 @@ mod prepared_source_relation_tests {
         projection: crate::metadata::TableMetadataProjection,
     ) -> InventoryFixture {
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let warehouse = tempfile::tempdir().unwrap();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".into(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .unwrap();
         let binding = crate::access_binding::IcebergReadBinding::new(

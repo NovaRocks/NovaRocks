@@ -2362,13 +2362,10 @@ mod tests {
     #[test]
     fn generation_runtime_keeps_one_explicit_catalog_client() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -2385,7 +2382,14 @@ mod tests {
         )
         .expect("generation runtime");
 
-        assert_eq!(generation.control_state().properties().len(), 2);
+        assert_eq!(
+            generation
+                .control_state()
+                .configuration()
+                .rest_uri
+                .as_deref(),
+            Some(warehouse.uri().as_str())
+        );
 
         // Every operation reaches this generation's one semantic owner. The
         // following real UUID/cache test independently checks its reads.
@@ -2396,7 +2400,7 @@ mod tests {
             "a generation must hold exactly one catalog owner"
         );
     }
-    // The oracle is a UUID returned by the real Hadoop create, independent of
+    // The oracle is a UUID returned by the real REST create, independent of
     // both cache implementations. The local warehouse/runtime belong to this
     // test; every guard is dropped before the runtime and warehouse exit.
     #[test]
@@ -2405,13 +2409,10 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = crate::access_binding::IcebergReadBinding::new(
