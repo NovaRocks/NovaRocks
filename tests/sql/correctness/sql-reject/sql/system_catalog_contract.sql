@@ -60,7 +60,7 @@ DROP CATALOG system;
 CREATE CATALOG system USING iceberg
 WITH (
     "iceberg.catalog.type" = 'rest',
-    "iceberg.rest-catalog.uri" = 'http://127.0.0.1:1'
+    uri = 'http://127.0.0.1:1'
 );
 
 -- query 10
