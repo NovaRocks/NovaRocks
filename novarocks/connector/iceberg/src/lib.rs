@@ -115,6 +115,8 @@ pub mod storage_inspector;
 pub mod table_definition;
 pub mod table_properties;
 mod temporal;
+#[cfg(any(test, feature = "rest-test-catalog"))]
+pub mod testkit;
 pub mod typed_boundary;
 pub mod typed_provider_factory;
 pub mod typed_read;
