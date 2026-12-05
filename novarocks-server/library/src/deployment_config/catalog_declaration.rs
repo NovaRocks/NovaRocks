@@ -251,13 +251,8 @@ fn insert_property(
 fn extension_key(key: &str) -> Option<bool> {
     match key {
         "s3.session-token" => Some(true),
+        key if is_storage_extension(key) => Some(false),
         "hms.warehouse"
-        | "s3.credential-source"
-        | "s3.role-name"
-        | STORAGE_PROTOCOL
-        | OSS_CONDITIONAL_CREATE
-        | ICEBERG_METADATA_SCOPE_FILE
-        | ICEBERG_DATA_SCOPE_FILE
         | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
         | REST_SERVER_ROUTING_HEADERS_PROPERTY
         | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY
@@ -495,6 +490,92 @@ mod tests {
                 extension,
             },
         )
+    }
+
+    #[test]
+    fn storage_protocol_and_oss_create_declaration_are_bound_to_each_role() {
+        use novarocks_fs::ObjectStoreProtocol;
+
+        const REST: &str = concat!(
+            "connector.name=iceberg\n",
+            "iceberg.catalog.type=rest\n",
+            "iceberg.rest-catalog.uri=http://catalog.example\n",
+            "s3.endpoint=https://objects.example\n",
+            "s3.region=cn-beijing\n",
+        );
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let public = format!("{REST}fs.s3.enabled=true\n");
+        let mut versions = std::collections::BTreeSet::new();
+        for (name, ext, expected) in [
+            ("default", None, ObjectStoreProtocol::S3),
+            (
+                "s3",
+                Some("s3.storage-protocol=s3\n"),
+                ObjectStoreProtocol::S3,
+            ),
+            (
+                "oss",
+                Some("s3.storage-protocol=oss\n"),
+                ObjectStoreProtocol::Oss {
+                    conditional_create: false,
+                },
+            ),
+            (
+                "qualified",
+                Some("s3.storage-protocol=oss\ns3.oss.conditional-create.enabled=true\n"),
+                ObjectStoreProtocol::Oss {
+                    conditional_create: true,
+                },
+            ),
+        ] {
+            let declaration = prepare(root.path(), name, &public, ext).unwrap();
+            if name != "default" {
+                assert!(versions.insert(format!("{:?}", declaration.handle().version())));
+            }
+            for role in [ClusterRole::Fe, ClusterRole::Be] {
+                let role = declaration
+                    .resolve_role_inputs(&registry, role, None, |_| None)
+                    .unwrap();
+                assert_eq!(
+                    role.prepare_storage().unwrap().unwrap().protocol(),
+                    expected
+                );
+            }
+        }
+
+        for ext in [
+            "s3.storage-protocol=swift\n",
+            "s3.storage-protocol=oss\ns3.oss.conditional-create.enabled=maybe\n",
+        ] {
+            assert!(prepare(root.path(), "invalid", &public, Some(ext)).is_err());
+        }
+        let wrong_protocol = prepare(
+            root.path(),
+            "wrong-protocol",
+            &public,
+            Some("s3.storage-protocol=s3\ns3.oss.conditional-create.enabled=false\n"),
+        )
+        .unwrap();
+        assert!(
+            wrong_protocol
+                .resolve_role_inputs(&registry, ClusterRole::Fe, None, |_| None)
+                .unwrap()
+                .prepare_storage()
+                .is_err()
+        );
+        let disabled = prepare(
+            root.path(),
+            "disabled",
+            &format!("{REST}fs.s3.enabled=false\n"),
+            Some("s3.storage-protocol=oss\n"),
+        )
+        .unwrap();
+        assert!(
+            disabled
+                .resolve_role_inputs(&registry, ClusterRole::Fe, None, |_| None)
+                .is_err()
+        );
     }
 
     #[test]

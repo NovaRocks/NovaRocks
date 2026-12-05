@@ -339,6 +339,107 @@ fn hadoop_stop_after_known_conflict_prevents_new_preparation_and_dispatch() {
 }
 
 #[test]
+fn oss_update_preparation_uses_declared_atomic_install_for_the_next_version() {
+    use crate::catalog::publication::CatalogEvidencePolicy;
+    use crate::commit::model::{AttemptArtifacts, AttemptToken, FrozenRequestParts};
+    use crate::hadoop_catalog::oss_test_fixture as oss;
+    use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+    super::super::tests::on_bridge(async {
+        for declared in [None, Some(true)] {
+            let (script, original_slot) = oss::with_v1(Script::new());
+            let server = TestServer::start(
+                script
+                    .on("PUT", oss::METADATA_DIR, Reply::status(200))
+                    .on("PUT", oss::NEXT_SLOT, Reply::status(200))
+                    .on("PUT", oss::HINT, Reply::status(200)),
+            );
+            let (catalog, _) = oss::catalog(&server.url(), declared);
+            let initial = oss::create_request(&catalog, "t");
+            let original = initial.metadata_bytes().to_vec();
+            original_slot.set(original.clone()).unwrap();
+            let operation =
+                OperationToken::from_mutation(ConnectorMutationOperationId::from_bytes([6; 16]));
+            let request = FrozenRequest::new(FrozenRequestParts {
+                shape: RequestShape::MetadataOnly,
+                target: initial.identifier().clone(),
+                target_ref: "main".into(),
+                base: BaseIdentity::Existing {
+                    uuid: initial.metadata.uuid(),
+                    parent: None,
+                    metadata_location: initial.facts().metadata_location.clone(),
+                },
+                requirements: vec![crate::iceberg::TableRequirement::UuidMatch {
+                    uuid: initial.metadata.uuid(),
+                }],
+                updates: vec![crate::iceberg::TableUpdate::SetProperties {
+                    updates: HashMap::from([("test.oss.update".into(), "installed".into())]),
+                }],
+                artifacts: AttemptArtifacts::empty(AttemptToken::new(operation, 0)),
+            })
+            .unwrap()
+            .with_base_facts(&initial.metadata)
+            .unwrap();
+            let context = oss::context();
+            let prepared = catalog
+                .prepare_frozen_update(request, context.clone())
+                .await;
+            oss::assert_object_reads(&server.requests());
+            if declared.is_none() {
+                let failure = prepared.unwrap_err().0;
+                assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
+                assert!(
+                    failure
+                        .message()
+                        .contains("s3.oss.conditional-create.enabled=true")
+                );
+                assert_eq!(server.count("PUT", oss::NEXT_SLOT), 0);
+                continue;
+            }
+            let PreparedPublication::Mutation { dispatch, .. } = prepared.unwrap() else {
+                panic!("declaration must admit the next frozen version");
+            };
+            let policy = CatalogEvidencePolicy::default();
+            let completion = dispatch
+                .dispatch_once(policy.begin_evidence(&context).unwrap())
+                .await;
+            let DispatchEvidence::Applied { proof } = completion.evidence else {
+                panic!("the OSS request must install the next version");
+            };
+            let puts = server.requests_to("PUT", oss::NEXT_SLOT);
+            assert_eq!(puts.len(), 1);
+            assert_eq!(puts[0].header("x-oss-forbid-overwrite"), Some("true"));
+            let updated: TableMetadata = serde_json::from_slice(&puts[0].body).unwrap();
+            assert_eq!(updated.uuid(), initial.metadata.uuid());
+            assert_eq!(updated.properties()["test.oss.update"], "installed");
+            assert_eq!(
+                proof.metadata_location.as_deref(),
+                Some("oss://bucket/warehouse/db/t/metadata/v2.metadata.json")
+            );
+            assert_eq!(
+                proof.metadata_digest.as_deref(),
+                Some(hex_digest(&puts[0].body).as_str())
+            );
+            assert_eq!(
+                completion
+                    .finalization
+                    .unwrap()
+                    .run(policy.begin_finalization().unwrap())
+                    .await,
+                ExternalMutationFinalization::Complete,
+            );
+            let hint_writes = server.requests_to("PUT", oss::HINT);
+            assert_eq!(hint_writes.len(), 1);
+            assert_eq!(hint_writes[0].body, b"2\n");
+            assert_eq!(original_slot.get().unwrap(), &original);
+            oss::assert_put_targets(
+                &server.requests(),
+                &[oss::METADATA_DIR, oss::NEXT_SLOT, oss::HINT],
+            );
+        }
+    });
+}
+
+#[test]
 fn hadoop_retry_cannot_cross_a_replaced_table_uuid() {
     retry_scenario(Scenario::ReplacedTable);
 }

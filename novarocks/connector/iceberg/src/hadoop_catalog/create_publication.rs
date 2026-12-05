@@ -17,8 +17,8 @@
 
 //! Empty-table publication uses the same complete installation as UPDATE.
 use super::publication::{
-    FrozenInstallation, HadoopHintFinalization, not_dispatched, original_binding, phase_binding,
-    rejected,
+    CONDITIONAL_INSTALL_REQUIRED, FrozenInstallation, HadoopHintFinalization, not_dispatched,
+    original_binding, phase_binding, rejected,
 };
 use super::*;
 use crate::access_binding::IcebergReadBinding;
@@ -80,11 +80,9 @@ impl HadoopFileSystemCatalog {
             .capability()
             .write_with_if_not_exists
         {
-            return Err(Error::new(
-                ErrorKind::FeatureUnsupported,
-                "Hadoop catalog storage lacks native conditional install",
-            )
-            .into());
+            return Err(
+                Error::new(ErrorKind::FeatureUnsupported, CONDITIONAL_INSTALL_REQUIRED).into(),
+            );
         }
         context.check_active()?;
         Ok(PreparedPublication::Mutation {

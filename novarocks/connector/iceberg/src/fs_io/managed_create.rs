@@ -201,6 +201,7 @@ impl WriteStream {
     }
 }
 
+// Design: ADR-0301 (docs/adr/ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md)
 struct ManagedFileWrite {
     writer: Option<WriteStream>,
     binding: IcebergReadBinding,
@@ -413,10 +414,13 @@ impl FileWrite for ManagedFileWrite {
                 }
                 Err(error) => {
                     let primary = storage_error("close managed object", error);
-                    WriteStream::Object { writer, uploads }
+                    if let Err(cause) = (WriteStream::Object { writer, uploads })
                         .abort(self.journal.cleanup_request(&self.original))
                         .await
-                        .map_err(|cause| self.record_stream_exit_failure(cause))?;
+                    {
+                        let unproven = self.record_stream_exit_failure(cause);
+                        return Err(primary.with_context("upload_exit", unproven.to_string()));
+                    }
                     self.complete_stream();
                     self.recover_object(receipt, primary).await?;
                 }
@@ -535,7 +539,7 @@ async fn verify_object(
         .await
         .map_err(|error| storage_error("open exact managed object", error))?;
     let mut stream = reader
-        .into_bytes_stream(..)
+        .into_bytes_stream(0..receipt.size())
         .await
         .map_err(|error| storage_error("read exact managed object", error))?;
     let mut observed = Sha256::new();

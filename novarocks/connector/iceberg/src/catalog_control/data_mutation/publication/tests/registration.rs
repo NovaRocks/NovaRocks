@@ -378,6 +378,73 @@ fn registration_mapping_and_empty_append_publish_through_hadoop() {
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn registration_name_mapping_requires_oss_conditional_install_at_preparation() {
+    use crate::catalog::factory::NovaRocksCatalogFactory;
+    use crate::hadoop_catalog::oss_test_fixture as oss;
+    use crate::rest_protocol::test_server::{Script, TestServer};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = external_file(
+        &dir.path().join("without-id.parquet"),
+        vec![Some(7)],
+        None,
+        None,
+    );
+    let original = std::fs::read(&file).unwrap();
+    let file_uri = format!("file://{}", file.display());
+    for declared in [None, Some(true)] {
+        let (script, v1) = oss::with_v1(Script::new());
+        let server = TestServer::start(script);
+        let (client, binding) = oss::catalog(&server.url(), declared);
+        let initial = oss::create_request(&client, "t");
+        v1.set(initial.metadata_bytes().to_vec()).unwrap();
+        let context = oss::context();
+        let binding = binding.for_request(context.clone());
+        let table = client
+            .load_table_for_read(initial.identifier(), binding.clone())
+            .await
+            .unwrap();
+        let catalog = NovaRocksCatalogFactory::adopt_hadoop_for_test(client);
+        let reads_before_prepare = server.requests().len();
+        let budget = Budget::new(8 * 1024 * 1024);
+        let author = ConnectorPayloadRetentionGuard::from_byte_budget(budget.clone());
+        let prepared = RegistrationPreparation {
+            table: &table,
+            location: &file_uri,
+            recursion: ConnectorAddFilesRecursion::Fail,
+            catalog: catalog.as_ref(),
+            binding: &binding,
+            context: &context,
+            byte_author: &author,
+        }
+        .collect()
+        .await;
+        if declared.is_none() {
+            let Err(error) = prepared else {
+                panic!("ADD FILES without field IDs requires an atomic metadata install");
+            };
+            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+            assert!(
+                error
+                    .message()
+                    .contains("atomic metadata version comparison and installation")
+            );
+        } else {
+            let (_, mapping) = prepared.unwrap();
+            assert!(!mapping.unwrap().originally_present);
+        }
+        assert_eq!(
+            server.requests().len(),
+            reads_before_prepare,
+            "the capability check must be local"
+        );
+        oss::assert_object_reads(&server.requests());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[test]
 fn bad_footer_precedes_required_column_and_budget_refuses_without_publication() {
     let (_runtime, _warehouse, provider) = exact_provider_with_table(

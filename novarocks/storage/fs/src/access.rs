@@ -2418,6 +2418,7 @@ fn object_store_handle(
     ))
 }
 
+// Design: ADR-0302 (docs/adr/ADR-0302-declare-oss-protocol-and-conditional-create.md)
 fn build_object_store_operator(
     endpoint: &ObjectStoreEndpointIdentity,
     credentials: &ObjectStoreCredentialSource,
@@ -4151,6 +4152,36 @@ mod tests {
         assert_eq!(metrics.cache_misses, 1);
         assert_eq!(metrics.resident_entries, 1);
         assert_eq!(metrics.high_water_entries, 1);
+    }
+
+    #[test]
+    fn provider_pool_keeps_same_bucket_protocol_and_oss_install_capability_separate() {
+        let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default()).unwrap();
+        let mut endpoint = endpoint_config("http://localhost:9000");
+        let credentials = static_source("one");
+        for protocol in [
+            ObjectStoreProtocol::S3,
+            ObjectStoreProtocol::Oss {
+                conditional_create: false,
+            },
+            ObjectStoreProtocol::Oss {
+                conditional_create: true,
+            },
+        ] {
+            endpoint.protocol = protocol;
+            pool.acquire(
+                domain(1),
+                "warehouse",
+                &endpoint,
+                &credentials,
+                |identity, _| {
+                    assert_eq!(identity.protocol, protocol);
+                    memory_operator()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(pool.metrics_snapshot().unwrap().operator_constructions, 3);
     }
 
     #[test]

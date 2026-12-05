@@ -29,6 +29,10 @@ mod drop_publication;
 mod publication;
 pub(crate) mod versions;
 
+#[cfg(test)]
+#[path = "hadoop_catalog/oss_test_fixture.rs"]
+pub(crate) mod oss_test_fixture;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(test)]

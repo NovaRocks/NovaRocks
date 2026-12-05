@@ -304,7 +304,12 @@ impl ObjectStoreRequestSigner {
             ProtocolSigner::S3(_) => "x-amz-copy-source",
             ProtocolSigner::Oss { .. } => "x-oss-copy-source",
         };
-        if let Some(copy) = headers.get(copy_header) {
+        let copies = headers.get_all(copy_header);
+        let mut copies = copies.iter();
+        if let Some(copy) = copies.next() {
+            if copies.next().is_some() {
+                return Err(scope_denied());
+            }
             let copy = copy.to_str().map_err(|_| scope_denied())?;
             let copy = copy.split('?').next().unwrap_or_default();
             let copy = percent_encoding::percent_decode_str(copy).collect::<Vec<_>>();
@@ -984,6 +989,110 @@ mod tests {
             Arc::new(NeverAcquires),
             RefreshPolicy::default(),
         ))
+    }
+
+    #[tokio::test]
+    async fn oss_v4_binds_actual_origin_and_each_object_before_reading_authority() {
+        let mut endpoint = endpoint("one", "https://oss-cn-beijing-internal.example.test", false);
+        endpoint.region = "cn-beijing".into();
+        endpoint.protocol = ObjectStoreProtocol::Oss {
+            conditional_create: false,
+        };
+        let authority = node_local_authority("s3://one/allowed/");
+        let signer = ObjectStoreRequestSigner::new(
+            &endpoint,
+            &ObjectStoreCredentialSource::Authority(Arc::clone(&authority)),
+            Arc::new(CredentialDenialLatch::default()),
+        )
+        .unwrap();
+        let base = "https://one.oss-cn-beijing-internal.example.test";
+        let cases = [
+            (
+                Method::GET,
+                format!("{base}/?bucketInfo&prefix=allowed/"),
+                "",
+                None,
+            ),
+            (
+                Method::GET,
+                format!("{base}/?list-type=2&prefix=other/"),
+                "",
+                None,
+            ),
+            (
+                Method::GET,
+                "https://one.other.example.test/allowed/file".into(),
+                "",
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{base}/allowed/%2e%2e/other/file?uploads"),
+                "",
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("{base}/other/file?uploadId=upload&partNumber=1"),
+                "",
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("{base}/allowed/file?uploadId=upload&partNumber=0"),
+                "",
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("{base}/allowed/file"),
+                "",
+                Some("/one/other/source"),
+            ),
+            (
+                Method::POST,
+                format!("{base}/?delete"),
+                "<Delete><Object><Key>allowed/a</Key></Object><Object><Key>other/b</Key></Object></Delete>",
+                None,
+            ),
+        ];
+        for (method, uri, body, source) in cases {
+            let mut request = Request::builder().method(method).uri(uri);
+            if let Some(source) = source {
+                request = request.header("x-oss-copy-source", source);
+            }
+            let mut request = request.body(Buffer::from(body)).unwrap();
+            assert_eq!(
+                signer.sign_header(&mut request).await.unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
+        }
+        assert_eq!(authority.metrics().cache_hits, 0);
+        for (suffix, target) in [
+            ("first", "/?list-type=2&prefix=allowed%2F"),
+            ("rotated", "/allowed/file?uploads"),
+        ] {
+            install(&authority, suffix);
+            let mut request = Request::builder()
+                .method(if target.contains("uploads") {
+                    Method::POST
+                } else {
+                    Method::GET
+                })
+                .uri(format!("{base}{target}"))
+                .body(Buffer::new())
+                .unwrap();
+            signer.sign_header(&mut request).await.unwrap();
+            let authorization = request.headers()[header::AUTHORIZATION].to_str().unwrap();
+            assert!(
+                authorization.starts_with(&format!("OSS4-HMAC-SHA256 Credential=access-{suffix}/"))
+            );
+            assert!(authorization.contains("/cn-beijing/oss/aliyun_v4_request"));
+            assert_eq!(
+                request.headers()["x-oss-security-token"],
+                format!("token-{suffix}")
+            );
+        }
     }
 
     #[tokio::test]
