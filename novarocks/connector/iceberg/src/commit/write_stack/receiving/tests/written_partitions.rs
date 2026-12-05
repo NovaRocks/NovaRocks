@@ -90,13 +90,12 @@ fn receiving_freezes_partition_values_for_every_row_delta_artifact() {
         (data_target, physical(data_target)),
         (dv_target, physical(dv_target)),
     ]));
-    let created = |fragment: IcebergCommitFragment, target, format, id| {
+    let created = |fragment: IcebergCommitFragment, target, format| {
         let writer = physical(target);
         let identity = creation
             .identity(writer, fragment.new_object_path().unwrap(), format)
             .unwrap();
-        let receipt =
-            IcebergCreationReceipt::try_new(writer, [id; 16], identity, 100, [1; 32]).unwrap();
+        let receipt = IcebergCreationReceipt::try_new(writer, identity, 100, [1; 32]).unwrap();
         fragment.try_with_creation(receipt).unwrap()
     };
     let v3_query = write_query_identity();
@@ -162,7 +161,7 @@ fn receiving_freezes_partition_values_for_every_row_delta_artifact() {
     let writes = [
         (
             data_target,
-            created(data, data_target, IcebergFileFormat::Parquet, 1),
+            created(data, data_target, IcebergFileFormat::Parquet),
         ),
         (
             dv_target,
@@ -170,7 +169,6 @@ fn receiving_freezes_partition_values_for_every_row_delta_artifact() {
                 IcebergCommitFragment::final_delete(replacement),
                 dv_target,
                 IcebergFileFormat::Puffin,
-                2,
             ),
         ),
         (dv_target, IcebergCommitFragment::final_delete(removal)),

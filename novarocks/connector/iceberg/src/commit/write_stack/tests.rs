@@ -259,11 +259,7 @@ fn received(
                 .file_size_in_bytes();
             // Two logical ranges in the same Puffin describe one creation.
             fragment.try_with_creation(IcebergCreationReceipt::try_new(
-                physical,
-                identity[..16].try_into().expect("creation ID width"),
-                identity,
-                size,
-                [6; 32],
+                physical, identity, size, [6; 32],
             )?)?
         } else {
             fragment
@@ -3862,7 +3858,7 @@ pub(super) fn logical_final_delete(
         // still requires structurally complete creation evidence.
         let physical = ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 1);
         fragment.try_with_creation(super::domain::IcebergCreationReceipt::try_new(
-            physical, [3; 16], [4; 32], 4096, [5; 32],
+            physical, [4; 32], 4096, [5; 32],
         )?)
     } else {
         Ok(fragment)

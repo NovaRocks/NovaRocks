@@ -1227,7 +1227,7 @@ pub(crate) fn build_managed_file_io(
     if !supports_managed_create(&access) {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            "storage lacks conditional streaming creation and exact observation",
+            "storage lacks managed streaming writes and exact observation",
         ));
     }
     if !journal.requires_creation() || binding.request_context().is_none() {

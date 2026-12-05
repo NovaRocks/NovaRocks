@@ -35,6 +35,7 @@ use novarocks_spi::connector::ConnectorExecutionResources;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
+#[cfg(test)]
 use uuid::Uuid;
 
 use super::types::WrittenFile;
@@ -51,9 +52,10 @@ pub(crate) async fn write_equality_delete_file(
     target: EqualityDeleteFileTarget,
     batch: RecordBatch,
 ) -> Result<Option<WrittenFile>, String> {
+    let path = format!("{staging_dir}/equality-delete-{}.parquet", Uuid::new_v4());
     write_equality_delete_file_with_journal(
         file_io,
-        staging_dir,
+        &path,
         partition_spec_id,
         target,
         batch,
@@ -66,7 +68,7 @@ pub(crate) async fn write_equality_delete_file(
 
 pub(crate) async fn write_equality_delete_file_journaled(
     file_io: &FileIO,
-    staging_dir: &str,
+    path: &str,
     partition_spec_id: i32,
     target: EqualityDeleteFileTarget,
     batch: RecordBatch,
@@ -75,7 +77,7 @@ pub(crate) async fn write_equality_delete_file_journaled(
 ) -> Result<Option<WrittenFile>, WriteAdaptationError> {
     write_equality_delete_file_with_journal(
         file_io,
-        staging_dir,
+        path,
         partition_spec_id,
         target,
         batch,
@@ -87,7 +89,7 @@ pub(crate) async fn write_equality_delete_file_journaled(
 
 async fn write_equality_delete_file_with_journal(
     file_io: &FileIO,
-    staging_dir: &str,
+    path: &str,
     partition_spec_id: i32,
     target: EqualityDeleteFileTarget,
     batch: RecordBatch,
@@ -128,20 +130,15 @@ async fn write_equality_delete_file_with_journal(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let batch = adapt_temporal_batch(&batch, &schema, &target.temporals, resources)?;
-    let path = format!(
-        "{staging_dir}/equality-delete-{:08x}-{}.parquet",
-        0,
-        Uuid::new_v4()
-    );
     let bytes = encode_equality_delete_parquet(schema, &batch)?;
     let file_size = bytes.len() as u64;
     if let Some(journal) = journal {
-        journal.record(&path);
+        journal.record(path);
     }
-    write_bytes_via_file_io(file_io, &path, bytes).await?;
+    write_bytes_via_file_io(file_io, path, bytes).await?;
 
     Ok(Some(WrittenFile {
-        path,
+        path: path.to_owned(),
         format: DataFileFormat::Parquet,
         content: DataContentType::EqualityDeletes,
         partition_values: Struct::empty(),

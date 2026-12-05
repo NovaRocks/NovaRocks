@@ -81,7 +81,6 @@ fn created(
     handle: &IcebergWriteCommitSession,
     fragment: IcebergCommitFragment,
     format: IcebergFileFormat,
-    create_id: [u8; 16],
     content_digest: [u8; 32],
     physical: ConnectorWriterPhysicalContext,
 ) -> IcebergCommitFragment {
@@ -93,8 +92,7 @@ fn created(
     let bytes = fragment.metrics().unwrap().file_size_in_bytes();
     fragment
         .try_with_creation(
-            IcebergCreationReceipt::try_new(physical, create_id, identity, bytes, content_digest)
-                .unwrap(),
+            IcebergCreationReceipt::try_new(physical, identity, bytes, content_digest).unwrap(),
         )
         .unwrap()
 }
@@ -106,30 +104,31 @@ fn managed_session() -> IcebergWriteCommitSession {
 }
 
 #[test]
-fn a_create_id_cannot_name_another_physical_path_in_a_later_record() {
+fn creation_receipt_identity_must_match_its_physical_path() {
     let handle = managed_session();
     let physical = ConnectorWriterPhysicalContext::new([1; 16], 3, [4; 16], 0, 0);
-    let files = ["s3://b/a.parquet", "s3://b/b.parquet"].map(|path| {
-        created(
-            &handle,
-            data_fragment(path),
-            IcebergFileFormat::Parquet,
-            [4; 16],
-            [5; 32],
-            physical,
-        )
-    });
-    let mut statement = StatementIndexes::default();
+    let original = created(
+        &handle,
+        data_fragment("s3://b/a.parquet"),
+        IcebergFileFormat::Parquet,
+        [5; 32],
+        physical,
+    );
+    let wrong_path = data_fragment("s3://b/b.parquet")
+        .try_with_creation(original.creation().unwrap())
+        .unwrap();
+    let statement = StatementIndexes::default();
     let mut record = FragmentAdmission::for_record(&handle, &statement);
     record
-        .admit_record_fragment(ordinal(0), &files[0], |value| Ok(value == &physical), None)
+        .admit_record_fragment(ordinal(0), &original, |value| Ok(value == &physical), None)
         .unwrap();
-    let delta = record.finish_record().into_owned();
-    statement.apply(delta);
-
-    let mut record = FragmentAdmission::for_record(&handle, &statement);
     let error = record
-        .admit_record_fragment(ordinal(0), &files[1], |value| Ok(value == &physical), None)
+        .admit_record_fragment(
+            ordinal(0),
+            &wrong_path,
+            |value| Ok(value == &physical),
+            None,
+        )
         .unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
     assert!(
@@ -148,7 +147,6 @@ fn shared_puffin_requires_exactly_the_same_creation_facts() {
         &handle,
         fixed_dv_fragment(path, "s3://b/first.parquet", Vec::new()),
         IcebergFileFormat::Puffin,
-        [4; 16],
         [5; 32],
         physical,
     );
@@ -157,7 +155,6 @@ fn shared_puffin_requires_exactly_the_same_creation_facts() {
             &handle,
             final_vector(dv_artifact(path, "s3://b/second.parquet", 3, 1024, 132, 64).unwrap()),
             IcebergFileFormat::Puffin,
-            [4; 16],
             digest,
             physical,
         )

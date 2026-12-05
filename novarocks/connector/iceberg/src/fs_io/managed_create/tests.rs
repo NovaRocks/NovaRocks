@@ -172,8 +172,7 @@ async fn installed_local_writer(
         ConditionalCreateOutcome::Created
     );
     let receipt =
-        IcebergCreationReceipt::try_new(physical(), claim.id, claim.identity, 3, sha256_abc())
-            .unwrap();
+        IcebergCreationReceipt::try_new(physical(), claim.identity, 3, sha256_abc()).unwrap();
     let progress = journal.write_progress(path).unwrap();
     progress.record_accepted(3);
     (

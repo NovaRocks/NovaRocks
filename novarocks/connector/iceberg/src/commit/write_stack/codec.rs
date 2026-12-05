@@ -1083,7 +1083,6 @@ impl IcebergWriteValueCodec {
             creation: fragment
                 .creation()
                 .map(|receipt| dto::IcebergCreationReceipt {
-                    create_id: receipt.create_id().to_vec(),
                     identity: receipt.identity().to_vec(),
                     size: receipt.size(),
                     content_sha256: receipt.content_sha256().to_vec(),
@@ -1303,10 +1302,6 @@ impl IcebergWriteValueCodec {
             let wire_path = ConnectorFieldPath::root("commit_fragment")
                 .field("iceberg")
                 .field("creation");
-            let id = crate::wire::write::require_exact_bytes(
-                &receipt.create_id,
-                wire_path.field("create_id"),
-            )?;
             let identity = crate::wire::write::require_exact_bytes(
                 &receipt.identity,
                 wire_path.field("identity"),
@@ -1335,7 +1330,7 @@ impl IcebergWriteValueCodec {
                     writer.driver_id,
                     writer.writer_ordinal,
                 );
-            IcebergCreationReceipt::try_new(physical, id, identity, receipt.size, content)
+            IcebergCreationReceipt::try_new(physical, identity, receipt.size, content)
                 .and_then(|receipt| value.try_with_creation(receipt))
                 .map_err(|error| spi_codec_error(self.rejected(path, &error)))
         })();
@@ -2562,7 +2557,6 @@ mod tests {
         assert_eq!(result.creation(), None);
         let with_receipt = mutate_private_fragment(raw, |private| {
             private.creation = Some(dto::IcebergCreationReceipt {
-                create_id: vec![1; 16],
                 identity: vec![2; 32],
                 size: 1,
                 content_sha256: vec![3; 32],
