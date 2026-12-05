@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0302
+    scope: "The OSS conditional-create prerequisite is an explicit deployment declaration."
+    link: "ADR-0302-declare-oss-protocol-and-conditional-create.md"
   - id: ADR-0196
     scope: "Complete installation and physical discovery; conditional creation and exact attribution remain active"
     link: "ADR-0196-hadoop-test-catalog-complete-version-installation.md"
