@@ -32,6 +32,8 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+DELETE_BATCH_SIZE = 100  # Keep one serialized batch of full OSS keys within a process argument.
+
 
 class OpsError(Exception):
     def __init__(self, code):
@@ -185,19 +187,22 @@ class OssOperations:
                 raise
             return {"exists": False, "status": 404}
 
-    def list(self, uri, *, partial_prefix=False):
-        prefix = self._key(uri) if partial_prefix else self._directory(uri)
+    def list(self, uri, *, namespace_prefix=False):
+        prefix = self._key(uri) if namespace_prefix else self._directory(uri)
         token = ""
-        objects = []
+        objects, prefixes = [], []
         while True:
-            result = self.bucket.list_objects_v2(prefix=prefix, continuation_token=token)
+            result = self.bucket.list_objects_v2(prefix=prefix, continuation_token=token,
+                                                 delimiter="/" if namespace_prefix else "")
+            if namespace_prefix:
+                prefixes.extend(self._uri(key) for key in result.prefix_list)
             for value in result.object_list:
                 if not value.key.startswith(prefix):
                     raise OpsError("UnexpectedObjectListing")
                 objects.append({"uri": self._uri(value.key), "size": value.size,
                                 "etag": value.etag, "last_modified": value.last_modified})
             if not result.is_truncated:
-                return {"objects": objects}
+                return {"prefixes": prefixes} if namespace_prefix else {"objects": objects}
             if not result.next_continuation_token or token == result.next_continuation_token:
                 raise OpsError("InvalidObjectContinuation")
             token = result.next_continuation_token
@@ -206,20 +211,40 @@ class OssOperations:
         result = self.bucket.delete_object(self._key(uri, literal_object_key=True))
         return {"status": result.status}
 
-    def list_multipart(self, uri, *, partial_prefix=False):
-        prefix = self._key(uri) if partial_prefix else self._directory(uri)
+    def delete_batch_keys(self, uri, objects):
+        prefix = self._directory(uri)
+        if (not isinstance(objects, list) or not 0 < len(objects) <= DELETE_BATCH_SIZE
+                or len(json.dumps(objects, ensure_ascii=False).encode()) > 120_000):
+            raise OpsError("InvalidObjectDeleteBatch")
+        keys = [self._key(value, literal_object_key=True) for value in objects]
+        if len(set(keys)) != len(keys) or any(not key.startswith(prefix) for key in keys):
+            raise OpsError("InvalidObjectDeleteBatch")
+        return keys
+
+    def delete_batch(self, uri, objects):
+        keys = self.delete_batch_keys(uri, objects)
+        result = self.bucket.batch_delete_objects(keys)
+        if set(result.deleted_keys) != set(keys):
+            raise OpsError("IncompleteObjectDeleteBatch")
+        return {"status": result.status, "deleted": len(keys)}
+
+    def list_multipart(self, uri, *, namespace_prefix=False):
+        prefix = self._key(uri) if namespace_prefix else self._directory(uri)
         key_marker = upload_marker = ""
-        uploads = []
+        uploads, prefixes = [], []
         while True:
             result = self.bucket.list_multipart_uploads(
-                prefix=prefix, key_marker=key_marker, upload_id_marker=upload_marker)
+                prefix=prefix, key_marker=key_marker, upload_id_marker=upload_marker,
+                delimiter="/" if namespace_prefix else "")
+            if namespace_prefix:
+                prefixes.extend(self._uri(key) for key in result.prefix_list)
             for value in result.upload_list:
                 if not value.key.startswith(prefix):
                     raise OpsError("UnexpectedMultipartListing")
                 uploads.append({"uri": self._uri(value.key), "upload_id": value.upload_id,
                                 "initiated": value.initiation_date})
             if not result.is_truncated:
-                return {"uploads": uploads}
+                return {"prefixes": prefixes} if namespace_prefix else {"uploads": uploads}
             next_marker = (result.next_key_marker, result.next_upload_id_marker)
             if not next_marker[0] or next_marker == (key_marker, upload_marker):
                 raise OpsError("InvalidMultipartContinuation")
@@ -261,7 +286,7 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     parser.add_argument("--timeout-seconds", type=float)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ["put", "get", "stat", "list", "list-prefix", "delete",
+    for name in ["put", "get", "stat", "list", "list-prefix", "delete", "delete-batch",
                  "list-multipart", "list-multipart-prefix", "abort-multipart"]:
         command = commands.add_parser(name)
         command.add_argument("--uri", required=True)
@@ -271,6 +296,8 @@ def main(argv=None):
             command.add_argument("--output", required=True)
         elif name == "abort-multipart":
             command.add_argument("--upload-id", required=True)
+        elif name == "delete-batch":
+            command.add_argument("--objects", required=True)
     args = parser.parse_args(argv)
     try:
         if args.timeout_seconds is not None and (not math.isfinite(args.timeout_seconds)
@@ -281,10 +308,11 @@ def main(argv=None):
             methods = {"put": lambda: ops.put(args.uri, args.input),
                        "get": lambda: ops.download(args.uri, args.output),
                        "stat": lambda: ops.stat(args.uri), "list": lambda: ops.list(args.uri),
-                       "list-prefix": lambda: ops.list(args.uri, partial_prefix=True),
+                       "list-prefix": lambda: ops.list(args.uri, namespace_prefix=True),
                        "delete": lambda: ops.delete(args.uri),
+                       "delete-batch": lambda: ops.delete_batch(args.uri, json.loads(args.objects)),
                        "list-multipart": lambda: ops.list_multipart(args.uri),
-                       "list-multipart-prefix": lambda: ops.list_multipart(args.uri, partial_prefix=True),
+                       "list-multipart-prefix": lambda: ops.list_multipart(args.uri, namespace_prefix=True),
                        "abort-multipart": lambda: ops.abort_multipart(args.uri, args.upload_id)}
             result = methods[args.command]()
         print(json.dumps({"ok": True, **result}, sort_keys=True))

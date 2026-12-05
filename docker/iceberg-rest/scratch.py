@@ -1044,7 +1044,7 @@ class ScratchSweeper:
     def _cloud_rows(self, operation, prefix, deadline):
         field = "uploads" if operation.startswith("list-multipart") else "objects"
         rows = self._oss(operation, prefix, deadline).get(field)
-        if not isinstance(rows, list) or len(rows) > MAX_PENDING_PREFIXES:
+        if not isinstance(rows, list):
             raise runtime.RuntimeFailure("InvalidObjectStoreResponse", "invalid bounded OSS listing")
         for row in rows:
             if (not isinstance(row, dict) or not isinstance(row.get("uri"), str)
@@ -1056,6 +1056,8 @@ class ScratchSweeper:
         return rows
 
     def _cleanup_cloud_scope(self, scope, deadline, report):
+        from oss_ops import DELETE_BATCH_SIZE
+
         barrier = report.get("catalog_barrier", {}).get(scope.identity.run_id, {})
         if barrier.get("complete") is not True:
             raise runtime.RuntimeFailure("ScratchCatalogBarrierRequired", "exact cloud cleanup requires both catalog barriers")
@@ -1067,30 +1069,35 @@ class ScratchSweeper:
             warehouse = entry["warehouse"]
             namespace_prefix = warehouse + entry["namespace_prefix"]
             for operation in ("list-prefix", "list-multipart-prefix"):
-                for row in self._cloud_rows(operation, namespace_prefix, deadline):
-                    relative = row["uri"][len(warehouse):]
-                    namespace = relative.split("/", 1)[0]
+                candidates = self._oss(operation, namespace_prefix, deadline).get("prefixes")
+                if not isinstance(candidates, list) or len(candidates) > MAX_PENDING_PREFIXES:
+                    raise runtime.RuntimeFailure("InvalidObjectStoreResponse", "invalid OSS namespace listing")
+                for candidate in candidates:
+                    if (not isinstance(candidate, str) or not candidate.startswith(namespace_prefix)
+                            or not candidate.endswith("/") or "/" in candidate[len(warehouse):-1]):
+                        raise runtime.RuntimeFailure("InvalidScratchScope", "OSS namespace leaves its requested prefix")
+                    namespace = candidate[len(warehouse):-1]
                     if scope.owns_namespace(namespace):
-                        prefixes.add(warehouse + namespace + "/")
-        objects, uploads = set(), set()
+                        prefixes.add(candidate)
+        objects, uploads = {}, set()
         for prefix in sorted(prefixes):
             if not scope.belongs(prefix) or self._protected(prefix, deletion=True):
                 raise runtime.RuntimeFailure("InvalidScratchScope", "cloud cleanup leaves its exact original run")
-            for operation in ("list", "list-multipart"):
-                for row in self._cloud_rows(operation, prefix, deadline):
-                    # The listing validated the original key under this
-                    # slash-terminated, already authorized directory.
-                    if operation == "list":
-                        objects.add(row["uri"])
-                    else:
-                        uploads.add((row["uri"], row["upload_id"]))
+            objects[prefix] = sorted({row["uri"] for row in self._cloud_rows("list", prefix, deadline)})
+            for row in self._cloud_rows("list-multipart", prefix, deadline):
+                uploads.add((row["uri"], row["upload_id"]))
         # All catalog and object inventories are validated before mutating OSS.
         for uri, upload_id in sorted(uploads):
             self._oss("abort-multipart", uri, deadline, "--upload-id", upload_id)
             report["removed"].append(dict(kind="s3-multipart", uri=uri))
-        for uri in sorted(objects):
-            self._oss("delete", uri, deadline)
-            report["removed"].append(dict(kind="s3-object", uri=uri))
+        for prefix, uris in objects.items():
+            for offset in range(0, len(uris), DELETE_BATCH_SIZE):
+                batch = uris[offset:offset + DELETE_BATCH_SIZE]
+                receipt = self._oss("delete-batch", prefix, deadline, "--objects",
+                                    json.dumps(batch, ensure_ascii=False))
+                if receipt.get("deleted") != len(batch):
+                    raise runtime.RuntimeFailure("ScratchCleanupIncomplete", "OSS deletion receipt differs from its batch")
+                report["removed"].append(dict(kind="s3-object-batch", prefix=prefix, count=len(batch)))
         for prefix in sorted(prefixes):
             if self._cloud_rows("list", prefix, deadline) or self._cloud_rows("list-multipart", prefix, deadline):
                 raise runtime.RuntimeFailure("ScratchCleanupIncomplete", "owned cloud objects remain after cleanup")

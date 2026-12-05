@@ -78,6 +78,12 @@ class FakeBucket:
         self.objects.pop(key, None)
         return SimpleNamespace(status=204)
 
+    def batch_delete_objects(self, keys):
+        self.calls.append(("delete-batch", keys))
+        for key in keys:
+            self.objects.pop(key, None)
+        return SimpleNamespace(status=200, deleted_keys=keys)
+
     def list_multipart_uploads(self, **kwargs):
         self.calls.append(("list-multipart", kwargs))
         return self.upload_pages.pop(0)
@@ -171,17 +177,26 @@ class OssOperationsTest(unittest.TestCase):
         self.assertEqual(self.bucket.calls[0][1]["prefix"], "test-root/run/")
         self.assertEqual(self.bucket.calls[1][1]["continuation_token"], "next")
 
-    def test_partial_prefix_preserves_literal_partition_keys_for_deletion(self):
+    def test_namespace_discovery_and_batch_delete_keep_literal_partition_keys(self):
         raw_key = "test-root/run_sql/table/event=23%3A59/data%2F1.parquet"
         slash_key = "test-root/run_sql/table/event=23%3A59/data/1.parquet"
         self.bucket.objects.update({raw_key: b"remove", slash_key: b"keep"})
         row = SimpleNamespace(key=raw_key, size=6, etag="etag", last_modified=1)
-        self.bucket.pages = [SimpleNamespace(object_list=[row], is_truncated=False)]
-        objects = self.ops.list("s3://fixture-bucket/test-root/run_", partial_prefix=True)
+        self.bucket.pages = [
+            SimpleNamespace(prefix_list=["test-root/run_sql/"], object_list=[], is_truncated=False),
+            SimpleNamespace(object_list=[row], is_truncated=False),
+        ]
+        prefixes = self.ops.list("s3://fixture-bucket/test-root/run_", namespace_prefix=True)
         self.assertEqual(self.bucket.calls[-1][1]["prefix"], "test-root/run_")
-        self.ops.delete(objects["objects"][0]["uri"])
-        self.assertEqual(self.bucket.calls[-1], ("delete", raw_key))
+        self.assertEqual(self.bucket.calls[-1][1]["delimiter"], "/")
+        root, = prefixes["prefixes"]
+        objects = self.ops.list(root)["objects"]
+        self.ops.delete_batch(root, [objects[0]["uri"]])
+        self.assertEqual(self.bucket.calls[-1], ("delete-batch", [raw_key]))
         self.assertEqual(self.bucket.objects, {slash_key: b"keep"})
+        with self.assertRaises(OPS.OpsError):
+            self.ops.delete_batch(root, ["s3://fixture-bucket/test-root/run_other/data.parquet"])
+        self.assertEqual(self.bucket.calls[-1], ("delete-batch", [raw_key]))
 
     def test_raw_controls_cannot_be_stripped_into_an_authorized_uri(self):
         for uri in ["s3://fixture-bucket/test-root/ru\nn/object",

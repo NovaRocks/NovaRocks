@@ -52,14 +52,21 @@ class Store:
     def run_oss(self, _record, args, *, deadline):
         self.calls.append((list(args), deadline))
         operation, _, uri = args[:3]
-        if operation in {"list", "list-prefix"}:
+        if operation in {"list-prefix", "list-multipart-prefix"}:
+            values = self.objects if operation == "list-prefix" else [value for value, _ in self.uploads]
+            prefixes = {uri + value[len(uri):].split("/", 1)[0] + "/"
+                        for value in values if value.startswith(uri) and "/" in value[len(uri):]}
+            return json.dumps(dict(ok=True, prefixes=sorted(prefixes)))
+        if operation == "list":
             return json.dumps(dict(ok=True, objects=[dict(uri=value) for value in sorted(self.objects)
                                                      if value.startswith(uri)]))
-        if operation in {"list-multipart", "list-multipart-prefix"}:
+        if operation == "list-multipart":
             return json.dumps(dict(ok=True, uploads=[dict(uri=value, upload_id=identity)
                              for value, identity in sorted(self.uploads) if value.startswith(uri)]))
-        if operation == "delete":
-            self.objects.discard(uri)
+        if operation == "delete-batch":
+            objects = json.loads(args[4])
+            self.objects.difference_update(objects)
+            return json.dumps(dict(ok=True, deleted=len(objects)))
         elif operation == "abort-multipart":
             self.uploads.discard((uri, args[4]))
         else:
@@ -110,7 +117,7 @@ class CloudCleanupTests(unittest.TestCase):
             wall_clock=self.clock.wall, monotonic=self.clock.mono)
 
     def barrier(self, run, _inventory, _deadline, report):
-        self.assertFalse(any(args[0] in {"delete", "abort-multipart"} for args, _ in self.store.calls))
+        self.assertFalse(any(args[0] in {"delete-batch", "abort-multipart"} for args, _ in self.store.calls))
         report["catalog_barrier"][run] = dict(complete=True)
 
     def test_exact_cleanup_retains_other_runs_and_protected_data(self):
@@ -129,7 +136,8 @@ class CloudCleanupTests(unittest.TestCase):
         self.assertEqual(self.store.uploads, set())
         self.assertTrue(all(deadline == 120 for _, deadline in self.store.calls))
         self.assertIn((["list-prefix", "--uri", warehouse + self.identity.run_id + "_"], 120), self.store.calls)
-        self.assertIn((["delete", "--uri", own], 120), self.store.calls)
+        self.assertIn((["delete-batch", "--uri", warehouse + self.identity.resource_name("sql") + "/",
+                        "--objects", json.dumps([own])], 120), self.store.calls)
         self.assertIn((["abort-multipart", "--uri", multipart, "--upload-id", "upload-1"], 120), self.store.calls)
 
     def test_missing_catalog_barrier_and_iam_pairs_cannot_reach_object_deletion(self):
