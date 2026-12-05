@@ -11,6 +11,7 @@ use crate::persistence::keyed_documents::MV_DOCUMENT_OWNER;
 use bytes::Bytes;
 use novarocks_spi::connector::{
     ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue, DocumentIdentity,
+    MV_PENDING_MARKER_FORMAT_VERSION,
 };
 use novarocks_type_contract::CanonicalFactWriter;
 use prost::Message;
@@ -20,7 +21,6 @@ use uuid::{Uuid, Variant, Version};
 use proto::marker_document::{Body, Scope};
 
 const VERSION: u32 = 1;
-const PENDING_VERSION: u32 = 2;
 
 /// Frozen admission and evidence requirements for the original ContentLocate window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -261,7 +261,7 @@ impl Marker {
             ),
         };
         let version = if matches!(self, Self::Pending { .. }) {
-            PENDING_VERSION
+            MV_PENDING_MARKER_FORMAT_VERSION
         } else {
             VERSION
         };
@@ -319,7 +319,7 @@ impl Marker {
         let version = required(document.format_version, "marker.format_version")?;
         let body = required(document.body, "marker.body")?;
         let expected_version = if matches!(&body, Body::Pending(_)) {
-            PENDING_VERSION
+            MV_PENDING_MARKER_FORMAT_VERSION
         } else {
             VERSION
         };

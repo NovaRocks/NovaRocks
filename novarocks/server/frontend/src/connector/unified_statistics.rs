@@ -34,9 +34,10 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorInstanceId, ConnectorRequestContext, ConnectorStatistics,
-    ConnectorTableHandle, ProviderBindingEpoch, StatisticsDataVersion, StatisticsEvidence,
-    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest, StatisticsReadRequest,
+    ConnectorError, ConnectorInstanceId, ConnectorProcessLocalPayload, ConnectorRequestContext,
+    ConnectorStatistics, ConnectorTableHandle, ProviderBindingEpoch, StatisticsDataVersion,
+    StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest,
+    StatisticsReadRequest,
 };
 
 /// Application-side classification of a statistics read that cannot be
@@ -56,6 +57,7 @@ pub enum StatisticsResolutionFailure {
 pub struct ResolvedStatisticsTable {
     pub table: ConnectorTableHandle,
     pub row_mutation_current: Option<novarocks_spi::connector::ConnectorRowMutationCurrent>,
+    pub observed_source: Option<ConnectorProcessLocalPayload>,
     pub data_version: StatisticsDataVersion,
     pub incarnation: ProviderBindingEpoch,
 }
@@ -117,7 +119,7 @@ impl UnifiedStatisticsResolver {
                 narrowed_read: None,
                 table: table.table.clone(),
                 row_mutation_current: table.row_mutation_current.clone(),
-                observed_source: None,
+                observed_source: table.observed_source.clone(),
                 data_version: table.data_version.clone(),
                 metrics,
                 context,
@@ -231,6 +233,7 @@ mod tests {
     ) -> ResolvedStatisticsTable {
         ResolvedStatisticsTable {
             row_mutation_current: None,
+            observed_source: None,
             table: ConnectorTableHandle::try_new(
                 ConnectorInstanceId::parse(instance).expect("instance id"),
                 Bytes::from_static(b"table"),

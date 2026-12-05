@@ -68,17 +68,37 @@ pub(crate) fn resolve_ancestor_ndv_from_metadata(
     queried_snapshot: i64,
     wanted: &BTreeSet<i32>,
 ) -> HashMap<i32, AncestorNdv> {
-    let mut resolved = HashMap::new();
+    observe_ancestor_ndv_from_metadata(metadata, queried_snapshot, wanted, true).resolved
+}
+
+#[derive(Default)]
+pub(crate) struct AncestorNdvObservation {
+    pub(crate) resolved: HashMap<i32, AncestorNdv>,
+    pub(crate) incomplete: BTreeSet<i32>,
+}
+
+/// Report requested fields that might have a sketch behind an omitted parent.
+pub(crate) fn observe_ancestor_ndv_from_metadata(
+    metadata: &TableMetadata,
+    queried_snapshot: i64,
+    wanted: &BTreeSet<i32>,
+    complete_history: bool,
+) -> AncestorNdvObservation {
+    let mut observation = AncestorNdvObservation::default();
     if wanted.is_empty() {
-        return resolved;
+        return observation;
     }
-    let mut outstanding: BTreeSet<i32> = wanted.clone();
+    let mut outstanding = wanted.clone();
+    let mut visited = BTreeSet::new();
     let mut cursor = Some(queried_snapshot);
 
-    for _ in 0..MAX_STATISTICS_ANCESTRY_STEPS {
+    for step in 0..MAX_STATISTICS_ANCESTRY_STEPS {
         let Some(snapshot_id) = cursor else {
             break;
         };
+        if !complete_history {
+            visited.insert(snapshot_id);
+        }
         if let Some(statistics) = metadata.statistics_for_snapshot(snapshot_id) {
             match StatsLoader::load_ndv_from_metadata(statistics) {
                 Ok(by_field) => {
@@ -91,7 +111,7 @@ pub(crate) fn resolve_ancestor_ndv_from_metadata(
                             ndv.is_finite() && *ndv >= 0.0
                         }) {
                             Some(ndv) => {
-                                resolved.insert(
+                                observation.resolved.insert(
                                     *field_id,
                                     AncestorNdv {
                                         basis_snapshot_id: snapshot_id,
@@ -117,12 +137,28 @@ pub(crate) fn resolve_ancestor_ndv_from_metadata(
                 }
             }
         }
-        cursor = metadata
-            .snapshot_by_id(snapshot_id)
-            .and_then(|snapshot| snapshot.parent_snapshot_id());
+        let Some(snapshot) = metadata.snapshot_by_id(snapshot_id) else {
+            if !complete_history && step + 1 < MAX_STATISTICS_ANCESTRY_STEPS {
+                for statistics in metadata.statistics_iter() {
+                    if visited.contains(&statistics.snapshot_id) {
+                        continue;
+                    }
+                    for blob in &statistics.blob_metadata {
+                        if blob.r#type == crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1
+                            && let [field] = blob.fields.as_slice()
+                            && outstanding.contains(field)
+                        {
+                            observation.incomplete.insert(*field);
+                        }
+                    }
+                }
+            }
+            break;
+        };
+        cursor = snapshot.parent_snapshot_id();
     }
 
-    resolved
+    observation
 }
 
 /// Find the nearest complete registered statistics file on one snapshot walk.
@@ -421,6 +457,33 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn refs_need_history_only_for_unresolved_registered_theta_fields() {
+        let full = chain(
+            3,
+            vec![
+                summary_statistics(1, &[(5, Some("400"))]),
+                summary_statistics(3, &[(7, Some("900"))]),
+            ],
+        );
+        let mut refs_json = serde_json::to_value(&full).unwrap();
+        refs_json["snapshots"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|snapshot| snapshot["snapshot-id"].as_i64() == Some(3));
+        let refs: TableMetadata = serde_json::from_value(refs_json).unwrap();
+
+        let observed =
+            observe_ancestor_ndv_from_metadata(&refs, 3, &BTreeSet::from([5, 7, 9]), false);
+        assert_eq!(observed.resolved[&7].basis_snapshot_id, 3);
+        assert_eq!(observed.incomplete, BTreeSet::from([5]));
+        let completed =
+            observe_ancestor_ndv_from_metadata(&full, 3, &BTreeSet::from([5, 7, 9]), true);
+        assert_eq!(completed.resolved[&5].basis_snapshot_id, 1);
+        assert_eq!(completed.resolved[&7], observed.resolved[&7]);
+        assert!(completed.incomplete.is_empty());
     }
 
     #[test]
