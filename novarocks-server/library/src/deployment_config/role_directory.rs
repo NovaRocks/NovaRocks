@@ -324,6 +324,7 @@ impl RoleDirectory {
                 .to_owned(),
                 role,
                 properties: Vec::new(),
+                catalog_properties: Vec::new(),
                 plugins: Vec::new(),
             },
         };

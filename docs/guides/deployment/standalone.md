@@ -52,6 +52,7 @@ BE 还须提供 `novarocks.internal-communication.control-port` 与
 ## 启动
 
 ```bash
+source docker/iceberg-rest/runtime/current/env.sh
 export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET="$(openssl rand -hex 32)"
 NO_PROXY=127.0.0.1,localhost \
 ./target/debug/novarocks standalone --role all-in-one \
@@ -170,9 +171,9 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 | FE 报旧 catalog 配置 | 将 v3 快照或 StateStore 目录声明转换成各角色的属性文件。 |
 | 查询返回 NO_NODES_AVAILABLE | 检查所需 catalog 定义摘要及当前合格 BE 的清单。 |
 | 内部通信配置校验失败 | 使 FE/BE 的 `deployment_id`、resolved shared secret 与 transport mode 完全相同；完整 secret rotation 只能 homogeneous restart。 |
-| 缺少 BE Control 配置或 BE 不 Eligible | 显式填写 `[server].control_grpc_port`，核对两条 advertised endpoint 可达；FE Heartbeat 使用 Control，完整 descriptor 必须一致。 |
+| 缺少 BE Control 配置或 BE 不 Eligible | 显式填写 `novarocks.internal-communication.control-port`，核对两条 advertised endpoint 可达；FE Heartbeat 使用 Control，完整 descriptor 必须一致。 |
 | 启动时内部通信文件描述符不足 | 在进程启动环境使 soft FD limit 至少 2048；Server 不会自动修改限制。 |
 | RPC `Unauthenticated` 或 TLS handshake failure | 检查 secret/env、token clock 和双方 TLS profile；不要降级或删除 JWT 来绕过失败。 |
 | 访问 `/metrics` 得到 gRPC 协议错误或 404 | 改访问对应 role 的 management HTTP port，而不是 gRPC port。 |
-| 连接 Trino 失败或返回 403/401 | 等待 marker 中的实际 `trino_port`；使用本机名称，核对 CLI 的 `--user` 与 `[standalone_server].user`。 |
+| 连接 Trino 失败或返回 403/401 | 等待 marker 中的实际 `trino_port`；使用本机名称，核对 CLI 的 `--user` 与 `novarocks.local-client.user`。 |
 | Trino 查询返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有请求该查询；检查分页消费或查询心跳，区别于原查询执行期限。 |

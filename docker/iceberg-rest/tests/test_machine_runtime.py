@@ -72,7 +72,7 @@ class Backend:
     def daemon_id(self):
         return "local-daemon"
 
-    def unsettled_operations(self, base):
+    def unsettled_operations(self, base, *, deadline=None):
         return []
 
     def settle_operations(self, base, *, inventory_deadline=None):
@@ -682,8 +682,9 @@ class SnapshotDeadlineTests(unittest.TestCase):
                 control_root=str(owner.root), phase="ready", version="v", generation="g"))
             now = [100.0]
             backend.operation_deadline = 107.0
-            def healthy(state):
-                self.assertEqual(backend.operation_deadline, 107.0)
+            def healthy(state, *, deadline):
+                self.assertEqual(deadline, 107.0)
+                self.assertEqual(backend.operation_deadline, deadline)
                 now[0] = 103.0
                 return []
             with mock.patch.object(machine.time, "monotonic", side_effect=lambda: now[0]), \
@@ -702,8 +703,9 @@ class SnapshotDeadlineTests(unittest.TestCase):
                 control_root=str(owner.root), phase="ready", version="v", generation="g"))
             now = [100.0]
             backend.operation_deadline = 104.0
-            def healthy(state):
-                self.assertEqual(backend.operation_deadline, 104.0)
+            def healthy(state, *, deadline):
+                self.assertEqual(deadline, 104.0)
+                self.assertEqual(backend.operation_deadline, deadline)
                 now[0] = 104.0
                 return []
             with mock.patch.object(machine.time, "monotonic", side_effect=lambda: now[0]), \
@@ -713,6 +715,69 @@ class SnapshotDeadlineTests(unittest.TestCase):
                     with owner.operation_snapshot(deadline=190.0, lock_deadline=102.0):
                         self.fail("expired outer run budget yielded readiness")
             self.assertEqual(backend.operation_deadline, 104.0)
+
+    def test_snapshot_inventory_deadline_refuses_readiness_without_touching_operations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner = machine.MachineOwner(directory, daemon="local-daemon")
+            backend = owner.backend
+            owner._save(dict(schema=machine.PROTOCOL, daemon_id=owner.daemon_id,
+                control_root=str(owner.root), phase="ready", version="v", generation="g"))
+            operations = owner.base / "operations"
+            journal = operations / "pending.json"
+            runtime.atomic_json(journal, {"schema": 1, "phase": "intent"})
+            original = journal.read_bytes()
+            now = [100.0]
+            backend.operation_deadline = 107.0
+            scandir = machine.os.scandir
+
+            class SlowEntries:
+                def __init__(self, entries):
+                    self.entries = entries
+                    self.calls = 0
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *error):
+                    self.entries.close()
+
+                def __iter__(self):
+                    return self
+
+                def __next__(self):
+                    self.calls += 1
+                    if self.calls != 1:
+                        raise AssertionError("inventory advanced after its deadline")
+                    entry = next(self.entries)
+                    now[0] = 107.0
+                    return entry
+
+            def slow_scandir(path):
+                entries = scandir(path)
+                if Path(path) == operations:
+                    self.assertIsNotNone(backend.maintenance_fd)
+                    return SlowEntries(entries)
+                return entries
+
+            read = runtime.read_json
+            with mock.patch.object(machine.time, "monotonic", side_effect=lambda: now[0]), \
+                    mock.patch.object(machine.os, "scandir", side_effect=slow_scandir), \
+                    mock.patch.object(backend, "daemon_id", return_value=owner.daemon_id), \
+                    mock.patch.object(runtime, "read_json", side_effect=read) as observe, \
+                    mock.patch.object(runtime, "atomic_json") as write, \
+                    mock.patch.object(backend, "command") as command, \
+                    mock.patch.object(backend, "settle_operations") as settle:
+                with self.assertRaisesRegex(runtime.RuntimeFailure, "RunBudgetExpired") as caught:
+                    with owner.operation_snapshot(deadline=190.0, lock_deadline=102.0):
+                        self.fail("incomplete inventory cannot yield readiness")
+                self.assertIsInstance(caught.exception.__cause__, machine.SweepInventoryTimeout)
+                self.assertEqual(observe.call_args_list, [mock.call(owner.base / "state.json")])
+                write.assert_not_called()
+                command.assert_not_called()
+                settle.assert_not_called()
+            self.assertEqual(journal.read_bytes(), original)
+            self.assertEqual(backend.operation_deadline, 107.0)
+            self.assertIsNone(backend.maintenance_fd)
 
     def test_expired_admitted_clock_precedes_daemon_probe(self):
         backend = Backend()
@@ -1511,6 +1576,54 @@ class DockerActivationTests(unittest.TestCase):
 
 
 class BoundedOperationInventoryTest(unittest.TestCase):
+    def test_inventory_keeps_both_scopes_and_lexical_journal_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "machine"
+            journals = [
+                base / "operations" / "b.json",
+                base / "activations" / "older" / "nested" / "operations" / ".first.json",
+                base / "activations" / "operations" / "a.json",
+            ]
+            fact = {"schema": 1, "phase": "intent"}
+            for path in journals:
+                runtime.atomic_json(path, fact)
+            other = base.parent / "different-machine" / "operations" / "other.json"
+            runtime.atomic_json(other, {"schema": -1})
+            (base / "activations" / "foreign").symlink_to(other.parent.parent)
+            literal = base / "activations" / "newer" / "operations"
+            literal.parent.mkdir()
+            target = base.parent / "fixture-operation-directory"
+            runtime.atomic_json(target / "literal.json", fact)
+            literal.symlink_to(target)
+            journals.append(literal / "literal.json")
+            backend = machine.MachineDocker()
+            with mock.patch.object(runtime, "read_json", wraps=runtime.read_json) as observe:
+                pending = backend.unsettled_operations(base, deadline=time.monotonic() + 30)
+            self.assertEqual(pending, [(path, fact) for path in sorted(journals)])
+            self.assertEqual(observe.call_args_list, [mock.call(path) for path in sorted(journals)])
+
+    def test_absent_inventory_dirs_are_distinct_from_broken_links_and_io_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            backend = machine.MachineDocker()
+            self.assertEqual(backend.unsettled_operations(base), [])
+            operations = base / "operations"
+            operations.symlink_to(base / "missing")
+            with self.assertRaisesRegex(runtime.RuntimeFailure, "RuntimeStateUnreadable"):
+                backend.unsettled_operations(base)
+            operations.unlink()
+            operations.mkdir()
+            scandir = machine.os.scandir
+
+            def unreadable(path):
+                if Path(path) == operations:
+                    raise PermissionError("test directory read failure")
+                return scandir(path)
+
+            with mock.patch.object(machine.os, "scandir", side_effect=unreadable):
+                with self.assertRaisesRegex(runtime.RuntimeFailure, "RuntimeStateUnreadable"):
+                    backend.unsettled_operations(base)
+
     def test_expired_inventory_never_returns_partial_mutations_or_starts_recovery(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "machine"

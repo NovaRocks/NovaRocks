@@ -34,6 +34,7 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_WORK_RETIREMENT, ROOT_ASYNC_WORK_COMPLETED,
     TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
@@ -175,12 +176,20 @@ impl Scenario for JsonRelationalKeys {
             let log_dir = work_log_dir(scenario_root, index);
             std::fs::create_dir_all(&log_dir)?;
             let path = log_dir.canonicalize()?.join("novarocks.log");
-            let overlay = config.config_overlay.be_by_index.entry(index).or_default();
-            // Log levels remain test-runner inputs to the generated role directory.
-            let previous = std::mem::take(overlay);
-            *overlay = format!(
-                "log_filter = \"info,novarocks::query_work=debug\"\n{previous}\n[log]\npath = {:?}\n",
-                path.to_string_lossy(),
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Config,
+                "log.path",
+                path.to_string_lossy().into_owned(),
+            );
+            config
+                .config_overlay
+                .set(RoleTarget::Be(index), RoleFile::Log, "", "INFO");
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Log,
+                "novarocks::query_work",
+                "DEBUG",
             );
         }
         Ok(config)

@@ -8,6 +8,7 @@ use crate::scenario::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::{
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
@@ -70,21 +71,18 @@ impl Scenario for CatalogManifestPages {
         let large =
             PreparedRoleCatalogDirectory::prepare(&root.join("manifest-be-large"), &catalogs)?;
         let empty = PreparedRoleCatalogDirectory::prepare(&root.join("manifest-be-empty"), &[])?;
-        let paging =
-            format!("[runtime.native_ingress]\ncontrol_response_max_bytes = {PAGE_BYTES}\n");
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.apply_to_config(&paging)?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-        launch.config_overlay.be = Some(empty.apply_to_config(&paging)?);
-        launch.config_overlay.be_catalog_root = Some(empty.root().to_owned());
-        launch
-            .config_overlay
-            .be_by_index
-            .insert(0, large.overlay()?);
-        launch
-            .config_overlay
-            .be_catalog_roots
-            .insert(0, large.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        empty.apply_to_overlay(&mut launch.config_overlay, RoleTarget::AllBe);
+        large.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(0));
+        for target in [RoleTarget::Fe, RoleTarget::AllBe] {
+            launch.config_overlay.set(
+                target,
+                RoleFile::Sidecar,
+                "novarocks.runtime.internal-communication-ingress.control-response-max-bytes",
+                PAGE_BYTES.to_string(),
+            );
+        }
         Ok(launch)
     }
 

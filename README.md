@@ -217,6 +217,8 @@ source "$fixture_publication/env.sh"
 
 Codex setup 的 `up.sh --prepare-only` 不调用 Docker；有保存的 ready 记录时恢复该入口，否则发布没有端点/镜像的 unbound。该 ready 状态不是健康证明，运行前仍需正常 up。输入须由 `docker/fixture-inputs/provision.sh` 显式供给；verify/测试不下载、pull 或构建。BOM 缺失/无效返回 75，CI 报 BLOCKED；owner 端口与身份失败报 VERIFY FAILED。
 
+启动前可用 `--print-config --format json` 检查角色目录和必改项。完整流程见[部署指南](docs/guides/deployment/README.md)及[配置支持矩阵](docs/guides/deployment/config-support.md)。
+
 常用输出是 `NOVA_ENV_OBJECT_STORE_RUNTIME`、`NOVA_ENV_CATALOG_RUNTIME`、`NOVA_ENV_COMPOSE_PROJECT`、`AWS_S3_ENDPOINT`、`NOVAROCKS_ICEBERG_REST_URI`、`NOVAROCKS_FE_ETC_DIR`、`NOVAROCKS_BE_ETC_DIR`、`NOVAROCKS_SQL_TEST_CONFIG` 和 `NOVAROCKS_SPARK_DEFAULTS`。Spark 容器使用生成的网络端点，NovaRocks 使用生成的 host 端点。
 
 ```bash

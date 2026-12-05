@@ -511,7 +511,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
         return Err(unsupported(
             input,
             "http-server.https.enabled",
-            "Primary HTTPS requires AUTH-1",
+            "Primary HTTPS requires support for the Trino SQL listener authentication and TLS",
         ));
     }
     for key in [
@@ -525,16 +525,19 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
             return Err(unsupported(
                 input,
                 key,
-                "This explicit security setting requires AUTH-1",
+                "This setting requires authentication support on the Trino SQL listener",
             ));
         }
     }
     if let Some(value) = input.take_public(public_declaration("http-server.authentication.type"))? {
         let methods = parse_list(value.as_str());
         if !matches!(methods.as_slice(), [method] if method.eq_ignore_ascii_case("insecure")) {
-            return Err(
-                invalid(input, &value, "This authentication method requires AUTH-1").into(),
-            );
+            return Err(invalid(
+                input,
+                &value,
+                "This authentication method is unavailable on the Trino SQL listener",
+            )
+            .into());
         }
         input.record_value(
             "http-server.authentication.type",
@@ -584,7 +587,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
                     return Err(invalid(
                         input,
                         &value,
-                        "Expected REJECT or IGNORE; ACCEPT requires AUTH-1",
+                        "Expected REJECT or IGNORE; accepting forwarded headers requires a trusted ingress boundary",
                     )
                     .into());
                 }

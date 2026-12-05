@@ -528,9 +528,8 @@ class Run(unittest.TestCase):
         resources=[{'owner':'isolated-iceberg-rest','id':'unique','label':'compose-fixture','registration':ref,'state':'unsettled'} for ref in refs]
         teardown=put(attempt/'scenario-teardown.json',{'schema':1,'fixture':{'launch_config':'failed','teardown':{'status':'ok'},'resources':resources},
             'cluster':{'launch':'not_attempted','shutdown':'not_applicable','partial_cleanup':None}})
-        evidence=put(attempt/'scenario-evidence.json',{'schema_version':5,'scenario':'scene','outcome':'failed'})
         invocation(attempt, '0001-scene', 'system-scenario', units=['system-scenario:scene'],
-            exit={'code':1}, ended_at='now', materials={'evidence':str(evidence),'teardown':str(teardown)},
+            exit={'code':1}, ended_at='now', materials={'teardown':str(teardown)},
             cleanup={'source':'producer','summary':'unknown','refs':[str(teardown)]+refs})
         return attempt
 
@@ -715,7 +714,7 @@ class RunEntry(unittest.TestCase):
         run_store.finish_preparation(self.inputs, registration, 0)
 
     def freeze(self, scopes):
-        return {'schema': 2, 'native': self.native,
+        return {'schema': run.FROZEN_SELECTION_SCHEMA, 'native': self.native,
                 'scopes': [run.scope_dict(scope) for scope in scopes],
                 'selection': dict(self.chosen, base={
                     'argument': 'moving', 'commit': self.target['source_start']['source']['commit'],

@@ -35,6 +35,7 @@ use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
     QueryLifecycleStatementObservation, TestClusterOwner,
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_test_trino_client::{CancelHandle, TrinoError};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -818,18 +819,26 @@ impl ExchangeFlow {
 
 fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
     let mut config = connector_launch_config();
-    let original = config
-        .config_overlay
-        .be
-        .take()
-        .context("connector runtime overlay is absent")?;
-    ensure!(
-        original.contains("[runtime]\n"),
-        "connector overlay has no runtime table"
-    );
-    config.config_overlay.be = Some(original.replacen("[runtime]\n", &format!(
-        "[runtime]\nexchange_instance_floor_slots = 1\nexchange_instance_max_slots = 2\nexchange_floating_slots = 1\nexchange_stream_window = 2\nexchange_transport_timeout_ms = {TRANSPORT_MILLIS}\nexchange_io_max_inflight_bytes = 262144\nexchange_max_transmit_batched_bytes = 8192\n"
-    ), 1));
+
+    for (key, value) in [
+        ("novarocks.runtime.exchange-instance-floor-slots", "1"),
+        ("novarocks.runtime.exchange-instance-max-slots", "2"),
+        ("novarocks.runtime.exchange-floating-slots", "1"),
+        ("novarocks.runtime.exchange-stream-window", "2"),
+        (
+            "novarocks.runtime.exchange-transport-timeout-ms",
+            TRANSPORT_MILLIS.to_string().as_str(),
+        ),
+        ("novarocks.runtime.exchange-io-max-inflight-bytes", "262144"),
+        (
+            "novarocks.runtime.exchange-max-transmit-batched-bytes",
+            "8192",
+        ),
+    ] {
+        config
+            .config_overlay
+            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+    }
     config.rpc_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
         backend_indices: (0..3).collect(),
         bounds: RootReplyFaultBounds::default(),
@@ -2577,36 +2586,42 @@ mod tests {
     #[test]
     fn explicit_flow_overlay_preserves_the_original_connector_configuration() {
         let base = connector_launch_config();
-        let mut expected: toml::Value = base.config_overlay.be.unwrap().parse().unwrap();
         let configured = ExchangeFlow {
             case: Case::Bounded,
             intent: SqlIntentOwner::default(),
         }
         .launch_config(Path::new("unused"))
         .unwrap();
-        let mut actual: toml::Value = configured.config_overlay.be.unwrap().parse().unwrap();
+        let expected = crate::scenario::override_values(
+            &base.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+        );
+        let mut actual = crate::scenario::override_values(
+            &configured.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+        );
         let fields = [
-            ("exchange_instance_floor_slots", 1),
-            ("exchange_instance_max_slots", 2),
-            ("exchange_floating_slots", 1),
-            ("exchange_stream_window", 2),
-            ("exchange_transport_timeout_ms", 1000),
-            ("exchange_io_max_inflight_bytes", 262144),
-            ("exchange_max_transmit_batched_bytes", 8192),
+            ("novarocks.runtime.exchange-instance-floor-slots", "1"),
+            ("novarocks.runtime.exchange-instance-max-slots", "2"),
+            ("novarocks.runtime.exchange-floating-slots", "1"),
+            ("novarocks.runtime.exchange-stream-window", "2"),
+            ("novarocks.runtime.exchange-transport-timeout-ms", "1000"),
+            ("novarocks.runtime.exchange-io-max-inflight-bytes", "262144"),
+            (
+                "novarocks.runtime.exchange-max-transmit-batched-bytes",
+                "8192",
+            ),
         ];
-        for (name, value) in fields {
-            assert_eq!(
-                actual["runtime"]
-                    .as_table_mut()
-                    .unwrap()
-                    .remove(name)
-                    .unwrap()
-                    .as_integer(),
-                Some(value)
-            );
-            expected["runtime"].as_table_mut().unwrap().remove(name);
+        for (key, value) in fields {
+            assert_eq!(actual.remove(key), Some(Some(value)));
         }
         assert_eq!(actual, expected);
+        assert_eq!(
+            configured.config_overlay.role_overrides.len(),
+            expected.len() + fields.len()
+        );
         assert_eq!(
             configured.rpc_root_reply_fault.unwrap().backend_indices,
             configured

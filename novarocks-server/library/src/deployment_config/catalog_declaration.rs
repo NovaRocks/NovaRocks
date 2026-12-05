@@ -20,13 +20,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use novarocks_config_value::{parse_boolean, parse_enum};
 use novarocks_connector_contract::{CatalogHandle, ConnectorInstanceId};
+use novarocks_iceberg::catalog_config::declarations::{
+    self as iceberg, CATALOG_TYPE, CONNECTOR_NAME, CatalogPropertySource, OAUTH_EXCHANGE,
+    OAUTH_REFRESH, REST_SECURITY, S3_ENABLED,
+};
 use novarocks_iceberg::catalog_config::{
     IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
     IcebergEcsStorageScopes, IcebergRestCredentialOrigins, IcebergSensitiveTemplateSegment,
     PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
-    REST_SERVER_ROUTING_HEADERS_PROPERTY, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
     REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, static_iceberg_catalog_version,
 };
 
@@ -40,16 +42,6 @@ use super::references::{ReferenceSegment, ReferenceShape, References};
 
 mod local;
 pub use local::IcebergRoleInputs;
-
-const CONNECTOR_NAME: &str = "connector.name";
-const CATALOG_TYPE: &str = "iceberg.catalog.type";
-const S3_ENABLED: &str = "fs.s3.enabled";
-const S3_PATH_STYLE: &str = "s3.path-style-access";
-const REST_SECURITY: &str = "iceberg.rest-catalog.security";
-const REST_SESSION: &str = "iceberg.rest-catalog.session";
-const REST_VENDING: &str = "iceberg.rest-catalog.vended-credentials-enabled";
-const OAUTH_REFRESH: &str = "iceberg.rest-catalog.oauth2.token-refresh-enabled";
-const OAUTH_EXCHANGE: &str = "iceberg.rest-catalog.oauth2.token-exchange-enabled";
 
 /// A frozen declaration retains the raw role inputs and the independently
 /// comparable handle. It grants neither a local runtime nor credentials.
@@ -80,6 +72,7 @@ impl PreparedIcebergDeclaration {
 }
 
 struct DeclaredProperty {
+    spelling: String,
     text: String,
     sensitive: bool,
     source: PathBuf,
@@ -199,7 +192,9 @@ fn read_definition(
                 );
             };
             (spelling.as_str(), sensitive)
-        } else if proprietary && spelling == "iceberg.catalog.warehouse" {
+        } else if proprietary
+            && iceberg::source(&spelling) == Some(CatalogPropertySource::Proprietary)
+        {
             (spelling.as_str(), false)
         } else {
             if private.is_some() {
@@ -211,6 +206,7 @@ fn read_definition(
             &mut result,
             key.to_owned(),
             DeclaredProperty {
+                spelling: spelling.clone(),
                 text: String::from_utf8(property.value).with_context(|| {
                     format!("{}:{} invalid property text", path.display(), property.line)
                 })?,
@@ -245,19 +241,11 @@ fn insert_property(
 }
 
 fn extension_key(key: &str) -> Option<bool> {
-    match key {
-        "s3.session-token" => Some(true),
-        "hms.warehouse"
-        | "s3.credential-source"
-        | "s3.role-name"
-        | ICEBERG_METADATA_SCOPE_FILE
-        | ICEBERG_DATA_SCOPE_FILE
-        | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
-        | REST_SERVER_ROUTING_HEADERS_PROPERTY
-        | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY
-        | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY => Some(false),
-        _ => None,
-    }
+    (iceberg::source(key) == Some(CatalogPropertySource::Extension)).then(|| {
+        iceberg::declaration(key)
+            .expect("Iceberg extension has a declaration")
+            .sensitive
+    })
 }
 
 fn public_key<'a>(registry: &'a DeclarationRegistry, spelling: &'a str) -> Result<(&'a str, bool)> {
@@ -280,11 +268,10 @@ fn public_key<'a>(registry: &'a DeclarationRegistry, spelling: &'a str) -> Resul
     {
         bail!("legacy Trino property has no unambiguous equivalent");
     }
-    let sensitive = matching.iter().any(|property| property.sensitive)
-        || matches!(
-            key,
-            "s3.aws-access-key" | "iceberg.rest-catalog.oauth2.scope"
-        );
+    let sensitive = registry.catalog_declaration("iceberg", key).map_or_else(
+        || matching.iter().any(|property| property.sensitive),
+        |entry| entry.sensitive,
+    );
     Ok((key, sensitive))
 }
 
@@ -313,48 +300,25 @@ fn freeze_version(
         })?;
         definition.insert(key.as_str(), value);
     }
-    if proprietary && !definition.contains_key(CATALOG_TYPE) {
-        bail!("NovaRocks Iceberg definitions require literal iceberg.catalog.type=hadoop");
-    }
-    definition
-        .entry(CATALOG_TYPE)
-        .or_insert(IcebergCatalogDefinitionValue::PublicLiteral(
-            "HIVE_METASTORE",
-        ));
-    definition
-        .entry(S3_ENABLED)
-        .or_insert(IcebergCatalogDefinitionValue::PublicLiteral("false"));
-    if matches!(
+    let kind = match definition.get(CATALOG_TYPE) {
+        Some(IcebergCatalogDefinitionValue::PublicLiteral(kind)) => {
+            Some(iceberg::catalog_kind(Some(kind), proprietary)?)
+        }
+        None => Some(iceberg::catalog_kind(None, proprietary)?),
+        _ => None,
+    };
+    let s3_enabled = matches!(
         definition.get(S3_ENABLED),
         Some(IcebergCatalogDefinitionValue::PublicLiteral("true"))
-    ) {
+    );
+    let oauth2 = matches!(
+        definition.get(REST_SECURITY),
+        Some(IcebergCatalogDefinitionValue::PublicLiteral("OAUTH2"))
+    );
+    for (key, value) in iceberg::digest_defaults(kind, s3_enabled, oauth2) {
         definition
-            .entry(S3_PATH_STYLE)
-            .or_insert(IcebergCatalogDefinitionValue::PublicLiteral("false"));
-    }
-    if matches!(
-        definition.get(CATALOG_TYPE),
-        Some(IcebergCatalogDefinitionValue::PublicLiteral("REST"))
-    ) {
-        for (key, value) in [
-            (REST_SECURITY, "NONE"),
-            (REST_SESSION, "NONE"),
-            (REST_VENDING, "false"),
-        ] {
-            definition
-                .entry(key)
-                .or_insert(IcebergCatalogDefinitionValue::PublicLiteral(value));
-        }
-        if matches!(
-            definition.get(REST_SECURITY),
-            Some(IcebergCatalogDefinitionValue::PublicLiteral("OAUTH2"))
-        ) {
-            for key in [OAUTH_REFRESH, OAUTH_EXCHANGE] {
-                definition
-                    .entry(key)
-                    .or_insert(IcebergCatalogDefinitionValue::PublicLiteral("true"));
-            }
-        }
+            .entry(key)
+            .or_insert(IcebergCatalogDefinitionValue::PublicLiteral(value));
     }
     Ok(static_iceberg_catalog_version(&definition, scopes, origins))
 }
@@ -404,40 +368,17 @@ fn definition_value<'a>(
     if property.sensitive {
         return Ok(SensitiveLiteral);
     }
-    let text = property.text.as_str();
-    let canonical = match key {
-        CATALOG_TYPE if proprietary => parse_enum(text, &["HADOOP"])
-            .map_err(|_| anyhow::anyhow!("expected Hadoop catalog type"))?,
-        CATALOG_TYPE => parse_enum(text, &["HIVE_METASTORE", "REST"])
-            .map_err(|_| anyhow::anyhow!("unsupported Trino Iceberg catalog type"))?,
-        REST_SECURITY => parse_enum(text, &["NONE", "OAUTH2"]).unwrap_or(text),
-        REST_SESSION => parse_enum(text, &["NONE"]).unwrap_or(text),
-        REST_VIEW_ENDPOINTS_ENABLED_PROPERTY | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY => {
-            match parse_boolean(text) {
-                Ok(true) => "true",
-                Ok(false) => "false",
-                Err(_) => bail!("requires true or false"),
-            }
-        }
-        S3_ENABLED
-        | REST_VENDING
-        | OAUTH_REFRESH
-        | OAUTH_EXCHANGE
-        | S3_PATH_STYLE
-        | "iceberg.add-files-procedure.enabled" => match parse_boolean(text) {
-            Ok(true) => "true",
-            Ok(false) => "false",
-            Err(_) => text,
-        },
-        _ => text,
-    };
+    let canonical = iceberg::normalize_definition_literal(key, &property.text, proprietary)?;
     Ok(PublicLiteral(canonical))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_iceberg::catalog_config::IcebergCatalogKind;
+    use novarocks_config_value::parse_boolean;
+    use novarocks_iceberg::catalog_config::{
+        IcebergCatalogKind, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    };
     use novarocks_types::ClusterRole;
 
     use crate::deployment_config::RuntimeState;
@@ -891,6 +832,47 @@ mod tests {
             ["中", "中", ""]
         );
         assert_eq!(role.private_ranges(key)[2].start, headers.value.len());
+    }
+
+    #[test]
+    fn configuration_report_and_digest_redact_literal_rest_headers() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let input = |header: &str| {
+            format!(
+                "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=https://rest.example\niceberg.rest-catalog.http-headers=X-Test:{header}\n"
+            )
+        };
+        let before = prepare(root.path(), "a", &input("cfg3g-header-canary-first"), None).unwrap();
+        let after = prepare(
+            root.path(),
+            "b",
+            &input("cfg3g-header-canary-changed"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(before.handle().version(), after.handle().version());
+
+        let role = before
+            .resolve_role_inputs(registry, ClusterRole::Fe, None, |_| {
+                panic!("Literal headers do not resolve environment values")
+            })
+            .unwrap();
+        let key = iceberg::REST_HTTP_HEADERS;
+        assert_eq!(
+            role.for_provider(key).unwrap().value,
+            "X-Test:cfg3g-header-canary-first"
+        );
+        assert!(role.private_ranges(key).is_empty());
+        let report =
+            before.configuration_report(registry, &role, &root.path().join("a.properties"));
+        let row = report
+            .iter()
+            .find(|row| row.property.property == key)
+            .unwrap();
+        assert!(row.sensitive);
+        assert_eq!(row.property.runtime, RuntimeState::Redacted);
+        assert!(!format!("{report:?}").contains("cfg3g-header-canary"));
     }
 
     #[test]

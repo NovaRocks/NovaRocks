@@ -99,6 +99,18 @@ const COORDINATION_GAPS: &[UnavailableProtection] = &[
     WHOLE_QUERY_TOTAL,
 ];
 
+/// Enumerate the protection classes the selected execution host cannot offer.
+pub fn unavailable_protections(
+    host: ExecutionHost,
+    has_node_query_limit: bool,
+) -> &'static [UnavailableProtection] {
+    match (host, has_node_query_limit) {
+        (ExecutionHost::QueryExecution, true) => WHOLE_QUERY_GAPS,
+        (ExecutionHost::QueryExecution, false) => EXECUTION_GAPS_WITHOUT_NODE_LIMIT,
+        (ExecutionHost::Coordination, _) => COORDINATION_GAPS,
+    }
+}
+
 /// Project the validated authority configuration and the optional query quota
 /// the execution host will bind. This function does not install an authority.
 pub fn enforced_protections(
@@ -112,20 +124,20 @@ pub fn enforced_protections(
         enforcement: ProtectionEnforcement::ReserveOutsideGovernedCapacity,
         bytes: authority.headroom_budget_bytes,
     }];
-    let unavailable = match (host, node_query) {
-        (ExecutionHost::QueryExecution, Some(limit)) => {
-            protections.push(EnforcedProtection {
-                scope: ProtectionScope::QueryOnProcess,
-                metered: MeteredMemory::QueryWork,
-                enforcement: ProtectionEnforcement::QueryGrowthCap,
-                bytes: limit.effective_bytes(),
-            });
-            WHOLE_QUERY_GAPS
-        }
-        (ExecutionHost::QueryExecution, None) => EXECUTION_GAPS_WITHOUT_NODE_LIMIT,
-        (ExecutionHost::Coordination, _) => COORDINATION_GAPS,
-    };
-    (protections, unavailable)
+    if host == ExecutionHost::QueryExecution
+        && let Some(limit) = node_query
+    {
+        protections.push(EnforcedProtection {
+            scope: ProtectionScope::QueryOnProcess,
+            metered: MeteredMemory::QueryWork,
+            enforcement: ProtectionEnforcement::QueryGrowthCap,
+            bytes: limit.effective_bytes(),
+        });
+    }
+    (
+        protections,
+        unavailable_protections(host, node_query.is_some()),
+    )
 }
 
 const DEFAULT_QUERY_WORK_SHARE_PPM: NonZeroU32 = NonZeroU32::new(250_000).unwrap();

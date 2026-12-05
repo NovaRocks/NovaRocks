@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::report::{
+    CatalogObservation, CatalogPropertyReport, ReferenceUse, Source, catalog_property_report,
+};
 use crate::deployment_config::{declared, public_declaration};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-#[cfg(test)]
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -260,7 +262,10 @@ pub(crate) fn prepare_role_catalogs(
         let (namespaces, mut lookup) = directory.reference_context();
         prepare_static_catalogs(registry, role, &files, namespaces, &mut lookup)
     };
-    prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))
+    let (prepared, reports) =
+        prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))?;
+    directory.report_mut().catalog_properties = reports;
+    Ok(prepared)
 }
 
 fn visible_catalog_error(
@@ -317,12 +322,13 @@ impl CatalogDeploymentConfig {
                 .clone()
         };
         prepare_static_catalogs(registry, role, &files, &namespaces, &mut lookup_once)
+            .map(|(prepared, _)| prepared)
     }
 }
 
 enum FrozenCatalog {
     Iceberg(PreparedIcebergDeclaration),
-    PausedPaimon(PreparedRoleCatalog),
+    PausedPaimon(PreparedRoleCatalog, Vec<CatalogPropertyReport>),
 }
 
 fn prepare_static_catalogs(
@@ -331,7 +337,7 @@ fn prepare_static_catalogs(
     files: &BTreeMap<ConnectorInstanceId, CatalogFiles>,
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
-) -> Result<PreparedCatalogDeployment> {
+) -> Result<(PreparedCatalogDeployment, Vec<CatalogPropertyReport>)> {
     // Freeze and verify all declaration facts before looking up any role credentials.
     let origin = |name: &ConnectorInstanceId, files: &CatalogFiles| {
         format!(
@@ -349,17 +355,31 @@ fn prepare_static_catalogs(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut prepared = BTreeMap::new();
+    let mut reports = Vec::new();
     for (name, files, catalog) in declarations {
-        let entry = match catalog {
-            FrozenCatalog::Iceberg(definition) => {
-                prepare_role_iceberg(&definition, registry, role, namespaces, lookup)
-                    .with_context(|| origin(name, files))?
-            }
-            FrozenCatalog::PausedPaimon(entry) => entry,
+        let (entry, rows) = match catalog {
+            FrozenCatalog::Iceberg(definition) => prepare_role_iceberg(
+                &definition,
+                registry,
+                role,
+                namespaces,
+                lookup,
+                files.properties(),
+            )
+            .with_context(|| origin(name, files))?,
+            FrozenCatalog::PausedPaimon(entry, rows) => (entry, rows),
         };
+        reports.extend(rows);
         prepared.insert(name.clone(), entry);
     }
-    Ok(PreparedCatalogDeployment::Static(prepared))
+    Ok((PreparedCatalogDeployment::Static(prepared), reports))
+}
+
+pub(super) fn public_catalog_supported(registry: &DeclarationRegistry, connector: &str) -> bool {
+    // The public file shares Trino spelling and is prepared by a shared provider.
+    // Provider-only catalogs have a distinct directory.
+    connector == novarocks_iceberg::catalog_config::declarations::DECLARATIONS.connector
+        && registry.catalog_owner(connector).is_some()
 }
 
 fn freeze_catalog(
@@ -373,10 +393,13 @@ fn freeze_catalog(
         .and_then(|value| std::str::from_utf8(&value.value).ok())
         .ok_or_else(|| anyhow!("requires literal connector.name"))?;
     match connector {
-        "iceberg" => prepare_iceberg_catalog_file(registry, name, files, properties)
-            .map(FrozenCatalog::Iceberg),
+        connector if public_catalog_supported(registry, connector) => {
+            prepare_iceberg_catalog_file(registry, name, files, properties)
+                .map(FrozenCatalog::Iceberg)
+        }
         "paimon" if matches!(files, CatalogFiles::NovaRocks { .. }) => {
-            prepare_paused_paimon(name, properties).map(FrozenCatalog::PausedPaimon)
+            prepare_paused_paimon(registry, name, properties, files.properties())
+                .map(|(entry, rows)| FrozenCatalog::PausedPaimon(entry, rows))
         }
         "paimon" => bail!("Paimon requires a NovaRocks catalog file"),
         _ => bail!("connector.name is not a supported catalog provider"),
@@ -389,7 +412,8 @@ fn prepare_role_iceberg(
     role: ClusterRole,
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
-) -> Result<PreparedRoleCatalog> {
+    file: &Path,
+) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
     let inputs = definition.resolve_with_namespaces(registry, role, namespaces, lookup)?;
     let (catalog, storage) = match inputs.kind() {
         IcebergCatalogKind::Rest => {
@@ -412,33 +436,65 @@ fn prepare_role_iceberg(
             (RoleIcebergCatalog::Hadoop(catalog), storage)
         }
     };
-    Ok(PreparedRoleCatalog::Iceberg(Box::new(
-        PreparedRoleIcebergCatalog {
+    let reports = definition.configuration_report(registry, &inputs, file);
+    Ok((
+        PreparedRoleCatalog::Iceberg(Box::new(PreparedRoleIcebergCatalog {
             handle: inputs.handle().clone(),
             catalog,
             storage,
             parquet_use_column_index: inputs.parquet_use_column_index()?,
-        },
-    )))
+        })),
+        reports,
+    ))
 }
 
 fn prepare_paused_paimon(
+    registry: &DeclarationRegistry,
     name: ConnectorInstanceId,
     mut properties: BTreeMap<String, RawProperty>,
-) -> Result<PreparedRoleCatalog> {
+    file: &Path,
+) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
     properties.remove("connector.name");
+    let mut reports = Vec::new();
     let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.paimon", 1);
     fact.sequence(properties.len());
     for (key, property) in &properties {
         let value = std::str::from_utf8(&property.value)
             .map_err(|_| anyhow!("Paimon property {key} requires valid text"))?;
-        if !matches!(key.as_str(), "paimon.catalog.type" | "warehouse") {
+        if registry.catalog_declaration("paimon", key).is_none() {
             bail!("Unsupported paused Paimon property {key}");
         }
         fact.text(key);
         // The paused provider retains its declaration for projection. It does
         // not resolve local warehouse references or obtain data credentials.
         let references = References::scan(value);
+        let shape = match references.shape() {
+            super::references::ReferenceShape::Literal => ReferenceUse::Literal,
+            super::references::ReferenceShape::Whole => ReferenceUse::Whole,
+            super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
+        };
+        let sensitive = shape != ReferenceUse::Literal;
+        reports.push(catalog_property_report(
+            registry,
+            CatalogObservation {
+                catalog: name.as_str(),
+                connector: "paimon",
+                key,
+                source: Source {
+                    purpose: FilePurpose::Catalog,
+                    path: file.to_owned(),
+                    key: Some(key.clone()),
+                    line: Some(property.line),
+                },
+                runtime: if sensitive {
+                    RuntimeState::Redacted
+                } else {
+                    RuntimeState::Effective(value.to_owned())
+                },
+                reference: Some(shape),
+                sensitive,
+            },
+        ));
         let segments = references.segments().collect::<Vec<_>>();
         fact.sequence(segments.len());
         for segment in segments {
@@ -464,12 +520,17 @@ fn prepare_paused_paimon(
             .get(key)
             .and_then(|item| std::str::from_utf8(&item.value).ok())
     };
-    let configuration =
-        prepare_paused_paimon_deployment(text("paimon.catalog.type"), text("warehouse"))?;
-    Ok(PreparedRoleCatalog::PausedPaimon {
-        handle,
-        configuration,
-    })
+    let configuration = prepare_paused_paimon_deployment(
+        text(novarocks_paimon::role_binding::PAIMON_CATALOG_TYPE_KEY),
+        text(novarocks_paimon::role_binding::PAIMON_WAREHOUSE_KEY),
+    )?;
+    Ok((
+        PreparedRoleCatalog::PausedPaimon {
+            handle,
+            configuration,
+        },
+        reports,
+    ))
 }
 
 #[cfg(test)]

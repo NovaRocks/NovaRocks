@@ -19,6 +19,7 @@
 use crate::suite_manifest::{EnvInputKind, SuiteManifest};
 use crate::types::{SqlCase, SqlStep, SuiteConfig};
 use anyhow::{Context, Result};
+use novarocks_cluster_harness::role_template_digest;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -71,11 +72,76 @@ pub(crate) fn environment(manifest: &SuiteManifest) -> Result<Value> {
     Ok(serde_json::to_value(env)?)
 }
 
+fn capture_environment_references(
+    reference: &regex::bytes::Regex,
+    text: &[u8],
+    environment: &mut BTreeMap<String, String>,
+) {
+    for capture in reference.captures_iter(text) {
+        let name = std::str::from_utf8(&capture[1]).expect("ASCII environment reference");
+        let state = if std::env::var_os(name).is_some() {
+            "set"
+        } else {
+            "unset"
+        };
+        environment.insert(name.to_owned(), state.to_owned());
+    }
+}
+
+fn capture_template_environment(
+    root: &Path,
+    reference: &regex::bytes::Regex,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory)
+            .with_context(|| format!("read role template {}", directory.display()))?
+        {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                directories.push(path);
+            } else {
+                anyhow::ensure!(
+                    kind.is_file(),
+                    "invalid role template input {}",
+                    path.display()
+                );
+                capture_environment_references(reference, &fs::read(&path)?, environment);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InputKind {
+    File,
+    RoleTemplate,
+}
+
+impl InputKind {
+    fn hash(self, path: &Path) -> Result<String> {
+        match self {
+            Self::File => hash_file(path),
+            Self::RoleTemplate => role_template_digest(path),
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct TrackedInput {
+    kind: InputKind,
+    sha256: String,
+}
+
 pub(crate) struct ResultsWriter {
     path: PathBuf,
     file: Mutex<File>,
     error: Mutex<Option<String>>,
-    input_files: Mutex<BTreeMap<PathBuf, String>>,
+    inputs: Mutex<BTreeMap<PathBuf, TrackedInput>>,
     batch: AtomicU64,
 }
 impl ResultsWriter {
@@ -113,7 +179,7 @@ impl ResultsWriter {
             path,
             file: Mutex::new(file),
             error: Mutex::new(None),
-            input_files: Mutex::new(BTreeMap::new()),
+            inputs: Mutex::new(BTreeMap::new()),
             batch: AtomicU64::new(0),
         }))
     }
@@ -128,30 +194,20 @@ impl ResultsWriter {
         root: &Path,
         config: &crate::types::RunnerConfig,
     ) -> Result<PathBuf> {
-        let mut files = BTreeMap::new();
-        if let Some(path) = &config.path {
-            files.insert("runner", path.clone());
-        }
-        if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
-            files.insert("harness", crate::cluster::resolve_cluster_settings(root)?);
-        }
         let mut source_hashes = BTreeMap::new();
         let mut env = BTreeMap::new();
-        let reference = regex::Regex::new(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")?;
-        for (role, path) in &files {
-            source_hashes.insert(*role, self.track_file(path)?);
-            for capture in reference.captures_iter(&fs::read_to_string(path)?) {
-                let name = &capture[1];
-                env.insert(
-                    name.to_owned(),
-                    if std::env::var_os(name).is_some() {
-                        "set"
-                    } else {
-                        "unset"
-                    }
-                    .to_owned(),
-                );
-            }
+        let reference = regex::bytes::Regex::new(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")?;
+        if let Some(path) = &config.path {
+            source_hashes.insert("runner", self.track_file(path)?);
+            capture_environment_references(&reference, &fs::read(path)?, &mut env);
+        }
+        if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
+            let template = crate::cluster::resolve_role_template(root)?;
+            source_hashes.insert(
+                "harness",
+                self.track_input(&template, InputKind::RoleTemplate)?,
+            );
+            capture_template_environment(&template, &reference, &mut env)?;
         }
         for name in [
             "NOVAROCKS_SQL_TEST_HOST",
@@ -221,25 +277,37 @@ impl ResultsWriter {
         Ok(path)
     }
     pub fn track_file(&self, path: &Path) -> Result<String> {
-        let digest = hash_file(path)?;
-        let mut inputs = self.input_files.lock().unwrap();
+        self.track_input(path, InputKind::File)
+    }
+
+    fn track_input(&self, path: &Path, kind: InputKind) -> Result<String> {
+        let sha256 = kind.hash(path)?;
+        let mut inputs = self.inputs.lock().unwrap();
         if let Some(previous) = inputs.get(path) {
             anyhow::ensure!(
-                *previous == digest,
+                previous.kind == kind && previous.sha256 == sha256,
                 "execution input {} changed before launch",
                 path.display()
             );
         } else {
-            inputs.insert(path.to_path_buf(), digest.clone());
+            inputs.insert(
+                path.to_path_buf(),
+                TrackedInput {
+                    kind,
+                    sha256: sha256.clone(),
+                },
+            );
         }
-        Ok(digest)
+        Ok(sha256)
     }
+
     fn inputs_stable(&self) -> bool {
-        self.input_files
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(path, digest)| hash_file(path).is_ok_and(|value| value == *digest))
+        self.inputs.lock().unwrap().iter().all(|(path, tracked)| {
+            tracked
+                .kind
+                .hash(path)
+                .is_ok_and(|value| value == tracked.sha256)
+        })
     }
     pub fn select_batch(&self, batch: u64) {
         self.batch.store(batch, Ordering::Relaxed);
@@ -2283,6 +2351,56 @@ mod lifecycle_tests {
         fs::write(source, "password=changed").unwrap();
         assert!(!writer.inputs_stable());
     }
+    #[test]
+    fn effective_configuration_binds_the_role_template_tree_and_its_references() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let writer = ResultsWriter::create(root, root.join("results.jsonl").to_str()).unwrap();
+        let corpus = root.join("tests/sql/correctness");
+        fs::create_dir_all(&corpus).unwrap();
+        fs::write(
+            corpus.join("corpus.toml"),
+            "[session]\ntime_zone = \"UTC\"\n",
+        )
+        .unwrap();
+        let template = root.join("tools/ci/fixtures/system-scenarios-base");
+        fs::create_dir_all(template.join("fe")).unwrap();
+        fs::create_dir_all(template.join("be/catalog")).unwrap();
+        fs::write(template.join("fe/config.properties"), "coordinator=true").unwrap();
+        fs::write(template.join("be/config.properties"), "coordinator=false").unwrap();
+        let environment_name = format!("NOVAROCKS_ABSENT_{}", now());
+        let catalog_path = template.join("be/catalog/lake.properties");
+        let catalog_text = format!("s3.aws-secret-key=${{ENV:{environment_name}}}");
+        fs::write(&catalog_path, &catalog_text).unwrap();
+        let cli = crate::Cli::try_parse_from([
+            "sql-test",
+            "--suite",
+            "optimizer",
+            "--cluster-mode",
+            "cross-process",
+        ])
+        .unwrap();
+        let config = crate::types::RunnerConfig::default();
+        let snapshot = writer.capture_configuration(&cli, root, &config).unwrap();
+        let facts: Value = serde_json::from_str(&fs::read_to_string(snapshot).unwrap()).unwrap();
+
+        assert_eq!(
+            facts["source_hashes"]["harness"],
+            role_template_digest(&template).unwrap()
+        );
+        assert_eq!(facts["environment"][environment_name], "unset");
+        assert!(writer.inputs_stable());
+
+        fs::write(&catalog_path, "changed").unwrap();
+        assert!(!writer.inputs_stable());
+        fs::write(&catalog_path, catalog_text).unwrap();
+        assert!(writer.inputs_stable());
+
+        fs::create_dir(template.join("fe/catalog")).unwrap();
+        assert!(!writer.inputs_stable());
+    }
+
     #[test]
     fn declared_environment_distinguishes_unset_and_empty_without_mutating_process_env() {
         let mut m = SuiteManifest::default();

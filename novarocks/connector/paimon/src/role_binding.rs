@@ -18,11 +18,51 @@
 //! Registered Paimon roles with explicitly suspended capabilities.
 use crate::{PROVIDER_ID, definition::paimon_contract_definition};
 use futures::future::BoxFuture;
+use novarocks_config_declaration::{
+    CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy, Recovery,
+    ValueSyntax,
+};
 use novarocks_spi::connector::*;
 use std::sync::Arc;
-const PAIMON_CATALOG_TYPE_KEY: &str = "paimon.catalog.type";
-const PAIMON_WAREHOUSE_KEY: &str = "warehouse";
+pub const PAIMON_CATALOG_TYPE_KEY: &str = "paimon.catalog.type";
+pub const PAIMON_WAREHOUSE_KEY: &str = "warehouse";
 const PAIMON_FILESYSTEM_BINDING: &str = "filesystem";
+
+const COMPONENT: Component = Component {
+    name: env!("CARGO_PKG_NAME"),
+    issue: None,
+};
+const SUSPENSION_RECOVERY: Recovery = Recovery(
+    "Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204)",
+);
+
+/// These properties describe the retained filesystem catalog projection.
+pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
+    connector: PROVIDER_ID,
+    owner: COMPONENT,
+    properties: &[
+        CatalogPropertyDeclaration {
+            key: PAIMON_CATALOG_TYPE_KEY,
+            catalog_kinds: &[PAIMON_FILESYSTEM_BINDING],
+            policy: Policy::Supported(ValueSyntax::Enum(&[PAIMON_FILESYSTEM_BINDING])),
+            default: DefaultPolicy::Required,
+            sensitive: false,
+            owner: COMPONENT,
+            recovery: Some(SUSPENSION_RECOVERY),
+            description: "File-system catalog projection while execution is suspended",
+        },
+        CatalogPropertyDeclaration {
+            key: PAIMON_WAREHOUSE_KEY,
+            catalog_kinds: &[PAIMON_FILESYSTEM_BINDING],
+            policy: Policy::Supported(ValueSyntax::NonEmptyText),
+            default: DefaultPolicy::Required,
+            sensitive: false,
+            owner: COMPONENT,
+            recovery: Some(SUSPENSION_RECOVERY),
+            description: "Warehouse declaration retained for catalog projection",
+        },
+    ],
+};
 
 /// Shared refusal for catalog operations and BE execution binding.
 // Design: ADR-0200 (docs/adr/ADR-0200-upstream-iceberg-backports-and-provider-suspension.md)

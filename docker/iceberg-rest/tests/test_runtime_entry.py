@@ -301,8 +301,9 @@ class RendererTests(RendererCase):
 
     def test_attach_operation_can_exceed_lock_wait_without_shortening_outer_budget(self):
         now = [100.0]
-        def pending(base):
-            self.assertEqual(self.backend.operation_deadline, 190.0)
+        def pending(base, *, deadline):
+            self.assertEqual(deadline, 190.0)
+            self.assertEqual(self.backend.operation_deadline, deadline)
             now[0] += 3.0
             return []
         with mock.patch.object(entry.time, 'monotonic', side_effect=lambda: now[0]), \
@@ -335,8 +336,9 @@ class RendererTests(RendererCase):
                 self.bind()
                 self.assertTrue(publication.read(self.entry)['ready'])
                 self.backend.operation_deadline = outer
-                def healthy(snapshot):
-                    self.assertEqual(self.backend.operation_deadline, 190.0 if outer is None else outer)
+                def healthy(snapshot, *, deadline):
+                    self.assertEqual(deadline, 190.0 if outer is None else outer)
+                    self.assertEqual(self.backend.operation_deadline, deadline)
                     now[0] = health_end
                     return []
                 with mock.patch.object(entry.time, 'monotonic', side_effect=lambda: now[0]), \
@@ -586,9 +588,10 @@ class InheritedAttachBudgetTests(RendererCase):
         def verified(config):
             config['fixture_inputs'].update(lock_sha256=bom()['lock_sha256'], verified=True)
             return bom()
-        def healthy(snapshot):
+        def healthy(snapshot, *, deadline):
             if expected_deadline is not None:
-                self.assertEqual(self.backend.operation_deadline, expected_deadline)
+                self.assertEqual(deadline, expected_deadline)
+            self.assertEqual(self.backend.operation_deadline, deadline)
             now[0] += health_seconds
             return []
         stdout, stderr = io.StringIO(), io.StringIO()

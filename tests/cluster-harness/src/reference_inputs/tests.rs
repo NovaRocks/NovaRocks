@@ -103,6 +103,36 @@ fn image_only_does_not_request_driver_and_empty_inputs_never_spawn() {
 }
 
 #[test]
+fn role_directories_are_bound_from_the_builder_result() {
+    let script = r#"mkdir "$PWD/fe" "$PWD/be"
+printf '{"derived_directories":{"trino-helm-directories":{"frontend":"%s/fe","backend":"%s/be","chart":"example.tgz","chart_sha256":"chart-digest","helm_image_id":"sha256:helm","helm_version":"helm-version","rendered_sha256":"render-digest"}}}' "$PWD" "$PWD" > "$4""#;
+    let needed = BTreeSet::from([ReferenceInput::TrinoHelmDirectories]);
+    let (directory, resolved) = check(script, needed.clone());
+    let resolved = resolved.unwrap();
+    assert_eq!(resolved.subset(&needed), resolved);
+    assert_eq!(
+        resolved.subset(&BTreeSet::new()),
+        ResolvedReference::default()
+    );
+    let roles = resolved.trino_helm_directories.unwrap();
+    assert_eq!(
+        roles.frontend,
+        directory.path().join("fe").canonicalize().unwrap()
+    );
+    assert_eq!(
+        roles.backend,
+        directory.path().join("be").canonicalize().unwrap()
+    );
+    assert_eq!(roles.chart_sha256, "chart-digest");
+    assert_eq!(roles.helm_image_id, "sha256:helm");
+    assert_eq!(roles.rendered_sha256, "render-digest");
+    assert_eq!(
+        fs::read_to_string(directory.path().join("calls")).unwrap(),
+        "directory:trino-helm-directories\n"
+    );
+}
+
+#[test]
 fn nonzero_and_missing_result_preserve_original_command_and_both_channels() {
     for script in [
         "printf diagnostic; printf failure >&2; exit 7",

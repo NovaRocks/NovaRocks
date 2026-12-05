@@ -34,7 +34,7 @@ internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHAR
 ```
 
 环境名使用 `[a-z0-9][_a-z0-9]*`。NovaRocks 对带版本前缀的完整环境名做 SHA-256，
-以 `env1.` 和小写无填充 Base32 形成 部署域。该域供 JWT、密钥派生和成员描述符使用。
+以 `env1.` 和小写无填充 Base32 形成部署域。该域供 JWT、密钥派生和成员描述符使用。
 原始环境名保留在 FE 的节点信息中。FE SQLite 的 `novarocks.state-store.cluster-id`
 单独标识本地库。
 
@@ -109,7 +109,7 @@ TLS，不能通过给 plaintext RPC 补 private request MAC 来替代。
 
 ### automatic TLS
 
-automatic mode 从同一 部署域与 shared secret 派生 deployment-wide Ed25519 identity，
+automatic mode 从同一部署域与 shared secret 派生 deployment-wide Ed25519 identity，
 并为每个 role 的精确 advertised reference host 生成自己的 self-signed server leaf。
 同一个 BE 的 Data 与 Control listener 共用该 TLS 材料，证书按准确 reference host 验证，
 两个端口独立：
@@ -142,16 +142,15 @@ TLS 相对路径以各角色的配置目录为基准。
 每个 role 可有不同 server leaf/key，但各 role 的 roots 必须让对端的 exact reference-host
 SAN 通过验证。同一 BE 的 Data 与 Control 共用 server chain/key，并要求两个 advertised
 endpoint 的 reference host 相同；SAN 身份比较与端口无关，端口映射仍须分别正确。
-PEM certificate CN 不必等于 部署域；JWT 仍负责 deployment caller
+PEM certificate CN 不必等于部署域；JWT 仍负责 deployment caller
 authentication。使用受保护 mount 与正确 file permissions 是 operator 的责任。
 
 automatic 与 PEM 都固定为 TLS 1.3 和 `h2`：无 TLS 1.2、h2c、0-RTT、session resumption、mTLS 或
 client certificate；每条新连接验证 server certificate，每个 RPC 仍独立携带和验证 JWT。
 
-## 安装、迁移与轮换 runbook
+## 安装、迁移与轮换
 
-首次为一个已有 deployment 启用 NWT-3 时，不能逐节点混用旧的无认证模式与内部通信认证：新配置在
-启动前必须已经存在于所有 role。推荐维护窗口流程：
+在维护窗口内为整组 FE 和 BE 部署一致的身份材料与传输模式。
 
 1. 选定 `node.environment`，生成部署独享的 shared secret，并安全分发给每台 FE/BE。
 2. 更新所有角色目录。可信网络可使用 `h2c`，需要 TLS 时整组选择 `automatic` 或 `pem`。
@@ -159,8 +158,7 @@ client certificate；每条新连接验证 server certificate，每个 RPC 仍�
    两条 NAT 映射和防火墙路径均可达。若使用 TLS，所有 FE/BE peer endpoint 都必须采用精确
    IP/DNS reference；automatic 必须能生成该 SAN，PEM 的 explicit roots 必须验证它。
 4. 停止所有 FE/BE 角色进程，替换配置和受保护的 secret/PEM material，然后启动全部 BE，最后启动 FE。
-5. 检查每个 role 的 `rpc_trust_ready` startup log（可出现 deployment id、transport mode，绝不能
-   出现 secret 或 token），通过 FE 主 HTTP 端口携带 `X-Trino-User` 访问 `GET /v1/frontend/backends`，核对 `identity_verified`、`eligible`，再执行一条真实分布式查询。
+5. 可在启动前运行 `--print-config --format json`，核对角色的 `node.environment`、传输模式和脱敏后的共享秘密行。启动后通过 FE 主 HTTP 端口携带 `X-Trino-User` 访问 `GET /v1/frontend/backends`，检查 `identity_verified`、`eligible`，再执行分布式查询。
 
 secret、环境名、transport mode 或 PEM material 的变更都是 **restart-only**。当前版本没有
 secret/certificate hot reload、old/new secret overlap、rolling upgrade 或 per-node transport revocation。轮换时
@@ -173,7 +171,7 @@ secret/certificate hot reload、old/new secret overlap、rolling upgrade 或 per
 | 症状 | 检查与处理 |
 | --- | --- |
 | startup 在 bind 前拒绝 RPC trust | 核对 `node.environment` 和共享材料的配置来源、格式与可用性。 |
-| all-in-one preflight mismatch | FE/BE 的 部署域、展开后的 secret bytes 和 transport mode 必须一致；修复两份 config 后整体重启。 |
+| all-in-one preflight mismatch | FE/BE 的部署域、展开后的 secret bytes 和 transport mode 必须一致；修复两份 config 后整体重启。 |
 | `Unauthenticated` RPC | 检查所有 role 是否使用同一 deployment secret、时钟是否合理、没有重复/格式错误 authorization metadata；不要以 subject 做 membership 或 authorization 判断。 |
 | automatic TLS handshake failure | 检查 advertise/peer endpoint 不是 wildcard，IP/DNS reference 与 automatic SAN 精确匹配，且所有 role 都为 `automatic`。 |
 | PEM TLS handshake failure | 检查 cert/key match、chain、显式 roots、serverAuth EKU、有效期与 exact IP/DNS SAN；不要依赖系统 roots 或 CN fallback。 |
@@ -181,4 +179,4 @@ secret/certificate hot reload、old/new secret overlap、rolling upgrade 或 per
 | 启动拒绝 RPC 文件描述符基线 | 在启动环境配置 BE soft FD limit ≥1024、FE ≥2048；查询不会提高或预留限制。 |
 | 想立即拒绝已移除/泄露的节点 | Backend drain/终止只改变 future admission。轮换 deployment secret 并 homogeneous restart 才是当前完整 transport-trust revoke。 |
 
-NWT-3 只保护 GRPC surface。FE 本机 SQL 和主 HTTP 各自执行部署入口的访问策略。见[分布式部署](distributed.md)。
+内部 JWT 和 TLS 作用于 gRPC。FE 本机 SQL 和主 HTTP 各自执行部署入口的访问策略。见[分布式部署](distributed.md)。

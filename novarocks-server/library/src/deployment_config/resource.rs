@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_memory::protection::{self, ExecutionHost, MeteredMemory, ProtectionEnforcement};
+use novarocks_types::ClusterRole;
+
 pub use novarocks_config_declaration::{
     ConstraintKind, ProtectionMetric, ProtectionMode, ProtectionRequest, ProtectionScope,
 };
@@ -67,20 +70,6 @@ impl ProtectionKey {
             Self::HeapHeadroom => ProtectionMode::All,
         }
     }
-
-    pub(crate) fn recovery(self) -> &'static str {
-        match self {
-            Self::QueryUserMemory | Self::QueryTotalMemory => {
-                "Provide an enforced whole-query limit with the requested accounting and execution mode"
-            }
-            Self::NodeQueryMemory => {
-                "Provide a per-node query limit and its governed capacity for this key"
-            }
-            Self::HeapHeadroom => {
-                "Provide a reserve for untracked allocation and an applicable capacity basis"
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,28 +79,6 @@ pub struct ProtectionConstraint {
     pub mode: ProtectionMode,
     pub kind: ConstraintKind,
     pub bytes: u64,
-}
-
-impl ProtectionConstraint {
-    /// An owner with an equivalent counting model can use this comparison.
-    pub fn compare(self, requirement: Self) -> ProtectionStatus {
-        if self.scope != requirement.scope
-            || self.metric != requirement.metric
-            || self.kind != requirement.kind
-            || (self.mode != requirement.mode && self.mode != ProtectionMode::All)
-        {
-            return ProtectionStatus::Incomparable;
-        }
-        let meets = match self.kind {
-            ConstraintKind::MaximumUse => self.bytes <= requirement.bytes,
-            ConstraintKind::MinimumReserve => self.bytes >= requirement.bytes,
-        };
-        if meets {
-            ProtectionStatus::Satisfied
-        } else {
-            ProtectionStatus::Insufficient
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,4 +108,57 @@ pub struct ProtectionReport {
     pub percentage_basis: Option<CapacityBasis>,
     pub percentage: Option<String>,
     pub redacted: bool,
+}
+
+pub(super) fn default_host_gap(
+    role: ClusterRole,
+    request: ProtectionRequest,
+) -> Option<&'static str> {
+    let host = match role {
+        ClusterRole::Fe => ExecutionHost::Coordination,
+        ClusterRole::Be => ExecutionHost::QueryExecution,
+    };
+    protection::unavailable_protections(host, role == ClusterRole::Be)
+        .iter()
+        .find(|gap| {
+            protection_request(
+                gap.scope,
+                gap.metered,
+                ProtectionEnforcement::QueryGrowthCap,
+            ) == request
+        })
+        .map(|gap| gap.recovery)
+}
+
+pub(crate) fn protection_request(
+    scope: protection::ProtectionScope,
+    metered: MeteredMemory,
+    enforcement: ProtectionEnforcement,
+) -> ProtectionRequest {
+    let scope = match scope {
+        protection::ProtectionScope::Process | protection::ProtectionScope::QueryOnProcess => {
+            ProtectionScope::PerNode
+        }
+        protection::ProtectionScope::QueryAcrossProcesses => ProtectionScope::WholeQuery,
+    };
+    let metric = match metered {
+        MeteredMemory::UntrackedHeadroom => ProtectionMetric::UntrackedMemoryReserve,
+        MeteredMemory::QueryWork => ProtectionMetric::UserMemory,
+        MeteredMemory::QueryWorkAndRevocable => ProtectionMetric::TotalMemory,
+    };
+    let (mode, kind) = match enforcement {
+        ProtectionEnforcement::ReserveOutsideGovernedCapacity => {
+            (ProtectionMode::All, ConstraintKind::MinimumReserve)
+        }
+        ProtectionEnforcement::QueryGrowthCap => (
+            ProtectionMode::NonTaskRetryWithoutOvercommit,
+            ConstraintKind::MaximumUse,
+        ),
+    };
+    ProtectionRequest {
+        scope,
+        metric,
+        mode,
+        kind,
+    }
 }

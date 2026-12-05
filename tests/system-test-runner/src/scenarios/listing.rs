@@ -26,6 +26,7 @@ use novarocks_cluster_harness::listing_rest::{
     ListingMode, ListingRestFixture, MEMBERS, NAMESPACES, OBJECT_STORE_LIST_BODY_BYTES,
 };
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -80,25 +81,7 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     let roles = evidence["semantics"]["roles"]
         .as_array()
         .context("missing effective listing role configurations")?;
-    let value_at = |role: &serde_json::Value, path: &[&str]| -> Result<i64> {
-        let mut value = &role["effective_config"];
-        for key in path {
-            ensure!(
-                value["type"] == "table",
-                "missing listing config table before {}",
-                path.join(".")
-            );
-            value = &value["value"][*key];
-        }
-        ensure!(
-            value["type"] == "integer",
-            "listing config {} is not an integer",
-            path.join(".")
-        );
-        value["value"]
-            .as_i64()
-            .context("listing config integer is not represented")
-    };
+    use crate::scenario::effective_unsigned;
     let frontend = roles
         .iter()
         .filter(|role| role["role"] == "fe")
@@ -108,13 +91,9 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
         "listing requires one effective FE config"
     );
     ensure!(
-        value_at(
+        effective_unsigned(
             frontend[0],
-            &[
-                "runtime",
-                "frontend_workload",
-                "client_result_all_objects_bytes"
-            ]
+            "novarocks.runtime.frontend-workload.client-result-all-objects-bytes"
         )? == 201326592,
         "listing FE must retain the declared 192 MiB Client budget"
     );
@@ -128,9 +107,12 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     );
     for backend in backends {
         ensure!(
-            value_at(backend, &["runtime", "result_retained_bytes_per_root"])? == 268435456
-                && value_at(backend, &["runtime", "result_retained_bytes_per_process"])?
-                    == 4294967296,
+            effective_unsigned(backend, "novarocks.runtime.result-retained-bytes-per-root")?
+                == 268435456
+                && effective_unsigned(
+                    backend,
+                    "novarocks.runtime.result-retained-bytes-per-process"
+                )? == 4294967296,
             "listing BE must retain the declared 256 MiB Root and 4 GiB process budgets"
         );
     }
@@ -154,10 +136,23 @@ fn listing_fixture_launch_config() -> ScenarioLaunchConfig {
 
 fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
     let mut config = listing_fixture_launch_config();
-    config.config_overlay.fe =
-        Some("[runtime.frontend_workload]\nclient_result_all_objects_bytes = 201326592\n".into());
-    config.config_overlay.be = Some(
-        "[runtime]\nresult_retained_bytes_per_root = 268435456\nresult_retained_bytes_per_process = 4294967296\n".into(),
+    config.config_overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.frontend-workload.client-result-all-objects-bytes",
+        "201326592",
+    );
+    config.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.result-retained-bytes-per-root",
+        "268435456",
+    );
+    config.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.result-retained-bytes-per-process",
+        "4294967296",
     );
     config
 }
@@ -685,12 +680,12 @@ impl Scenario for CatalogListingCancellation {
         let mut config = listing_snapshot_launch_config();
         // One synchronous SQL worker serializes view-row queries before the eight
         // actors can reach the catalog generation's listing admission.
-        config
-            .config_overlay
-            .fe
-            .as_mut()
-            .context("listing cancellation requires the FE fixture overlay")?
-            .push_str("\n[runtime]\nquery_blocking_worker_threads = 8\n");
+        config.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.query-blocking-worker-threads",
+            "8",
+        );
         self.fixtures.launch(
             root,
             config,
@@ -1165,23 +1160,31 @@ mod snapshot_configuration_tests {
         let root = tempfile::tempdir().unwrap();
         let scenario = CatalogListingCancellation::default();
         let launch = scenario.launch_config(root.path()).unwrap();
-        let fe: toml::Value = toml::from_str(launch.config_overlay.fe.as_ref().unwrap()).unwrap();
-        let be: toml::Value = toml::from_str(launch.config_overlay.be.as_ref().unwrap()).unwrap();
-        assert_eq!(
-            fe["runtime"]["frontend_workload"]["client_result_all_objects_bytes"].as_integer(),
-            Some(201326592)
+        let fe = crate::scenario::override_values(
+            &launch.config_overlay,
+            RoleTarget::Fe,
+            RoleFile::Sidecar,
+        );
+        let be = crate::scenario::override_values(
+            &launch.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
         );
         assert_eq!(
-            fe["runtime"]["query_blocking_worker_threads"].as_integer(),
-            Some(8)
+            fe["novarocks.runtime.frontend-workload.client-result-all-objects-bytes"],
+            Some("201326592")
         );
         assert_eq!(
-            be["runtime"]["result_retained_bytes_per_root"].as_integer(),
-            Some(268435456)
+            fe["novarocks.runtime.query-blocking-worker-threads"],
+            Some("8")
         );
         assert_eq!(
-            be["runtime"]["result_retained_bytes_per_process"].as_integer(),
-            Some(4294967296)
+            be["novarocks.runtime.result-retained-bytes-per-root"],
+            Some("268435456")
+        );
+        assert_eq!(
+            be["novarocks.runtime.result-retained-bytes-per-process"],
+            Some("4294967296")
         );
         scenario.teardown().unwrap();
     }

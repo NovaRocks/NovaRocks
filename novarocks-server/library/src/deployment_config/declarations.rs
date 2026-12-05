@@ -20,8 +20,8 @@ use std::fmt;
 use std::sync::OnceLock;
 
 pub use novarocks_config_declaration::{
-    Component, DeclarationSet, DefaultPolicy, FilePurpose, Impact, Policy, PropertyDeclaration,
-    Recovery, Role, Roles, ValueSyntax,
+    CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DeclarationSet, DefaultPolicy,
+    FilePurpose, Impact, Policy, PropertyDeclaration, Recovery, Role, Roles, ValueSyntax,
 };
 use novarocks_types::ClusterRole;
 use serde::{Deserialize, Deserializer};
@@ -251,6 +251,7 @@ impl Inventory {
 pub struct DeclarationRegistry {
     pub(super) upstream: &'static Inventory,
     declarations: BTreeMap<FilePurpose, BTreeMap<&'static str, &'static PropertyDeclaration>>,
+    catalog_sets: BTreeMap<&'static str, CatalogDeclarationSet>,
 }
 
 impl DeclarationRegistry {
@@ -263,7 +264,14 @@ impl DeclarationRegistry {
                     .get_or_init(Inventory::load)
                     .as_ref()
                     .map_err(|error| *error)?;
-                Self::compose(upstream, &[DECLARATIONS])
+                Self::compose(
+                    upstream,
+                    &[DECLARATIONS],
+                    &[
+                        novarocks_iceberg::catalog_config::declarations::DECLARATIONS,
+                        novarocks_paimon::role_binding::DECLARATIONS,
+                    ],
+                )
             })
             .as_ref()
             .map_err(|error| *error)
@@ -272,6 +280,7 @@ impl DeclarationRegistry {
     fn compose(
         upstream: &'static Inventory,
         sets: &[DeclarationSet],
+        catalogs: &[CatalogDeclarationSet],
     ) -> Result<Self, RegistryError> {
         let mut declarations = BTreeMap::<_, BTreeMap<_, _>>::new();
         for declaration in sets.iter().flat_map(|set| set.properties) {
@@ -304,9 +313,44 @@ impl DeclarationRegistry {
                 return Err(RegistryError::DuplicateDeclaration(declaration.key));
             }
         }
+        let mut catalog_sets = BTreeMap::new();
+        for catalog in catalogs {
+            let mut keys = std::collections::BTreeSet::new();
+            if catalog.connector.is_empty() || catalog.owner.name.is_empty() {
+                return Err(RegistryError::InvalidDeclaration(catalog.connector));
+            }
+            for entry in catalog.properties {
+                if !keys.insert(entry.key) {
+                    return Err(RegistryError::DuplicateDeclaration(entry.key));
+                }
+                let sensitive_upstream = upstream.keys_for(Domain::Catalog, entry.key).any(|key| {
+                    key.kind == KeyKind::Canonical
+                        && key.sensitive
+                        && (key.profiles.is_empty()
+                            || key.profiles.iter().any(|profile| {
+                                profile
+                                    .strip_prefix(catalog.connector)
+                                    .is_some_and(|suffix| suffix.starts_with('-'))
+                            }))
+                });
+                if entry.key.is_empty()
+                    || entry.owner.name.is_empty()
+                    || !entry.policy.is_valid()
+                    || (entry.policy.needs_recovery()
+                        && entry.recovery.is_none_or(|recovery| recovery.0.is_empty()))
+                    || (sensitive_upstream && !entry.sensitive)
+                {
+                    return Err(RegistryError::InvalidDeclaration(entry.key));
+                }
+            }
+            if catalog_sets.insert(catalog.connector, *catalog).is_some() {
+                return Err(RegistryError::DuplicateDeclaration(catalog.connector));
+            }
+        }
         Ok(Self {
             upstream,
             declarations,
+            catalog_sets,
         })
     }
 
@@ -319,6 +363,28 @@ impl DeclarationRegistry {
             .get(&purpose)?
             .get(key)
             .map(|declaration| **declaration)
+    }
+
+    pub(super) fn catalog_owner(&self, connector: &str) -> Option<Component> {
+        self.catalog_sets
+            .get(connector)
+            .map(|catalog| catalog.owner)
+    }
+
+    pub(super) fn catalog_declarations(&self) -> impl Iterator<Item = &CatalogDeclarationSet> {
+        self.catalog_sets.values()
+    }
+
+    pub(super) fn catalog_declaration(
+        &self,
+        connector: &str,
+        key: &str,
+    ) -> Option<&'static CatalogPropertyDeclaration> {
+        self.catalog_sets
+            .get(connector)?
+            .properties
+            .iter()
+            .find(|entry| entry.key == key)
     }
 
     pub(super) fn public_declaration(&self, key: &str) -> Option<PropertyDeclaration> {
@@ -867,7 +933,7 @@ mod binding_tests {
     #[test]
     fn verifies_every_server_declaration_and_rejects_duplicate_and_invalid_contributions() {
         let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
-        let duplicate = DeclarationRegistry::compose(upstream, &[DECLARATIONS, DECLARATIONS]);
+        let duplicate = DeclarationRegistry::compose(upstream, &[DECLARATIONS, DECLARATIONS], &[]);
         assert!(matches!(
             duplicate,
             Err(RegistryError::DuplicateDeclaration(_))
@@ -881,7 +947,7 @@ mod binding_tests {
             }],
         };
         assert!(matches!(
-            DeclarationRegistry::compose(upstream, &[WRONG_DOMAIN]),
+            DeclarationRegistry::compose(upstream, &[WRONG_DOMAIN], &[]),
             Err(RegistryError::InvalidDeclaration("node.data-dir"))
         ));
 
@@ -894,8 +960,31 @@ mod binding_tests {
             }],
         };
         assert!(matches!(
-            DeclarationRegistry::compose(upstream, &[MISSING_RECOVERY]),
+            DeclarationRegistry::compose(upstream, &[MISSING_RECOVERY], &[]),
             Err(RegistryError::InvalidDeclaration("node.data-dir"))
+        ));
+    }
+
+    #[test]
+    fn a_provider_cannot_make_upstream_sensitive_material_public() {
+        const INSECURE: CatalogDeclarationSet = CatalogDeclarationSet {
+            connector: "iceberg",
+            owner: SERVER,
+            properties: &[CatalogPropertyDeclaration {
+                key: "s3.aws-secret-key",
+                catalog_kinds: &[],
+                policy: Policy::Supported(Text),
+                default: DefaultPolicy::Unavailable,
+                sensitive: false,
+                owner: SERVER,
+                recovery: None,
+                description: "Test the upstream sensitivity floor",
+            }],
+        };
+        let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
+        assert!(matches!(
+            DeclarationRegistry::compose(upstream, &[DECLARATIONS], &[INSECURE]),
+            Err(RegistryError::InvalidDeclaration("s3.aws-secret-key"))
         ));
     }
 

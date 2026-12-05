@@ -72,6 +72,7 @@ uuid.workspace = true
 [package.metadata.novarocks.test]
 runtime-inputs = [
     "tests/system-test-runner/fixtures/**",
+    "tools/ci/fixtures/system-scenarios-base/**",
     "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor",
     "docs/testing/**",
     "docker/iceberg-rest/*.sh",

@@ -26,10 +26,12 @@ mod catalog_declaration;
 mod catalog_files;
 mod catalog_scope_files;
 mod declarations;
+pub(crate) mod effective;
 mod impact;
 mod plugins;
 mod report;
 mod resource;
+pub(crate) use resource::protection_request;
 mod role_directory;
 mod value;
 

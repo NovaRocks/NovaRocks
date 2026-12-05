@@ -21,6 +21,7 @@
 use super::*;
 use crate::scenario::ScenarioFeatures;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_SNAPSHOT,
     ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
@@ -123,46 +124,53 @@ impl Scenario for RetainedCase {
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = exchange_launch_config()?;
-        let backend = config
-            .config_overlay
-            .be
-            .as_mut()
-            .context("Exchange scenario has no backend overlay")?;
         // Dispatch narrow units before the producer reaches End. The signed
         // in-flight Unit must survive the actor's shorter five-second hold.
-        *backend = backend
-            .replace(
-                &format!("exchange_transport_timeout_ms = {TRANSPORT_MILLIS}\n"),
-                &format!("exchange_transport_timeout_ms = {TRANSPORT_TIMEOUT_MS}\n"),
-            )
-            .replace(
-                "exchange_max_transmit_batched_bytes = 8192\n",
-                &format!("exchange_max_transmit_batched_bytes = {TRANSMIT_BATCH_BYTES}\n"),
-            );
+        config.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.exchange-transport-timeout-ms",
+            TRANSPORT_TIMEOUT_MS.to_string(),
+        );
+        config.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.exchange-max-transmit-batched-bytes",
+            TRANSMIT_BATCH_BYTES.to_string(),
+        );
         if matches!(self.case, Case::QueryLimit) {
-            // Admit the unheld probe into receiver custody during the build.
-            // The small original per-stream window still bounds offers when
-            // the first Unit is held and its contiguous custody cannot move.
-            *backend = backend
-                .replace(
-                    "exchange_instance_max_slots = 2\n",
-                    &format!("exchange_instance_max_slots = {LIMIT_INSTANCE_SLOTS}\n"),
-                )
-                .replace(
-                    "exchange_floating_slots = 1\n",
-                    &format!("exchange_floating_slots = {LIMIT_FLOATING_SLOTS}\n"),
-                );
+            // The small original per-stream window bounds offers while the held Unit blocks contiguous custody.
+            config.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.exchange-instance-max-slots",
+                LIMIT_INSTANCE_SLOTS.to_string(),
+            );
+            config.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.exchange-floating-slots",
+                LIMIT_FLOATING_SLOTS.to_string(),
+            );
         }
         for index in 0..3 {
             let log_dir = work_log_dir(root, index);
             std::fs::create_dir_all(&log_dir)?;
             let path = log_dir.canonicalize()?.join("novarocks.log");
-            let overlay = config.config_overlay.be_by_index.entry(index).or_default();
-            // Log levels remain test-runner inputs to the generated role directory.
-            let previous = std::mem::take(overlay);
-            *overlay = format!(
-                "log_filter = \"info,novarocks::query_work=debug\"\n{previous}\n[log]\npath = {:?}\n",
-                path.to_string_lossy(),
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Config,
+                "log.path",
+                path.to_string_lossy().into_owned(),
+            );
+            config
+                .config_overlay
+                .set(RoleTarget::Be(index), RoleFile::Log, "", "INFO");
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Log,
+                "novarocks::query_work",
+                "DEBUG",
             );
         }
         Ok(config)

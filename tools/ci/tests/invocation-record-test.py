@@ -183,6 +183,24 @@ class Records(unittest.TestCase):
         identity_snapshot.atomic_json(path,value)
         self.assertEqual(record.monitor_cleanup(path),'violation')
 
+    def test_system_template_is_an_exact_path_input_and_content_identity(self):
+        template = self.root / 'template'
+        (template / 'fe').mkdir(parents=True)
+        (template / 'be').mkdir()
+        (template / 'fe/config.properties').write_text('coordinator=true\n')
+        path_arg = '--role-template-dir=template'
+        argv = ['runner', path_arg]
+        self.assertEqual(record.command_inputs(argv)[path_arg.split('=')[0]], 'template')
+
+        def captured():
+            start = record.start(self.root / 'run', self.root, 'system-scenario', 'case', [], argv)
+            return json.loads(start.read_text())['role_template']
+        original = captured()
+        self.assertEqual(original['path'], str(template.resolve()))
+        self.assertEqual(original['sha256'], 'd1c31bf0e1fe83e4d60b08866a9f1acd39e70940e0f6199616c489f81ffcfab3')
+        (template / 'fe/config.properties').write_text('coordinator=false\n')
+        self.assertNotEqual(captured()['sha256'], original['sha256'])
+
     def test_native_platform_and_arguments_are_recorded(self):
         import platform
         expected={'system':platform.system(),'machine':platform.machine(),'release':platform.release()}
