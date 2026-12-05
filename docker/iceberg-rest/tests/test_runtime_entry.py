@@ -75,7 +75,7 @@ class RendererCase(unittest.TestCase):
 
 class RendererTests(RendererCase):
     def test_cloud_request_attaches_to_the_same_default_benchmark_domain(self):
-        from test_machine_oss import CLOUD, CloudMachineTests
+        from test_machine_oss import CLOUD, CloudMachineTests, bucket_preflight
         fixture = CloudMachineTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -85,13 +85,47 @@ class RendererTests(RendererCase):
         settings = entry.load_settings(HERE / "shared.env")
         settings["NOVA_ENV_OBJECT_STORE_CONFIG"] = str(cloud_file)
         config = entry.request_config(self.workspace, settings, HERE / "shared.env", self.entry, shared=True, update_current=False)
-        result = entry.attach_entry(fixture.owner, config["env_id"], self.entry, config)
+        approved = bucket_preflight(CLOUD["bucket"], versioning="Suspended")
+        with mock.patch.object(fixture.backend, "preflight_oss_bucket", return_value=json.dumps(dict(ok=True, **approved))) as preflight:
+            result = entry.attach_entry(fixture.owner, config["env_id"], self.entry, config)
+        preflight.assert_called_once()
         self.assertTrue(result["ready"])
         self.assertEqual(config["benchmark"]["shared_root"].rstrip('/'), snapshot["config"]["benchmark_root"])
         self.assertEqual(fixture.backend.events, ["ensure"])
-        self.assertNotIn("minio", json.loads((Path(result["published_dir"]) / "manifest.json").read_text()))
+        publication_dir = Path(result["published_dir"])
+        manifest = json.loads((publication_dir / "manifest.json").read_text())
+        self.assertNotIn("minio", manifest)
+        self.assertEqual(manifest["object_store"]["bucket_preflight"], approved)
+        for role in publication.ROLE_INSTANCES:
+            role_root = publication_dir / publication.role_etc_path(role)
+            facts = role_properties(role_root / "novarocks/catalog/ice_hadoop.properties")
+            self.assertNotIn("s3.oss.conditional-create.enabled", facts)
+            self.assertEqual(facts["s3.storage-protocol"], "oss")
+
+        for failure in (runtime.RuntimeFailure("ObjectStoreOperationTimeout", "original timeout"),
+                        runtime.RuntimeFailure("ObjectStoreOperationFailed", "original 403")):
+            with self.subTest(failure=failure):
+                failure.stdout = '{"error":"AccessDenied","ok":false,"request_id":"denied-id","status":403}' if failure.code.endswith("Failed") else ""
+                with mock.patch.object(fixture.backend, "preflight_oss_bucket", side_effect=failure):
+                    with self.assertRaises(runtime.RuntimeFailure) as caught:
+                        entry.attach_entry(fixture.owner, config["env_id"], self.entry, config)
+                self.assertEqual(caught.exception.code, failure.code)
+                self.assertIn("original", str(caught.exception))
+                if failure.stdout:
+                    self.assertIn("denied-id", str(caught.exception))
+                self.assertFalse(entry.previous_publication(self.entry)["ready"])
+
+        for namespace, decision in (("Enabled", "RejectHierarchicalNamespace"), ("Absent", "RejectUnknownNamespace")):
+            with self.subTest(namespace=namespace):
+                refused = dict(ok=True, **bucket_preflight(CLOUD["bucket"]))
+                refused.update(hierarchical_namespace=namespace, decision=decision)
+                with mock.patch.object(fixture.backend, "preflight_oss_bucket", return_value=json.dumps(refused)):
+                    with self.assertRaisesRegex(runtime.RuntimeFailure, decision):
+                        entry.attach_entry(fixture.owner, config["env_id"], self.entry, config)
+                self.assertFalse(entry.previous_publication(self.entry)["ready"])
 
     def test_cloud_render_has_independent_role_sources_and_no_static_material(self):
+        from test_machine_oss import bucket_preflight
         cloud = {"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "test-bucket",
                  "role_name": "test-role", "root_prefix": "fixture/"}
         cloud_file = self.root / "cloud.json"
@@ -115,20 +149,27 @@ class RendererTests(RendererCase):
             "rest_mv_uri": "http://127.0.0.1:28003", "container_rest_uri": "http://rest:8181",
             "container_rest_mv_uri": "http://rest-mv:8181", "spark_ui": "http://127.0.0.1:28004"}
         output = self.root / "cloud-render"
+        preflight = bucket_preflight(cloud["bucket"])
         with mock.patch.object(machine, "endpoints", return_value=endpoints):
             entry.render_entry({"ready": True, "worktree": config["env_id"], "config": config, "machine": snapshot,
+                "bucket_preflight": preflight,
                 "publication_dir": str(output), "stable_runtime_dir": str(self.entry)}, output)
         environment = self.environment(output / "env.sh", AWS_S3_ACCESS_KEY_ID="old", AWS_S3_SECRET_ACCESS_KEY="old", MINIO_ROOT_USER="old",
             AWS_REQUEST_CHECKSUM_CALCULATION="WHEN_SUPPORTED", AWS_RESPONSE_CHECKSUM_VALIDATION="WHEN_SUPPORTED")
         for name in ("AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY", "MINIO_ROOT_USER", "NOVA_ENV_MINIO_PORT"):
             self.assertNotIn(name, environment)
         self.assertEqual(environment["NOVA_ENV_OBJECT_STORE_CONFIG"], snapshot["object_store_config_file"])
+        self.assertEqual(environment["AWS_S3_ENDPOINT"], "https://s3.oss-cn-beijing-internal.aliyuncs.com")
+        self.assertEqual(environment["NOVAROCKS_SPARK_S3_ENDPOINT"], environment["AWS_S3_ENDPOINT"])
         for name in ("AWS_REQUEST_CHECKSUM_CALCULATION", "AWS_RESPONSE_CHECKSUM_VALIDATION"):
             self.assertEqual("WHEN_REQUIRED", environment[name])
             self.assertIn(name, entry.MANAGED)
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertNotIn("minio", manifest)
         self.assertEqual(manifest["storage_owner"], snapshot["storage_owner"])
+        self.assertEqual(manifest["object_store"]["bucket_preflight"], preflight)
+        native = "https://oss-cn-beijing-internal.aliyuncs.com"
+        self.assertEqual(manifest["object_store"]["native_endpoint"], native)
         for role in publication.ROLE_INSTANCES:
             role_root = output / publication.role_etc_path(role)
             config = role_properties(role_root / "config.properties")
@@ -140,12 +181,26 @@ class RendererTests(RendererCase):
             self.assertIn("s3.role-name=test-role\n", facts)
             self.assertIn("s3.metadata.scope-prefixes-file=storage-scope.json\n", facts)
             self.assertIn("s3.data.scope-prefixes-file=storage-scope.json\n", facts)
+            hadoop = role_properties(role_root / "novarocks/catalog/ice_hadoop.properties")
+            self.assertEqual(hadoop["s3.storage-protocol"], "oss")
+            self.assertEqual(hadoop["s3.oss.conditional-create.enabled"], "true")
+            self.assertEqual(hadoop["s3.endpoint"], native)
+            for catalog in ("ice_rest", "ice_rest_mv"):
+                self.assertEqual(role_properties(extensions / f"{catalog}.properties")["s3.storage-protocol"], "oss")
+                self.assertNotIn("s3.oss.conditional-create.enabled", role_properties(extensions / f"{catalog}.properties"))
+                props = role_properties(role_root / f"catalog/{catalog}.properties")
+                self.assertEqual(props["s3.endpoint"], native)
+                self.assertEqual(props["s3.region"], "cn-beijing")
+                self.assertEqual(props["s3.path-style-access"], "false")
             self.assertEqual(json.loads((extensions / "storage-scope.json").read_text()),
                              ["s3://test-bucket/fixture/"])
             self.assertNotIn("s3.aws-access-key", (role_root / "catalog/ice_rest.properties").read_text())
         values = tomllib.loads((output / "sql-test.toml").read_text())["env"]
         self.assertNotIn("oss_ak", values)
         self.assertEqual(values["oss_path_style"], "false")
+        self.assertEqual(values["oss_endpoint"], environment["AWS_S3_ENDPOINT"])
+        self.assertEqual(values["oss_native_endpoint"], native)
+        self.assertEqual(values["oss_conditional_create"], "true")
         spark = (output / "spark-defaults.conf").read_text()
         self.assertIn("AliyunEcsCredentialsProvider", spark)
         self.assertIn("AliyunEcsV1CredentialsProvider", spark)
@@ -164,6 +219,11 @@ class RendererTests(RendererCase):
         self.assertEqual(manifest['runtime']['machine']['generation'], self.snapshot['generation'])
         self.assertNotIn('catalog', manifest['runtime'])
         self.assertNotIn('object_store', manifest['runtime'])
+        for role in publication.ROLE_INSTANCES:
+            role_root = directory / publication.role_etc_path(role)
+            props = role_properties(role_root / "novarocks/catalog/ice_hadoop.properties")
+            self.assertNotIn("s3.storage-protocol", props)
+            self.assertNotIn("s3.oss.conditional-create.enabled", props)
         self.assertEqual(manifest['runtime']['producer_receipt'], self.snapshot['producer_receipt'])
         env = self.environment(directory / 'env.sh', REST_IMAGE='foreign',
             AWS_REQUEST_CHECKSUM_CALCULATION='WHEN_REQUIRED', AWS_RESPONSE_CHECKSUM_VALIDATION='WHEN_REQUIRED')

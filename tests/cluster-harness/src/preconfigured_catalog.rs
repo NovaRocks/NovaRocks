@@ -32,7 +32,13 @@ use crate::effective_launch_config::sha256_bytes;
 pub struct PublishedRoleCatalogs {
     frontend: PathBuf,
     backends: [PathBuf; 3],
-    ecs_role_name: Option<String>,
+    oss: Option<PublishedOssStorage>,
+}
+
+struct PublishedOssStorage {
+    role_name: String,
+    native_endpoint: String,
+    conditional_create: bool,
 }
 
 impl PublishedRoleCatalogs {
@@ -85,18 +91,29 @@ impl PublishedRoleCatalogs {
             );
             Ok(expected)
         };
-        let ecs_role_name = if let Some(object_store) = manifest.get("object_store") {
+        let oss = if let Some(object_store) = manifest.get("object_store") {
             anyhow::ensure!(
                 manifest.get("minio").is_none(),
                 "fixture publication has multiple object-store authorities"
             );
-            Some(
-                object_store["config"]["role_name"]
+            let conditional_create = match object_store["bucket_preflight"]["decision"].as_str() {
+                Some("DeclareConditionalCreate") => true,
+                Some("WithholdConditionalCreate") => false,
+                _ => anyhow::bail!("published ECS fixture omitted the bucket preflight decision"),
+            };
+            Some(PublishedOssStorage {
+                role_name: object_store["config"]["role_name"]
                     .as_str()
                     .filter(|name| !name.is_empty())
                     .context("published ECS fixture omitted its role name")?
                     .to_owned(),
-            )
+                native_endpoint: object_store["native_endpoint"]
+                    .as_str()
+                    .filter(|endpoint| !endpoint.is_empty())
+                    .context("published ECS fixture omitted its native OSS endpoint")?
+                    .to_owned(),
+                conditional_create,
+            })
         } else {
             anyhow::ensure!(
                 manifest["minio"].is_object(),
@@ -111,19 +128,37 @@ impl PublishedRoleCatalogs {
                 role_config("be1", backends[1])?,
                 role_config("be2", backends[2])?,
             ],
-            ecs_role_name,
+            oss,
         })
     }
 
     pub fn is_node_local(&self) -> bool {
-        self.ecs_role_name.is_some()
+        self.oss.is_some()
+    }
+
+    pub fn require_oss_storage(
+        &self,
+        native_endpoint: &str,
+        conditional_create: bool,
+    ) -> Result<()> {
+        let oss = self
+            .oss
+            .as_ref()
+            .context("publication does not own OSS storage")?;
+        anyhow::ensure!(
+            oss.native_endpoint == native_endpoint && oss.conditional_create == conditional_create,
+            "native OSS storage configuration differs from the READY fixture publication"
+        );
+        Ok(())
     }
 
     pub fn node_local_scope(&self, role: ClusterRole) -> Result<(&str, Vec<String>)> {
         let role_name = self
-            .ecs_role_name
-            .as_deref()
-            .context("publication does not own ECS credentials")?;
+            .oss
+            .as_ref()
+            .context("publication does not own ECS credentials")?
+            .role_name
+            .as_str();
         let directories: &[PathBuf] = match role {
             ClusterRole::Fe => std::slice::from_ref(&self.frontend),
             ClusterRole::Be => self.backends.as_slice(),
@@ -417,12 +452,24 @@ mod published_role_catalog_tests {
                 "ready": true,
                 "runtime": {"publication_dir": root},
                 "novarocks": {"role_etc_dirs": {"fe":frontend,"be0":backends[0],"be1":backends[1],"be2":backends[2]}},
-                "object_store": {"config": {"role_name": "fixture-role"}},
+                "object_store": {
+                    "config": {"role_name": "fixture-role"},
+                    "native_endpoint": "https://oss-cn-beijing-internal.aliyuncs.com",
+                    "bucket_preflight": {"decision": "WithholdConditionalCreate"}
+                },
             })).unwrap(),
         ).unwrap();
         let backend_paths = backends.each_ref().map(PathBuf::as_path);
         let catalogs = PublishedRoleCatalogs::read(&env_file, &frontend, backend_paths).unwrap();
         assert!(catalogs.is_node_local());
+        let native = "https://oss-cn-beijing-internal.aliyuncs.com";
+        assert!(catalogs.require_oss_storage(native, false).is_ok());
+        assert!(catalogs.require_oss_storage(native, true).is_err());
+        assert!(
+            catalogs
+                .require_oss_storage("https://s3.oss-cn-beijing-internal.aliyuncs.com", false)
+                .is_err()
+        );
         for (role, prefix) in [
             (ClusterRole::Fe, "s3://bucket/fe"),
             (ClusterRole::Be, "s3://bucket/be"),

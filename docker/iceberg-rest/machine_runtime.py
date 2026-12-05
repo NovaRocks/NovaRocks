@@ -511,6 +511,12 @@ class MachineDocker(runtime.Docker):
         from machine_operation import run_owned_host_sdk_operation
         return run_owned_host_sdk_operation(self, record, args, deadline=deadline)
 
+    def preflight_oss_bucket(self, record, *, deadline):
+        validate_cloud_snapshot(record)
+        from machine_operation import run_owned_host_sdk_operation
+        return run_owned_host_sdk_operation(self, record, ["get-bucket-info"], deadline=deadline,
+                                            deployment_preflight=True)
+
     def run_mc(self, record, script, *, deadline=None, binary=False):
         """Register, execute and actually settle one exact transient container."""
         if is_cloud(record):

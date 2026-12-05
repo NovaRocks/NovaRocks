@@ -202,15 +202,20 @@ impl FixtureCatalogs {
                 ("connector.name".into(), "iceberg".into()),
                 ("iceberg.catalog.type".into(), kind.into()),
                 ("fs.s3.enabled".into(), "true".into()),
-                ("s3.endpoint".into(), field("oss_endpoint")?),
-                ("s3.region".into(), field("oss_region")?),
-                ("s3.path-style-access".into(), field("oss_path_style")?),
             ]);
             let access = access
                 .as_ref()
                 .expect("a configured catalog uses fixture storage");
             properties.extend(access.properties.clone());
             let mut extension = access.extension.clone();
+            if access.hadoop_conditional_create
+                && matches!(
+                    purpose,
+                    CatalogPurpose::Hadoop | CatalogPurpose::HadoopAddFiles
+                )
+            {
+                extension.insert("s3.oss.conditional-create.enabled".into(), "true".into());
+            }
             let view_storage_table = *purpose == CatalogPurpose::RestMv
                 || (*purpose == CatalogPurpose::Rest && endpoints.primary_rest_supports_mv());
             if view_storage_table {

@@ -48,6 +48,14 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量共用同一镜像和数字模板的资格。控制端将容量写入任务尝试记录，之后各轮可省略该参数。活动尝试若收到不同容量，请使用新的任务名，或先用 `dev-close --task "$task"` 释放原实例后再申请。旧版双盘镜像继续按原数据快照恢复。
 
+### 开发机 OSS 端点和权限
+
+FE 和各 BE 的角色配置使用原生内网端点 `https://oss-<region>-internal.aliyuncs.com`、显式地域和 `s3.storage-protocol=oss`。REST 服务、Spark/S3A 和兼容客户端继续使用同地域的 `AWS_S3_ENDPOINT=https://s3.oss-<region>-internal.aliyuncs.com`。工作树部署对目标桶调用一次 `GetBucketInfo`，核对普通命名空间且 `Versioning` 缺省后，仅在 Hadoop catalog 渲染 `s3.oss.conditional-create.enabled=true`。版本控制为 `Enabled` 或 `Suspended` 时继续发布 REST 配置，Hadoop 的条件安装保持不可用。命名空间不明或预检请求失败会使发布失败。
+
+在开发机部署的 `instance_ram_role` 配置指定 `novarocks-ecs`，并在该实际角色的策略中单独加入 `{"Effect":"Allow","Action":["oss:GetBucketInfo"],"Resource":["acs:oss:*:*:example-bucket"]}`，将样例桶名替换为该任务的目标桶。FE/BE 产品操作需要各自前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 的清理由同一实例角色按原配置保留所需权限，包括查询未结束的分段上传。独立生产产品角色只授予对象操作权限，无需桶配置读取和 `oss:GetObjectVersion`。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/deployment/catalogs.md#原生阿里云-oss) · [OSS GetBucketInfo](https://help.aliyun.com/zh/oss/developer-reference/getbucketinfo)
+
+`fixture.json` 记录可信 `preparation_sha`、候选提交、实际发布目录、两个端点、角色配置和预检类别及请求 ID。安装器从可信准备包启动机器服务，随后以开发账号运行候选 checkout 的 `docker/iceberg-rest/up.sh`，由候选发布角色文件。若预制镜像和可信准备包仍使用旧版检查程序，选择含新版检查的准备提交通过冷启动路径验证。预制镜像资格仍取自原来的合格回执。
+
 ## GitHub 手动 Rust CI（后续接入）
 
 首版入口仅接受完整 SHA，执行原生 `test-run.py batch`；不增加过滤、重试或跳过表。它不授予正式准入、完整 E1 e2e 或 E2 服务资格。维护 owner 为 CI 维护者。

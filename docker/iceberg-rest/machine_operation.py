@@ -306,7 +306,7 @@ class CommandOwner:
         definition = validate_config(runtime.read_json(config))
         if definition != request.get("object_store"):
             raise runtime.RuntimeFailure("InvalidConfiguration", "host SDK definition differs from activation")
-        arguments = validate_sdk_arguments(request["args"])
+        arguments = sdk_arguments(request["args"], deployment_preflight=request.get("deployment_preflight", False))
         remaining = self.deadline - time.monotonic()
         argv = [str(python), str(entry), "--config", str(config), "--timeout-seconds", str(max(remaining, 0.001)), *arguments]
         # Publish possible dispatch before Popen. A killed supervisor cannot
@@ -358,20 +358,29 @@ def validate_sdk_arguments(arguments):
     return list(arguments)
 
 
-def run_owned_host_sdk_operation(backend, record, args, *, deadline=None):
+def sdk_arguments(arguments, *, deployment_preflight):
+    if deployment_preflight:
+        if arguments != ["get-bucket-info"]:
+            raise runtime.RuntimeFailure("InvalidConfiguration", "deployment preflight requires GetBucketInfo")
+        return arguments
+    return validate_sdk_arguments(arguments)
+
+
+def run_owned_host_sdk_operation(backend, record, args, *, deadline=None, deployment_preflight=False):
     """Reuse the original machine maintenance flock and command supervisor."""
     from scratch import cloud_storage_owner
-    arguments = validate_sdk_arguments(args)
+    arguments = sdk_arguments(args, deployment_preflight=deployment_preflight)
     owner = cloud_storage_owner(record)
     if owner is None or record.get("storage_owner") != owner:
         raise runtime.RuntimeFailure("InvalidConfiguration", "host SDK requires its exact cloud storage owner")
-    from oss_ops import OpsError, OssOperations
-    # Pure URI validation with a sentinel transport; it creates no SDK/client.
-    try:
-        with OssOperations(record["config"]["object_store"], bucket=object()) as scope:
-            scope._key(arguments[2])
-    except OpsError as error:
-        raise runtime.RuntimeFailure("InvalidScratchScope", "host SDK target leaves the closed cloud owner") from error
+    if not deployment_preflight:
+        from oss_ops import OpsError, OssOperations
+        # Pure URI validation with a sentinel transport; it creates no SDK/client.
+        try:
+            with OssOperations(record["config"]["object_store"], bucket=object()) as scope:
+                scope._key(arguments[2])
+        except OpsError as error:
+            raise runtime.RuntimeFailure("InvalidScratchScope", "host SDK target leaves the closed cloud owner") from error
     limits = [time.monotonic() + backend.timeout]
     limits += [value for value in (deadline, getattr(backend, "operation_deadline", None)) if value is not None]
     absolute = min(limits)
@@ -401,7 +410,8 @@ def run_owned_host_sdk_operation(backend, record, args, *, deadline=None):
     result = backend._supervise(journal, dict(operation="host-sdk", environment=environment,
         sdk_python=str(python), sdk_entry=str(Path(__file__).with_name("oss_ops.py").resolve()),
         sdk_config=str(config), object_store=record["config"]["object_store"],
-        args=arguments, deadline_monotonic=absolute), absolute - time.monotonic())
+        args=arguments, deployment_preflight=deployment_preflight,
+        deadline_monotonic=absolute), absolute - time.monotonic())
     output = journal.with_suffix(".stdout")
     if output.exists() and output.stat().st_size > 16 * 1024 * 1024:
         raise runtime.RuntimeFailure("ObjectStoreOperationFailed", "host SDK output exceeds its byte bound")
