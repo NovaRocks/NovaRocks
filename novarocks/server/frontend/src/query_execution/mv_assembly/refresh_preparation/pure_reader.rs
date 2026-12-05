@@ -957,6 +957,7 @@ async fn prepare_frontend_first_refresh_write(
         .await?;
     if let Some(rebuild) = rebuild {
         admitted_publication.replace_refresh_layout(
+            &rebuild.candidate.public_view,
             rebuild.candidate.versions.clone(),
             rebuild.candidate.interpretation.clone(),
             rebuild.markers_remove.clone(),
@@ -1587,6 +1588,7 @@ async fn prepare_aggregate_result_admission(
         || !private.definition_markers_remove.is_empty()
     {
         admission.replace_refresh_layout(
+            &private.candidate.public_view,
             private.candidate.versions.clone(),
             private.candidate.interpretation.clone(),
             private.definition_markers_remove.clone(),

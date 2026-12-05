@@ -31,12 +31,13 @@
 mod planning_cpu;
 mod provider_source;
 mod system_source;
-mod view_storage;
+pub(crate) mod view_storage;
 pub(crate) use planning_cpu::{
     CompletedReadCpuInput, FrontendPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose,
 };
 pub(crate) use system_source::{PreparedShowQuery, ShowInput};
+use view_storage::authorization::MvReadAuthorization;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(novarocks_dev_controls)]
@@ -114,8 +115,13 @@ impl CompletionFactOwners {
         mut self,
         catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         policy: novarocks_functions::ConstantValidation,
+        authorization: Option<Arc<dyn MvReadAuthorization>>,
     ) -> Self {
-        self.view_read_functions = Some(view_storage::ViewReadFunctions { catalog, policy });
+        self.view_read_functions = Some(view_storage::ViewReadFunctions {
+            catalog,
+            policy,
+            authorization,
+        });
         self
     }
 

@@ -158,14 +158,18 @@ def main():
     receipts = {view: capture(uri, namespace, view) for view in VIEWS}
     assert receipts["receipt_rows"]["storage_uuid"] != receipts["receipt_count"]["storage_uuid"]
     receipts["input"] = capture_input(uri, namespace)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    (evidence_dir / f"{stage}.json").write_text(json.dumps(receipts, indent=2) + "\n")
     if stage == "baseline":
         assert receipts["input"]["sql"].endswith("WHERE id = 1"), receipts["input"]
-        evidence_dir.mkdir(parents=True, exist_ok=True)
-    elif stage == "annotated":
+    elif stage in ("commented", "annotated"):
         baseline = json.loads((evidence_dir / "baseline.json").read_text())
         assert baseline["input"] == receipts["input"], "source changed during annotation"
         assert baseline["receipt_rows"] == receipts["receipt_rows"], "unrelated V/S changed"
         verify_annotation(baseline["receipt_count"], receipts["receipt_count"])
+        if stage == "annotated":
+            commented = json.loads((evidence_dir / "commented.json").read_text())
+            assert commented == receipts, "no-change refresh modified the annotation carry"
     elif stage == "stale":
         annotated = json.loads((evidence_dir / "annotated.json").read_text())
         for view in VIEWS:
@@ -177,7 +181,6 @@ def main():
         assert after["sql"].endswith("WHERE id = 2"), after
     else:
         raise ValueError(f"unknown receipt stage {stage}")
-    (evidence_dir / f"{stage}.json").write_text(json.dumps(receipts, indent=2) + "\n")
     print(f"MV_READ_RECEIPTS_{stage.upper()}")
 
 

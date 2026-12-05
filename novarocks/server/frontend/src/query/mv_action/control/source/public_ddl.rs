@@ -429,18 +429,22 @@ impl ControlSource {
         use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
         use novarocks_spi::connector::{
             ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-            ConnectorMvVersionCarry, ConnectorObjectKind, KeyedMutation, KeyedMutationIntent,
+            ConnectorMvVersionCarry, ConnectorObjectKind, ExternalMutationEffect, KeyedMutation,
+            KeyedMutationIntent,
         };
 
         let Some(storage) = body.comment_storage.take() else {
             return Ok(());
         };
+        // The journal's early Applied receipt proves the effect. The Provider
+        // attaches the confirmed view version to its necessary committed receipt.
         let Some(written) = self
             .call
             .receiving
             .observation()
-            .applied_receipt()
-            .and_then(|receipt| receipt.mv_view_version_change())
+            .needed_committed()
+            .filter(|needed| needed.effect() == ExternalMutationEffect::Applied)
+            .and_then(|needed| needed.receipt().mv_view_version_change())
             .cloned()
         else {
             return Ok(());

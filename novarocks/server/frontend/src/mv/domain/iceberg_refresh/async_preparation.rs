@@ -157,6 +157,7 @@ pub(crate) struct RefreshRebuildBinding {
 
 pub(crate) struct RefreshBindingCandidate {
     query: Arc<ast::Query>,
+    pub(crate) public_view: novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
     pub(crate) refresh_start_ms: u64,
     pub(crate) aggregate_sql_layout:
         Option<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout>,
@@ -456,6 +457,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
     Ok(RefreshBindingObservation::Complete(Box::new(
         RefreshBindingCandidate {
             query: Arc::new(query),
+            public_view: public.clone(),
             refresh_start_ms,
             aggregate_sql_layout,
             aggregate_union_branches: sql.union_branches().to_vec(),
@@ -560,12 +562,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         && !(aggregate_state.is_some() && observed_current.is_before_first_view_publication());
     let explicit_rebuild = stmt.is_explicit_rebuild();
     let current_version = target_binding.require_public_view()?.version.version_id;
-    let published_version = observed_current
-        .publication
-        .as_ref()
-        .and_then(|publication| publication.refresh_state.as_ref())
-        .map(|state| state.view_version_id);
-    let version_changed = published_version.is_some_and(|version| version != current_version);
+    let version_changed = refresh_view_version_changed(&observed_current, current_version);
     let mv_definition = io
         .install_named_current(
             source,
@@ -1026,28 +1023,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         && ordinary_refresh
         && !observed_current.interpretation.is_aggregate()
         && eligibility.active.is_empty()
-        && observed_current
-            .servable_publication()
-            .is_some_and(|publication| {
-                publication.inputs.len() == candidate.observed.revisions.len()
-                    && publication.inputs.iter().all(|input| {
-                        use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
-                        let published = restore_exact_query_revision(
-                            &input.object_id,
-                            &input.native_data_version,
-                        );
-                        match (
-                            published,
-                            candidate
-                                .observed
-                                .revisions
-                                .get(&input.relation_occurrence_id),
-                        ) {
-                            (Ok(published), Some(current)) => &published == current,
-                            _ => false,
-                        }
-                    })
-            });
+        && refresh_sources_unchanged(&observed_current, &candidate.observed);
     if needs_rebuild {
         let writes_marker = rebuild_marker.is_some();
         if let Some(marker) = rebuild_marker {
@@ -1581,7 +1557,34 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     }))
 }
 
-pub(super) fn refresh_row_visibility_proven(
+pub(crate) fn refresh_view_version_changed(
+    current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    current_version: i32,
+) -> bool {
+    current
+        .publication
+        .as_ref()
+        .and_then(|publication| publication.refresh_state.as_ref())
+        .is_some_and(|state| state.view_version_id != current_version)
+}
+
+pub(crate) fn refresh_sources_unchanged(
+    current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    observed: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,
+) -> bool {
+    use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
+
+    current.servable_publication().is_some_and(|publication| {
+        publication.inputs.len() == observed.revisions.len()
+            && publication.inputs.iter().all(|input| {
+                let current = observed.revisions.get(&input.relation_occurrence_id);
+                restore_exact_query_revision(&input.object_id, &input.native_data_version)
+                    .is_ok_and(|published| current == Some(&published))
+            })
+    })
+}
+
+pub(crate) fn refresh_row_visibility_proven(
     previous: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     observed: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,
 ) -> bool {

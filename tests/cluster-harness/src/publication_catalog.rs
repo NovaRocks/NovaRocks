@@ -468,6 +468,8 @@ pub enum PublicationFault {
     /// Forward after release and withhold the real catalog's conflict response.
     BeforeRequirementCheckHoldAndLoseConflictResponse,
     BeforeDispatchHoldAcrossFrontendExit,
+    /// Retain the intercepted write through client exit, then discard it before dispatch.
+    BeforeDispatchHoldThenReject,
     AfterCommitBeforeResponse,
     /// Lose the successful response and withhold exact readback until release.
     AfterCommitBeforeResponseHideTableLoad,
@@ -494,6 +496,7 @@ impl PublicationFault {
             Self::BeforeDispatchHoldAcrossFrontendExit => {
                 "before-dispatch-hold-across-frontend-exit"
             }
+            Self::BeforeDispatchHoldThenReject => "before-dispatch-hold-then-reject",
             Self::AfterCommitBeforeResponse => "after-commit-before-response",
             Self::AfterCommitBeforeResponseHideTableLoad => {
                 "after-commit-before-response-hide-table-load"
@@ -986,6 +989,7 @@ fn parse_fault(value: &str) -> Result<PublicationFault> {
         "before-dispatch-hold-across-frontend-exit" => {
             Ok(PublicationFault::BeforeDispatchHoldAcrossFrontendExit)
         }
+        "before-dispatch-hold-then-reject" => Ok(PublicationFault::BeforeDispatchHoldThenReject),
         "after-commit-before-response" => Ok(PublicationFault::AfterCommitBeforeResponse),
         "after-commit-before-response-hide-table-load" => {
             Ok(PublicationFault::AfterCommitBeforeResponseHideTableLoad)
@@ -1063,7 +1067,8 @@ impl FixtureFaultGuard {
             PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse => {
                 "conflict-response-dropped"
             }
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit => "retained-request-exited",
+            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+            | PublicationFault::BeforeDispatchHoldThenReject => "retained-request-exited",
             PublicationFault::AfterCommitBeforeResponse
             | PublicationFault::AfterCommitBeforeResponseHideTableLoad => {
                 "response-dropped-after-downstream-success"
@@ -1084,6 +1089,12 @@ impl FixtureFaultGuard {
             Instant::now() + Duration::from_secs(5),
         )?;
         let events = self.control.trace_events(&self.arm_id);
+        if self.fault == PublicationFault::BeforeDispatchHoldThenReject
+            && (!events.iter().any(|event| event == "known-not-dispatched")
+                || events.iter().any(|event| event == "request-forwarded"))
+        {
+            anyhow::bail!("the held request was not discarded before dispatch: {events:?}");
+        }
         if self.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad {
             let forwarded = events
                 .iter()
@@ -1169,8 +1180,11 @@ async fn arm_next_fault(
     Json(request): Json<ArmNextFaultRequest>,
 ) -> Response {
     let lost_response = request.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad;
-    let retain_through_exit =
-        request.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit;
+    let retain_through_exit = matches!(
+        request.fault,
+        PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+            | PublicationFault::BeforeDispatchHoldThenReject
+    );
     let exact_effect = request.retained_mv_commit.is_some();
     let table_commit = request.action == PublicationAction::TableCommit;
     let drop_conflict =
@@ -1180,6 +1194,7 @@ async fn arm_next_fault(
             request.fault,
             PublicationFault::BeforeDispatchForbidden
                 | PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+                | PublicationFault::BeforeDispatchHoldThenReject
                 | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
                 | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
                 | PublicationFault::AfterCommitBeforeResponse
@@ -1273,6 +1288,7 @@ fn fault_supported_for_wire(action: CatalogWireAction, fault: PublicationFault) 
         | PublicationFault::BeforeDispatchForbidden
         | PublicationFault::BeforeDispatchHoldForConcurrentShell => true,
         PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        | PublicationFault::BeforeDispatchHoldThenReject
         | PublicationFault::AfterCommitBeforeResponse
         | PublicationFault::AfterCommitHoldForFrontendKill => !read_only,
         PublicationFault::IncompleteDiscovery => matches!(
@@ -1461,7 +1477,11 @@ async fn dispatch_catalog_request(
         record_fault_event(&state, armed, "before-requirement-check-release");
     }
     if let Some(armed) = fault.as_ref()
-        && armed.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        && matches!(
+            armed.fault,
+            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+                | PublicationFault::BeforeDispatchHoldThenReject
+        )
     {
         let armed = armed.clone();
         let retained = state
@@ -1476,8 +1496,12 @@ async fn dispatch_catalog_request(
                 _ = armed.release.notified() => {},
                 _ = stopped.changed() => {},
             }
-            let response =
-                forward_request(&state, parts, bytes, mutation_target, fault, request_id).await;
+            let response = if armed.fault == PublicationFault::BeforeDispatchHoldThenReject {
+                record_fault_event(&state, &armed, "known-not-dispatched");
+                known_not_dispatched("held publication REST request discarded before dispatch")
+            } else {
+                forward_request(&state, parts, bytes, mutation_target, fault, request_id).await
+            };
             record_fault_event(&state, &armed, "retained-request-exited");
             let _ = result.send(response);
         });
@@ -1644,7 +1668,9 @@ async fn forward_request(
             PublicationFault::StreamResponse => {
                 return stream_response(state.clone(), armed, response).await;
             }
-            PublicationFault::BeforeDispatch | PublicationFault::BeforeDispatchForbidden => {
+            PublicationFault::BeforeDispatch
+            | PublicationFault::BeforeDispatchForbidden
+            | PublicationFault::BeforeDispatchHoldThenReject => {
                 unreachable!("returned before dispatch")
             }
             PublicationFault::BeforeDispatchHoldForConcurrentShell

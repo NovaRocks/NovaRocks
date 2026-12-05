@@ -1793,6 +1793,12 @@ impl MvKeyedDocumentProjection {
     pub fn public_view(&self) -> Option<&MvPublicViewObservation> {
         self.public_view.as_ref()
     }
+    pub(crate) fn has_same_current_facts(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.public_view == other.public_view
+            && self.never_published == other.never_published
+            && self.data_eligibility == other.data_eligibility
+    }
     pub fn source_revision(&self) -> &super::definition::MvAcceleratorSourceRevision {
         &self.source
     }

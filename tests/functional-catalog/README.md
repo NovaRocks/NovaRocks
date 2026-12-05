@@ -1058,6 +1058,7 @@ Materialized view reconstruction and recovery after interrupted or lost state
 - `sql-case:lnp-3d-mv-accelerator/mv_runtime_forget_and_fifo`
 - `sql-case:lnp-3d-mv-accelerator/mv_wipe_restart`
 - `sql-case:mv-storage-contract/mv_definition_recovery`
+- `sql-case:mv-storage-contract/mv_storage_contract_half_publication`
 - `sql-case:mv-storage-contract/mv_storage_contract_late_discovery`
 - `sql-case:mv-storage-contract/mv_storage_contract_refresh_commit_unknown`
 

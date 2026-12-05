@@ -73,42 +73,46 @@ SET SESSION novarocks_enable_materialized_view_rewrite = false;
 COMMENT ON COLUMN ice_rest.mv_reads_${uuid0}.receipt_count.entries IS 'publication receipt';
 
 -- query 10
+-- @result_contains=MV_READ_RECEIPTS_COMMENTED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" commented '${iceberg_rest_uri}' 'mv_reads_${uuid0}'
+
+-- query 11
 -- @skip_result_check=true
 -- @result_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
 -- @result_not_contains=SCAN mv_reads_${uuid0}.receipt_base
 EXPLAIN ANALYZE SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
 
--- query 11
+-- query 12
 SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
 
--- query 12
+-- query 13
 -- @skip_result_check=true
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_count;
 
--- query 13
+-- query 14
 -- @result_contains=MV_READ_RECEIPTS_ANNOTATED
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" annotated '${iceberg_rest_uri}' 'mv_reads_${uuid0}'
 
--- query 14
+-- query 15
 -- @skip_result_check=true
 CREATE OR REPLACE VIEW ice_rest.mv_reads_${uuid0}.receipt_source AS
 SELECT id, amount FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id = 2;
 
--- query 15
+-- query 16
 -- @skip_result_check=true
 -- @result_contains=SCAN mv_reads_${uuid0}.receipt_base
 -- @result_not_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
 EXPLAIN ANALYZE SELECT id, value FROM ice_rest.mv_reads_${uuid0}.receipt_rows ORDER BY id;
 
--- query 16
+-- query 17
 SELECT id, value FROM ice_rest.mv_reads_${uuid0}.receipt_rows ORDER BY id;
 
--- query 17
+-- query 18
 -- @result_contains=MV_READ_RECEIPTS_STALE
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" stale '${iceberg_rest_uri}' 'mv_reads_${uuid0}'
 
--- query 18
+-- query 19
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.mv_reads_${uuid0}.receipt_count;

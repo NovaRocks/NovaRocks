@@ -1,3 +1,4 @@
+mod comment_carry;
 #[path = "mv_control_plan.rs"]
 pub(super) mod control_plan;
 pub(super) mod private_aggregate;
@@ -2686,7 +2687,9 @@ impl Scenario for MvNameGraceRestart {
             "the retained View DROP changed the successor's separately owned storage"
         );
 
-        Ok(())
+        comment_carry::verify_comment_carry_cold_exit(
+            context, &mut conn, &proxy, &rest_uri, CATALOG,
+        )
     }
 
     fn teardown(&self) -> Result<()> {

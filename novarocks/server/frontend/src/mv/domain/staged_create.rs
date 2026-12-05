@@ -735,6 +735,9 @@ impl AdmittedMvPublication {
         registration: &CurrentProjectionCapture,
     ) -> Result<(), super::application::MvApplicationError> {
         use super::application::{MvApplicationError, MvApplicationErrorKind};
+        use novarocks_mv::persistence::{
+            codec::RecoverySource, keyed_documents::resolve_rebuild_view_documents,
+        };
         use novarocks_spi::connector::{
             ConnectorTableObjectCaptureRequest, ConnectorTableObjectSelector,
             ConnectorTableResolution,
@@ -763,25 +766,50 @@ impl AdmittedMvPublication {
         let document_lease = planning_pin
             .derive_document_storage_lease()
             .map_err(connector)?;
-        let request = keyed_request(
-            &document_lease,
-            self.source_revision.target.clone(),
-            binding.object_id,
-            context,
-        );
-        let documents =
+        let document_error = |error| {
+            // The producer owns every Connector/Keyed failure fact. Pure
+            // document validation remains a domain refusal without a source.
+            let projection = novarocks_mv::readiness::MvProjectionError::from(error);
+            let failure = domain(projection.to_string());
+            match projection.original_failure() {
+                Some(original) => failure.with_original_failure(original.clone()),
+                None => failure,
+            }
+        };
+        let damage = self.explicit_recovery.as_ref().and_then(|recovery| {
+            recovery
+                .recovered_from
+                .iter()
+                .find(|source| matches!(source, RecoverySource::DamagedPublication { .. }))
+        });
+        let documents = if let Some(damage) = damage {
+            // Recheck the original damaged snapshot and its independently proven root.
+            let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)
+                .map_err(connector)?;
+            let independent = document_lease
+                .project_keyed_rebuild_documents_from_observed(&binding.metadata, context)
+                .map_err(|error| document_error(error.into()))?;
+            let documents = resolve_rebuild_view_documents(
+                independent,
+                document_lease.catalog_handle().clone(),
+                public,
+            )
+            .map_err(document_error)?;
+            if documents.damaged_publication.as_ref() != Some(damage) {
+                return Err(domain("MV rebuild target changed after computation".into()));
+            }
+            documents
+        } else {
+            let request = keyed_request(
+                &document_lease,
+                self.source_revision.target.clone(),
+                binding.object_id,
+                context,
+            );
             crate::mv::domain::lake_rebuild::reread_view_storage(&document_lease, request, public)
                 .await
-                .map_err(|error| {
-                    // The producer owns every Connector/Keyed failure fact. Pure
-                    // document validation remains a domain refusal without a source.
-                    let projection = novarocks_mv::readiness::MvProjectionError::from(error);
-                    let failure = domain(projection.to_string());
-                    match projection.original_failure() {
-                        Some(original) => failure.with_original_failure(original.clone()),
-                        None => failure,
-                    }
-                })?;
+                .map_err(document_error)?
+        };
         self.validate_current_dependency_documents(&documents)
             .map_err(domain)?;
         let released =
@@ -892,12 +920,27 @@ impl AdmittedMvPublication {
 
     pub(crate) fn replace_refresh_layout(
         &mut self,
+        public_view: &novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
         replacement: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
         interpretation: InterpretationDocument,
         markers_remove: std::collections::BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
     ) -> Result<(), String> {
+        let admitted_binding = &self.versions.binding_document;
+        let replacement_binding = &replacement.binding_document;
+        let same_storage_generation = admitted_binding
+            .view
+            .as_ref()
+            .zip(replacement_binding.view.as_ref())
+            .is_some_and(|(admitted, replacement)| {
+                admitted.reset_operation_id == replacement.reset_operation_id
+                    && replacement.view_uuid == Some(public_view.version.uuid)
+            });
+        // Rebinding sources changes B's private definition revision. The
+        // original public view observation instead proves which SQL was rebound.
         if self.replacement.is_some()
-            || replacement.definition_revision() != self.source_revision.definition_revision
+            || self.public_view.as_ref() != Some(public_view)
+            || !same_storage_generation
+            || replacement_binding.digests().outputs != admitted_binding.digests().outputs
             || interpretation.target.object_id != self.interpretation.target.object_id
         {
             return Err(
