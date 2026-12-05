@@ -31,7 +31,6 @@ import re
 import sys
 import tempfile
 from urllib.parse import urlsplit
-from xml.etree import ElementTree
 
 
 class OpsError(Exception):
@@ -90,7 +89,7 @@ class EcsCredentials:
 
 
 class OssOperations:
-    def __init__(self, config, *, timeout=None, bucket=None, close=None, session=None):
+    def __init__(self, config, *, timeout=None, bucket=None, close=None):
         self.config = validate_config(config)
         self._close = close or (lambda: None)
         self._credentials = None
@@ -98,7 +97,7 @@ class OssOperations:
         if bucket is None:
             import oss2
             self._credentials = EcsCredentials(self.config["role_name"])
-            session = session if session is not None else oss2.Session()
+            session = oss2.Session()
             self._close = session.session.close
             try:
                 bucket = oss2.Bucket(
@@ -250,70 +249,8 @@ def error_result(error):
     if not isinstance(code, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", code):
         code = type(error).__name__
     status = getattr(error, "status", None)
-    result = {"ok": False, "error": code, "status": status if isinstance(status, int) else None}
-    request_id = getattr(error, "request_id", None)
-    if isinstance(request_id, str) and re.fullmatch(r"[a-zA-Z0-9_.-]+", request_id):
-        result["request_id"] = request_id
-    return result
-
-
-def classify_bucket_info(body, bucket_name, request_id):
-    """Project a single authenticated response to public deployment facts."""
-    def field(bucket, name):
-        values = bucket.findall(name)
-        if not values:
-            return "Absent"
-        if len(values) != 1 or len(values[0]) or values[0].text not in {"Enabled", "Disabled", "Suspended"}:
-            return "Unrecognized"
-        return values[0].text
-
-    try:
-        root = ElementTree.fromstring(body)
-        buckets = root.findall("Bucket")
-        if root.tag != "BucketInfo" or len(buckets) != 1:
-            raise ValueError("missing exact BucketInfo.Bucket")
-        bucket = buckets[0]
-        names = bucket.findall("Name")
-        if len(names) != 1 or len(names[0]) or names[0].text != bucket_name:
-            raise ValueError("unexpected bucket name")
-        namespace = field(bucket, "HierarchicalNamespace")
-        versioning = field(bucket, "Versioning")
-    except (ElementTree.ParseError, ValueError):
-        namespace = versioning = "Unrecognized"
-
-    if namespace == "Enabled":
-        decision = "RejectHierarchicalNamespace"
-    elif namespace != "Disabled":
-        decision = "RejectUnknownNamespace"
-    elif versioning == "Absent":
-        decision = "DeclareConditionalCreate"
-    elif versioning in {"Enabled", "Suspended"}:
-        decision = "WithholdConditionalCreate"
-    else:
-        decision = "RejectUnknownVersioning"
-    return dict(operation="GetBucketInfo", bucket=bucket_name, request_id=request_id,
-                hierarchical_namespace=namespace, versioning=versioning, decision=decision)
-
-
-def preflight_bucket(config, timeout):
-    import oss2
-
-    class BucketInfoSession(oss2.Session):
-        def do_request(self, request, timeout):
-            response = super().do_request(request, timeout)
-            # The locked SDK parses GetBucketInfo but discards the HNS field.
-            # Retain this same response before its public API drains the body.
-            if response.status == 200:
-                self.bucket_info_body = response.response.content
-            return response
-
-    session = BucketInfoSession()
-    with OssOperations(config, timeout=timeout, session=session) as ops:
-        result = ops.bucket.get_bucket_info()
-        request_id = result.request_id
-        if not isinstance(request_id, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", request_id):
-            raise OpsError("MissingBucketInfoRequestId")
-        return classify_bucket_info(session.bucket_info_body, ops.config["bucket"], request_id)
+    return {"ok": False, "error": code,
+            "status": status if isinstance(status, int) else None}
 
 
 def main(argv=None):
@@ -321,7 +258,6 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     parser.add_argument("--timeout-seconds", type=float)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("get-bucket-info")
     for name in ["put", "get", "stat", "list", "delete", "list-multipart", "abort-multipart"]:
         command = commands.add_parser(name)
         command.add_argument("--uri", required=True)
@@ -336,10 +272,7 @@ def main(argv=None):
         if args.timeout_seconds is not None and (not math.isfinite(args.timeout_seconds)
                                                  or args.timeout_seconds <= 0):
             raise OpsError("InvalidTimeout")
-        config = validate_config(json.loads(Path(args.config).read_text()))
-        if args.command == "get-bucket-info":
-            print(json.dumps({"ok": True, **preflight_bucket(config, args.timeout_seconds)}, sort_keys=True))
-            return 0
+        config = json.loads(Path(args.config).read_text())
         with OssOperations(config, timeout=args.timeout_seconds) as ops:
             methods = {"put": lambda: ops.put(args.uri, args.input),
                        "get": lambda: ops.download(args.uri, args.output),

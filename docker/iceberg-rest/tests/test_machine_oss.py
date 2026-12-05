@@ -22,25 +22,17 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fixture_runtime as runtime
 import machine_runtime as machine
-import oss_ops
 from test_machine_runtime import Backend, bom
 
 
 CLOUD = dict(kind="aliyun-oss", region="cn-test", bucket="fixture-tests",
              role_name="fixture-role", root_prefix="isolated/fixtures/")
-
-
-def bucket_preflight(bucket, versioning="Absent"):
-    decision = "DeclareConditionalCreate" if versioning == "Absent" else "WithholdConditionalCreate"
-    return dict(operation="GetBucketInfo", bucket=bucket, request_id="request-id",
-                hierarchical_namespace="Disabled", versioning=versioning, decision=decision)
 
 
 class CloudBackend(Backend):
@@ -58,85 +50,11 @@ class CloudBackend(Backend):
     def validate_minio_volume(self, record):
         raise AssertionError("cloud machine accessed MinIO")
 
-    def preflight_oss_bucket(self, record, *, deadline):
-        return json.dumps(dict(ok=True, **bucket_preflight(record["config"]["object_store"]["bucket"])))
-
     def rotate_root(self, record, previous):
         raise AssertionError("cloud machine mutated IAM")
 
     def assert_old_root_revoked(self, previous):
         raise AssertionError("cloud machine assumed role revocation")
-
-
-class BucketInfoTests(unittest.TestCase):
-    def test_one_bucket_response_controls_declaration(self):
-        for namespace, versioning, decision in (
-                ("Disabled", None, "DeclareConditionalCreate"),
-                ("Disabled", "Enabled", "WithholdConditionalCreate"),
-                ("Disabled", "Suspended", "WithholdConditionalCreate"),
-                ("Enabled", None, "RejectHierarchicalNamespace"),
-                (None, None, "RejectUnknownNamespace"),
-                ("Unknown", None, "RejectUnknownNamespace"),
-                ("Disabled", "", "RejectUnknownVersioning")):
-            with self.subTest(namespace=namespace, versioning=versioning):
-                fields = {"Name": CLOUD["bucket"], "HierarchicalNamespace": namespace, "Versioning": versioning}
-                body = "<BucketInfo><Bucket>" + "".join(f"<{name}>{value}</{name}>"
-                    for name, value in fields.items() if value is not None) + "</Bucket></BucketInfo>"
-                receipt = oss_ops.classify_bucket_info(body, CLOUD["bucket"], "request-id")
-                self.assertEqual(receipt["decision"], decision)
-                self.assertEqual(receipt["request_id"], "request-id")
-                self.assertEqual(receipt["versioning"], "Absent" if versioning is None else versioning or "Unrecognized")
-                self.assertEqual(oss_ops.classify_bucket_info(body, "other-bucket", "request-id")["decision"],
-                                 "RejectUnknownNamespace")
-
-    def test_preflight_keeps_the_same_sdk_response_and_propagates_failures(self):
-        request_id = "bucket-info-request"
-        calls = []
-        body = f"<BucketInfo><Bucket><Name>{CLOUD['bucket']}</Name><HierarchicalNamespace>Disabled</HierarchicalNamespace></Bucket></BucketInfo>".encode()
-        for failure in (None, TimeoutError("original timeout"),
-                        SimpleNamespace(status=403, code="AccessDenied", request_id=request_id)):
-            with self.subTest(failure=failure):
-                calls.clear()
-                error = None
-                if isinstance(failure, BaseException):
-                    error = failure
-                elif failure is not None:
-                    error = RuntimeError("original AccessDenied")
-                    error.__dict__.update(vars(failure))
-
-                class Session:
-                    def do_request(self, request, timeout):
-                        calls.append((request, timeout))
-                        if error:
-                            raise error
-                        return SimpleNamespace(status=200, response=SimpleNamespace(content=body))
-
-                def make_operations(config, *, timeout, session):
-                    def get_bucket_info():
-                        session.do_request((config["bucket"], "GetBucketInfo"), timeout)
-                        return SimpleNamespace(request_id=request_id)
-                    return mock.MagicMock(__enter__=lambda _: SimpleNamespace(
-                        bucket=SimpleNamespace(get_bucket_info=get_bucket_info), config=config))
-
-                with mock.patch.dict(sys.modules, {"oss2": SimpleNamespace(Session=Session)}), \
-                        mock.patch.object(oss_ops, "OssOperations", side_effect=make_operations):
-                    if error is None:
-                        receipt = oss_ops.preflight_bucket(CLOUD, 5)
-                        self.assertEqual(receipt["decision"], "DeclareConditionalCreate")
-                    else:
-                        with self.assertRaises(type(error)) as caught:
-                            oss_ops.preflight_bucket(CLOUD, 5)
-                        self.assertIs(caught.exception, error)
-                self.assertEqual(calls, [((CLOUD["bucket"], "GetBucketInfo"), 5)])
-
-    def test_bucket_info_is_not_an_object_operation(self):
-        from machine_operation import sdk_arguments, validate_sdk_arguments
-        args = ["get-bucket-info"]
-        self.assertEqual(sdk_arguments(args, deployment_preflight=True), args)
-        with self.assertRaises(runtime.RuntimeFailure):
-            validate_sdk_arguments(args)
-        with self.assertRaises(runtime.RuntimeFailure):
-            sdk_arguments(args + ["--uri", "s3://other-bucket/"], deployment_preflight=True)
 
 
 class CloudMachineTests(unittest.TestCase):

@@ -219,9 +219,6 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         ak, sk = (None, None) if cloud else (credentials["access_key"], credentials["secret_key"])
         store_endpoint = endpoint["object_store_endpoint"] if cloud else endpoint["minio_endpoint"]
         native_endpoint = f"https://oss-{cloud['region']}-internal.aliyuncs.com" if cloud else None
-        bucket_preflight = context.get("bucket_preflight")
-        if cloud:
-            validate_bucket_preflight(bucket_preflight, cloud)
         container_endpoint = store_endpoint if cloud else endpoint["container_minio_endpoint"]
         region, path_style = (cloud["region"], "false") if cloud else ("us-east-1", "true")
         mode = "node-local" if cloud else "static"
@@ -240,7 +237,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             manifest["runtime"]["machine"] = copy.deepcopy(external)
         if cloud:
             manifest["object_store"] = {"config": cloud, "endpoint": store_endpoint,
-                "native_endpoint": native_endpoint, "bucket_preflight": bucket_preflight,
+                "native_endpoint": native_endpoint,
                 "config_file": record["object_store_config_file"], "ops_python": record["oss_ops_python"]}
         else:
             manifest["minio"] = {"endpoint": endpoint["minio_endpoint"], "console": endpoint["minio_console"],
@@ -263,7 +260,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "role_endpoints": fixture_role_endpoints(env_id, ports),
             "state_store_path": str(stable / "frontend-state.sqlite"),
             "sql_test_config": str(publication_dir / "sql-test.toml"),
-            "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"]}
+            "iceberg_test_warehouse": warehouse["test"]}
         exports.update({
             "NOVA_ENV_COMPOSE_PROJECT": record["project"], "NOVA_ENV_COMPOSE_FILE": record["compose_file"], "NOVA_ENV_COMPOSE_ENV": record["compose_env"],
             "NOVA_ENV_REST_PORT": record["ports"]["rest"], "NOVA_ENV_SPARK_UI_PORT": record["ports"]["spark"],
@@ -274,7 +271,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "iceberg_object_store_credential_name": data_name, "iceberg_object_store_credential_generation": generation,
             "iceberg_object_store_metadata_credential_name": metadata_name, "iceberg_object_store_data_credential_name": data_name,
             "iceberg_object_store_credential_mode": mode, "oss_region": region, "oss_path_style": path_style,
-            "CATALOG_WAREHOUSE_URI": warehouse["catalog"], "NOVAROCKS_ICEBERG_TEST_WAREHOUSE": warehouse["test"],
+            "NOVAROCKS_ICEBERG_TEST_WAREHOUSE": warehouse["test"],
             "NOVAROCKS_ICEBERG_REST_URI": endpoint["rest_uri"], "NOVA_ENV_REST_SERVER_WAREHOUSE_URI": server_warehouses["rest"],
             "NOVA_ENV_REST_WAREHOUSE_URI": rest, "NOVAROCKS_ICEBERG_REST_WAREHOUSE": rest,
             **{variable: str(role_paths[instance]) for instance, variable in ROLE_ETC_VARIABLES.items()},
@@ -316,12 +313,10 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             exports["NOVA_ENV_PUBLICATION_HOOK_CONTROL_URI"] = context["control_uri"]
         render_role_configs(staging, stable, env_id, ports,
                             rest=manifest["iceberg_rest"], rest_mv=manifest.get("iceberg_rest_mv"),
-                            hadoop_warehouse=warehouse["catalog"],
                             region=region, path_style=path_style, object_store=cloud,
-                            native_endpoint=native_endpoint,
-                            declare_conditional_create=bool(cloud and bucket_preflight["decision"] == "DeclareConditionalCreate"))
+                            native_endpoint=native_endpoint)
         values = {"url": "http://127.0.0.1:8030", "oss_endpoint": store_endpoint,
-                  "iceberg_catalog_type": "hadoop", "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"],
+                  "iceberg_test_warehouse": warehouse["test"],
                   "iceberg_rest_uri": endpoint["rest_uri"], "iceberg_rest_warehouse": rest, "iceberg_object_store_credential_name": "iceberg-test-data",
                   "iceberg_object_store_credential_generation": generation, "benchmark_shared_root": config["benchmark"]["shared_root"], "fixture_env_file": str(publication_dir / "env.sh"),
                   "fixture_object_store_kind": "aliyun-oss" if cloud else "minio", "oss_region": region, "oss_path_style": path_style,
@@ -329,8 +324,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
                   "iceberg_object_store_data_credential_name": data_name}
         values["iceberg_object_store_credential_name"] = data_name
         if cloud:
-            values.update(oss_native_endpoint=native_endpoint,
-                          oss_conditional_create=str(bucket_preflight["decision"] == "DeclareConditionalCreate").lower())
+            values["oss_native_endpoint"] = native_endpoint
         else:
             values.update(oss_ak=ak, oss_sk=sk)
         if "rest-mv" in record["images"]:
@@ -428,8 +422,7 @@ def fixture_role_endpoints(env_id, ports):
 
 
 def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *,
-                        rest, rest_mv, hadoop_warehouse, region, path_style, object_store=None,
-                        native_endpoint=None, declare_conditional_create=False) -> None:
+                        rest, rest_mv, region, path_style, object_store=None, native_endpoint=None) -> None:
     storage = {"fs.s3.enabled": "true", "s3.endpoint": "${ENV:AWS_S3_ENDPOINT}",
                "s3.region": region, "s3.path-style-access": path_style}
     extension = {}
@@ -504,14 +497,6 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
                 })
                 write_properties(root, f"novarocks/catalog-extensions/{name}.properties", extension)
         text_file(root, "novarocks/catalog-extensions/storage-scope.json", json.dumps(scopes) + "\n")
-        hadoop_extension = {key: "../catalog-extensions/" + value if key.endswith(".scope-prefixes-file") else value
-                            for key, value in extension.items()}
-        if object_store and declare_conditional_create:
-            hadoop_extension["s3.oss.conditional-create.enabled"] = "true"
-        write_properties(root, "novarocks/catalog/ice_hadoop.properties", {
-            "connector.name": "iceberg", "iceberg.catalog.type": "hadoop",
-            "iceberg.catalog.warehouse": hadoop_warehouse, **storage, **hadoop_extension,
-        })
         # The stock image uses its own UID. Role inputs expose references, so
         # only the separately published environment needs owner-only access.
         root.chmod(0o755)
@@ -764,15 +749,14 @@ def request_config(workspace: Path, settings: dict, config_file: Path, entry: Pa
             'benchmark': {'shared_root': benchmark_root, 'build_timeout_seconds': timeout},
             'versions': machine.recommended_versions(),
             'fixture_inputs': {'recommendations': str(workspace / 'docker/fixture-inputs/versions.json')},
-            'warehouses': {'catalog': f's3://novarocks/{env_id}/iceberg-catalog', 'test': f's3://novarocks/{env_id}/novarocks-sql-test-iceberg-extra',
+            'warehouses': {'test': f's3://novarocks/{env_id}/novarocks-sql-test-iceberg-extra',
                            'rest_client': f's3://warehouse/{env_id}/rest', 'rest_mv_client': f's3://warehouse/{env_id}/rest-mv'}}
     if cloud:
         result.pop('credentials')
         result['object_store'] = cloud
         result['buckets'] = [cloud['bucket']]
         base = cloud_base(cloud)
-        result['warehouses'] = {'catalog': base + f'worktrees/{env_id}/iceberg-catalog',
-            'test': base + f'worktrees/{env_id}/novarocks-sql-test-iceberg-extra',
+        result['warehouses'] = {'test': base + f'worktrees/{env_id}/novarocks-sql-test-iceberg-extra',
             'rest_client': base + f'catalogs/{env_id}/rest', 'rest_mv_client': base + f'catalogs/{env_id}/rest-mv'}
     return result
 
@@ -816,7 +800,7 @@ def isolated_start(config: dict, project: str, entry: Path, profile: str, hook_i
                 config["shared_minio"] = snapshot
                 config["credentials"] = snapshot["credentials"]
                 config["run_context"] = budget.as_dict()
-                config["warehouses"] = {"catalog": identity.scope_root + "/catalog", "test": identity.scope_root + "/test",
+                config["warehouses"] = {"test": identity.scope_root + "/test",
                     "rest_client": identity.scope_root + "/rest", "rest_mv_client": identity.scope_root + "/rest-mv"}
                 return start_private_stack(config, project, entry, profile, hook_image, bom, budget=budget)
         finally:
@@ -1004,41 +988,6 @@ def previous_publication(entry):
     return publication.read(Path(entry))
 
 
-def validate_bucket_preflight(facts, cloud):
-    expected = {"operation", "bucket", "request_id", "hierarchical_namespace", "versioning", "decision"}
-    if (not isinstance(facts, dict) or set(facts) != expected or facts["bucket"] != cloud["bucket"]
-            or facts["operation"] != "GetBucketInfo" or not isinstance(facts["request_id"], str)
-            or not re.fullmatch(r"[a-zA-Z0-9_.-]+", facts["request_id"])):
-        raise runtime.RuntimeFailure("BucketPreflightUnconfirmed", "missing result for the exact OSS bucket")
-    actual = (facts["hierarchical_namespace"], facts["versioning"], facts["decision"])
-    if actual not in (("Disabled", "Absent", "DeclareConditionalCreate"),
-                      ("Disabled", "Enabled", "WithholdConditionalCreate"),
-                      ("Disabled", "Suspended", "WithholdConditionalCreate")):
-        public_categories = {"Disabled", "Enabled", "Suspended", "Absent", "Unrecognized",
-                             "RejectHierarchicalNamespace", "RejectUnknownNamespace", "RejectUnknownVersioning"}
-        public = dict(facts)
-        for key in ("hierarchical_namespace", "versioning", "decision"):
-            if not isinstance(public[key], str) or public[key] not in public_categories:
-                public[key] = "Unrecognized"
-        raise runtime.RuntimeFailure("BucketPreflightRejected", json.dumps(public, sort_keys=True))
-
-
-def read_bucket_preflight(backend, snapshot, deadline):
-    try:
-        result = json.loads(backend.preflight_oss_bucket(snapshot, deadline=deadline))
-    except runtime.RuntimeFailure as error:
-        sdk_error = getattr(error, "stdout", "")
-        if sdk_error:
-            raise runtime.RuntimeFailure(error.code, f"{error}; GetBucketInfo: {sdk_error.strip()}") from error
-        raise
-    except ValueError as error:
-        raise runtime.RuntimeFailure("BucketPreflightUnconfirmed", "invalid GetBucketInfo receipt") from error
-    if not isinstance(result, dict) or result.pop("ok", None) is not True:
-        raise runtime.RuntimeFailure("BucketPreflightUnconfirmed", "GetBucketInfo did not succeed")
-    validate_bucket_preflight(result, snapshot["config"]["object_store"])
-    return result
-
-
 def attach_entry(owner, env_id, entry, config):
     entry = Path(entry).resolve()
     with runtime.file_lock(entry / '.entry.lock'):
@@ -1086,17 +1035,6 @@ def attach_entry(owner, env_id, entry, config):
                                         wall_clock=time.time, monotonic=time.monotonic).check(work=True)
                     metadata = {'worktree': env_id, 'ready': True, 'machine': snapshot,
                                 'config': config, 'producer_receipt': snapshot['producer_receipt']}
-                    cloud = snapshot["config"].get("object_store")
-                    if cloud:
-                        if config.get("object_store") != cloud:
-                            raise runtime.RuntimeFailure("MachineVersionMismatch", "worktree object store differs from machine configuration")
-                        if inherited is None:
-                            metadata["bucket_preflight"] = read_bucket_preflight(owner.backend, snapshot, deadline)
-                        else:
-                            bound = previous_publication(entry)
-                            if not bound or not bound['ready'] or bound["producer_receipt"] != snapshot["producer_receipt"]:
-                                raise runtime.RuntimeFailure("BucketPreflightUnconfirmed", "original run lacks a bucket preflight from this activation")
-                            metadata["bucket_preflight"] = bound.get("bucket_preflight")
                     return publication.publish(entry, metadata, render_entry)
             finally:
                 owner.backend.operation_deadline = previous

@@ -50,11 +50,11 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 ### 开发机 OSS 端点和权限
 
-FE 和各 BE 的角色配置使用原生内网端点 `https://oss-<region>-internal.aliyuncs.com`、显式地域和 `s3.storage-protocol=oss`。REST 服务、Spark/S3A 和兼容客户端继续使用同地域的 `AWS_S3_ENDPOINT=https://s3.oss-<region>-internal.aliyuncs.com`。工作树部署对目标桶调用一次 `GetBucketInfo`，核对普通命名空间且 `Versioning` 缺省后，仅在 Hadoop catalog 渲染 `s3.oss.conditional-create.enabled=true`。版本控制为 `Enabled` 或 `Suspended` 时继续发布 REST 配置，Hadoop 的条件安装保持不可用。命名空间不明或预检请求失败会使发布失败。
+FE 和各 BE 的 REST catalog 使用原生内网端点 `https://oss-<region>-internal.aliyuncs.com`、显式地域、`s3.path-style-access=false` 和 `s3.storage-protocol=oss`。REST 服务、Spark/S3A 和兼容客户端使用同地域的 `AWS_S3_ENDPOINT=https://s3.oss-<region>-internal.aliyuncs.com`。G19 读取已发布的角色配置与 REST、Spark 的有效配置，核对两套端点，并把两类主机名加入代理例外。
 
-在开发机部署的 `instance_ram_role` 配置指定 `novarocks-ecs`，并在该实际角色的策略中单独加入 `{"Effect":"Allow","Action":["oss:GetBucketInfo"],"Resource":["acs:oss:*:*:example-bucket"]}`，将样例桶名替换为该任务的目标桶。FE/BE 产品操作需要各自前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 的清理由同一实例角色按原配置保留所需权限，包括查询未结束的分段上传。独立生产产品角色只授予对象操作权限，无需桶配置读取和 `oss:GetObjectVersion`。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/deployment/catalogs.md#原生阿里云-oss) · [OSS GetBucketInfo](https://help.aliyun.com/zh/oss/developer-reference/getbucketinfo)
+开发机部署的 `instance_ram_role` 为 `novarocks-ecs`。FE/BE 产品身份分别需要角色前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 清理由同一实例角色按任务前缀保留所需权限，包括列举未结束的分段上传。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/deployment/catalogs.md#原生阿里云-oss)
 
-`fixture.json` 记录可信 `preparation_sha`、候选提交、实际发布目录、两个端点、角色配置和预检类别及请求 ID。安装器从可信准备包启动机器服务，随后以开发账号运行候选 checkout 的 `docker/iceberg-rest/up.sh`，由候选发布角色文件。若预制镜像和可信准备包仍使用旧版检查程序，选择含新版检查的准备提交通过冷启动路径验证。预制镜像资格仍取自原来的合格回执。
+`fixture.json` 记录可信 `preparation_sha`、候选提交、实际发布目录、两个端点和各角色的存储配置。安装器从可信准备包启动机器服务，随后以开发账号运行候选 checkout 的 `docker/iceberg-rest/up.sh`，由候选发布角色文件。若预制镜像和可信准备包仍使用旧版检查程序，选择含新版检查的准备提交通过冷启动路径验证。预制镜像资格仍取自原来的合格回执。
 
 ## GitHub 手动 Rust CI（后续接入）
 

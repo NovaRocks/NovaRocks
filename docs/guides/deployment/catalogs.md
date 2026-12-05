@@ -71,11 +71,11 @@ Iceberg HMS 在公共目录声明 `connector.name=iceberg`、`iceberg.catalog.ty
 
 ### 原生阿里云 OSS
 
-在每个角色的 catalog 属性中声明 `fs.s3.enabled=true`、`s3.endpoint=https://oss-cn-beijing-internal.aliyuncs.com`、`s3.region=cn-beijing` 和 `s3.path-style-access=false`。在 REST 或 HMS 的同名 NovaRocks 扩展中声明 `s3.storage-protocol=oss`。Hadoop 在 `novarocks/catalog/` 的专有文件中声明同一属性。未声明协议时使用 `s3`。`s3://` 与 `oss://` 路径均使用 catalog 里声明的协议。
+在每个角色的 catalog 属性中声明 `fs.s3.enabled=true`、`s3.endpoint=https://oss-cn-beijing-internal.aliyuncs.com`、`s3.region=cn-beijing` 和 `s3.path-style-access=false`。在 REST 或 HMS 的同名 NovaRocks 扩展中显式声明 `s3.storage-protocol=oss`。AWS S3 与 MinIO 继续使用缺省协议 `s3`。`s3://` 与 `oss://` 路径均使用 catalog 声明的协议。
 
-在 Hadoop 测试 catalog 的 OSS 目标上，只有普通命名空间且从未启用版本控制的桶才可声明 `s3.oss.conditional-create.enabled=true`。部署方须在使用期间维持这两项条件。声明缺省或为 `false` 时，要求原子安装的 Hadoop 操作在准备阶段报告 `FeatureUnsupported`。REST catalog 按原提交协议写入，受管数据文件使用普通对象写入。[OSS PutObject](https://www.alibabacloud.com/help/en/oss/developer-reference/putobject)
+原生 OSS 的能力表将条件创建与预签名（presign）标为不支持。直接调用 OSS 预签名接口会返回 `Unsupported`。REST catalog 由服务端提交表元数据，受管数据文件通过普通对象写入。
 
-部署身份对目标桶单独授予 `oss:GetBucketInfo`，例如 `{"Effect":"Allow","Action":["oss:GetBucketInfo"],"Resource":["acs:oss:*:*:example-bucket"]}`。部署预检读取命名空间与版本控制状态后决定是否声明条件创建。FE 和 BE 的产品身份按各自被授权的前缀配置读、写、删和中止分段上传权限。例如角色可使用以下 RAM policy，以实际桶名和角色前缀替换样例值。
+FE 和 BE 的产品身份按各自获准的前缀配置对象读、写、删、中止分段上传及按前缀限制的列举权限。使用以下 RAM policy 示例时，以实际桶名和角色前缀替换样例值。
 
 ```json
 {
@@ -96,7 +96,7 @@ Iceberg HMS 在公共目录声明 `connector.name=iceberg`、`iceberg.catalog.ty
 }
 ```
 
-FE/BE 的产品身份仅需对象操作权限和按前缀限制的列举权限。桶配置读取归部署身份，历史版本读取权限 `oss:GetObjectVersion` 不用于受管文件读回。开发机上 REST 服务和 Spark 作为独立 S3 客户端使用对应的兼容端点和各自的凭据配置。[OSS GetBucketInfo](https://help.aliyun.com/zh/oss/developer-reference/getbucketinfo) · [OSS RAM Policy](https://www.alibabacloud.com/help/en/oss/user-guide/access-control-base-on-ram-policy)
+开发机上的 REST 服务、Spark 和兼容客户端使用同地域的 S3 兼容端点 `https://s3.oss-cn-beijing-internal.aliyuncs.com` 及各自的凭据配置。[OSS RAM Policy](https://www.alibabacloud.com/help/en/oss/user-guide/access-control-base-on-ram-policy)
 
 ## 开发动态目录
 

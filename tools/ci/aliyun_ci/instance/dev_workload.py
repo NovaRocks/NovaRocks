@@ -25,7 +25,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import secrets
 import shlex
 import shutil
@@ -42,7 +41,6 @@ PROFILE = 'tools/dev/profiles/aliyun-ubuntu24-amd64.json'
 ROLE_ETC = {'fe': 'NOVAROCKS_FE_ETC_DIR', 'be0': 'NOVAROCKS_BE_ETC_DIR',
             'be1': 'NOVAROCKS_BE1_ETC_DIR', 'be2': 'NOVAROCKS_BE2_ETC_DIR'}
 STORAGE_PROTOCOL = 's3.storage-protocol'
-CONDITIONAL_CREATE = 's3.oss.conditional-create.enabled'
 
 
 def write_json(path, value):
@@ -71,7 +69,7 @@ def selected_properties(path, keys, *, separator='='):
 
 
 def fixture_transport_facts(publication, environment, desired, runner):
-    region, bucket = desired['region'], desired['bucket']
+    region = desired['region']
     oss_host = f'oss-{region}-internal.aliyuncs.com'
     s3_host = f's3.{oss_host}'
     native, compatible = f'https://{oss_host}', f'https://{s3_host}'
@@ -83,25 +81,14 @@ def fixture_transport_facts(publication, environment, desired, runner):
     if (store['config'] != desired or store['native_endpoint'] != native or store['endpoint'] != compatible
             or environment.get('NOVAROCKS_SPARK_S3_ENDPOINT') != compatible):
         raise ValueError('published native OSS and compatible endpoints differ from the task')
-    preflight = store['bucket_preflight']
-    allowed = (('Absent', 'DeclareConditionalCreate'), ('Enabled', 'WithholdConditionalCreate'),
-               ('Suspended', 'WithholdConditionalCreate'))
-    if (not isinstance(preflight, dict) or set(preflight) != {
-            'operation', 'bucket', 'request_id', 'hierarchical_namespace', 'versioning', 'decision'}
-            or preflight['operation'] != 'GetBucketInfo' or preflight['bucket'] != bucket
-            or preflight['hierarchical_namespace'] != 'Disabled' or not isinstance(preflight['request_id'], str)
-            or not re.fullmatch(r'[a-zA-Z0-9_.-]+', preflight['request_id'])
-            or (preflight['versioning'], preflight['decision']) not in allowed):
-        raise ValueError('published cloud fixture lacks its exact GetBucketInfo decision')
-    declared = preflight['decision'] == 'DeclareConditionalCreate'
     expected_runner = {'oss_endpoint': compatible, 'oss_native_endpoint': native,
-                       'oss_region': region, 'oss_path_style': 'false',
-                       'oss_conditional_create': str(declared).lower()}
+                       'oss_region': region, 'oss_path_style': 'false'}
     if any(runner.get(key) != value for key, value in expected_runner.items()):
         raise ValueError('SQL runner storage configuration differs from the fixture deployment')
 
-    endpoints = {'s3.endpoint': native, 's3.region': region, 's3.path-style-access': 'false', 'fs.s3.enabled': 'true'}
-    transport_keys = set(endpoints) | {STORAGE_PROTOCOL, CONDITIONAL_CREATE}
+    endpoints = {'s3.endpoint': native, 's3.region': region, 's3.path-style-access': 'false', 'fs.s3.enabled': 'true',
+                 'iceberg.catalog.type': 'rest'}
+    transport_keys = set(endpoints) | {STORAGE_PROTOCOL}
     catalogs = ['ice_rest', 'ice_rest_mv'] if 'iceberg_rest_mv' in manifest else ['ice_rest']
     role_facts = {}
     for role, variable in ROLE_ETC.items():
@@ -115,13 +102,6 @@ def fixture_transport_facts(publication, environment, desired, runner):
             if properties != endpoints or extension != {STORAGE_PROTOCOL: 'oss'}:
                 raise ValueError(f'{role} {catalog} does not have the published native OSS binding')
             role_facts[role][catalog] = {**properties, **extension}
-        hadoop = selected_properties(root / 'novarocks/catalog/ice_hadoop.properties', transport_keys)
-        expected_hadoop = {**endpoints, STORAGE_PROTOCOL: 'oss'}
-        if declared:
-            expected_hadoop[CONDITIONAL_CREATE] = 'true'
-        if hadoop != expected_hadoop:
-            raise ValueError(f'{role} Hadoop OSS configuration differs from the preflight decision')
-        role_facts[role]['ice_hadoop'] = hadoop
 
     spark = {'spark.sql.catalog.ice_rest.s3.endpoint': compatible, 'spark.sql.catalog.ice_rest.client.region': region,
              'spark.hadoop.fs.s3a.endpoint': compatible, 'spark.hadoop.fs.s3a.endpoint.region': region}
@@ -130,8 +110,7 @@ def fixture_transport_facts(publication, environment, desired, runner):
     rest = selected_properties(Path(environment['NOVA_ENV_COMPOSE_ENV']), {'NOVA_OSS_S3_ENDPOINT', 'NOVA_OSS_REGION'})
     if rest != {'NOVA_OSS_S3_ENDPOINT': f"'{compatible}'", 'NOVA_OSS_REGION': f"'{region}'"}:
         raise ValueError('effective REST storage configuration differs from the compatible endpoint')
-    return {'endpoint': s3_host, 'native_endpoint': oss_host, 'bucket_preflight': preflight,
-            'role_storage': role_facts}
+    return {'endpoint': s3_host, 'native_endpoint': oss_host, 'role_storage': role_facts}
 
 
 def sql_verdict(path, sha):
@@ -232,7 +211,9 @@ class Workload:
         desired = dict(self.request['object_store'])
         desired['root_prefix'] = desired['root_prefix'].rstrip('/') + '/'
         actual = read_json(Path(self.env['NOVA_ENV_OBJECT_STORE_CONFIG']))
-        config = Path(self.env['NOVAROCKS_SQL_TEST_CONFIG'])
+        config = Path(self.env['NOVAROCKS_SQL_TEST_CONFIG']).resolve(strict=True)
+        if config != pub / 'sql-test.toml':
+            raise ValueError('SQL runner configuration is outside the current fixture publication')
         with config.open('rb') as stream:
             runner = tomllib.load(stream)['env']
         sdk_host = f"oss-{desired['region']}-internal.aliyuncs.com"
