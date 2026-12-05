@@ -62,7 +62,7 @@ Implemented or actively exercised areas include:
   - Trino HTTP statement entrypoint
   - SQL test runner integration
 - Catalog and connector work:
-  - Iceberg catalogs: memory, Hadoop/filesystem, and REST
+  - Iceberg catalogs: REST for reads and writes, Hive Metastore for reads
   - Iceberg SELECT, INSERT, DELETE, UPDATE/MERGE-related mutation flows, schema
     changes, refs, and compaction experiments
   - Iceberg-backed materialized-view lifecycle work
