@@ -201,6 +201,7 @@ async fn main() -> Result<()> {
     let object_store_access = ObjectStoreAccessContext::for_deployment_static(
         ObjectStoreEndpointConfig {
             endpoint: endpoint.to_owned(),
+            protocol: storage.protocol(),
             enable_path_style_access: Some(storage.path_style_access()),
             region: storage.region().map(str::to_owned),
             retry_max_times: None,
