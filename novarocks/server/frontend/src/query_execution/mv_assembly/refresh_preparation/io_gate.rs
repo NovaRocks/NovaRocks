@@ -752,8 +752,9 @@ impl MvRefreshPreparationIo {
                         selection,
                         context,
                     } => {
-                        let mut prepare =
-                            documents.prepare_mv_partition_removal(&table, &selection, context);
+                        let mut prepare = std::pin::pin!(
+                            documents.prepare_mv_partition_removal(&table, &selection, context)
+                        );
                         let result = std::future::poll_fn(|cx| {
                             let _runtime = services.runtime.enter();
                             prepare.as_mut().poll(cx)
