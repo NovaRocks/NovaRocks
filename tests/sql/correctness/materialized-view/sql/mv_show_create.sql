@@ -180,9 +180,17 @@ SELECT count(*) AS row_count, max(left_total) AS left_total, max(right_total) AS
 FROM ${case_db}.route_diamond;
 
 -- query 24
--- @skip_result_check=true
-ALTER TABLE ${case_db}.route_source DROP COLUMN amount;
-ALTER TABLE ${case_db}.route_source ADD COLUMN amount BIGINT;
+-- Evolve the source through its external catalog, outside FE's dependency guard.
+-- @result_contains=SPARK_SQL_OK
+shell: set -eu
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-diamond-rebind-XXXXXX.sql")"
+trap 'rm -f "$tmp_sql"' EXIT
+cat > "$tmp_sql" <<'SPARK_SQL'
+ALTER TABLE ice_rest.${case_db}.route_source DROP COLUMN amount;
+ALTER TABLE ice_rest.${case_db}.route_source ADD COLUMN amount BIGINT;
+SPARK_SQL
+"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+printf 'SPARK_SQL_OK\n'
 
 -- query 25
 -- @skip_result_check=true
