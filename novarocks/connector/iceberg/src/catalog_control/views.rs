@@ -315,26 +315,6 @@ async fn observe_view_metadata_async(
 }
 
 #[cfg(test)]
-pub(crate) fn drop_view(
-    runtime: &IcebergMetadataContext,
-    namespace: &str,
-    view: &str,
-) -> Result<CatalogOutcome<crate::catalog::transaction::CommitProof>, String> {
-    let (_, ident) = view_ident(namespace, view)?;
-    let target = CatalogTableName::new(ident.namespace().to_url_string(), ident.name());
-    if let Err(reason) = runtime.novarocks_catalog().admit_operation(
-        &crate::catalog::admission::CatalogOperation::DropView,
-        &target.clone().into(),
-    ) {
-        return Ok(CatalogOutcome::Unsupported(reason));
-    }
-    publish_view_fixture(
-        runtime,
-        crate::catalog::catalog_request::CatalogPublicationRequest::DropView(target),
-    )
-}
-
-#[cfg(test)]
 fn publish_view_fixture(
     runtime: &IcebergMetadataContext,
     request: crate::catalog::catalog_request::CatalogPublicationRequest,
