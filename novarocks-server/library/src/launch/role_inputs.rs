@@ -31,8 +31,8 @@ use crate::app_config::{
     },
 };
 use crate::deployment_config::{
-    DefaultSource, DiagnosticKind, FilePurpose, Impact, RoleDirectory, RoleValue, Roles,
-    RuntimeState,
+    DefaultSource, DiagnosticKind, FilePurpose, Impact, RoleDirectory, RoleValue, RuntimeState,
+    declared, public_declaration,
 };
 use crate::rpc_trust::address::{
     NodeAddressOrigin, NodeAddressSelection, NodeAddressSource, select_node_address,
@@ -61,7 +61,7 @@ pub(super) fn apply_endpoints(
     config: &mut NovaRocksConfig,
 ) -> Result<RoleEndpoints> {
     let role = input.role();
-    let environment = required(input, "node.environment", Roles::Both, true)?;
+    let environment = required_public(input, "node.environment")?;
     let domain = DeploymentId::from_node_environment(environment.as_str()).map_err(|_| {
         invalid(
             input,
@@ -76,7 +76,7 @@ pub(super) fn apply_endpoints(
         environment.as_str(),
         "Trino environment name",
     );
-    let installation_id = match input.take_public("node.id")? {
+    let installation_id = match input.take_public(public_declaration("node.id"))? {
         Some(value) => {
             if !value
                 .as_str()
@@ -122,7 +122,7 @@ pub(super) fn apply_endpoints(
     let address = select_address(input)?;
     config.server.host = address.rpc_bind_ip.to_string();
     config.cluster.advertise_host = address.reference_host.to_string();
-    let public_port = input.take_public("http-server.http.port")?;
+    let public_port = input.take_public(public_declaration("http-server.http.port"))?;
     config.server.http_port = match public_port {
         Some(value) => {
             let port: u16 = scalar(input, &value, "Expected an HTTP port between 0 and 65535")?;
@@ -140,45 +140,37 @@ pub(super) fn apply_endpoints(
             8080
         }
     };
-    config.server.grpc_port = sidecar(
-        input,
-        "novarocks.internal-communication.port",
-        Roles::Both,
-        "RPC port",
-    )?
-    .unwrap_or_else(|| {
-        fixed(
-            input,
-            "novarocks.internal-communication.port",
-            9080,
-            "RPC port",
-        );
-        9080
-    });
+    config.server.grpc_port = sidecar(input, "novarocks.internal-communication.port", "RPC port")?
+        .unwrap_or_else(|| {
+            fixed(
+                input,
+                "novarocks.internal-communication.port",
+                9080,
+                "RPC port",
+            );
+            9080
+        });
     let advertise_port = sidecar(
         input,
         "novarocks.internal-communication.advertise-port",
-        Roles::Both,
         "Advertised RPC port",
     )?
     .unwrap_or(config.server.grpc_port);
     let control_port = sidecar(
         input,
         "novarocks.internal-communication.control-port",
-        Roles::Be,
         "Control port",
     )?;
     let advertise_control_port = sidecar(
         input,
         "novarocks.internal-communication.advertise-control-port",
-        Roles::Be,
         "Advertised Control port",
     )?
     .or(control_port);
-    let endpoint = input.take_sidecar(
+    let endpoint = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
         "novarocks.internal-communication.frontend-endpoint",
-        Roles::Be,
-    )?;
+    ))?;
     if role == ClusterRole::Be {
         config.server.control_grpc_port = Some(control_port.ok_or_else(|| {
             missing(
@@ -217,14 +209,15 @@ pub(super) fn apply_endpoints(
         .map_err(anyhow::Error::msg)?;
 
     let (forwarded, management_read_enabled) = http_policy(input)?;
-    let port = sidecar(
-        input,
-        "novarocks.local-client.port",
-        Roles::Fe,
-        "Loopback SQL port",
-    )?;
-    let user = input.take_sidecar("novarocks.local-client.user", Roles::Fe)?;
-    let time_zone = input.take_sidecar("novarocks.local-client.default-time-zone", Roles::Fe)?;
+    let port = sidecar(input, "novarocks.local-client.port", "Loopback SQL port")?;
+    let user = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.local-client.user",
+    ))?;
+    let time_zone = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.local-client.default-time-zone",
+    ))?;
     if role == ClusterRole::Fe {
         let mut local = StandaloneServerConfig {
             trino_port: port.ok_or_else(|| missing(input, "novarocks.local-client.port", false))?,
@@ -274,12 +267,7 @@ pub(super) fn apply_endpoints(
         config.standalone_server = Some(local);
     }
 
-    let shared_secret = required(
-        input,
-        "internal-communication.shared-secret",
-        Roles::Both,
-        true,
-    )?;
+    let shared_secret = required_public(input, "internal-communication.shared-secret")?;
     if shared_secret.as_str().len() < 32 {
         return Err(invalid(
             input,
@@ -294,8 +282,10 @@ pub(super) fn apply_endpoints(
         RuntimeState::Redacted,
         "RPC authentication material",
     );
-    let transport =
-        input.take_sidecar("novarocks.internal-communication.transport", Roles::Both)?;
+    let transport = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.internal-communication.transport",
+    ))?;
     let mode = match &transport {
         Some(value) => match value.as_str() {
             "h2c" => RpcTransportMode::Disabled,
@@ -333,7 +323,7 @@ pub(super) fn apply_endpoints(
         (PEM_PRIVATE_KEY, &mut material.private_key_path),
         (PEM_TRUST_ROOTS, &mut material.trust_roots_path),
     ] {
-        let value = input.take_sidecar(key, Roles::Both)?;
+        let value = input.take_sidecar(declared(FilePurpose::Sidecar, key))?;
         if mode == RpcTransportMode::Pem {
             let value = value.ok_or_else(|| missing(input, key, false))?;
             if value.as_str().is_empty() {
@@ -381,12 +371,14 @@ pub(super) fn apply_endpoints(
 }
 
 fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
-    let host = input.take_public("node.internal-address")?;
-    let source = input.take_public("node.internal-address-source")?;
-    let prefer_ipv6 = input.take_public("node.prefer-ipv6-address")?;
-    let bind_ip = input.take_public("node.bind-ip")?;
-    let rpc_bind_ip =
-        input.take_sidecar("novarocks.internal-communication.bind-ip", Roles::Both)?;
+    let host = input.take_public(public_declaration("node.internal-address"))?;
+    let source = input.take_public(public_declaration("node.internal-address-source"))?;
+    let prefer_ipv6 = input.take_public(public_declaration("node.prefer-ipv6-address"))?;
+    let bind_ip = input.take_public(public_declaration("node.bind-ip"))?;
+    let rpc_bind_ip = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.internal-communication.bind-ip",
+    ))?;
     let source_setting = source
         .as_ref()
         .map(|value| scalar::<NodeAddressSource>(input, value, "Invalid node address source"))
@@ -537,7 +529,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
             ));
         }
     }
-    if let Some(value) = input.take_public("http-server.authentication.type")? {
+    if let Some(value) = input.take_public(public_declaration("http-server.authentication.type"))? {
         let methods = parse_list(value.as_str());
         if !matches!(methods.as_slice(), [method] if method.eq_ignore_ascii_case("insecure")) {
             return Err(
@@ -552,7 +544,9 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
         );
     }
     let insecure = "http-server.authentication.allow-insecure-over-http";
-    let management_read_enabled = if let Some(value) = input.take_public(insecure)? {
+    let management_read_enabled = if let Some(value) =
+        input.take_public(public_declaration(insecure))?
+    {
         let allow = parse_boolean(value.as_str())
             .map_err(|_| invalid(input, &value, "Expected true or false"))?;
         if allow || input.role() == ClusterRole::Fe {
@@ -581,7 +575,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
         true
     };
     let forwards = "http-server.process-forwarded";
-    let forwarded = match input.take_public(forwards)? {
+    let forwarded = match input.take_public(public_declaration(forwards))? {
         Some(value) => {
             let selected = match value.as_str().to_ascii_uppercase().as_str() {
                 "REJECT" => ForwardedPolicy::Reject,
@@ -614,7 +608,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
             ForwardedPolicy::Reject
         }
     };
-    if let Some(value) = input.take_public("discovery.uri")? {
+    if let Some(value) = input.take_public(public_declaration("discovery.uri"))? {
         for uri in parse_list(value.as_str()) {
             uri.parse::<http::Uri>()
                 .map_err(|_| invalid(input, &value, "Invalid discovery URI"))?;
@@ -626,7 +620,9 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
             "Trino discovery is inactive in NovaRocks",
         );
     }
-    if let Some(value) = input.take_public("node-scheduler.include-coordinator")? {
+    if let Some(value) =
+        input.take_public(public_declaration("node-scheduler.include-coordinator"))?
+    {
         parse_boolean(value.as_str())
             .map_err(|_| invalid(input, &value, "Expected true or false"))?;
         input.record_value(
@@ -639,14 +635,9 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
     Ok((forwarded, management_read_enabled))
 }
 
-fn sidecar(
-    input: &mut RoleDirectory,
-    key: &str,
-    roles: Roles,
-    description: &'static str,
-) -> Result<Option<u16>> {
+fn sidecar(input: &mut RoleDirectory, key: &str, description: &'static str) -> Result<Option<u16>> {
     input
-        .take_sidecar(key, roles)?
+        .take_sidecar(declared(FilePurpose::Sidecar, key))?
         .map(|value| {
             let parsed: u16 = scalar(input, &value, "Invalid sidecar setting value")?;
             if key.starts_with("novarocks.internal-communication.") && parsed == 0 {
@@ -668,13 +659,10 @@ fn fixed(input: &mut RoleDirectory, key: &str, default: impl Display, descriptio
     );
 }
 
-fn required(input: &mut RoleDirectory, key: &str, roles: Roles, public: bool) -> Result<RoleValue> {
-    (if public {
-        input.take_public(key)?
-    } else {
-        input.take_sidecar(key, roles)?
-    })
-    .ok_or_else(|| missing(input, key, public))
+fn required_public(input: &mut RoleDirectory, key: &str) -> Result<RoleValue> {
+    input
+        .take_public(public_declaration(key))?
+        .ok_or_else(|| missing(input, key, true))
 }
 
 fn missing(input: &RoleDirectory, key: &str, public: bool) -> anyhow::Error {

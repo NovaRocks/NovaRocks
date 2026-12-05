@@ -29,13 +29,14 @@ use novarocks_connector_contract::CatalogManagementMode;
 use novarocks_types::ClusterRole;
 
 use super::declarations::{Domain, InventoryKey, KeyKind};
-use super::prepare::property_report;
 use super::properties::{self, RawProperty};
 use super::references::{EnvNamespaces, ReferenceShape, References, WholeReferenceIdentity};
+use super::report::property_report;
 use super::value::ResolvedText;
 use super::{
     DeclarationRegistry, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose,
-    Policy, PropertyStatus, ReferenceUse, Roles, RuntimeState, Source, node_properties,
+    Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState, Source,
+    node_properties, public_declaration, roles_include,
 };
 
 const PUBLIC_SOURCE_PREFIX: &str = "novarocks.public-source.";
@@ -74,7 +75,7 @@ pub(crate) struct RoleDirectory {
     data_dir: PathBuf,
     role: ClusterRole,
     mode: CatalogManagementMode,
-    registry: DeclarationRegistry,
+    registry: &'static DeclarationRegistry,
     public: BTreeMap<String, RoleEntry>,
     sidecar: BTreeMap<String, RoleEntry>,
     published_sources: BTreeMap<String, WholeReferenceIdentity>,
@@ -207,7 +208,7 @@ impl RoleDirectory {
                 Some("Selected role configuration directory"),
             )
         })?;
-        let registry = DeclarationRegistry::trino_484(&[])?;
+        let registry = DeclarationRegistry::trino_484()?;
         let config_source = file_source(FilePurpose::Server, etc_dir.join("config.properties"));
         let node_source = file_source(FilePurpose::Node, etc_dir.join("node.properties"));
         let sidecar_source =
@@ -255,7 +256,7 @@ impl RoleDirectory {
         for (key, raw) in sidecar.extract_if(.., |key, _| key.starts_with(PUBLIC_SOURCE_PREFIX)) {
             let field = &key[PUBLIC_SOURCE_PREFIX.len()..];
             let source = entry_source(&sidecar_source, &key, raw.line);
-            if !published_field_roles(field).is_some_and(|roles| roles.includes(role)) {
+            if !published_field_roles(field).is_some_and(|roles| roles_include(roles, role)) {
                 return Err(diagnostic(
                     role,
                     &source,
@@ -284,7 +285,7 @@ impl RoleDirectory {
         spellings.extend(entries(node, &node_source));
         let mut public = BTreeMap::new();
         for (key, mut entry) in spellings {
-            entry.metadata = public_metadata(&registry, &key);
+            entry.metadata = public_metadata(registry, &key);
             let canonical = entry
                 .metadata
                 .and_then(|key| key.canonical.as_deref())
@@ -434,56 +435,57 @@ impl RoleDirectory {
         (&self.namespaces, move |key| environment.get(key))
     }
 
-    pub(crate) fn take_public(&mut self, canonical: &str) -> Result<Option<RoleValue>, Diagnostic> {
-        let Some(entry) = self.public.remove(canonical) else {
+    pub(crate) fn registry(&self) -> &'static DeclarationRegistry {
+        self.registry
+    }
+
+    pub(crate) fn take_public(
+        &mut self,
+        declaration: &PropertyDeclaration,
+    ) -> Result<Option<RoleValue>, Diagnostic> {
+        let Some(entry) = self.public.remove(declaration.key) else {
             return Ok(None);
         };
-        if self
-            .declaration(entry.source.purpose, canonical)
-            .is_some_and(|declaration| !declaration.roles.includes(self.role))
-        {
+        if !roles_include(declaration.roles, self.role) {
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::WrongBinding,
                 Some("Property is unavailable for this role"),
             ));
         }
-        self.resolve(canonical, entry, false).map(Some)
+        self.resolve(declaration.key, entry, false).map(Some)
     }
 
     pub(crate) fn take_sidecar(
         &mut self,
-        canonical: &str,
-        roles: Roles,
+        declaration: &PropertyDeclaration,
     ) -> Result<Option<RoleValue>, Diagnostic> {
-        self.take_sidecar_setting(canonical, roles, false)
+        self.take_sidecar_setting(declaration, false)
     }
 
     pub(crate) fn take_sidecar_literal(
         &mut self,
-        canonical: &str,
-        roles: Roles,
+        declaration: &PropertyDeclaration,
     ) -> Result<Option<RoleValue>, Diagnostic> {
-        self.take_sidecar_setting(canonical, roles, true)
+        self.take_sidecar_setting(declaration, true)
     }
 
     fn take_sidecar_setting(
         &mut self,
-        canonical: &str,
-        roles: Roles,
+        declaration: &PropertyDeclaration,
         literal: bool,
     ) -> Result<Option<RoleValue>, Diagnostic> {
-        let Some(entry) = self.sidecar.remove(canonical) else {
+        let Some(entry) = self.sidecar.remove(declaration.key) else {
             return Ok(None);
         };
-        if !roles.includes(self.role) {
+        if !roles_include(declaration.roles, self.role) {
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::WrongBinding,
                 Some("Property is unavailable for this role"),
             ));
         }
-        self.resolve(canonical, entry, literal).map(Some)
+        self.resolve(declaration.key, entry, literal).map(Some)
     }
 
     fn resolve(
@@ -513,10 +515,8 @@ impl RoleDirectory {
         }
         let sensitive = entry.metadata.is_some_and(|metadata| metadata.sensitive)
             || self
-                .registry
                 .declaration(source.purpose, canonical)
                 .is_some_and(|entry| entry.sensitive)
-            || canonical == "novarocks.internal-communication.tls.private-key-path"
             || (!published_field && shape != ReferenceUse::Literal);
         let text = if literal {
             value.to_owned()
@@ -554,7 +554,7 @@ impl RoleDirectory {
     }
 
     fn select_role_and_mode(&mut self, development_controls: bool) -> Result<(), Diagnostic> {
-        let coordinator = self.take_public("coordinator")?;
+        let coordinator = self.take_public(public_declaration("coordinator"))?;
         let is_coordinator = coordinator
             .as_ref()
             .map(|value| {
@@ -586,7 +586,7 @@ impl RoleDirectory {
             "Selected Trino coordinator role",
         );
 
-        let management = self.take_public(CATALOG_MANAGEMENT)?;
+        let management = self.take_public(public_declaration(CATALOG_MANAGEMENT))?;
         let mode = management
             .as_ref()
             .map(|value| {
@@ -630,13 +630,15 @@ impl RoleDirectory {
                 ));
             }
         } else {
-            let store = self.take_public(CATALOG_STORE)?.ok_or_else(|| {
-                self.error(
-                    &self.source(FilePurpose::Server, CATALOG_STORE),
-                    DiagnosticKind::MissingValue,
-                    Some("Dynamic frontend requires an explicit memory catalog store"),
-                )
-            })?;
+            let store = self
+                .take_public(public_declaration(CATALOG_STORE))?
+                .ok_or_else(|| {
+                    self.error(
+                        &self.source(FilePurpose::Server, CATALOG_STORE),
+                        DiagnosticKind::MissingValue,
+                        Some("Dynamic frontend requires an explicit memory catalog store"),
+                    )
+                })?;
             if store.as_str() != "memory" {
                 return Err(self.error(
                     &store.source,
@@ -708,7 +710,7 @@ impl RoleDirectory {
                 "Launcher role logging level file",
             );
             (bytes, default_source, None)
-        } else if let Some(value) = self.take_public(LOG_LEVELS_FILE)? {
+        } else if let Some(value) = self.take_public(public_declaration(LOG_LEVELS_FILE))? {
             let selected = self.resolve_loader_path(&value);
             let bytes = selected
                 .read_optional(self)?
@@ -777,7 +779,7 @@ impl RoleDirectory {
             .source
             .key
             .as_deref()
-            .and_then(|key| public_metadata(&self.registry, key))
+            .and_then(|key| public_metadata(self.registry, key))
             .filter(|metadata| {
                 metadata.canonical.as_deref().unwrap_or(&metadata.spelling) == canonical
             });
@@ -808,7 +810,7 @@ impl RoleDirectory {
         default_source: DefaultSource,
         description: &'static str,
     ) {
-        let metadata = public_metadata(&self.registry, key);
+        let metadata = public_metadata(self.registry, key);
         let declaration = self.declaration(purpose, key);
         let mut row = property_report(
             key,
@@ -825,8 +827,7 @@ impl RoleDirectory {
 
     fn declaration(&self, purpose: FilePurpose, key: &str) -> Option<super::PropertyDeclaration> {
         if matches!(purpose, FilePurpose::Node | FilePurpose::Server) {
-            super::declarations::role_public_declaration(key)
-                .or_else(|| self.registry.declaration(purpose, key))
+            self.registry.public_declaration(key)
         } else {
             self.registry.declaration(purpose, key)
         }

@@ -20,23 +20,13 @@ use std::path::PathBuf;
 
 use novarocks_types::ClusterRole;
 
+use super::declarations::{DefaultPolicy, InventoryKey, KeyKind, Policy, PropertyDeclaration};
+pub use super::declarations::{FilePurpose, Impact};
 use super::resource::ProtectionReport;
 use super::{
     properties::PropertyErrorKind,
     references::{NamespaceErrorKind, ResolveError},
 };
-
-/// A caller chooses the reader by purpose before supplying the file bytes.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum FilePurpose {
-    Node,
-    Server,
-    Logging,
-    Sidecar,
-    Catalog,
-    Secrets,
-    Plugin,
-}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Source {
@@ -44,19 +34,6 @@ pub struct Source {
     pub path: PathBuf,
     pub key: Option<String>,
     pub line: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Impact {
-    Performance,
-    Observability,
-    Security,
-    #[serde(rename = "result-semantics")]
-    Result,
-    Persistence,
-    ResourceProtection,
-    Unclassified,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -248,4 +225,83 @@ pub struct EffectiveReport {
     pub role: ClusterRole,
     pub properties: Vec<PropertyReport>,
     pub plugins: Vec<PluginReport>,
+}
+
+fn policy_of(
+    declaration: Option<PropertyDeclaration>,
+    metadata: Option<&InventoryKey>,
+    key: &str,
+) -> (Policy, &'static str) {
+    if let Some(declaration) = declaration {
+        return (declaration.policy, declaration.description);
+    }
+    if let Some(metadata) = metadata {
+        return super::impact::classify(&metadata.binding_class, key);
+    }
+    (
+        Policy::Unsupported(Impact::Unclassified),
+        "No capability owner declaration",
+    )
+}
+
+pub(super) fn property_report(
+    property: &str,
+    source: Source,
+    declaration: Option<PropertyDeclaration>,
+    metadata: Option<&InventoryKey>,
+    description: &'static str,
+) -> PropertyReport {
+    let policy = policy_of(declaration, metadata, property).0;
+    let status = match policy {
+        Policy::Supported(_) | Policy::Required => PropertyStatus::Supported,
+        Policy::Mapped { .. } => PropertyStatus::Mapped,
+        Policy::AcceptedNoEffect(_) => PropertyStatus::AcceptedNoEffect,
+        Policy::Unsupported(impact) => PropertyStatus::Unsupported(impact),
+        Policy::Resource(_) => PropertyStatus::ResourceProtection,
+    };
+    let mut reference = metadata
+        .filter(|metadata| !metadata.sensitive)
+        .and_then(|metadata| metadata.trino_default.clone());
+    let fixed = declaration.and_then(|declaration| {
+        let DefaultPolicy::Fixed(value) = declaration.default else {
+            return None;
+        };
+        Some(
+            if declaration.sensitive {
+                "<redacted>"
+            } else {
+                value
+            }
+            .to_owned(),
+        )
+    });
+    let source_kind = match declaration.map(|declaration| declaration.default) {
+        Some(DefaultPolicy::Trino(value)) => {
+            reference = Some(if declaration.is_some_and(|entry| entry.sensitive) {
+                "<redacted>".to_owned()
+            } else {
+                value.to_owned()
+            });
+            DefaultSource::Trino
+        }
+        Some(DefaultPolicy::Fixed(_)) => DefaultSource::FixedByOwner,
+        Some(DefaultPolicy::DerivedByOwner(_)) => DefaultSource::DerivedByOwner,
+        Some(DefaultPolicy::Required) => DefaultSource::Required,
+        _ => DefaultSource::Unavailable,
+    };
+    PropertyReport {
+        property: property.to_owned(),
+        source,
+        default: PropertyDefault {
+            reference,
+            fixed,
+            source: source_kind,
+        },
+        runtime: RuntimeState::Unavailable,
+        description,
+        reference: None,
+        status,
+        legacy_alias: metadata.is_some_and(|key| key.kind == KeyKind::Legacy),
+        protection: None,
+    }
 }

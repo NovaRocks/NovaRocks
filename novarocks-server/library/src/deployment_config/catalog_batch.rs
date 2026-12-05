@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::deployment_config::{declared, public_declaration};
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
@@ -45,7 +47,7 @@ use super::catalog_declaration::{
 #[cfg(test)]
 use super::catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
 use super::catalog_files::{CatalogFiles, discover_static};
-use super::declarations::{DeclarationRegistry, Roles};
+use super::declarations::DeclarationRegistry;
 use super::properties::RawProperty;
 use super::references::{EnvNamespaces, ReferenceSegment, References};
 use super::report::{DefaultSource, DiagnosticKind, FilePurpose, RuntimeState};
@@ -144,14 +146,16 @@ pub enum RoleIcebergCatalog {
 pub(crate) fn prepare_role_catalogs(
     directory: &mut RoleDirectory,
 ) -> Result<PreparedCatalogDeployment> {
-    let registry = DeclarationRegistry::trino_484(&[])?;
-    super::plugins::inspect_role(directory, &registry)?;
+    let registry = directory.registry();
+    super::plugins::inspect_role(directory, registry)?;
     const CONFIG_DIR: &str = "catalog.config-dir";
     const DISABLED: &str = "catalog.disabled-catalogs";
     const SKIP: &str = "novarocks.catalog.skip-catalogs";
 
     let dynamic = directory.catalog_mode() == CatalogManagementMode::DevMemory;
-    let skipped = if let Some(value) = directory.take_sidecar_literal(SKIP, Roles::Both)? {
+    let skipped = if let Some(value) =
+        directory.take_sidecar_literal(declared(FilePurpose::Sidecar, SKIP))?
+    {
         let names = serde_json::from_str::<Vec<String>>(value.as_str()).map_err(|_| {
             directory.error(
                 &value.source,
@@ -189,7 +193,7 @@ pub(crate) fn prepare_role_catalogs(
     }
 
     let path = directory
-        .take_public(CONFIG_DIR)?
+        .take_public(public_declaration(CONFIG_DIR))?
         .map(|value| {
             if value.as_str().is_empty() {
                 return Err(directory.error(
@@ -218,7 +222,7 @@ pub(crate) fn prepare_role_catalogs(
             "Default role catalog directory",
         );
     }
-    let disabled = if let Some(value) = directory.take_public(DISABLED)? {
+    let disabled = if let Some(value) = directory.take_public(public_declaration(DISABLED))? {
         let names = parse_list(value.as_str())
             .into_iter()
             .map(str::to_owned)
@@ -254,7 +258,7 @@ pub(crate) fn prepare_role_catalogs(
     let role = directory.role();
     let prepared = {
         let (namespaces, mut lookup) = directory.reference_context();
-        prepare_static_catalogs(&registry, role, &files, namespaces, &mut lookup)
+        prepare_static_catalogs(registry, role, &files, namespaces, &mut lookup)
     };
     prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))
 }
@@ -297,7 +301,7 @@ impl CatalogDeploymentConfig {
             CatalogDeploymentFiles::DevMemory => return Ok(PreparedCatalogDeployment::DevMemory),
             CatalogDeploymentFiles::Static(files) => files,
         };
-        let registry = DeclarationRegistry::trino_484(&[])?;
+        let registry = DeclarationRegistry::trino_484()?;
         let namespaces = EnvNamespaces::parse(namespaces).map_err(|error| {
             anyhow!(
                 "invalid environment namespace declaration at line {} ({:?})",
@@ -312,7 +316,7 @@ impl CatalogDeploymentConfig {
                 .or_insert_with(|| lookup(key))
                 .clone()
         };
-        prepare_static_catalogs(&registry, role, &files, &namespaces, &mut lookup_once)
+        prepare_static_catalogs(registry, role, &files, &namespaces, &mut lookup_once)
     }
 }
 

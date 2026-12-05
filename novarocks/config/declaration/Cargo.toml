@@ -1,0 +1,18 @@
+[package]
+name = "novarocks-config-declaration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+novarocks-config-value.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

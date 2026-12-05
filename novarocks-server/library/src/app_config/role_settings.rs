@@ -28,8 +28,8 @@ use super::{
 };
 use crate::deployment_config::{
     CapacityBasis, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, ProtectionConstraint,
-    ProtectionKey, ProtectionReport, ProtectionStatus, RoleDirectory, RoleValue, Roles,
-    RuntimeState,
+    ProtectionKey, ProtectionReport, ProtectionStatus, RoleDirectory, RoleValue, RuntimeState,
+    declared, public_declaration,
 };
 use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
 use crate::state_store_limits::StateStoreLimitOverrides;
@@ -87,34 +87,32 @@ pub(crate) fn scalar<T: FromStr>(
 fn number<T>(
     input: &mut RoleDirectory,
     key: &str,
-    roles: Roles,
     default: Option<T>,
     unit: &'static str,
 ) -> Result<Option<T>, Diagnostic>
 where
     T: FromStr + Display,
 {
-    applies(input, roles, key, default, unit, |input, value| {
+    applies(input, key, default, unit, |input, value| {
         scalar(input, value, "Invalid number for this setting")
     })
 }
 
 fn applies<T: Display>(
     input: &mut RoleDirectory,
-    roles: Roles,
     key: &str,
     default: Option<T>,
     description: &'static str,
     parse: impl FnOnce(&RoleDirectory, &RoleValue) -> Result<T, Diagnostic>,
 ) -> Result<Option<T>, Diagnostic> {
-    if let Some(value) = input.take_sidecar(key, roles)? {
+    if let Some(value) = input.take_sidecar(declared(FilePurpose::Sidecar, key))? {
         let parsed = parse(input, &value)?;
         public_record(input, key, &value, &parsed, description);
         return Ok(Some(parsed));
     }
-    let applicable = matches!(
-        (roles, input.role()),
-        (Roles::Both, _) | (Roles::Fe, ClusterRole::Fe) | (Roles::Be, ClusterRole::Be)
+    let applicable = crate::deployment_config::roles_include(
+        declared(FilePurpose::Sidecar, key).roles,
+        input.role(),
     );
     if applicable {
         input.record_default(
@@ -142,7 +140,7 @@ pub(crate) fn public_bool(
     default: bool,
     description: &'static str,
 ) -> Result<bool, Diagnostic> {
-    match input.take_public(key)? {
+    match input.take_public(public_declaration(key))? {
         Some(value) => {
             let parsed = parse_boolean(value.as_str())
                 .map_err(|_| invalid(input, &value, "Expected true or false"))?;
@@ -190,7 +188,7 @@ pub(crate) fn apply_runtime_and_state(
     macro_rules! settings {
         ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
             $(
-                if let Some(value) = number(input, concat!($prefix, $key), Roles::$role, Some($group.$field), $unit)? {
+                if let Some(value) = number(input, concat!($prefix, $key), Some($group.$field), $unit)? {
                     $group.$field = value;
                 }
             )*
@@ -199,7 +197,7 @@ pub(crate) fn apply_runtime_and_state(
     macro_rules! optional_settings {
         ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
             $(
-                if let Some(value) = number(input, concat!($prefix, $key), Roles::$role, $group.$field, $unit)? {
+                if let Some(value) = number(input, concat!($prefix, $key), $group.$field, $unit)? {
                     $group.$field = Some(value);
                 }
             )*
@@ -362,7 +360,10 @@ pub(crate) fn apply_runtime_and_state(
         "backend-announce-initial-backoff-ms" => backend_announce_initial_backoff_ms: "Milliseconds",
         "backend-announce-max-backoff-ms" => backend_announce_max_backoff_ms: "Milliseconds",
     });
-    let mem_limit = input.take_sidecar("novarocks.runtime.mem-limit", Roles::Both)?;
+    let mem_limit = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.runtime.mem-limit",
+    ))?;
     let capacity_sensitive = input.report_mut().properties.iter().any(|row| {
         row.property == "novarocks.runtime.memory.capacity-bytes"
             && row.runtime == RuntimeState::Redacted
@@ -404,14 +405,12 @@ pub(crate) fn apply_runtime_and_state(
     let max_bytes = number(
         input,
         "novarocks.runtime.frontend-workload.query-history.max-bytes",
-        Roles::Fe,
         None,
         "Bytes of client query history",
     )?;
     let max_age_ms = number(
         input,
         "novarocks.runtime.frontend-workload.query-history.max-age-ms",
-        Roles::Fe,
         None,
         "Milliseconds of client query history",
     )?;
@@ -439,8 +438,12 @@ pub(crate) fn apply_runtime_and_state(
         "operation-timeout-ms" => operation_timeout_ms: "Milliseconds",
         "max-attempts" => max_attempts: "Attempts",
     });
-    let state_path = input.take_sidecar("novarocks.state-store.path", Roles::Fe)?;
-    let cluster_id = input.take_sidecar("novarocks.state-store.cluster-id", Roles::Fe)?;
+    let state_path =
+        input.take_sidecar(declared(FilePurpose::Sidecar, "novarocks.state-store.path"))?;
+    let cluster_id = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.state-store.cluster-id",
+    ))?;
     if input.role() == ClusterRole::Fe {
         let path = match state_path {
             Some(ref value) => {
@@ -530,7 +533,7 @@ fn project_memory(
     private: bool,
 ) -> Result<()> {
     let key = "memory.heap-headroom-per-node";
-    let raw = input.take_public(key)?;
+    let raw = input.take_public(public_declaration(key))?;
     let mut percentage = None;
     if let Some(value) = &raw {
         let bytes = match parse_heap_size(value.as_str())
@@ -679,7 +682,7 @@ fn project_node_query_memory(
 ) -> Result<()> {
     let key = "query.max-memory-per-node";
     let protection_key = ProtectionKey::NodeQueryMemory;
-    let raw = input.take_public(key)?;
+    let raw = input.take_public(public_declaration(key))?;
     let mut percentage = None;
     let bytes = if let Some(value) = &raw {
         let reason = "Expected a positive data size or percentage within BE governed capacity";
@@ -757,7 +760,7 @@ pub(crate) fn apply_query_settings(
         if input.role() != ClusterRole::Fe {
             continue;
         }
-        let value = input.take_public(key)?;
+        let value = input.take_public(public_declaration(key))?;
         let description = match key {
             "query.client.timeout" => {
                 if let Some(value) = &value {
@@ -798,7 +801,7 @@ pub(crate) fn apply_query_settings(
         }
     };
     let timeout_key = "query.max-run-time";
-    let timeout = input.take_public(timeout_key)?;
+    let timeout = input.take_public(public_declaration(timeout_key))?;
     let timeout_description = "Query run time from completed session preparation";
     let max_run_time = if let Some(value) = &timeout {
         let invalid_timeout = || {
@@ -827,7 +830,7 @@ pub(crate) fn apply_query_settings(
     };
 
     let depth_key = "max-recursion-depth";
-    let recursion = input.take_public(depth_key)?;
+    let recursion = input.take_public(public_declaration(depth_key))?;
     let depth_description = "Maximum permitted recursive query depth";
     let max_depth = if let Some(value) = &recursion {
         let reason = "Expected a positive SQL INTEGER recursion depth";
@@ -843,7 +846,7 @@ pub(crate) fn apply_query_settings(
     };
 
     let filter_key = "enable-dynamic-filtering";
-    let dynamic_filtering = input.take_public(filter_key)?;
+    let dynamic_filtering = input.take_public(public_declaration(filter_key))?;
     let filter_description = "Allow placement of dynamic filters in eligible queries";
     let enable_dynamic_filtering = if let Some(value) = &dynamic_filtering {
         let enabled = parse_boolean(value.as_str())

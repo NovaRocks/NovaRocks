@@ -3266,6 +3266,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-config-declaration"
+version = "0.1.0"
+dependencies = [
+ "novarocks-config-value",
+]
+
+[[package]]
 name = "novarocks-config-value"
 version = "0.1.0"
 
@@ -4075,6 +4082,7 @@ dependencies = [
  "libc",
  "novarocks-attempt",
  "novarocks-catalog",
+ "novarocks-config-declaration",
  "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-execution",

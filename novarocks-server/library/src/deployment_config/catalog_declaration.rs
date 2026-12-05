@@ -457,7 +457,7 @@ mod tests {
             })
             .transpose()?;
         prepare_iceberg_catalog_definition(
-            &DeclarationRegistry::trino_484(&[])?,
+            DeclarationRegistry::trino_484()?,
             ConnectorInstanceId::try_from_canonical("lake")?,
             &CatalogFiles::Trino {
                 properties: properties_path,
@@ -488,10 +488,10 @@ mod tests {
             declaration.handle(),
             read("storage", "true", "false").handle()
         );
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         for role in [ClusterRole::Fe, ClusterRole::Be] {
             let inputs = declaration
-                .resolve_role_inputs(&registry, role, None, |_| None)
+                .resolve_role_inputs(registry, role, None, |_| None)
                 .unwrap();
             assert_eq!(inputs.handle(), declaration.handle());
             let catalog = inputs.prepare_rest().unwrap().unwrap().catalog;
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn data_only_worker_does_not_resolve_rest_control_or_oauth_values() {
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let declaration = prepare(
             root.path(),
             "a",
@@ -723,7 +723,7 @@ mod tests {
         )
         .unwrap();
         let worker = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
                 panic!("data-only worker read a REST secret")
             })
             .unwrap();
@@ -736,7 +736,7 @@ mod tests {
         );
         let mut lookups = Vec::new();
         let coordinator = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Fe, None, |key| {
+            .resolve_role_inputs(registry, ClusterRole::Fe, None, |key| {
                 lookups.push(key.to_owned());
                 match key {
                     "URI" => Some("https://rest.example".into()),
@@ -756,7 +756,7 @@ mod tests {
     #[test]
     fn publication_evidence_budget_is_an_exact_fe_only_rest_extension() {
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let public = "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=https://rest.example\n";
         let key = PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
         let first = prepare(root.path(), "first", public, Some(&format!("{key}=500\n"))).unwrap();
@@ -782,7 +782,7 @@ mod tests {
         let declaration = prepare(root.path(), "local-limit", public, Some(&templated)).unwrap();
         let fe = |value: &str| {
             declaration
-                .resolve_role_inputs(&registry, ClusterRole::Fe, None, |lookup| {
+                .resolve_role_inputs(registry, ClusterRole::Fe, None, |lookup| {
                     assert_eq!(lookup, "PUBLICATION_MS");
                     Some(value.into())
                 })
@@ -805,7 +805,7 @@ mod tests {
                 .contains(key)
         );
         let worker = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
                 panic!("worker consumed FE budget")
             })
             .unwrap();
@@ -815,7 +815,7 @@ mod tests {
     #[test]
     fn local_profiles_select_only_their_own_conditional_keys() {
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let declaration = prepare(
             root.path(),
             "a",
@@ -829,7 +829,7 @@ mod tests {
         )
         .unwrap();
         let frontend = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Fe, None, |key| match key {
+            .resolve_role_inputs(registry, ClusterRole::Fe, None, |key| match key {
                 "CATALOG" => Some("REST".into()),
                 "REST_URI" => Some("https://rest.example".into()),
                 _ => panic!("unused HMS input was looked up"),
@@ -841,7 +841,7 @@ mod tests {
             RuntimeState::Unavailable
         );
         let backend = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Be, None, |key| {
+            .resolve_role_inputs(registry, ClusterRole::Be, None, |key| {
                 assert_eq!(key, "CATALOG");
                 Some("hive_metastore".into())
             })
@@ -860,7 +860,7 @@ mod tests {
     #[test]
     fn resolves_each_reused_reference_once_and_records_exact_header_spans() {
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let key = "iceberg.rest-catalog.http-headers";
         let declaration = prepare(root.path(), "a", concat!(
             "connector.name=iceberg\n",
@@ -870,7 +870,7 @@ mod tests {
         ), None).unwrap();
         let mut lookups = Vec::new();
         let role = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Fe, None, |name| {
+            .resolve_role_inputs(registry, ClusterRole::Fe, None, |name| {
                 lookups.push(name.to_owned());
                 match name {
                     "TOKEN" => Some("中".into()),
@@ -896,7 +896,7 @@ mod tests {
     #[test]
     fn feeds_role_values_and_common_options_to_the_rest_provider() {
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let declaration = prepare(
             root.path(),
             "a",
@@ -914,7 +914,7 @@ mod tests {
         )
         .unwrap();
         let fe = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Fe, None, |key| match key {
+            .resolve_role_inputs(registry, ClusterRole::Fe, None, |key| match key {
                 "URI" => Some("https://rest.example".into()),
                 "SECRET" => Some("private-token".into()),
                 _ => panic!("unexpected configuration lookup"),
@@ -928,7 +928,7 @@ mod tests {
         assert_eq!(local.catalog.read.max_read_bytes, 0);
 
         let be = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
                 panic!("data-only BE resolved a REST input")
             })
             .unwrap();
@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn default_hms_uses_only_the_coordinator_metastore_inputs() {
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let declaration = prepare(
             root.path(),
             "a",
@@ -953,7 +953,7 @@ mod tests {
         )
         .unwrap();
         let fe = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Fe, None, |name| {
+            .resolve_role_inputs(registry, ClusterRole::Fe, None, |name| {
                 assert_eq!(name, "HMS");
                 Some("thrift://hms.example:9083".into())
             })
@@ -962,7 +962,7 @@ mod tests {
         assert_eq!(catalog.hms_uris.as_deref(), Some("hms.example:9083"));
         assert_eq!(catalog.warehouse_uri, "file:///warehouse");
         let be = declaration
-            .resolve_role_inputs(&registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
                 panic!("BE resolved a metastore input")
             })
             .unwrap();
