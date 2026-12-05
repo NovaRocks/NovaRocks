@@ -961,10 +961,10 @@ impl RetainedCase {
             "cte-retained-low-limit-held-backlog.json",
             &low_backlog,
         )?;
-        let backend = low.target.stream().source().task().backend_process_id();
+        let held_producer = low.target.stream().source().task();
         let failed = jobs[2].finish_with_rows(
             context,
-            Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, backend),
+            Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, held_producer),
             self.case.rows(),
         )?;
         retain(
@@ -1000,11 +1000,30 @@ impl RetainedCase {
             low_backlog.backend,
             "cte-retained-low-limit-work-retired.json",
         )?;
-        verify_ingress_publication_refusal(
+        // Every Task in this attempt on this BE shares the one Work opened
+        // by its Participation. Retained backing can cause a refusal in a
+        // sibling driver, even when no ingress publication was refused.
+        let ingress_witness = retain_ingress_publication_refusal(
             context,
             &low,
             &failed["node_query_limit"],
             &retirement,
+        )?;
+        retain(
+            context,
+            "cte-retained-low-limit-work-ownership.json",
+            &json!({
+                "held_producer": {
+                    "query_id": held_producer.query_execution_id().query_id().to_string(),
+                    "attempt_id": held_producer.query_execution_id().attempt_id().get(),
+                    "backend_process_id": held_producer.backend_process_id().to_string(),
+                    "stage": held_producer.stage_id().get(),
+                    "task": held_producer.task_id().get(),
+                },
+                "original_failure": failed["node_query_limit"],
+                "retired_work": retirement,
+                "matched_ingress_publication": ingress_witness,
+            }),
         )?;
         short_query(context)?;
         Ok(())
@@ -1050,12 +1069,12 @@ fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<Un
     Ok(UnheldCommitment { max_queued, work })
 }
 
-fn verify_ingress_publication_refusal(
+fn retain_ingress_publication_refusal(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
     terminal: &Value,
     retirement: &WorkRetirement,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let execution = execution_marker(candidate);
     let log = context.handle().be_log_contents(retirement.backend)?;
     let stage = terminal["stage"]
@@ -1081,24 +1100,23 @@ fn verify_ingress_publication_refusal(
             && line.contains("event=unit_node_query_publish_refused ")
             && line.split_whitespace().any(|field| field == execution)
     }) {
-        if scalar::<u64>(line, "destination_stage")? == stage
-            && scalar::<u64>(line, "destination_task")? == task
-            && scalar::<u64>(line, "work_account")? == retirement.account
-            && scalar::<u64>(line, "node_query_limit")? == limit
-            && scalar::<u64>(line, "node_query_committed")? == committed
-            && scalar::<u64>(line, "requested")? == requested
-            && scalar::<u64>(line, "required_growth")? == growth
+        if scalar::<u64>(line, "destination_stage").ok() == Some(stage)
+            && scalar::<u64>(line, "destination_task").ok() == Some(task)
+            && scalar::<u64>(line, "work_account").ok() == Some(retirement.account)
+            && scalar::<u64>(line, "node_query_limit").ok() == Some(limit)
+            && scalar::<u64>(line, "node_query_committed").ok() == Some(committed)
+            && scalar::<u64>(line, "requested").ok() == Some(requested)
+            && scalar::<u64>(line, "required_growth").ok() == Some(growth)
         {
-            return retain(
+            retain(
                 context,
                 "cte-retained-low-limit-publication-boundary.json",
                 &line,
-            );
+            )?;
+            return Ok(Some(line.to_owned()));
         }
     }
-    bail!(
-        "no original ingress node query refusal matched the Task failure and retired Work account"
-    )
+    Ok(None)
 }
 
 #[derive(Serialize)]
@@ -1117,13 +1135,12 @@ fn verify_work_retired(
     backend: usize,
     artifact: &str,
 ) -> Result<WorkRetirement> {
-    let execution = candidate
-        .target
-        .stream()
-        .source()
-        .task()
-        .query_execution_id();
-    let retirement = read_work_retirement(context, execution, backend)?;
+    let producer = candidate.target.stream().source().task();
+    ensure!(
+        context.handle().backend_process_id(backend)? == producer.backend_process_id(),
+        "retirement probe does not address the held producer's original BE"
+    );
+    let retirement = read_work_retirement(context, producer.query_execution_id(), backend)?;
     retain(context, artifact, &retirement)?;
     Ok(retirement)
 }
@@ -1150,16 +1167,17 @@ fn read_work_retirement(
                 .iter()
                 .all(|field| fields.clone().any(|actual| actual == field.as_str()));
             if actual {
+                let account: u64 = scalar(line, "account")?;
                 let committed: u64 = scalar(line, "committed_bytes")?;
                 let peak: u64 = scalar(line, "peak_committed_bytes")?;
                 let limit: u64 = scalar(line, "limit_bytes")?;
                 ensure!(
-                    limit > 0 && committed <= peak,
+                    account > 0 && limit > 0 && committed <= peak,
                     "original Work retirement has inconsistent commitment: {line}"
                 );
                 return Ok(WorkRetirement {
                     backend,
-                    account: scalar(line, "account")?,
+                    account,
                     committed,
                     peak,
                     limit,

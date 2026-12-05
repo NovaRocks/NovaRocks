@@ -455,7 +455,7 @@ impl QueryJob {
                 self.deadline,
             );
         cleanup = combine(cleanup, terminal.and_then(|terminal| {
-            if let Outcome::NodeQueryLimit(limit, expected_backend) = expected {
+            if let Outcome::NodeQueryLimit(limit, held_producer) = expected {
                 let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                     identity,
                     phase: novarocks_execution_contract::TaskFailurePhase::Execution,
@@ -463,8 +463,9 @@ impl QueryJob {
                     bail!("the node query limit did not originate during Task execution: {terminal:?}");
                 };
                 ensure!(
-                    identity.backend_process_id() == expected_backend,
-                    "the node query limit did not originate on the held probe sender's BE: {terminal:?}"
+                    identity.query_execution_id() == held_producer.query_execution_id()
+                        && identity.backend_process_id() == held_producer.backend_process_id(),
+                    "the node query limit did not originate in the held producer's attempt and BE: {terminal:?}"
                 );
                 let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
                 super::execution_failure::assert_node_query_memory_fact(fact, limit)?;
@@ -475,6 +476,9 @@ impl QueryJob {
                 );
                 let node_query_limit = json!({
                     "failure_site": format!("{:?}", terminal.failure_site),
+                    "query_id": identity.query_execution_id().query_id().to_string(),
+                    "attempt_id": identity.query_execution_id().attempt_id().get(),
+                    "backend_process_id": identity.backend_process_id().to_string(),
                     "stage": identity.stage_id().get(),
                     "task": identity.task_id().get(),
                     "committed_bytes": resource.committed,
@@ -596,7 +600,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
-    NodeQueryLimit(u64, novarocks_types::BackendProcessId),
+    NodeQueryLimit(u64, novarocks_execution_contract::TaskIdentity),
     Deadline,
     Cancelled,
 }
