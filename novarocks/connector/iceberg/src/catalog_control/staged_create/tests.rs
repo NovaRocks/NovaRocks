@@ -43,16 +43,24 @@ fn context() -> ConnectorRequestContext {
 /// `OnceCell` filled on first use — so a REST control generation is
 /// constructible offline without a configured warehouse.
 fn rest_runtime() -> IcebergMetadataContext {
+    runtime_for_catalog(&[
+        ("iceberg.catalog.type".into(), "rest".into()),
+        ("uri".into(), "http://127.0.0.1:1".into()),
+    ])
+}
+
+fn hive_runtime() -> IcebergMetadataContext {
+    runtime_for_catalog(&[
+        ("iceberg.catalog.type".into(), "hive".into()),
+        ("hive.metastore.uris".into(), "thrift://127.0.0.1:1".into()),
+    ])
+}
+
+fn runtime_for_catalog(properties: &[(String, String)]) -> IcebergMetadataContext {
     let executor = tokio::runtime::Runtime::new().expect("runtime");
     let handle = executor.handle().clone();
-    let configuration = crate::catalog_config::parse_catalog_configuration(
-        "ice",
-        &[
-            ("iceberg.catalog.type".to_string(), "rest".to_string()),
-            ("uri".to_string(), "http://127.0.0.1:1".to_string()),
-        ],
-    )
-    .expect("configuration");
+    let configuration = crate::catalog_config::parse_catalog_configuration("ice", properties)
+        .expect("configuration");
     let binding = IcebergReadBinding::new(
         None,
         novarocks_fs::FsAccessResolver::new(),
@@ -84,7 +92,7 @@ fn unsupported_staged_adapter() -> (
     IcebergStagedCreateAdapter,
     ConnectorStagedCreatePrepareRequest,
 ) {
-    let adapter = adapter_for(Arc::new(hadoop_runtime()));
+    let adapter = adapter_for(Arc::new(hive_runtime()));
     let request = stage_http_request(&adapter, context());
     (adapter, request)
 }
@@ -193,7 +201,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
 
 #[test]
 fn document_managed_create_freezes_actual_iceberg_field_ids_in_request_order() {
-    let runtime = hadoop_runtime();
+    let runtime = rest_runtime();
     let prepared = prepared_operation(&runtime);
     let fields =
         prepared_document_field_bindings(prepared.staged.table.metadata(), &context()).unwrap();
@@ -229,7 +237,7 @@ fn publication_table_with_properties(
 
 #[test]
 fn applied_publication_requires_every_exact_keyed_property_and_management_slot() {
-    let runtime = hadoop_runtime();
+    let runtime = rest_runtime();
     let mut prepared = prepared_operation(&runtime);
     let document_properties = HashMap::from([
         (
@@ -313,7 +321,7 @@ fn applied_publication_requires_every_exact_keyed_property_and_management_slot()
 
 #[test]
 fn document_managed_target_cannot_publish_without_application_documents() {
-    let runtime = hadoop_runtime();
+    let runtime = rest_runtime();
     let prepared = prepared_operation(&runtime);
     let owner = ConnectorProviderBindingKey {
         instance_id: ConnectorInstanceId::parse("ice").unwrap(),
@@ -1598,26 +1606,14 @@ fn an_unsupported_ctas_reaches_the_spi_as_uncommitted_with_an_unsupported_kind()
     );
 }
 
-/// The adapter attaches everywhere; the refusal moved to admission.
-///
-/// This used to assert the opposite — that constructing the adapter on a
-/// Hadoop generation failed — which made an absent slot stand in for an
-/// unsupported request. Those are different facts, and conflating them is
-/// what let a CTAS discover it was impossible only after work had started.
+/// The adapter attaches for either supported catalog configuration, so
+/// admission can return a typed refusal for an unsupported operation.
 #[test]
 fn staged_adapter_attaches_on_every_generation() {
-    let runtime = Arc::new(hadoop_runtime());
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-    };
-    let provider = Arc::new(IcebergMetadata::new(
-        descriptor.clone(),
-        ProviderBindingEpoch::new(),
-        Arc::clone(&runtime),
-    ));
-    IcebergStagedCreateAdapter::try_new(provider)
-        .expect("the staged-create adapter attaches on a Hadoop generation");
+    for runtime in [rest_runtime(), hive_runtime()] {
+        let adapter = adapter_for(Arc::new(runtime));
+        let _ = adapter;
+    }
 }
 
 /// A Hadoop catalog refuses CTAS before the statement can do anything.

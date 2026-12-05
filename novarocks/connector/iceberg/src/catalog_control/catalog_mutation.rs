@@ -4214,11 +4214,11 @@ mod tests {
     /// token issuer; preparation, observation, mutation, transaction, and
     /// reconcile all remain the production Iceberg implementations.
     #[derive(Clone)]
-    struct HadoopDocumentTestCapability {
+    struct DocumentFixtureCapability {
         storage: Arc<crate::document_storage::IcebergDocumentStorage>,
     }
 
-    impl ConnectorDocumentStorageManagement for HadoopDocumentTestCapability {
+    impl ConnectorDocumentStorageManagement for DocumentFixtureCapability {
         fn descriptor(&self) -> &ConnectorInstanceDescriptor {
             self.storage.descriptor()
         }
@@ -4364,17 +4364,31 @@ mod tests {
         .expect("context")
     }
 
-    fn provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
-        let executor = tokio::runtime::Runtime::new().expect("runtime");
+    fn provider() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadata,
+    ) {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let (executor, provider) = provider_with_properties(&warehouse.catalog_properties());
+        (executor, warehouse, provider)
+    }
+
+    fn hadoop_provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
         let warehouse = tempfile::tempdir().expect("warehouse");
-        let configuration = crate::catalog_config::parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        )
-        .expect("configuration");
+        let (executor, provider) = provider_with_properties(&[(
+            "iceberg.catalog.warehouse".into(),
+            warehouse.path().display().to_string(),
+        )]);
+        (executor, warehouse, provider)
+    }
+
+    fn provider_with_properties(
+        properties: &[(String, String)],
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        let executor = tokio::runtime::Runtime::new().expect("runtime");
+        let configuration = crate::catalog_config::parse_catalog_configuration("ice", properties)
+            .expect("configuration");
         let binding = IcebergReadBinding::new(
             None,
             novarocks_fs::FsAccessResolver::new(),
@@ -4401,12 +4415,16 @@ mod tests {
             ProviderBindingEpoch::from_bytes([6; 16]),
             runtime,
         );
-        (executor, warehouse, provider)
+        (executor, provider)
     }
 
     /// Only document publication tests replace the owner's admission rule.
-    /// The Hadoop client and all publication/reconciliation behavior stay real.
-    fn document_provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
+    /// The REST client and all publication/reconciliation behavior stay real.
+    fn document_provider() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadata,
+    ) {
         let (executor, warehouse, provider) = provider();
         let runtime = IcebergMetadataContext::with_catalog_for_test(
             provider.runtime().control_state().clone(),
@@ -4732,7 +4750,7 @@ mod tests {
     #[test]
     fn hadoop_background_mutation_is_refused_before_an_existing_object_no_op() {
         use novarocks_spi::connector::{ConnectorNamespaceIdentity, ConnectorRequestInitiation};
-        let (_executor, warehouse, provider) = provider();
+        let (_executor, warehouse, provider) = hadoop_provider();
         let request = ConnectorCatalogMutationRequest {
             operation_id: ConnectorMutationOperationId::new(),
             target: ConnectorProviderBindingKey {
@@ -4810,7 +4828,7 @@ mod tests {
 
     #[test]
     fn namespace_hadoop_journal_preserves_applied_no_op_and_typed_refusals() {
-        let (_executor, warehouse, provider) = provider();
+        let (_executor, warehouse, provider) = hadoop_provider();
         let marker = warehouse.path().join("db/.novarocks_namespace");
         for (create, conditional, expected) in [
             (true, false, "applied"),
@@ -4867,7 +4885,7 @@ mod tests {
     #[test]
     fn namespace_hadoop_properties_are_refused_before_filesystem_discovery() {
         use crate::catalog::catalog_request::{CatalogPublicationRequest, CatalogResponseDocument};
-        let (_executor, warehouse, provider) = provider();
+        let (_executor, warehouse, provider) = hadoop_provider();
         let frozen = CatalogPublicationRequest::CreateNamespace {
             namespace: CatalogNamespaceName::new("db"),
             properties: HashMap::from([("owner".into(), "user".into())]),
@@ -6325,7 +6343,7 @@ mod tests {
                 {
                     storage as Arc<dyn ConnectorDocumentStorageManagement>
                 } else {
-                    Arc::new(HadoopDocumentTestCapability { storage })
+                    Arc::new(DocumentFixtureCapability { storage })
                 },
             ),
         )
@@ -6546,6 +6564,36 @@ mod tests {
             },
             context: context(),
         }
+    }
+
+    fn assert_one_rest_metadata_publication(
+        fixture: &crate::testkit::rest_catalog::RestTestCatalog,
+        before: &crate::iceberg::table::Table,
+        after: &crate::iceberg::table::Table,
+        before_count: usize,
+    ) {
+        let previous = before.metadata_location().unwrap();
+        let published = after.metadata_location().unwrap();
+        assert_ne!(published, previous);
+        assert_eq!(
+            after
+                .metadata()
+                .metadata_log()
+                .last()
+                .unwrap()
+                .metadata_file,
+            previous
+        );
+        assert_eq!(
+            metadata_file_count(after.metadata().location()),
+            before_count + 1
+        );
+        let namespace = after.identifier().namespace().join("%1F");
+        let path = format!(
+            "/v1/namespaces/{namespace}/tables/{}",
+            after.identifier().name()
+        );
+        assert_eq!(fixture.requests_to("POST", &path).len(), 1);
     }
 
     fn metadata_file_count(table_location: &str) -> usize {
@@ -6925,7 +6973,7 @@ mod tests {
 
     #[test]
     fn hadoop_create_policy_maps_one_owner_and_existing_table() {
-        let (_executor, _warehouse, provider) = provider();
+        let (_executor, _warehouse, provider) = hadoop_provider();
         create_namespace(&provider, "atomic");
 
         let first = provider
@@ -7769,7 +7817,7 @@ mod tests {
 
     #[test]
     fn hadoop_create_reconcile_attributes_only_the_frozen_v1() {
-        let (_executor, _warehouse, provider) = provider();
+        let (_executor, _warehouse, provider) = hadoop_provider();
         create_namespace(&provider, "atomic");
         let operation_id = ConnectorMutationOperationId::new();
         let request = create_request(&provider, operation_id, CreatePolicy::FailIfExists);
@@ -7994,6 +8042,7 @@ mod tests {
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
         let property = "read.split.target-size";
+        let before_count = metadata_file_count(before.table.metadata().location());
         assert_ne!(
             before
                 .table
@@ -8053,16 +8102,7 @@ mod tests {
             Some("16777216")
         );
         let committed_location = after.table.metadata_location().unwrap();
-        assert!(committed_location.ends_with("/v2.metadata.json"));
-        assert!(
-            !warehouse
-                .path()
-                .join(format!(
-                    "{}/{}/metadata/v3.metadata.json",
-                    table.namespace, table.table
-                ))
-                .exists()
-        );
+        assert_one_rest_metadata_publication(&warehouse, &before.table, &after.table, before_count);
 
         let rejected = ConnectorCatalogMutationReceiving::new();
         executor
@@ -8129,6 +8169,7 @@ mod tests {
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
         let original = initial.table.metadata();
+        let before_count = metadata_file_count(initial.table.metadata().location());
         assert_eq!(original.format_version(), FormatVersion::V1);
         assert_eq!(original.default_partition_spec().fields()[0].name, "id");
         let request = ConnectorCatalogMutationRequest {
@@ -8184,17 +8225,11 @@ mod tests {
         };
         assert_eq!(field.transform, Transform::Bucket(8));
         assert_eq!(field.field_id, original.last_partition_id() + 1);
-        assert!(
-            warehouse
-                .path()
-                .join("typed/events/metadata/v2.metadata.json")
-                .is_file()
-        );
-        assert!(
-            !warehouse
-                .path()
-                .join("typed/events/metadata/v3.metadata.json")
-                .exists()
+        assert_one_rest_metadata_publication(
+            &warehouse,
+            &initial.table,
+            &committed.table,
+            before_count,
         );
     }
 
@@ -8436,7 +8471,7 @@ mod tests {
     }
 
     #[test]
-    fn object_binding_rebind_rejects_replaced_and_missing_hadoop_tables() {
+    fn object_binding_rebind_rejects_replaced_and_missing_rest_tables() {
         let (_executor, _warehouse, provider) = provider();
         let table = guarded_table(&provider);
         let captured = provider
@@ -10623,6 +10658,7 @@ mod tests {
             .load_table(&table.namespace, &table.table)
             .unwrap();
 
+        let before_count = metadata_file_count(before.table.metadata().location());
         let rejected = ConnectorCatalogMutationReceiving::new();
         executor
             .block_on(lease.execute_async_in(
@@ -10693,21 +10729,11 @@ mod tests {
         let witness = &selected.summary().additional_properties
             [crate::commit::slot_change::SLOT_STORAGE_EFFECT_SUMMARY_KEY];
         assert!(DocumentIdentity::parse_hex(witness).is_ok());
-        assert!(
-            loaded
-                .table
-                .metadata_location()
-                .unwrap()
-                .ends_with("/v2.metadata.json")
-        );
-        assert!(
-            !warehouse
-                .path()
-                .join(format!(
-                    "{}/{}/metadata/v3.metadata.json",
-                    table.namespace, table.table
-                ))
-                .exists()
+        assert_one_rest_metadata_publication(
+            &warehouse,
+            &before.table,
+            &loaded.table,
+            before_count,
         );
 
         let stale_outcome = ConnectorCatalogMutationReceiving::new();
@@ -13661,7 +13687,7 @@ mod tests {
     #[test]
     fn async_ordinary_create_keeps_real_hadoop_receipts_and_existing_table_policies() {
         use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
-        let (executor, _warehouse, provider) = provider();
+        let (executor, _warehouse, provider) = hadoop_provider();
         create_namespace(&provider, "atomic");
         let planning = document_control_planning_pin(&provider);
         let lease = planning.derive_mutation_lease().unwrap();
@@ -13886,7 +13912,7 @@ mod tests {
     #[test]
     fn async_hadoop_create_reconciliation_keeps_exact_proof_and_does_not_repair_or_republish() {
         use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
-        let (executor, _warehouse, provider) = provider();
+        let (executor, _warehouse, provider) = hadoop_provider();
         create_namespace(&provider, "atomic");
         let request = create_request(
             &provider,

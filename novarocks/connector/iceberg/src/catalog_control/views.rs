@@ -927,21 +927,40 @@ mod tests {
         .unwrap()
     }
 
-    pub(super) fn hadoop_runtime() -> (
+    fn hadoop_runtime() -> (
         tokio::runtime::Runtime,
         tempfile::TempDir,
         IcebergMetadataContext,
     ) {
-        let executor = tokio::runtime::Runtime::new().expect("runtime");
         let warehouse = tempfile::tempdir().expect("warehouse");
-        let configuration = crate::catalog_config::parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        )
-        .expect("configuration");
+        let (executor, runtime) = runtime_for_view_tests(&[(
+            "iceberg.catalog.warehouse".to_string(),
+            warehouse.path().display().to_string(),
+        )]);
+        (executor, warehouse, runtime)
+    }
+
+    pub(super) fn rest_runtime() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadataContext,
+    ) {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let mut properties = warehouse.catalog_properties().to_vec();
+        properties.push((
+            crate::catalog_config::REST_VIEW_ENDPOINTS_ENABLED_PROPERTY.into(),
+            "false".into(),
+        ));
+        let (executor, runtime) = runtime_for_view_tests(&properties);
+        (executor, warehouse, runtime)
+    }
+
+    fn runtime_for_view_tests(
+        properties: &[(String, String)],
+    ) -> (tokio::runtime::Runtime, IcebergMetadataContext) {
+        let executor = tokio::runtime::Runtime::new().expect("runtime");
+        let configuration = crate::catalog_config::parse_catalog_configuration("ice", properties)
+            .expect("configuration");
         let binding = IcebergReadBinding::new(
             None,
             novarocks_fs::FsAccessResolver::new(),
@@ -958,7 +977,7 @@ mod tests {
             IcebergMetadataResources::new(binding, executor.handle().clone()),
         )
         .expect("control runtime");
-        (executor, warehouse, runtime)
+        (executor, runtime)
     }
 
     /// A catalog that cannot hold views says so, instead of answering.
@@ -1783,11 +1802,11 @@ mod tests {
 
     #[test]
     fn asynchronous_view_listing_keeps_real_unsupported_instead_of_empty_success() {
-        let (executor, _warehouse, runtime) = hadoop_runtime();
+        let (executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let synchronous = provider
             .list_views(listing_request(&provider, test_context()))
-            .expect_err("Hadoop cannot author an authoritative view listing");
+            .expect_err("REST view listing is disabled in this fixture");
         let asynchronous = executor
             .block_on(provider.list_views_async(
                 listing_request(&provider, test_context()),
@@ -1801,7 +1820,7 @@ mod tests {
 
     #[test]
     fn asynchronous_view_listing_rejects_foreign_owner_stop_and_deadline_before_catalog() {
-        let (executor, _warehouse, runtime) = hadoop_runtime();
+        let (executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let mut foreign = listing_request(&provider, test_context());
         foreign.namespace.instance_id =
@@ -1848,7 +1867,7 @@ mod tests {
 
     #[test]
     fn view_listing_mapping_keeps_exact_identity_and_rechecks_original_control() {
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
+        let (_executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let request = listing_request(&provider, test_context());
         let identities = listed_view_identities(
@@ -1893,7 +1912,7 @@ mod tests {
     fn selected_view_listing_error_keeps_original_source_before_later_stop() {
         use novarocks_failure_types::FailureProjection;
 
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
+        let (_executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
         let request = listing_request(
@@ -2551,7 +2570,7 @@ mod declaration_tests {
     }
     #[test]
     fn same_descriptor_and_epoch_do_not_substitute_for_the_original_generation_owner() {
-        let (_executor, _warehouse, runtime) = super::tests::hadoop_runtime();
+        let (_executor, _warehouse, runtime) = super::tests::rest_runtime();
         let provider = super::tests::view_provider(runtime.clone());
         let other = IcebergMetadata::new(
             provider.descriptor().clone(),

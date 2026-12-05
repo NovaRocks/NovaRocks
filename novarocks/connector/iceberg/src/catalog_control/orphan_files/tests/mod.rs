@@ -87,7 +87,7 @@ impl ProviderMetadataCpuPort for Cpu {
 }
 
 struct Fixture {
-    _warehouse: tempfile::TempDir,
+    _warehouse: crate::testkit::rest_catalog::RestTestCatalog,
     runtime: IcebergMetadataContext,
     binding: IcebergReadBinding,
     descriptor: ConnectorInstanceDescriptor,
@@ -102,19 +102,20 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let warehouse = tempfile::tempdir().unwrap();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let properties = warehouse.catalog_properties();
+        Self::with_catalog(warehouse, &properties)
+    }
+
+    fn with_catalog(
+        warehouse: crate::testkit::rest_catalog::RestTestCatalog,
+        properties: &[(String, String)],
+    ) -> Self {
         let table_root = warehouse.path().join("n/t");
         std::fs::create_dir_all(table_root.join("metadata")).unwrap();
         let table_root = std::fs::canonicalize(table_root).unwrap();
         let handle = tokio::runtime::Handle::current();
-        let config = parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".into(),
-                warehouse.path().display().to_string(),
-            )],
-        )
-        .unwrap();
+        let config = parse_catalog_configuration("ice", properties).unwrap();
         let template = IcebergReadBinding::new(
             None,
             novarocks_fs::FsAccessResolver::new(),
@@ -467,7 +468,12 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
 
 #[tokio::test]
 async fn hadoop_stale_hint_can_still_discover_latest_after_cleanup() {
-    let fixture = Fixture::new();
+    let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+    let properties = [(
+        "iceberg.catalog.warehouse".into(),
+        warehouse.path().display().to_string(),
+    )];
+    let fixture = Fixture::with_catalog(warehouse, &properties);
     let list = "metadata/snap-1.avro";
     fixture.manifest_list(list, 1, Vec::new()).await;
     // The current document has no log entry for v1. Its discovery hint still

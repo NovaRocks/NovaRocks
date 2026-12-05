@@ -19,6 +19,7 @@ mod rest;
 
 use super::*;
 use crate::catalog_control::add_files::tests::fixtures::SourceHttpFixture;
+use crate::catalog_control::data_mutation::tests::exact_hadoop_provider_with_table;
 use crate::catalog_control::data_mutation::tests::exact_provider_with_table;
 use crate::iceberg::spec::{
     DataFile, FormatVersion, NestedField, PrimitiveType, TableProperties, Type,
@@ -320,7 +321,7 @@ fn registration_publishes_real_footer_metrics_and_preserves_external_data() {
 
 #[test]
 fn registration_mapping_and_empty_append_publish_through_hadoop() {
-    let (runtime, _warehouse, provider) = exact_provider_with_table(
+    let (runtime, _warehouse, provider) = exact_hadoop_provider_with_table(
         FormatVersion::V2,
         NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
         vec![],
@@ -545,7 +546,7 @@ fn cancellation_during_source_stat_keeps_the_original_until_actual_exit() {
 
 #[test]
 fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
-    let (runtime, _warehouse, provider) = exact_provider_with_empty_table();
+    let (runtime, warehouse, provider) = exact_provider_with_empty_table();
     let dir = tempfile::tempdir().unwrap();
     let input = write_external_parquet(dir.path(), vec![1, 3]);
     let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).unwrap();
@@ -559,16 +560,37 @@ fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
         &budget,
     );
     let table = read_table(&provider);
-    let version = table
-        .metadata()
-        .clone()
-        .into_builder(table.metadata_location().map(str::to_owned))
-        .upgrade_format_version(FormatVersion::V3)
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
-    install_competing_metadata(&table, &version);
+    runtime.block_on(async {
+        let endpoint = format!("{}/v1/namespaces/db/tables/t", warehouse.uri());
+        let request = crate::rest_protocol::wire::CommitTableRequest {
+            identifier: Some(table.identifier().clone()),
+            requirements: vec![crate::iceberg::TableRequirement::UuidMatch {
+                uuid: table.metadata().uuid(),
+            }],
+            updates: vec![crate::iceberg::TableUpdate::UpgradeFormatVersion {
+                format_version: FormatVersion::V3,
+            }],
+        };
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(endpoint)
+            .body(serde_json::to_vec(&request).unwrap())
+            .header("content-type", "application/json")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response: crate::rest_protocol::wire::LoadTableResult =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(response.metadata.format_version(), FormatVersion::V3);
+        assert_ne!(
+            response.metadata_location.as_deref(),
+            table.metadata_location()
+        );
+    });
     assert_committed(
         adapter.execute(req).unwrap(),
         1,
@@ -823,7 +845,7 @@ fn registration_checks_mapping_after_a_hadoop_property_only_install_wins() {
             }
             _ => {}
         }
-        let (runtime, _warehouse, provider) = exact_provider_with_table(
+        let (runtime, _warehouse, provider) = exact_hadoop_provider_with_table(
             FormatVersion::V2,
             NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
             properties,

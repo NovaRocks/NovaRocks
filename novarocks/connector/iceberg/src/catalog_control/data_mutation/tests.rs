@@ -270,7 +270,7 @@ pub(super) fn table_context() -> ConnectorRequestContext {
 
 pub(super) fn exact_provider_with_empty_table() -> (
     tokio::runtime::Runtime,
-    tempfile::TempDir,
+    crate::testkit::rest_catalog::RestTestCatalog,
     Arc<IcebergMetadata>,
 ) {
     exact_provider_with_table(
@@ -288,22 +288,50 @@ pub(super) fn exact_provider_with_table(
     object_store: Option<novarocks_fs::ObjectStoreConfig>,
 ) -> (
     tokio::runtime::Runtime,
+    crate::testkit::rest_catalog::RestTestCatalog,
+    Arc<IcebergMetadata>,
+) {
+    let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+    let mut definition = warehouse.catalog_properties().to_vec();
+    definition.push(("iceberg.add-files-procedure.enabled".into(), "true".into()));
+    let (executor, provider) =
+        provider_with_table(version, field, properties, object_store, &definition);
+    (executor, warehouse, provider)
+}
+
+pub(super) fn exact_hadoop_provider_with_table(
+    version: FormatVersion,
+    field: NestedField,
+    properties: Vec<(String, String)>,
+    object_store: Option<novarocks_fs::ObjectStoreConfig>,
+) -> (
+    tokio::runtime::Runtime,
     tempfile::TempDir,
     Arc<IcebergMetadata>,
 ) {
+    let warehouse = tempfile::tempdir().unwrap();
+    let definition = [
+        (
+            "iceberg.catalog.warehouse".into(),
+            warehouse.path().display().to_string(),
+        ),
+        ("iceberg.add-files-procedure.enabled".into(), "true".into()),
+    ];
+    let (executor, provider) =
+        provider_with_table(version, field, properties, object_store, &definition);
+    (executor, warehouse, provider)
+}
+
+fn provider_with_table(
+    version: FormatVersion,
+    field: NestedField,
+    properties: Vec<(String, String)>,
+    object_store: Option<novarocks_fs::ObjectStoreConfig>,
+    definition: &[(String, String)],
+) -> (tokio::runtime::Runtime, Arc<IcebergMetadata>) {
     let executor = tokio::runtime::Runtime::new().expect("runtime");
-    let warehouse = tempfile::tempdir().expect("warehouse");
-    let configuration = crate::catalog_config::parse_catalog_configuration(
-        "ice",
-        &[
-            (
-                "iceberg.catalog.warehouse".into(),
-                warehouse.path().display().to_string(),
-            ),
-            ("iceberg.add-files-procedure.enabled".into(), "true".into()),
-        ],
-    )
-    .expect("configuration");
+    let configuration = crate::catalog_config::parse_catalog_configuration("ice", definition)
+        .expect("configuration");
     let binding = IcebergReadBinding::new(
         object_store,
         novarocks_fs::FsAccessResolver::new(),
@@ -372,7 +400,7 @@ pub(super) fn exact_provider_with_table(
         ProviderBindingEpoch::from_bytes([8; 16]),
         runtime,
     ));
-    (executor, warehouse, provider)
+    (executor, provider)
 }
 
 fn test_adapter(
@@ -1121,7 +1149,12 @@ fn planning_refuses_hms_and_background_hadoop_before_backend_io() {
 
 #[test]
 fn cached_plan_cannot_bypass_background_hadoop_admission() {
-    let (_executor, _warehouse, provider) = exact_provider_with_empty_table();
+    let (_executor, _warehouse, provider) = exact_hadoop_provider_with_table(
+        FormatVersion::V2,
+        NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
+        Vec::new(),
+        None,
+    );
     let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).expect("adapter");
     let metadata = provider
         .load_table(
@@ -1210,7 +1243,7 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
             connector_reason::PROCEDURE_ARGUMENT_INVALID,
         ),
     ] {
-        let (_executor, warehouse, runtime, listener) = admission_runtime("hadoop", enabled);
+        let (_executor, warehouse, runtime, listener) = admission_runtime("rest", enabled);
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("ice").unwrap(),
@@ -1230,7 +1263,7 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
                 None,
                 ConnectorAddFilesRecursion::Fail,
             ),
-            admission_context("hadoop")
+            admission_context("rest")
                 .with_initiation(novarocks_spi::connector::ConnectorRequestInitiation::Statement),
         )
         .unwrap();
