@@ -155,6 +155,7 @@ pub(crate) fn select_features(
 ) -> Result<FeatureSelection> {
     let report = Selection::expand(
         requested,
+        &[],
         members.iter().flat_map(|(&suite, cases)| {
             cases.iter().map(move |(case, features)| Member {
                 id: format!("sql-case:{suite}/{case}"),

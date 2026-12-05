@@ -111,6 +111,7 @@ fn scenario_id(name: &str) -> String {
 fn expand_features(scenarios: &[Box<dyn Scenario>], features: &[String]) -> Result<Selection> {
     Selection::expand(
         features,
+        &[],
         scenarios.iter().map(|scenario| {
             let features = scenario.features();
             Member {
