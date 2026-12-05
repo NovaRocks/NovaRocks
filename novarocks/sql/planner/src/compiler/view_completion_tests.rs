@@ -113,7 +113,6 @@ fn real_completion_closes_eight_view_rounds_under_the_original_four_phase_limit(
 
 #[test]
 fn rewrite_catalog_dependencies_follow_the_executable_view_closure() {
-    use super::completion_catalog::CatalogCompletionState;
     use crate::catalog::TableLookupMode;
 
     let control = SqlCompileControl::unbounded();
