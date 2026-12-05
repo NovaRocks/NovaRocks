@@ -57,6 +57,20 @@ impl RestTestCatalog {
 
     /// Explicit script entries take precedence over the stateful catalog.
     pub fn with_script(script: Script) -> Self {
+        Self::start_with(script, |_| None)
+    }
+
+    /// Let a test override selected requests before the catalog handles them.
+    pub fn with_interceptor(
+        intercept: impl Fn(&RecordedRequest) -> Option<Reply> + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_with(Script::new(), intercept)
+    }
+
+    fn start_with(
+        script: Script,
+        intercept: impl Fn(&RecordedRequest) -> Option<Reply> + Send + Sync + 'static,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("REST test warehouse");
         let warehouse = url::Url::from_directory_path(directory.path())
             .expect("absolute REST test warehouse")
@@ -66,6 +80,9 @@ impl RestTestCatalog {
         let warehouse_for_handler = warehouse.clone();
         let state = OnceCell::new();
         let server = TestServer::start(script.otherwise(move |request| {
+            if let Some(reply) = intercept(request) {
+                return reply;
+            }
             runtime().block_on(async {
                 let state = state
                     .get_or_init(|| async {
@@ -104,7 +121,7 @@ impl RestTestCatalog {
     pub fn catalog_properties(&self) -> [(String, String); 3] {
         [
             ("iceberg.catalog.type".into(), "rest".into()),
-            ("iceberg.catalog.uri".into(), self.uri()),
+            ("uri".into(), self.uri()),
             ("iceberg.catalog.warehouse".into(), self.warehouse.clone()),
         ]
     }

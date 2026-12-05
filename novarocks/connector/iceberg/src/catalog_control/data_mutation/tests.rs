@@ -992,7 +992,7 @@ fn admission_runtime(
 ) {
     let executor = tokio::runtime::Runtime::new().expect("runtime");
     let warehouse = tempfile::tempdir().expect("warehouse");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("HMS probe listener");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("catalog probe listener");
     listener.set_nonblocking(true).expect("nonblocking probe");
     let mut properties = vec![
         ("iceberg.catalog.type".to_string(), catalog_type.to_string()),
@@ -1010,6 +1010,14 @@ fn admission_runtime(
             "hive.metastore.uris".to_string(),
             format!(
                 "thrift://{}",
+                listener.local_addr().expect("listener address")
+            ),
+        ));
+    } else {
+        properties.push((
+            "uri".into(),
+            format!(
+                "http://{}",
                 listener.local_addr().expect("listener address")
             ),
         ));

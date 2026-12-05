@@ -235,7 +235,7 @@ async fn committed_merge_keeps_data_and_only_frozen_metadata_references() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_incremental_publication_retains_written_objects_and_refunds_compact_input() {
     crate::commit::run::assert_compact_keyed_unknown_retains_artifacts().await;
 }

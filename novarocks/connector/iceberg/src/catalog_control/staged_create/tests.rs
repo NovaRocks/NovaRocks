@@ -53,6 +53,10 @@ fn hive_runtime() -> IcebergMetadataContext {
     runtime_for_catalog(&[
         ("iceberg.catalog.type".into(), "hive".into()),
         ("hive.metastore.uris".into(), "thrift://127.0.0.1:1".into()),
+        (
+            "iceberg.catalog.warehouse".into(),
+            "file:///test-warehouse".into(),
+        ),
     ])
 }
 

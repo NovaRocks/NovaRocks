@@ -27,6 +27,7 @@ use novarocks_spi::connector::{
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::resources::IcebergMetadataResources;
+use crate::testkit::{http::Reply, rest_catalog::RestTestCatalog};
 
 trait MaintenanceExecuteForTest {
     async fn execute(
@@ -53,14 +54,45 @@ fn context() -> novarocks_spi::connector::ConnectorRequestContext {
     .expect("context")
 }
 
-fn adapter() -> (
+type MaintenanceFixture = (
     tokio::runtime::Runtime,
-    crate::testkit::rest_catalog::RestTestCatalog,
+    RestTestCatalog,
     IcebergMetadataMaintenanceAdapter,
     ConnectorProviderBindingKey,
-) {
+);
+
+fn adapter() -> MaintenanceFixture {
+    adapter_with_catalog(RestTestCatalog::start())
+}
+
+fn adapter_with_commit_conflicts() -> (MaintenanceFixture, Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let conflict = Arc::new(AtomicBool::new(false));
+    let armed = Arc::clone(&conflict);
+    let catalog = RestTestCatalog::with_interceptor(move |request| {
+        if request.method != "POST"
+            || !request.path().contains("/tables/")
+            || !armed.swap(false, Ordering::SeqCst)
+        {
+            return None;
+        }
+        Some(Reply::json(
+            409,
+            &serde_json::json!({
+                "error": {
+                    "message": "Concurrent table commit",
+                    "type": "CommitFailedException",
+                    "code": 409
+                }
+            }),
+        ))
+    });
+    (adapter_with_catalog(catalog), conflict)
+}
+
+fn adapter_with_catalog(warehouse: RestTestCatalog) -> MaintenanceFixture {
     let executor = tokio::runtime::Runtime::new().expect("runtime");
-    let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
     let configuration =
         crate::catalog_config::parse_catalog_configuration("ice", &warehouse.catalog_properties())
             .expect("configuration");
@@ -661,7 +693,7 @@ fn foreign_properties(
 #[test]
 fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifact_leaks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let (executor, _warehouse, base, key) = adapter();
+    let ((executor, _warehouse, base, key), conflict) = adapter_with_commit_conflicts();
     let table = create_local_table(&executor, &base);
     append_local_file(&executor, &base, table.identifier(), "first");
     append_local_file(&executor, &base, table.identifier(), "second");
@@ -690,6 +722,7 @@ fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifac
                 ident.clone(),
                 HashMap::from([("external-interference".into(), n.to_string())]),
             );
+            conflict.store(true, Ordering::SeqCst);
         }),
     );
     let plan = executor

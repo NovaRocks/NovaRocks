@@ -429,6 +429,11 @@ mod keyed_publication_trace_tests {
         lose_reply: bool,
         retry_limit: Option<u32>,
     ) -> Fixture {
+        assert_eq!(
+            tokio::runtime::Handle::current().runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::MultiThread,
+            "REST I/O must progress while the synchronous write bridge waits"
+        );
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let binding = {
             let runtime = tokio::runtime::Handle::current();
@@ -740,7 +745,7 @@ mod keyed_publication_trace_tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ordinary_zero_row_append_preserves_live_data_and_dispatches_no_commit() {
         let fixture = fixture().await;
         append_snapshot_for_test(
