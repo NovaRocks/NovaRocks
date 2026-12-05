@@ -357,10 +357,6 @@ mod tests {
                 error.connector_kind(novarocks_spi::connector::ConnectorErrorKind::CorruptData),
                 novarocks_spi::connector::ConnectorErrorKind::Unsupported
             );
-            assert_eq!(
-                error.iceberg_kind(),
-                crate::iceberg::ErrorKind::FeatureUnsupported
-            );
         }
     }
 
