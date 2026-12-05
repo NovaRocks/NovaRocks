@@ -2414,13 +2414,15 @@ mod lifecycle_tests {
     }
     #[test]
     fn declared_environment_distinguishes_unset_and_empty_without_mutating_process_env() {
-        let mut m = SuiteManifest::default();
-        m.env_inputs = Some(vec![crate::suite_manifest::EnvInput {
-            name: format!("NOVAROCKS_UNSET_{}", now()),
-            kind: EnvInputKind::Value,
-        }]);
+        let manifest = SuiteManifest {
+            env_inputs: Some(vec![crate::suite_manifest::EnvInput {
+                name: format!("NOVAROCKS_UNSET_{}", now()),
+                kind: EnvInputKind::Value,
+            }]),
+            ..SuiteManifest::default()
+        };
         assert_eq!(
-            environment(&m)
+            environment(&manifest)
                 .unwrap()
                 .as_object()
                 .unwrap()
