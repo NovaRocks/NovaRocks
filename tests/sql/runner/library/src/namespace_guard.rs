@@ -34,6 +34,14 @@ pub(crate) enum Catalog {
     ReadyDataset,
     Other,
 }
+
+#[derive(Debug)]
+pub(crate) enum RestObjectKind {
+    Table,
+    View,
+    MaterializedView,
+}
+
 #[derive(Debug)]
 pub(crate) enum PreparedTrinoNamespace {
     None,
@@ -44,7 +52,7 @@ pub(crate) enum PreparedTrinoNamespace {
         base: String,
         namespace: String,
         object: String,
-        collection: &'static str,
+        kind: RestObjectKind,
     },
 }
 
@@ -401,19 +409,23 @@ impl NamespaceGuard {
                 }
                 (&value.source, true)
             }
-            CreateTable(value) => return self.prepare_verify(&value.name, "tables"),
-            CreateTableAsSelect(value) => return self.prepare_verify(&value.name, "tables"),
+            CreateTable(value) => return self.prepare_verify(&value.name, RestObjectKind::Table),
+            CreateTableAsSelect(value) => {
+                return self.prepare_verify(&value.name, RestObjectKind::Table);
+            }
             CreateView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
                 return Ok(PreparedTrinoNamespace::None);
             }
-            CreateView(value) => return self.prepare_verify(&value.name, "views"),
+            CreateView(value) => return self.prepare_verify(&value.name, RestObjectKind::View),
             CreateMaterializedView(value)
                 if self
                     .owns_local_view(&value.name, LocalViewOperation::CreateMaterializedView)? =>
             {
                 return Ok(PreparedTrinoNamespace::None);
             }
-            CreateMaterializedView(value) => return self.prepare_verify(&value.name, "tables"),
+            CreateMaterializedView(value) => {
+                return self.prepare_verify(&value.name, RestObjectKind::MaterializedView);
+            }
             DropTable(value) => (&value.table_name, false),
             DropView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
                 return Ok(PreparedTrinoNamespace::None);
@@ -485,7 +497,7 @@ impl NamespaceGuard {
     fn prepare_verify(
         &self,
         name: &ObjectName,
-        collection: &'static str,
+        kind: RestObjectKind,
     ) -> Result<PreparedTrinoNamespace> {
         self.ensure_write(name, false)?;
         if let Some((catalog, namespace, Some(object))) = self.target(name, false)?
@@ -496,7 +508,7 @@ impl NamespaceGuard {
                 base,
                 namespace,
                 object,
-                collection,
+                kind,
             });
         }
         Ok(PreparedTrinoNamespace::None)
@@ -526,9 +538,20 @@ impl NamespaceGuard {
                 base,
                 namespace,
                 object,
-                collection,
+                kind,
             } => {
-                self.verify_object(&base, &namespace, &object, collection)?;
+                let collection = match kind {
+                    RestObjectKind::Table => "tables",
+                    RestObjectKind::View | RestObjectKind::MaterializedView => "views",
+                };
+                let response = self.verify_object(&base, &namespace, &object, collection)?;
+                if matches!(kind, RestObjectKind::MaterializedView) {
+                    // The public view and its result table have separate REST identities.
+                    let storage = crate::mv_rest_document_graph::materialized_view_storage_table(
+                        &response, &namespace, &object,
+                    )?;
+                    self.verify_object(&base, &namespace, storage, "tables")?;
+                }
             }
         }
         Ok(())
@@ -641,10 +664,10 @@ impl NamespaceGuard {
         namespace: &str,
         object: &str,
         collection: &str,
-    ) -> Result<()> {
+    ) -> Result<serde_json::Value> {
         ensure!(
             self.owned(namespace),
-            "REST table validation refused a foreign namespace"
+            "REST object validation refused a foreign namespace"
         );
         let mut url = Self::namespace_url(base, namespace)?;
         url.path_segments_mut()
@@ -659,7 +682,7 @@ impl NamespaceGuard {
             .json()?;
         let location = response["metadata"]["location"]
             .as_str()
-            .context("REST table metadata omitted actual location")?;
+            .context("REST object metadata omitted actual location")?;
         ensure!(
             self.storage
                 .as_ref()
@@ -667,7 +690,7 @@ impl NamespaceGuard {
                 .belongs(location)?,
             "REST object actual location lies outside its admitted run storage scope"
         );
-        Ok(())
+        Ok(response)
     }
 }
 
@@ -1101,14 +1124,14 @@ mod tests {
 
     #[test]
     fn ordinary_rename_explicit_and_ctas_locations_share_one_run_predicate() {
-        for category in ["ordinary", "renamed", "explicit", "ctas", "view", "mv"] {
+        for category in ["ordinary", "renamed", "explicit", "ctas", "view"] {
             let mut guard = guard();
             let namespace = guard.identity.resource_name("now").unwrap();
             let old = guard.identity.resource_name("old").unwrap();
             let location = match category {
                 "ordinary" => format!("s3://warehouse/service/{namespace}/table"),
                 "renamed" => format!("s3a://warehouse/service/{old}/table"),
-                "view" | "mv" => format!("s3://warehouse/service-mv/{old}/view"),
+                "view" => format!("s3://warehouse/service-mv/{old}/view"),
                 _ => format!("{}/{category}/staged/table", guard.identity.scope_root),
             };
             let (base, thread) =
@@ -1121,9 +1144,6 @@ mod tests {
                 .insert("catalog".into(), Catalog::Rest(base));
             let sql = match category {
                 "view" => format!("CREATE VIEW {namespace}.t AS SELECT 1"),
-                "mv" => format!(
-                    "CREATE MATERIALIZED VIEW {namespace}.t WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS id"
-                ),
                 "ctas" => format!("CREATE TABLE {namespace}.t AS SELECT 1"),
                 _ => format!("CREATE TABLE {namespace}.t (id INT)"),
             };
@@ -1144,6 +1164,57 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn materialized_view_verifies_the_public_view_and_its_storage_location() {
+        let storage = "__novarocks_mv_storage_fixture";
+        for in_scope in [true, false] {
+            let mut guard = guard();
+            let namespace = guard.identity.resource_name("now").unwrap();
+            let old = guard.identity.resource_name("old").unwrap();
+            let view = serde_json::json!({"metadata":{
+                "view-uuid":"b2a12651-3038-4a72-8a31-5027ab84da35",
+                "location":format!("s3://warehouse/service-mv/{old}/view"),
+                "current-version-id":1,
+                "versions":[{
+                    "version-id":1,
+                    "schema-id":1,
+                    "default-namespace":[namespace],
+                    "representations":[{"type":"sql","dialect":"trino","sql":"SELECT 1 AS id"}],
+                    "storage-table":{"namespace":[namespace],"name":storage}
+                }],
+                "schemas":[{"schema-id":1,"fields":[{"name":"id","type":"int","required":true}]}]
+            }});
+            let storage_namespace = if in_scope { &old } else { "foreign" };
+            let table = serde_json::json!({"metadata":{
+                "location":format!("s3://warehouse/service-mv/{storage_namespace}/result")
+            }});
+            let (base, thread) = server(vec![view, table]);
+            guard
+                .facts
+                .0
+                .lock()
+                .unwrap()
+                .insert("catalog".into(), Catalog::Rest(base));
+
+            let result = guard.after(&format!(
+                "CREATE MATERIALIZED VIEW {namespace}.t WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS id"
+            ));
+            if in_scope {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().to_string().contains("outside"));
+            }
+            let requests = thread.join().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].starts_with(&format!("GET /v1/namespaces/{namespace}/views/t ")));
+            assert!(
+                requests[1]
+                    .starts_with(&format!("GET /v1/namespaces/{namespace}/tables/{storage} "))
+            );
+        }
+    }
+
     #[test]
     fn actual_table_location_outside_original_scope_is_a_failure() {
         let guard = guard();
