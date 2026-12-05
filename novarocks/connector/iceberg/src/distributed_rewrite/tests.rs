@@ -255,7 +255,6 @@ fn admission_runtime(
     Arc<IcebergMetadataContext>,
     std::net::TcpListener,
 ) {
-    let executor = tokio::runtime::Runtime::new().expect("runtime");
     let warehouse = tempfile::tempdir().expect("warehouse");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("HMS probe listener");
     listener.set_nonblocking(true).expect("nonblocking probe");
@@ -284,7 +283,15 @@ fn admission_runtime(
             ),
         ));
     }
-    let configuration = crate::catalog_config::parse_catalog_configuration("ice", &properties)
+    let (executor, runtime) = runtime_for_properties(&properties);
+    (executor, warehouse, runtime, listener)
+}
+
+fn runtime_for_properties(
+    properties: &[(String, String)],
+) -> (tokio::runtime::Runtime, Arc<IcebergMetadataContext>) {
+    let executor = tokio::runtime::Runtime::new().expect("runtime");
+    let configuration = crate::catalog_config::parse_catalog_configuration("ice", properties)
         .expect("configuration");
     let binding = crate::access_binding::IcebergReadBinding::new(
         None,
@@ -304,7 +311,7 @@ fn admission_runtime(
         )
         .expect("control runtime"),
     );
-    (executor, warehouse, runtime, listener)
+    (executor, runtime)
 }
 
 #[test]
@@ -630,26 +637,11 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
         Type::Variant(VariantType),
         Type::Primitive(PrimitiveType::Uuid),
     ] {
-        let (_executor, warehouse, runtime, _listener) = admission_runtime("hadoop");
-        // Model a table authored by another engine. Product CREATE/ALTER
-        // admission remains closed to new Variant and uuid columns.
-        // Match the configured catalog root, which canonicalizes local
-        // warehouse aliases (for example /var to /private/var on macOS).
-        let table_location = format!(
-            "{}/db/t",
-            runtime
-                .control_state()
-                .configuration()
-                .warehouse_uri
-                .trim_end_matches('/')
-        );
-        let table_root = runtime
-            .control_state()
-            .configuration()
-            .warehouse_path
-            .join("db/t");
-        let metadata_root = table_root.join("metadata");
-        std::fs::create_dir_all(&metadata_root).unwrap();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let (executor, runtime) = runtime_for_properties(&warehouse.catalog_properties());
+        // An external engine authors the schema. NovaRocks only observes the
+        // metadata registered for the exact REST table identity.
+        let table_location = format!("{}/db/t", warehouse.warehouse());
         let metadata = crate::iceberg::spec::TableMetadataBuilder::new(
             Schema::builder()
                 .with_fields(vec![NestedField::optional(1, "payload", data_type).into()])
@@ -665,12 +657,12 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
         .build()
         .unwrap()
         .metadata;
-        std::fs::write(
-            metadata_root.join("v1.metadata.json"),
-            serde_json::to_vec(&metadata).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(metadata_root.join("version-hint.text"), b"1").unwrap();
+        let ident = crate::iceberg::TableIdent::new(
+            crate::iceberg::NamespaceIdent::new("db".into()),
+            "t".into(),
+        );
+        let registered = executor.block_on(warehouse.register_external_table(&ident, &metadata));
+        assert_eq!(registered.metadata().uuid(), metadata.uuid());
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("ice").unwrap(),
@@ -685,13 +677,13 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
             IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, provider)
                 .unwrap();
         let table = ConnectorTableHandle::try_new(adapter.key.instance_id.clone(), Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
-        let mut context = admission_context("hadoop");
+        let mut context = admission_context("rest");
         context = context
             .with_initiation(novarocks_spi::connector::ConnectorRequestInitiation::Statement);
         let observed = adapter
             .runtime
             .observe_table_for_request("db", "t", &context)
-            .expect("externally authored fixed-root table must load before rewrite admission");
+            .expect("externally registered table must load before rewrite admission");
         assert_eq!(observed.table.metadata().uuid(), metadata.uuid());
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
             ConnectorWriteOperationId::new(),
@@ -704,6 +696,9 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
         )
         .unwrap();
         let before = files(warehouse.path());
+        let commits = warehouse
+            .requests_to("POST", "/v1/namespaces/db/tables/t")
+            .len();
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
@@ -721,6 +716,12 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
             files(warehouse.path()),
             before,
             "refused data rewrite writes nothing"
+        );
+        assert_eq!(
+            warehouse
+                .requests_to("POST", "/v1/namespaces/db/tables/t")
+                .len(),
+            commits
         );
     }
 }

@@ -202,34 +202,29 @@ impl Deref for IcebergCatalogControlState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+
+    fn configuration() -> IcebergCatalogConfiguration {
+        crate::catalog_config::parse_catalog_configuration(
+            "ice",
+            &[
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("uri".into(), "http://127.0.0.1:1".into()),
+                ("warehouse".into(), "file:///tmp/warehouse".into()),
+            ],
+        )
+        .unwrap()
+    }
 
     #[test]
     fn provider_control_state_owns_catalog_properties_and_cache_scope() {
-        let state = IcebergCatalogControlState::new(IcebergCatalogConfiguration {
-            kind: crate::catalog_config::IcebergCatalogKind::Hadoop,
-            warehouse_uri: "file:///tmp/warehouse".to_string(),
-            rest_uri: None,
-            hms_uris: None,
-            properties: vec![
-                ("type".to_string(), "iceberg".to_string()),
-                (
-                    "aws.s3.endpoint".to_string(),
-                    "http://minio:9000".to_string(),
-                ),
-                ("unrelated".to_string(), "ignored".to_string()),
-            ],
-            object_store_config: None,
-            warehouse_path: PathBuf::from("/tmp/warehouse"),
-            write: Default::default(),
-            read: Default::default(),
-            add_files_enabled: false,
-            maintenance: Default::default(),
-            session: Default::default(),
-            deployment_sensitivity: Default::default(),
-        });
+        let mut configuration = configuration();
+        configuration.properties = vec![
+            ("type".into(), "iceberg".into()),
+            ("aws.s3.endpoint".into(), "http://minio:9000".into()),
+            ("unrelated".into(), "ignored".into()),
+        ];
+        let state = IcebergCatalogControlState::new(configuration);
 
         assert!(!state.is_s3());
         assert_eq!(state.properties().len(), 3);
@@ -243,25 +238,10 @@ mod tests {
     #[test]
     fn control_registry_normalizes_and_initializes_only_once() {
         let mut registry = IcebergCatalogControlRegistry::default();
-        let configuration = || {
-            IcebergCatalogControlState::new(IcebergCatalogConfiguration {
-                kind: crate::catalog_config::IcebergCatalogKind::Hadoop,
-                warehouse_uri: "file:///tmp/warehouse".to_string(),
-                rest_uri: None,
-                hms_uris: None,
-                properties: Vec::new(),
-                object_store_config: None,
-                warehouse_path: PathBuf::from("/tmp/warehouse"),
-                write: Default::default(),
-                read: Default::default(),
-                add_files_enabled: false,
-                maintenance: Default::default(),
-                session: Default::default(),
-                deployment_sensitivity: Default::default(),
-            })
-        };
         registry
-            .ensure_with("SALES", || Ok(configuration()))
+            .ensure_with("SALES", || {
+                Ok(IcebergCatalogControlState::new(configuration()))
+            })
             .expect("initial catalog");
         registry
             .ensure_with("sales", || Err("must not initialize twice".to_string()))

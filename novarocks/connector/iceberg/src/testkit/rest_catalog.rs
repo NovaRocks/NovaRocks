@@ -175,6 +175,37 @@ impl RestTestCatalog {
             .expect("independent fixture catalog observer")
     }
 
+    /// Register an externally authored table through the fixture REST API.
+    #[cfg(test)]
+    pub(crate) async fn register_external_table(
+        &self,
+        ident: &TableIdent,
+        metadata: &TableMetadata,
+    ) -> Table {
+        let catalog = self.observer_catalog().await;
+        let namespace = ident.namespace();
+        if !catalog
+            .namespace_exists(namespace)
+            .await
+            .expect("external table namespace")
+        {
+            catalog
+                .create_namespace(namespace, HashMap::new())
+                .await
+                .expect("create external table namespace");
+        }
+        let location =
+            MetadataLocation::try_new_with_metadata(metadata).expect("external metadata location");
+        metadata
+            .write_to(&FileIO::new_with_fs(), &location)
+            .await
+            .expect("write external metadata file");
+        catalog
+            .register_table(ident, location.to_string())
+            .await
+            .expect("register external table")
+    }
+
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.server.requests()
     }
