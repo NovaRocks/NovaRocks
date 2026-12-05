@@ -31,7 +31,6 @@ use std::time::Instant;
 #[derive(Clone, Debug)]
 pub(crate) enum Catalog {
     Rest(String),
-    Hadoop(String),
     ReadyDataset,
     Other,
 }
@@ -58,11 +57,7 @@ fn fixture_catalog(value: &TrinoCreateCatalog) -> Result<Catalog> {
         let key = property.name.value.to_ascii_lowercase();
         if !matches!(
             key.as_str(),
-            "iceberg.catalog.type"
-                | "uri"
-                | "iceberg.catalog.uri"
-                | "warehouse"
-                | "iceberg.catalog.warehouse"
+            "iceberg.catalog.type" | "uri" | "iceberg.catalog.uri"
         ) {
             continue;
         }
@@ -90,13 +85,6 @@ fn fixture_catalog(value: &TrinoCreateCatalog) -> Result<Catalog> {
                 .context("REST catalog omitted exact URI")?
                 .trim_end_matches('/')
                 .to_owned(),
-        )),
-        None | Some("hadoop") => Ok(Catalog::Hadoop(
-            (*properties
-                .get("iceberg.catalog.warehouse")
-                .or_else(|| properties.get("warehouse"))
-                .context("Hadoop catalog omitted exact warehouse")?)
-            .clone(),
         )),
         _ => Ok(Catalog::Other),
     }
@@ -355,7 +343,7 @@ impl NamespaceGuard {
 
     fn require_writable_catalog(&self, catalog: &str, namespace: &str) -> Result<()> {
         match self.catalog_fact(catalog)? {
-            Some(Catalog::ReadyDataset) => anyhow::bail!("prepared Hadoop warehouse is read-only"),
+            Some(Catalog::ReadyDataset) => anyhow::bail!("prepared benchmark catalog is read-only"),
             Some(Catalog::Rest(base)) => {
                 if !self.facts.private_rest(&base)? {
                     ensure!(
@@ -363,12 +351,6 @@ impl NamespaceGuard {
                         "shared REST write requires an exact namespace of the admitted run"
                     );
                 }
-            }
-            Some(Catalog::Hadoop(root)) if root.starts_with("s3://") => {
-                ensure!(
-                    self.within(&root)?,
-                    "prepared Hadoop warehouse is read-only"
-                );
             }
             _ => {}
         }
@@ -884,7 +866,7 @@ mod tests {
     fn declared_local_view_does_not_grant_other_objects_or_schema_cleanup() {
         use crate::suite_manifest::LocalViewOperation;
         let guard = guard()
-            .with_case_scope(BTreeSet::from([("ice_hadoop".into(), "case_a".into())]))
+            .with_case_scope(BTreeSet::from([("ice_rest".into(), "case_a".into())]))
             .with_local_views(BTreeSet::from([
                 ("case_a".into(), "view_a".into(), LocalViewOperation::View),
                 (
@@ -1085,38 +1067,13 @@ mod tests {
         assert!(guard.after(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'rest');"#).is_err());
     }
     #[test]
-    fn non_iceberg_catalog_does_not_acquire_a_hadoop_write_guard() {
+    fn non_iceberg_catalog_does_not_acquire_a_rest_write_guard() {
         let mut guard = guard();
         guard.after(r#"CREATE CATALOG catalog USING paimon WITH ("warehouse" = 's3://novarocks/ready');"#).unwrap();
         assert!(matches!(
             guard.catalog_fact("catalog").unwrap(),
             Some(Catalog::Other)
         ));
-    }
-    #[test]
-    fn hadoop_catalog_aliases_follow_provider_default_and_warehouse_precedence() {
-        for (properties, expected) in [
-            (r#""warehouse" = 's3://novarocks/a'"#, "s3://novarocks/a"),
-            (
-                r#""iceberg.catalog.warehouse" = 's3://novarocks/b'"#,
-                "s3://novarocks/b",
-            ),
-            (
-                r#""iceberg.catalog.type" = 'HADOOP', "warehouse" = 's3://novarocks/c', "iceberg.catalog.warehouse" = 's3://novarocks/d'"#,
-                "s3://novarocks/d",
-            ),
-        ] {
-            let mut guard = guard();
-            guard
-                .after(&format!(
-                    r#"CREATE CATALOG catalog USING iceberg WITH ({properties});"#
-                ))
-                .unwrap();
-            assert!(
-                matches!(guard.catalog_fact("catalog").unwrap(), Some(Catalog::Hadoop(root)) if root == expected)
-            );
-            assert!(guard.before("CREATE SCHEMA catalog.foreign").is_err());
-        }
     }
     #[test]
     fn create_database_keeps_jdbc_layout_without_rest_property_requests() {
@@ -1216,10 +1173,12 @@ mod tests {
     #[test]
     fn readonly_warehouses_and_foreign_rest_namespaces_reject_mutation() {
         let guard = guard();
-        guard.facts.0.lock().unwrap().insert(
-            "catalog".into(),
-            Catalog::Hadoop("s3://novarocks/benchmark".into()),
-        );
+        guard
+            .facts
+            .0
+            .lock()
+            .unwrap()
+            .insert("catalog".into(), Catalog::ReadyDataset);
         for sql in [
             "CREATE TABLE ns.t (id INT)",
             "INSERT INTO ns.t SELECT 1",

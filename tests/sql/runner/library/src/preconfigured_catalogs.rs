@@ -35,10 +35,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum CatalogPurpose {
-    #[serde(rename = "ice_hadoop")]
-    Hadoop,
-    #[serde(rename = "ice_hadoop_add_files")]
-    HadoopAddFiles,
     #[serde(rename = "ice_rest")]
     Rest,
     #[serde(rename = "ice_rest_mv")]
@@ -68,8 +64,6 @@ pub enum CatalogPurpose {
 impl CatalogPurpose {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Hadoop => "ice_hadoop",
-            Self::HadoopAddFiles => "ice_hadoop_add_files",
             Self::Rest => "ice_rest",
             Self::RestMv => "ice_rest_mv",
             Self::RestStock => "ice_rest_stock",
@@ -85,6 +79,10 @@ impl CatalogPurpose {
         }
     }
 
+    pub(crate) fn uses_rest(self) -> bool {
+        self != Self::Hms
+    }
+
     fn dataset_suite(self) -> Option<&'static str> {
         match self {
             Self::Ssb => Some("ssb"),
@@ -96,9 +94,7 @@ impl CatalogPurpose {
 
     fn special_properties(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::HadoopAddFiles | Self::RestAddFiles => {
-                &[("iceberg.add-files-procedure.enabled", "true")]
-            }
+            Self::RestAddFiles => &[("iceberg.add-files-procedure.enabled", "true")],
             Self::RestLargeWriter => &[("iceberg.max-partitions-per-writer", "16385")],
             Self::RestParquetSession => &[
                 ("parquet.max-read-block-row-count", "128"),
@@ -154,9 +150,6 @@ impl FixtureCatalogs {
         let mut bindings = serde_json::Map::new();
         for purpose in &purposes {
             let (kind, warehouse, origin) = match purpose {
-                CatalogPurpose::Hadoop | CatalogPurpose::HadoopAddFiles => {
-                    ("hadoop", Some(format!("{scratch_root}/hadoop")), None)
-                }
                 CatalogPurpose::Hms => ("hive", Some(format!("{scratch_root}/hms")), None),
                 CatalogPurpose::Ssb | CatalogPurpose::TpcH | CatalogPurpose::TpcDs => {
                     let suite = purpose.dataset_suite().expect("READY dataset purpose");
@@ -253,12 +246,6 @@ impl FixtureCatalogs {
                 Catalog::Rest(origin.trim_end_matches('/').to_owned())
             } else if purpose.dataset_suite().is_some() {
                 Catalog::ReadyDataset
-            } else if kind == "hadoop" {
-                Catalog::Hadoop(
-                    warehouse
-                        .clone()
-                        .context("Hadoop fixture omitted warehouse")?,
-                )
             } else {
                 Catalog::Other
             };
@@ -332,12 +319,6 @@ impl FixtureCatalogs {
             },
             self.environment.clone(),
         ))
-    }
-
-    pub fn hadoop_warehouse(&self) -> Option<&str> {
-        [CatalogPurpose::Hadoop, CatalogPurpose::HadoopAddFiles]
-            .iter()
-            .find_map(|purpose| self.bindings[purpose.name()]["warehouse"].as_str())
     }
 
     pub fn require_serving(&self, conn: &ConnectionConfig, deadline: Instant) -> Result<()> {

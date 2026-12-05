@@ -9,5 +9,3 @@ user = "root"
 url = "http://127.0.0.1:8030"
 
 [env.iceberg]
-iceberg_catalog_type = "hadoop"
-iceberg_catalog_warehouse = "oss://novarocks/iceberg-catalog/"
