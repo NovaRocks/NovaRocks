@@ -143,17 +143,13 @@ impl PreparedIcebergDeclaration {
             lookup,
             local: BTreeMap::new(),
         };
-        let kind = if self.proprietary {
-            IcebergCatalogKind::Hadoop
-        } else {
-            match resolver.value(CATALOG_TYPE)? {
-                None => IcebergCatalogKind::Hive,
-                Some(value) => match parse_enum(value, &["REST", "HIVE_METASTORE"]) {
-                    Ok("REST") => IcebergCatalogKind::Rest,
-                    Ok("HIVE_METASTORE") => IcebergCatalogKind::Hive,
-                    _ => return Err(self.error(CATALOG_TYPE, "requires REST or HIVE_METASTORE")),
-                },
-            }
+        let kind = match resolver.value(CATALOG_TYPE)? {
+            Some(value) => match parse_enum(value, &["REST", "HIVE_METASTORE"]) {
+                Ok("REST") => IcebergCatalogKind::Rest,
+                Ok("HIVE_METASTORE") => IcebergCatalogKind::Hive,
+                _ => return Err(self.error(CATALOG_TYPE, super::CATALOG_TYPE_GUIDANCE)),
+            },
+            None => return Err(self.error(CATALOG_TYPE, super::CATALOG_TYPE_GUIDANCE)),
         };
         let s3_enabled = resolver.boolean(S3_ENABLED, false)?;
         let mut oauth2 = false;
@@ -202,9 +198,7 @@ impl PreparedIcebergDeclaration {
                 // The immutable facts prepared with the declaration are used.
                 continue;
             }
-            let binding = if extension_key(key).is_some()
-                || (self.proprietary && key == "iceberg.catalog.warehouse")
-            {
+            let binding = if extension_key(key).is_some() {
                 None
             } else {
                 let binding = registry
@@ -250,7 +244,6 @@ impl PreparedIcebergDeclaration {
                     frontend
                 }
                 "hms.warehouse" if kind == IcebergCatalogKind::Hive => frontend,
-                "iceberg.catalog.warehouse" if kind == IcebergCatalogKind::Hadoop => true,
                 REST_SERVER_ROUTING_HEADERS_PROPERTY if kind == IcebergCatalogKind::Rest => {
                     frontend
                 }
@@ -325,9 +318,6 @@ impl PreparedIcebergDeclaration {
         kind: IcebergCatalogKind,
         s3_enabled: bool,
     ) -> Vec<String> {
-        if self.proprietary {
-            return Vec::new();
-        }
         let rest_auth = self.properties.get(REST_SECURITY);
         let oauth2_literal = rest_auth
             .is_some_and(|entry| parse_enum(&entry.text, &["NONE", "OAUTH2"]) == Ok("OAUTH2"));
@@ -413,7 +403,7 @@ fn profile_id(
     let connector = match kind {
         IcebergCatalogKind::Rest if oauth2 => "rest-oauth2",
         IcebergCatalogKind::Rest => "rest",
-        IcebergCatalogKind::Hive | IcebergCatalogKind::Hadoop => "hms",
+        IcebergCatalogKind::Hive => "hms",
     };
     let s3 = if s3_enabled { "-s3" } else { "" };
     let role = match role {

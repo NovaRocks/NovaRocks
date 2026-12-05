@@ -137,7 +137,6 @@ pub struct PreparedRoleIcebergCatalog {
 pub enum RoleIcebergCatalog {
     Rest(Box<PreparedIcebergRestDeployment>),
     Hive(Option<IcebergCatalogConfiguration>),
-    Hadoop(IcebergCatalogConfiguration),
 }
 
 /// Read the selected role's catalog deployment without starting a Provider.
@@ -401,12 +400,6 @@ fn prepare_role_iceberg(
             RoleIcebergCatalog::Hive(inputs.prepare_hms_control()?),
             inputs.prepare_storage()?,
         ),
-        IcebergCatalogKind::Hadoop => {
-            let (catalog, storage) = inputs
-                .prepare_hadoop()?
-                .expect("Hadoop profile produces Hadoop settings");
-            (RoleIcebergCatalog::Hadoop(catalog), storage)
-        }
     };
     Ok(PreparedRoleCatalog::Iceberg(Box::new(
         PreparedRoleIcebergCatalog {

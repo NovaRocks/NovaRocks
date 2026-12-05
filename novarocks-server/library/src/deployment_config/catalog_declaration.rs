@@ -43,6 +43,8 @@ pub use local::IcebergRoleInputs;
 
 const CONNECTOR_NAME: &str = "connector.name";
 const CATALOG_TYPE: &str = "iceberg.catalog.type";
+const CATALOG_TYPE_GUIDANCE: &str =
+    "requires REST or HIVE_METASTORE; see docs/guides/deployment/catalogs.md";
 const S3_ENABLED: &str = "fs.s3.enabled";
 const S3_PATH_STYLE: &str = "s3.path-style-access";
 const STORAGE_PROTOCOL: &str = "s3.storage-protocol";
@@ -56,7 +58,6 @@ const OAUTH_EXCHANGE: &str = "iceberg.rest-catalog.oauth2.token-exchange-enabled
 /// comparable handle. It grants neither a local runtime nor credentials.
 pub struct PreparedIcebergDeclaration {
     handle: CatalogHandle,
-    proprietary: bool,
     properties: BTreeMap<String, DeclaredProperty>,
     ecs_scopes: Option<IcebergEcsStorageScopes>,
     credential_origins: IcebergRestCredentialOrigins,
@@ -109,14 +110,20 @@ pub(super) fn prepare_iceberg_catalog_file(
     files: &CatalogFiles,
     properties: BTreeMap<String, properties::RawProperty>,
 ) -> Result<PreparedIcebergDeclaration> {
-    let (path, extension, proprietary) = match files {
+    let (path, extension) = match files {
         CatalogFiles::Trino {
             properties,
             extension,
-        } => (properties.as_path(), extension.as_deref(), false),
-        CatalogFiles::NovaRocks { properties } => (properties.as_path(), None, true),
+        } => (properties.as_path(), extension.as_deref()),
+        CatalogFiles::NovaRocks { properties } => bail!(
+            "{}: Iceberg catalogs require a Trino-format definition with iceberg.catalog.type=REST or HIVE_METASTORE; see docs/guides/deployment/catalogs.md",
+            properties.display()
+        ),
     };
-    let mut declared = read_definition(registry, path, properties, false, proprietary)?;
+    let mut declared = read_definition(registry, path, properties, false)?;
+    if !declared.contains_key(CATALOG_TYPE) {
+        bail!("{}: property {CATALOG_TYPE} {CATALOG_TYPE_GUIDANCE}", path.display());
+    }
     if declared
         .get(CONNECTOR_NAME)
         .map(|entry| entry.text.as_str())
@@ -126,7 +133,7 @@ pub(super) fn prepare_iceberg_catalog_file(
     }
     if let Some(extension) = extension {
         let properties = read_catalog_properties(extension)?;
-        for (key, property) in read_definition(registry, extension, properties, true, false)? {
+        for (key, property) in read_definition(registry, extension, properties, true)? {
             insert_property(&mut declared, key, property)?;
         }
     }
@@ -162,10 +169,9 @@ pub(super) fn prepare_iceberg_catalog_file(
         .transpose()?
         .unwrap_or_default();
 
-    let version = freeze_version(&declared, proprietary, scopes.as_ref(), &origins)?;
+    let version = freeze_version(&declared, scopes.as_ref(), &origins)?;
     Ok(PreparedIcebergDeclaration {
         handle: CatalogHandle::new(name, version),
-        proprietary,
         properties: declared,
         ecs_scopes: scopes,
         credential_origins: origins,
@@ -186,7 +192,6 @@ fn read_definition(
     path: &Path,
     raw: BTreeMap<String, properties::RawProperty>,
     extension: bool,
-    proprietary: bool,
 ) -> Result<BTreeMap<String, DeclaredProperty>> {
     let mut result = BTreeMap::new();
     for (spelling, property) in raw {
@@ -200,10 +205,6 @@ fn read_definition(
                 );
             };
             (spelling.as_str(), sensitive)
-        } else if proprietary
-            && (spelling == "iceberg.catalog.warehouse" || is_storage_extension(&spelling))
-        {
-            (spelling.as_str(), private.unwrap_or(false))
         } else {
             if private.is_some() {
                 bail!("{} belongs in a NovaRocks catalog extension", source());
@@ -302,7 +303,6 @@ fn public_key<'a>(registry: &'a DeclarationRegistry, spelling: &'a str) -> Resul
 
 fn freeze_version(
     properties: &BTreeMap<String, DeclaredProperty>,
-    proprietary: bool,
     scopes: Option<&IcebergEcsStorageScopes>,
     origins: &IcebergRestCredentialOrigins,
 ) -> Result<novarocks_connector_contract::CatalogVersion> {
@@ -316,7 +316,7 @@ fn freeze_version(
         ) {
             continue;
         }
-        let value = definition_value(key, property, proprietary).with_context(|| {
+        let value = definition_value(key, property).with_context(|| {
             format!(
                 "{}:{} property {key}",
                 property.source.display(),
@@ -325,14 +325,6 @@ fn freeze_version(
         })?;
         definition.insert(key.as_str(), value);
     }
-    if proprietary && !definition.contains_key(CATALOG_TYPE) {
-        bail!("NovaRocks Iceberg definitions require literal iceberg.catalog.type=hadoop");
-    }
-    definition
-        .entry(CATALOG_TYPE)
-        .or_insert(IcebergCatalogDefinitionValue::PublicLiteral(
-            "HIVE_METASTORE",
-        ));
     definition
         .entry(S3_ENABLED)
         .or_insert(IcebergCatalogDefinitionValue::PublicLiteral("false"));
@@ -374,16 +366,12 @@ fn freeze_version(
 fn definition_value<'a>(
     key: &str,
     property: &'a DeclaredProperty,
-    proprietary: bool,
 ) -> Result<IcebergCatalogDefinitionValue<'a>> {
     use IcebergCatalogDefinitionValue::*;
     let references = References::scan(&property.text);
     if references.shape() != ReferenceShape::Literal {
         if key == STORAGE_PROTOCOL {
             bail!("requires a literal value shared by all roles");
-        }
-        if proprietary && key == CATALOG_TYPE {
-            bail!("NovaRocks Iceberg definitions require literal iceberg.catalog.type=hadoop");
         }
         if property.sensitive {
             return Ok(SensitiveTemplate(
@@ -421,10 +409,8 @@ fn definition_value<'a>(
     }
     let text = property.text.as_str();
     let canonical = match key {
-        CATALOG_TYPE if proprietary => parse_enum(text, &["HADOOP"])
-            .map_err(|_| anyhow::anyhow!("expected Hadoop catalog type"))?,
         CATALOG_TYPE => parse_enum(text, &["HIVE_METASTORE", "REST"])
-            .map_err(|_| anyhow::anyhow!("unsupported Trino Iceberg catalog type"))?,
+            .map_err(|_| anyhow::anyhow!(CATALOG_TYPE_GUIDANCE))?,
         REST_SECURITY => parse_enum(text, &["NONE", "OAUTH2"]).unwrap_or(text),
         REST_SESSION => parse_enum(text, &["NONE"]).unwrap_or(text),
         STORAGE_PROTOCOL => match text {
@@ -1021,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn default_hms_uses_only_the_coordinator_metastore_inputs() {
+    fn hms_uses_only_the_coordinator_metastore_inputs() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeclarationRegistry::trino_484(&[]).unwrap();
         let declaration = prepare(
@@ -1029,6 +1015,7 @@ mod tests {
             "a",
             concat!(
                 "connector.name=iceberg\n",
+                "iceberg.catalog.type=HIVE_METASTORE\n",
                 "hive.metastore.uri=${ENV:HMS}\n",
             ),
             Some("hms.warehouse=file:///warehouse\n"),

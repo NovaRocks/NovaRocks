@@ -88,22 +88,13 @@ fn prepares_both_roles_from_one_set_of_catalog_definitions() {
 }
 
 #[test]
-fn rejects_the_batch_before_a_valid_hadoop_definition_can_create_its_warehouse() {
+fn rejects_iceberg_in_the_novarocks_catalog_directory() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
-    let warehouse = dir.join("warehouse");
     write(
         dir,
         "novarocks/catalog/a.properties",
-        &format!(
-            "connector.name=iceberg\niceberg.catalog.type=hadoop\niceberg.catalog.warehouse={}\n",
-            warehouse.display()
-        ),
-    );
-    write(
-        dir,
-        "catalog/z.properties",
-        "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=invalid\n",
+        "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=http://rest:8181\n",
     );
     let error = CatalogDeploymentConfig::default()
         .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |_| {
@@ -112,9 +103,32 @@ fn rejects_the_batch_before_a_valid_hadoop_definition_can_create_its_warehouse()
         .err()
         .unwrap();
     let error = format!("{error:#}");
-    assert!(error.contains("z.properties"));
-    assert!(error.contains("iceberg.rest-catalog.uri"));
-    assert!(!warehouse.exists());
+    assert!(error.contains("a.properties"));
+    assert!(error.contains("require a Trino-format definition"));
+    assert!(error.contains("docs/guides/deployment/catalogs.md"));
+}
+
+#[test]
+fn rejects_absent_and_hadoop_catalog_types_in_trino_definitions() {
+    for kind in ["", "iceberg.catalog.type=hadoop\n"] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        write(
+            dir,
+            "catalog/a.properties",
+            &format!("connector.name=iceberg\n{kind}"),
+        );
+        let error = CatalogDeploymentConfig::default()
+            .prepare_with_env(ClusterRole::Fe, &dir.join("fe.toml"), None, |_| {
+                panic!("invalid configuration must not look up environment")
+            })
+            .err()
+            .unwrap();
+        let error = format!("{error:#}");
+        assert!(error.contains("iceberg.catalog.type"));
+        assert!(error.contains("REST or HIVE_METASTORE"));
+        assert!(error.contains("docs/guides/deployment/catalogs.md"));
+    }
 }
 
 #[test]

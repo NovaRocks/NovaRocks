@@ -267,7 +267,8 @@ mod tests {
             ConnectorProviderId::parse("iceberg").unwrap(),
             name,
             vec![
-                ("iceberg.catalog.type".into(), "hadoop".into()),
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("uri".into(), "http://127.0.0.1:8181".into()),
                 (
                     "iceberg.catalog.warehouse".into(),
                     "file:///warehouse".into(),
