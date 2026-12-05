@@ -25,8 +25,9 @@
 shell: set -eu
 interop_dir="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/iru-5/interop-${uuid0}"
 mkdir -p "$interop_dir"
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX.scala")"
-trap 'rm -f "$tmp_scala"' EXIT
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX")"
+tmp_scala="$tmp_dir/query.scala"
+trap 'rm -f "$tmp_scala"; rmdir "$tmp_dir"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("SPARK_SHARED_PUFFIN_READY") { Iru5SparkCommitInterop.createSharedPuffin(spark, "ice_rest.${case_db}.shared_puffin_${uuid0}") }
@@ -47,8 +48,9 @@ DELETE FROM ice_rest_add_files.${case_db}.shared_puffin_${uuid0} WHERE id = 2;
 shell: set -eu
 interop_dir="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/iru-5/interop-${uuid0}"
 mkdir -p "$interop_dir"
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX.scala")"
-trap 'rm -f "$tmp_scala"' EXIT
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX")"
+tmp_scala="$tmp_dir/query.scala"
+trap 'rm -f "$tmp_scala"; rmdir "$tmp_dir"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("SPARK_SHARED_PUFFIN_DELETE_OK") { Iru5SparkCommitInterop.verifySharedPuffin(spark, "ice_rest.${case_db}.shared_puffin_${uuid0}", false) }
@@ -69,8 +71,9 @@ UPDATE ice_rest_add_files.${case_db}.shared_puffin_${uuid0} SET value = 130 WHER
 shell: set -eu
 interop_dir="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/iru-5/interop-${uuid0}"
 mkdir -p "$interop_dir"
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX.scala")"
-trap 'rm -f "$tmp_scala"' EXIT
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX")"
+tmp_scala="$tmp_dir/query.scala"
+trap 'rm -f "$tmp_scala"; rmdir "$tmp_dir"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("SPARK_SHARED_PUFFIN_UPDATE_OK") { Iru5SparkCommitInterop.verifySharedPuffin(spark, "ice_rest.${case_db}.shared_puffin_${uuid0}", true) }
