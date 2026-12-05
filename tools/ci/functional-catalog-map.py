@@ -33,7 +33,7 @@ FUNCTIONAL_MARKER = 'functional-catalog-map'
 SQL_MARKER = 'sql-suite-map'
 
 
-# Design: ADR-0297 (docs/adr/ADR-0297-declare-functional-test-membership-at-native-owners.md)
+# Design: ADR-0300 (docs/adr/ADR-0300-declare-functional-test-membership-at-native-owners.md)
 def read_declarations(prepared, sql_path, system_path):
     if prepared is None:
         return (

@@ -1,5 +1,5 @@
 ---
-id: ADR-0297
+id: ADR-0300
 title: "Declare functional test membership at native owners"
 domain: [test-capabilities]
 status: active
