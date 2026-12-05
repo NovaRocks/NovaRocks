@@ -1772,18 +1772,20 @@ impl LocalWarehouseRestFixture {
         let root = root.canonicalize()?;
         let repository = repository_root()?;
         let deadline = budget.work_deadline();
+        let input_receipt = root.join(format!("{name}-local-rest-inputs.json"));
         let mut command = controlled_command(repository.join("docker/fixture-inputs/provision.sh"));
         command
             .current_dir(&repository)
-            .args(["--consumer", image_consumer]);
+            .args(["--consumer", image_consumer, "--result"])
+            .arg(&input_receipt);
         let output = run_managed_command_until(command, deadline)?;
         ensure!(
             output.status.success(),
             "prepare local REST fixture image: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let prepared: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .context("decode prepared local REST fixture image")?;
+        let prepared: serde_json::Value = serde_json::from_reader(fs::File::open(&input_receipt)?)
+            .context("decode prepared local REST fixture image receipt")?;
         let (_, image_name) = image_consumer
             .split_once(':')
             .context("invalid REST image consumer")?;
