@@ -664,7 +664,8 @@ pub(crate) fn mapped_path_id(
     mapped_path_segments(mapping, path.iter().map(String::as_str))
 }
 
-pub(crate) fn mapped_path_segments<'a>(
+#[cfg(test)]
+fn mapped_path_segments<'a>(
     mapping: &NameMapping,
     mut segments: impl Iterator<Item = &'a str>,
 ) -> Result<Option<i32>, String> {

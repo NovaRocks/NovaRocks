@@ -124,8 +124,7 @@ impl Scenario for CatalogAttachmentRestart {
         context.remaining("reconnect after catalog attachment restart")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        connection
-            .execute(&create_catalog)
+        super::connector::create_catalog(&mut connection, "tst3_attachment", &warehouse)
             .context("recreate development catalog with the same definition")?;
         let restored = attachment_rows(
             &connector_control_plan::query(

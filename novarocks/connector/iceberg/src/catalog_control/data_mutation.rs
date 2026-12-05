@@ -706,7 +706,6 @@ impl IcebergDataMutationBackend for RegisteredIcebergDataMutationBackend {
             .admit(&CatalogAdmissionRequest::new(
                 operation,
                 CatalogTableName::new(target.namespace, target.table),
-                request.context.initiation(),
             ))
             .map_err(connector_unsupported)?;
         if let ConnectorDataMutationOperation::RegisterExistingFiles {

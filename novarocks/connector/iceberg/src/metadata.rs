@@ -508,7 +508,7 @@ impl ConnectorMetadata for IcebergMetadata {
         request: novarocks_spi::connector::ConnectorTableJobAdmissionRequest,
     ) -> Result<(), ConnectorError> {
         use crate::catalog::admission::{
-            CatalogAdmissionRequest, CatalogInitiation, CatalogOperation, connector_unsupported,
+            CatalogAdmissionRequest, CatalogOperation, connector_unsupported,
         };
         use novarocks_spi::connector::ConnectorTableJobKind;
         if request.table.instance_id != self.descriptor.instance_id {
@@ -526,7 +526,6 @@ impl ConnectorMetadata for IcebergMetadata {
             .admit(&CatalogAdmissionRequest::new(
                 operation,
                 crate::catalog::CatalogTableName::new(request.table.namespace, request.table.table),
-                CatalogInitiation::Statement,
             ))
             .map(|_| ())
             .map_err(connector_unsupported)

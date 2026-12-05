@@ -102,7 +102,6 @@ impl ConnectorDocumentStorageManagement for IcebergDocumentStorage {
                     Arc::clone(&request.target().namespace),
                     Arc::clone(&request.target().table),
                 ),
-                request.context().initiation(),
             ))
             .map_err(connector_unsupported)?;
         let operation = match request.operation() {

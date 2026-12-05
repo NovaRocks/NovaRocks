@@ -401,7 +401,7 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
             table_target(table),
         ),
     };
-    CatalogAdmissionRequest::new(operation, target, request.context.initiation())
+    CatalogAdmissionRequest::new(operation, target)
 }
 
 fn validate_request(
@@ -4513,7 +4513,6 @@ mod tests {
                 };
                 let admission = catalog_admission_request(&request);
                 assert_eq!(admission.operation, expected);
-                assert_eq!(admission.initiation, initiation.into());
                 let error = ConnectorCatalogMutation::admit(&provider, &request)
                     .expect_err("preflight must use the same read-only owner");
                 assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);

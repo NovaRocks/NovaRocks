@@ -147,7 +147,6 @@ impl ConnectorWriteControl for IcebergWriteControl {
                         table.namespace.as_str(),
                         table.table.as_str(),
                     ),
-                    request.context().initiation(),
                 ))
                 .map_err(connector_unsupported)?;
             super::write_stack::repartition::admit_storage_alter(

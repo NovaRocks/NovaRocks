@@ -425,19 +425,13 @@ mod tests {
                 } else {
                     CatalogTableName::new("db", "t").into()
                 };
-                for initiation in [CatalogInitiation::Statement, CatalogInitiation::Background] {
-                    let result = catalog.admit(&CatalogAdmissionRequest::new(
-                        operation,
-                        target.clone(),
-                        initiation,
-                    ));
-                    if kind == "hive" {
-                        let refused = result.unwrap_err();
-                        assert!(refused.message().contains("read-only compatibility entry"));
-                        assert!(refused.message().contains(operation.name()));
-                    } else {
-                        assert_eq!(result.unwrap(), CatalogAdmission::Admitted);
-                    }
+                let result = catalog.admit(&CatalogAdmissionRequest::new(operation, target));
+                if kind == "hive" {
+                    let refused = result.unwrap_err();
+                    assert!(refused.message().contains("read-only compatibility entry"));
+                    assert!(refused.message().contains(operation.name()));
+                } else {
+                    assert_eq!(result.unwrap(), CatalogAdmission::Admitted);
                 }
             }
         }

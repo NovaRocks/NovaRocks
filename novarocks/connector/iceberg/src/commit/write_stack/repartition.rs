@@ -118,7 +118,6 @@ pub(crate) fn admit_storage_alter(
         .admit(&CatalogAdmissionRequest::new(
             CatalogOperation::AlterProperties,
             crate::catalog::CatalogTableName::new(namespace, table),
-            context.initiation(),
         ))
         .map(|_| ())
         .map_err(connector_unsupported)

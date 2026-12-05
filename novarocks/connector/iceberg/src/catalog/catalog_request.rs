@@ -125,7 +125,6 @@ pub(crate) struct FrozenCatalogPublication {
     pub(super) stage_create: bool,
     pub(super) keep_document: bool,
     namespace_no_op: Option<bool>,
-    pub(super) namespace_has_properties: bool,
     table_create_no_op: Option<bool>,
     table_drop_policy: Option<(bool, bool)>,
     table_drop_capture: Option<super::CatalogDropTableReceipt>,
@@ -192,17 +191,6 @@ impl FrozenCatalogPublication {
     pub(super) fn rest_protocol(&self) -> (MutationRoute, AttributionExpectation) {
         (self.route.clone(), self.expectation.as_ref().clone())
     }
-    pub(super) fn table_drop_policy(&self) -> Result<(bool, bool)> {
-        if self.operation == CatalogOperation::DropTable
-            && let Some(policy) = self.table_drop_policy
-        {
-            return Ok(policy);
-        }
-        Err(Error::new(
-            ErrorKind::DataInvalid,
-            "Table drop requires its frozen policy and disposition",
-        ))
-    }
     pub(crate) fn attribution(&self) -> &AttributionPlan {
         &self.attribution
     }
@@ -268,7 +256,6 @@ impl CatalogPublicationRequest {
         let mut table_drop_capture = None;
         let mut purge_table_uuid = None;
         let mut namespace_no_op = None;
-        let mut namespace_has_properties = false;
         let (operation, target, route, expectation, request) = match self {
             Self::CreateNamespace {
                 namespace,
@@ -276,7 +263,6 @@ impl CatalogPublicationRequest {
                 no_op_if_exists,
             } => {
                 namespace_no_op = Some(no_op_if_exists);
-                namespace_has_properties = !properties.is_empty();
                 let ident = super::delegate::namespace_ident(&namespace).map_err(invalid_target)?;
                 let body = CreateNamespaceRequest {
                     namespace: ident.clone(),
@@ -475,7 +461,6 @@ impl CatalogPublicationRequest {
             stage_create,
             keep_document: stage_create || keep_document,
             namespace_no_op,
-            namespace_has_properties,
             table_create_no_op,
             table_drop_policy,
             table_drop_capture,

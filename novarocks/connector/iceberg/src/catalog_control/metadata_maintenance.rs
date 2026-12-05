@@ -929,7 +929,6 @@ impl ConnectorMetadataMaintenance for IcebergMetadataMaintenanceAdapter {
                 .admit(&CatalogAdmissionRequest::new(
                     operation,
                     CatalogTableName::new(namespace, table),
-                    request.context.initiation(),
                 ))
                 .map_err(connector_unsupported)?;
             let (payload, intent_digest, summary) = self.plan_payload(&request).await?;

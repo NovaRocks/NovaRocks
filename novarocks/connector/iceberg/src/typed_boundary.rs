@@ -1213,7 +1213,6 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             .admit(&CatalogAdmissionRequest::new(
                 CatalogOperation::Delete,
                 CatalogTableName::new(table.namespace().to_url_string(), table.name()),
-                context.initiation(),
             ))
             .map_err(connector_unsupported)?;
         let metadata = original.access.metadata();

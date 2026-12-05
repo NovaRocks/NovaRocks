@@ -58,7 +58,6 @@ pub(crate) mod admission;
 pub(crate) mod admission_test_support;
 pub(crate) mod catalog_request;
 pub(crate) mod delegate;
-pub(crate) mod dispatch;
 pub(crate) mod error;
 pub(crate) mod factory;
 pub(crate) mod hive;
@@ -749,13 +748,6 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         target: &admission::CatalogAdmissionTarget,
     ) -> Result<(), CatalogUnsupported>;
 
-    fn admit_initiation(
-        &self,
-        _request: &admission::CatalogAdmissionRequest,
-    ) -> Result<admission::CatalogAdmission, CatalogUnsupported> {
-        Ok(admission::CatalogAdmission::Admitted)
-    }
-
     // Design: ADR-0169 (docs/adr/ADR-0169-read-only-hms-and-single-writer-admission.md)
     fn admit(
         &self,
@@ -763,7 +755,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     ) -> Result<admission::CatalogAdmission, CatalogUnsupported> {
         request.operation.validate_target(&request.target)?;
         self.admit_operation(&request.operation, &request.target)?;
-        self.admit_initiation(request)
+        Ok(admission::CatalogAdmission::Admitted)
     }
 }
 

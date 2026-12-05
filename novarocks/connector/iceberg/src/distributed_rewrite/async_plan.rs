@@ -263,7 +263,6 @@ pub(super) fn prepare_source_in(
                 original.table.namespace.to_string(),
                 original.table.table.to_string(),
             ),
-            original.context.initiation(),
         ))
         .map_err(connector_unsupported)?;
     let request = request.take().expect("validated original Rewrite request");
