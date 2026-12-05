@@ -675,6 +675,16 @@ pub(crate) enum MemoizedQueryRelation {
     SelectionRefused(Arc<novarocks_sql::compiler::CatalogRelationFact>),
 }
 
+type MvStoragePinKey = (novarocks_types::naming::TableIdentity, [u8; 16], i32);
+type MvStoragePin = Arc<
+    tokio::sync::OnceCell<
+        Result<
+            Option<crate::mv::domain::view_read::MvObservedStorageForRead>,
+            novarocks_sql::compiler::SqlCompileError,
+        >,
+    >,
+>;
+
 /// Exact application authority paired with one compiler request.
 pub struct QueryTableBindingStore {
     allocator: Mutex<SqlTableBindingAllocator>,
@@ -691,19 +701,7 @@ pub struct QueryTableBindingStore {
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
         >,
     >,
-    pub(crate) mv_storage_pins: tokio::sync::Mutex<
-        HashMap<
-            (novarocks_types::naming::TableIdentity, [u8; 16], i32),
-            Arc<
-                tokio::sync::OnceCell<
-                    Result<
-                        Option<crate::mv::domain::view_read::MvObservedStorageForRead>,
-                        novarocks_sql::compiler::SqlCompileError,
-                    >,
-                >,
-            >,
-        >,
-    >,
+    pub(crate) mv_storage_pins: tokio::sync::Mutex<HashMap<MvStoragePinKey, MvStoragePin>>,
     pub(crate) mv_historical_reads: tokio::sync::Mutex<
         HashMap<
             crate::mv::domain::view_read::MvHistoricalRead,
