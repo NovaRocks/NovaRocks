@@ -487,13 +487,6 @@ impl IcebergMetadataContext {
                 );
                 dependencies.push(fact);
             }
-            crate::catalog_config::IcebergCatalogKind::Hadoop => {
-                dependencies.push(
-                    self.resources
-                        .planning_binding()
-                        .selected_io_dependency(&config.warehouse_uri)?,
-                );
-            }
             crate::catalog_config::IcebergCatalogKind::Hive => {
                 // The existing catalog author permanently refuses these two
                 // mutations. This does not remove any HMS read capability.
@@ -1758,7 +1751,7 @@ impl IcebergMetadataContext {
         }
         let loaded_table = materialization.into_static_table()?;
         let physical = IcebergPhysicalTable::new(loaded_table);
-        // The Hadoop read may have built this table with a request-bound
+        // The catalog read may have built this table with a request-bound
         // FileIO. Only its resource-free facts may enter the request cache;
         // the complete table may enter the generation cache only without a
         // request binding.

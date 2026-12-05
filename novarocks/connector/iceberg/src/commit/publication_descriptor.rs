@@ -55,11 +55,6 @@ pub(crate) enum AttributionPlan {
         key: String,
         value: String,
     },
-    ExactMetadata {
-        table_uuid: Uuid,
-        location: String,
-        digest: String,
-    },
     ViewOperation {
         view_uuid: Option<Uuid>,
         operation_id: String,
@@ -95,11 +90,6 @@ pub(crate) enum PositiveAttributionObservation {
         table_uuid: Uuid,
         key: String,
         value: String,
-    },
-    ExactMetadata {
-        table_uuid: Uuid,
-        location: String,
-        digest: String,
     },
     ViewOperation {
         view_uuid: Option<Uuid>,
@@ -272,18 +262,6 @@ impl AttributionPlan {
                 },
             ) => (a, b, c) == (x, y, z),
             (
-                Self::ExactMetadata {
-                    table_uuid: a,
-                    location: b,
-                    digest: c,
-                },
-                PositiveAttributionObservation::ExactMetadata {
-                    table_uuid: x,
-                    location: y,
-                    digest: z,
-                },
-            ) => (a, b, c) == (x, y, z),
-            (
                 Self::ViewOperation {
                     view_uuid: a,
                     operation_id: b,
@@ -303,8 +281,7 @@ impl AttributionPlan {
             | Self::KeyedSlotChange { table_uuid, .. }
             | Self::Snapshot { table_uuid, .. }
             | Self::ManagedRepartition { table_uuid, .. }
-            | Self::Property { table_uuid, .. }
-            | Self::ExactMetadata { table_uuid, .. } => Some(*table_uuid),
+            | Self::Property { table_uuid, .. } => Some(*table_uuid),
             _ => None,
         }
     }

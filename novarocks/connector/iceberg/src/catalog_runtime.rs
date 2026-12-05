@@ -347,4 +347,3 @@ fn storage_factory(
 ) -> Arc<dyn crate::iceberg::io::StorageFactory> {
     crate::fs_io::build_storage_factory_for_location(warehouse_uri, binding)
 }
-

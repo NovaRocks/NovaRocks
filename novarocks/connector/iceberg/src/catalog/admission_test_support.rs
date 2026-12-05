@@ -24,7 +24,7 @@ use novarocks_spi::connector::{ConnectorError, ConnectorListingPageSize};
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::error::{CatalogOutcome, CatalogUnsupported};
 use super::{
-    CatalogNamespaceName, CatalogTableName, ConditionalCreateEvidence, ConditionalCreateVerdict,
+    CatalogNamespaceName, CatalogTableName,
     NovaRocksCatalog,
 };
 
@@ -485,15 +485,6 @@ impl NovaRocksCatalog for AdmittedCatalog {
             .await
     }
 
-    async fn adjudicate_conditional_create_for_read(
-        &self,
-        evidence: ConditionalCreateEvidence,
-        binding: crate::access_binding::IcebergReadBinding,
-    ) -> Result<ConditionalCreateVerdict, ConnectorError> {
-        self.inner
-            .adjudicate_conditional_create_for_read(evidence, binding)
-            .await
-    }
 }
 
 /// Fixture publication through the real prepared owner and sole journal. The

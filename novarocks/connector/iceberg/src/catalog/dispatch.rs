@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Verify the admitted ref in authoritative Hadoop publication metadata.
+//! Verify the admitted ref in authoritative publication metadata.
 
 pub(crate) fn committed_snapshot_id(
     metadata: &crate::iceberg::spec::TableMetadata,

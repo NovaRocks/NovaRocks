@@ -19,7 +19,7 @@
 //!
 //! Design: ADR-0118 (docs/adr/ADR-0118-iceberg-provider-private-catalog-owner.md)
 //!
-//! Hadoop and HMS share complete catalog reads. Publication is owned by
+//! HMS delegates complete catalog reads to the SDK. Publication is owned by
 //! their prepared mechanisms and cannot be invoked through this delegate.
 //!
 use std::sync::Arc;

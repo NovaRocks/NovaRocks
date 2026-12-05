@@ -610,7 +610,7 @@ impl IcebergTypedBoundary {
     ///
     /// The cache is invalidated first because this is the boundary's single
     /// observation point for catalog truth: another engine can advance a REST
-    /// or Hadoop table between statements, and a cached physical table would
+    /// table between statements, and a cached physical table would
     /// otherwise pin a snapshot that is already superseded before the statement
     /// even starts.
     fn load_relation(
