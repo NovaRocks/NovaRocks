@@ -668,23 +668,36 @@ impl Receiver {
                 let receipt = lease
                     .finish_publication(
                         || {
-                            qualification?;
-                            if let Some(account) = &owner.delivery {
-                                let publication = account.check_work_publication();
-                                #[cfg(novarocks_dev_controls)]
-                                if let Err(CapacityError::QueryLimit(refusal)) = &publication
-                                    && refusal.requested == 0
-                                {
-                                    work_refusal =
-                                        Some((account.id(), refusal.limit, refusal.committed));
+                            let account = owner.delivery.as_ref();
+                            #[cfg(novarocks_dev_controls)]
+                            let scope_qualified = qualification.is_ok();
+                            // The original decode scope and the final Work check
+                            // qualify the same publication.
+                            let publication = qualification.and_then(|()| {
+                                account.map_or(Ok(()), |account| {
+                                    account.check_work_publication().map_err(Into::into)
+                                })
+                            });
+                            #[cfg(novarocks_dev_controls)]
+                            if let (Some(account), Err(WorkPublicationError::Capacity(cause))) =
+                                (account, &publication)
+                            {
+                                match cause {
+                                    CapacityError::QueryLimit(refusal)
+                                        if scope_qualified && refusal.requested == 0 =>
+                                    {
+                                        work_refusal =
+                                            Some((account.id(), refusal.limit, refusal.committed));
+                                    }
+                                    CapacityError::NodeQueryLimit(refusal)
+                                        if refusal.account == account.id() =>
+                                    {
+                                        node_refusal = Some((account.id(), *refusal));
+                                    }
+                                    _ => {}
                                 }
-                                #[cfg(novarocks_dev_controls)]
-                                if let Err(CapacityError::NodeQueryLimit(refusal)) = &publication {
-                                    node_refusal = Some((account.id(), *refusal));
-                                }
-                                publication?;
                             }
-                            Ok(())
+                            publication
                         },
                         |result| {
                             if result.disposition != ExchangeDecodeCommit::Discarded {

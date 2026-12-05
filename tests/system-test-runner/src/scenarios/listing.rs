@@ -23,7 +23,8 @@ use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, Tr
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::listing_rest::{
-    ListingMode, ListingRestFixture, MEMBERS, NAMESPACES, OBJECT_STORE_LIST_BODY_BYTES,
+    ListingMode, ListingRestFixture, ListingSnapshot, MEMBERS, NAMESPACES,
+    OBJECT_STORE_LIST_BODY_BYTES,
 };
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
@@ -262,34 +263,44 @@ impl Scenario for CatalogListing {
             })?);
         }
         fixture.set_mode(ListingMode::PagedOverflow)?;
-        phases.push(record_listing_phase(context,"views-beyond-old-entries",|| {
-            let views=listing_sql(&mut control,"SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' AND table_type='VIEW' ORDER BY table_name",deadline).and_then(listing_views)?;
-            ensure!(views.len()==65537 && views.iter().enumerate().all(|(index,name)|*name==format!("cl_view_{index:06}")),"view rows beyond the former entry quota were truncated or duplicated");
-            let audit=fixture.snapshot()?;
-            ensure!(audit.view_pages==257 && audit.table_pages==0 && audit.active_listing_requests==0 && audit.destructive_mutations==0 && audit.table_commits==0,"large view listing violated pagination or performed unrelated work: {audit:?}");
-            Ok(json!({"rows":views.len(),"provider":audit}))
-        })?);
+        phases.push(record_listing_phase(
+            context,
+            "views-beyond-old-entries",
+            || {
+                let views = listing_sql(&mut control, VIEWS_ONLY_LISTING_SQL, deadline)
+                    .and_then(listing_views)?;
+                require_numbered_view_names(&views, 65537)?;
+                let audit = views_only_listing_audit(fixture, 257)?;
+                Ok(json!({"rows":views.len(),"provider":audit}))
+            },
+        )?);
         fixture.set_mode(ListingMode::NameOverflow)?;
-        phases.push(record_listing_phase(context,"views-beyond-old-name-bytes",|| {
-            let views=listing_sql(&mut control,"SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' AND table_type='VIEW' ORDER BY table_name",deadline).and_then(listing_views)?;
-            ensure!(views.len()==257 && views[..256].iter().all(|name|name.len()==65536) && views.last().map(String::as_str)==Some("x"),"view names beyond the former byte quota were truncated or incomplete");
-            let name_bytes=views.iter().map(String::len).sum::<usize>();
-            ensure!(name_bytes==16777217,"large view names lost their original bytes");
-            let audit=fixture.snapshot()?;
-            ensure!(audit.view_pages==2 && audit.table_pages==0 && audit.active_listing_requests==0 && audit.destructive_mutations==0 && audit.table_commits==0,"large-name listing violated pagination or performed unrelated work: {audit:?}");
-            Ok(json!({"rows":views.len(),"name_bytes":name_bytes,"provider":audit}))
-        })?);
+        phases.push(record_listing_phase(
+            context,
+            "views-beyond-old-name-bytes",
+            || {
+                let views = listing_sql(&mut control, VIEWS_ONLY_LISTING_SQL, deadline)
+                    .and_then(listing_views)?;
+                let name_bytes = views.iter().map(String::len).sum::<usize>();
+                ensure!(
+                    views.len() == 257
+                        && views[..256].iter().all(|name| name.len() == 65536)
+                        && views.last().map(String::as_str) == Some("x")
+                        && name_bytes == 16777217,
+                    "view names beyond the former byte quota were incomplete: {} rows, {name_bytes} name bytes",
+                    views.len()
+                );
+                let audit = views_only_listing_audit(fixture, 2)?;
+                Ok(json!({"rows":views.len(),"name_bytes":name_bytes,"provider":audit}))
+            },
+        )?);
         fixture.set_mode(ListingMode::ExactEntries)?;
         phases.push(record_listing_phase(context, "exact-entries", || {
-            let views =
-                listing_sql(&mut control, "SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' AND table_type='VIEW' ORDER BY table_name", deadline).and_then(listing_views)?;
-            ensure!(
-                views.len() == 65536
-                    && views.first().map(String::as_str) == Some("cl_view_000000")
-                    && views.last().map(String::as_str) == Some("cl_view_065535"),
-                "fixed-scale view list was truncated or incomplete"
-            );
-            Ok(json!({"rows":views.len(),"provider":fixture.snapshot()?}))
+            let views = listing_sql(&mut control, VIEWS_ONLY_LISTING_SQL, deadline)
+                .and_then(listing_views)?;
+            require_numbered_view_names(&views, 65536)?;
+            let audit = views_only_listing_audit(fixture, 256)?;
+            Ok(json!({"rows":views.len(),"provider":audit}))
         })?);
         fixture.set_mode(ListingMode::Normal)?;
         phases.push(record_listing_phase(context, "drop-success", || {
@@ -324,6 +335,41 @@ impl Scenario for CatalogListing {
     fn teardown(&self) -> Result<()> {
         self.fixtures.teardown()
     }
+}
+
+// These phases expose a views-only provider inventory. Request only names so
+// the former listing quotas are exercised without loading view definitions.
+const VIEWS_ONLY_LISTING_SQL: &str = "SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' ORDER BY table_name";
+
+fn require_numbered_view_names(views: &[String], expected: usize) -> Result<()> {
+    let first_mismatch = views
+        .iter()
+        .enumerate()
+        .position(|(index, name)| *name != format!("cl_view_{index:06}"));
+    ensure!(
+        views.len() == expected && first_mismatch.is_none(),
+        "expected {expected} ordered view names, got {} rows, first mismatched index: {first_mismatch:?}",
+        views.len()
+    );
+    Ok(())
+}
+
+fn views_only_listing_audit(
+    fixture: &ListingRestFixture,
+    expected_view_pages: u64,
+) -> Result<ListingSnapshot> {
+    let audit = fixture.snapshot()?;
+    ensure!(
+        audit.view_pages == expected_view_pages
+            && audit.table_pages == 1
+            && audit.view_loads == 0
+            && audit.table_loads == 0
+            && audit.active_listing_requests == 0
+            && audit.destructive_mutations == 0
+            && audit.table_commits == 0,
+        "views-only listing violated pagination or performed unrelated work: {audit:?}"
+    );
+    Ok(audit)
 }
 
 fn observe_listing_catalog_attachment(

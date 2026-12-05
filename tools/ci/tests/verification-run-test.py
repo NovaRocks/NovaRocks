@@ -644,7 +644,7 @@ class Run(unittest.TestCase):
         self.assertFalse(rehearsal['qualifies_for_admission'])
         self.assertTrue(rehearsal['scopes'][0]['observations'])
 
-    def test_system_execution_and_resume_use_the_original_server_binding(self):
+    def test_system_execution_and_resume_use_the_original_preparation(self):
         server = self.base / 'prepared-server'
         server.write_text('original Server')
         server.chmod(0o700)
@@ -652,7 +652,7 @@ class Run(unittest.TestCase):
             'path': str(server),
         }
         self.native['receipt']['novarocks-system-tests'] = {'path': sys.executable}
-        receipt = put(self.inputs / 'artifacts.json', self.native['receipt'])
+        receipt = put(self.inputs / 'artifacts.json', {'schema': 1, 'programs': self.native['receipt']})
         before = receipt.read_bytes()
         declaration = {'env_inputs': [], 'initial_state': 'isolated'}
         items = [{'name': name, 'declaration': declaration} for name in ('fixture/one', 'fixture/two')]
@@ -665,17 +665,20 @@ class Run(unittest.TestCase):
             self.assertEqual(argv[:3], [sys.executable, '--binary', str(server)])
             self.assertEqual(argv.count('--binary'), 1)
             self.assertEqual(environment['NOVAROCKS_BIN'], str(server))
+            self.assertEqual(environment['NOVA_CI_ARTIFACT_RECEIPT'], str(receipt))
             calls.append(name)
             return 23 if name == 'fixture/two' else 0
 
-        with mock.patch.object(run, 'invoke', side_effect=invoke):
+        with mock.patch.object(run, 'invoke', side_effect=invoke), mock.patch.dict(os.environ):
+            os.environ.pop('NOVA_CI_ARTIFACT_RECEIPT', None)
             _, _, first = self.execute(self.base / 'system', self.native, chosen, scopes)
+            os.environ['NOVA_CI_ARTIFACT_RECEIPT'] = str(self.base / 'different-artifacts.json')
             _, _, resumed = self.execute(self.base / 'system', self.native, chosen, scopes,
                                         {scopes[1].key})
 
         self.assertEqual(calls, ['fixture/one', 'fixture/two', 'fixture/two'])
         self.assertEqual(receipt.read_bytes(), before)
-        self.assertEqual(self.native['receipt'], json.loads(before))
+        self.assertEqual(self.native['receipt'], json.loads(before)['programs'])
         for attempt in (first, resumed):
             errors = json.loads((attempt / 'execution.json').read_text())['errors']
             self.assertEqual(errors, [{'kind': 'system-scenario', 'name': 'fixture/two', 'exit': 23}])

@@ -916,6 +916,7 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
     attempt = exclusive(root / 'attempts')
     env.update(NOVA_VERIFY_RUN_ID=target['run_id'], NOVA_VERIFY_ATTEMPT_ID=attempt.name,
                NOVA_VERIFY_PREPARED=native['inputs'],
+               NOVA_CI_ARTIFACT_RECEIPT=str(Path(native['inputs']) / 'artifacts.json'),
                NEXTEST_PROFILE=native['settings']['nextest_profile'])
     if exception:
         exception['batch_output']=str(attempt/'rust')

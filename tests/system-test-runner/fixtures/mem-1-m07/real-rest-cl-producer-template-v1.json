@@ -40,7 +40,7 @@
     "iceberg_tag": "apache-iceberg-1.10.1",
     "iceberg_build_version": "1.11.0-SNAPSHOT"
   },
-  "producer_sha256": "e73c59cc889ace70199df426f3dbf44f6551691f367d6f7bc6a5e99105002bf2",
+  "producer_sha256": "55ce53a661c3c1fdbe03cd029497aeb69024c372a9968d83992a6f6ff12d7e62",
   "binding": {
     "compose_project": null,
     "fixture_id": null,
