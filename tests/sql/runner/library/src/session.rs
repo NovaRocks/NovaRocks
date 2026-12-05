@@ -931,7 +931,7 @@ mod splitter_tests {
                     .contains("case does not own catalog schema ice_rest.b")
             );
             let wrong_catalog = ConnectionConfig {
-                catalog: Some("ice_rest".into()),
+                catalog: Some("different_catalog".into()),
                 ..connection.clone()
             };
             let error = cleanup(
