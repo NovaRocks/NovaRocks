@@ -244,26 +244,6 @@ impl MvRefreshPreparationIo {
             }
         };
         let scoped = crate::connector::context_for_planning_pin_typed(&planning, context.clone())?;
-        let original = if planning
-            .binding()
-            .metadata()
-            .observed_read_references(&original, &scoped)?
-            .1
-        {
-            original
-        } else {
-            use crate::connector::schema_creation::{connector_schema_error, with_schema_creation};
-            let prepared = self
-                .complete_table_observation(&planning, &original, scoped.clone())
-                .await?;
-            with_schema_creation(&scoped, |creation| {
-                planning
-                    .binding()
-                    .metadata()
-                    .create_prepared_table(prepared, creation)
-            })
-            .map_err(connector_schema_error)?
-        };
         let storage = planning.derive_document_storage_lease()?;
         let strict = match observed_damage {
             Some(error) => Err(error),

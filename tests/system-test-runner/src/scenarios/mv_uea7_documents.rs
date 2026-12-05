@@ -1769,7 +1769,9 @@ impl Documents {
         }
         let stable = load_metadata(context, rest, NS, &stable_storage)?;
         let graph = save_graph(context, "continuous-refresh-300", &stable)?;
+        let start = self.audit()?.len();
         let counted = conn.execute("SELECT COUNT(*) FROM stable")?;
+        self.assert_refs_since(start, &stable_storage)?;
         ensure!(
             counted.columns.len() == 1
                 && counted.columns[0].type_signature.raw_type == "bigint"

@@ -3,7 +3,9 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+use tokio::sync::OnceCell;
 
 use bytes::Bytes;
 use novarocks_mv::freshness::{
@@ -60,6 +62,7 @@ pub(crate) struct MvObservedStorageForRead {
     original: ConnectorTableMetadata,
     documents: KeyedDocumentView,
     current_error: Option<SqlCompileError>,
+    complete_original: Arc<OnceCell<Result<ConnectorTableMetadata, SqlCompileError>>>,
 }
 
 #[derive(Clone)]
@@ -180,13 +183,27 @@ pub(crate) async fn observe_mv_storage_candidate_in_query(
         .entry(key)
         .or_default()
         .clone();
-    let Some(pinned) = pinned
+    let Some(mut pinned) = pinned
         .get_or_init(|| observe_original_storage(view, context.clone(), None))
         .await
         .clone()?
     else {
         return Ok(None);
     };
+    if let Some(edge) = expected {
+        if edge.storage_object != pinned.documents.object_id {
+            return Ok(None);
+        }
+        if Some(edge.scan_snapshot) != pinned.documents.current_snapshot {
+            pinned.original = pinned
+                .complete_original
+                .get_or_init(|| {
+                    complete_governed_storage(&view.planning_pin, &pinned.original, context.clone())
+                })
+                .await
+                .clone()?;
+        }
+    }
     project_storage_candidate(view, expected, pinned, context)
 }
 
@@ -210,11 +227,11 @@ async fn observe_original_storage(
     else {
         return Ok(None);
     };
-    let original = complete_governed_storage(planning, &original, io, context).await?;
     Ok(Some(MvObservedStorageForRead {
-        original,
+        original: *original,
         documents: *documents,
         current_error: current_error.map(document_error),
+        complete_original: Arc::new(OnceCell::new()),
     }))
 }
 
@@ -231,6 +248,7 @@ fn project_storage_candidate(
         original,
         documents,
         current_error,
+        ..
     } = pinned;
     if expected.is_none()
         && let Some(current_error) = current_error
@@ -251,9 +269,6 @@ fn project_storage_candidate(
     let observe =
         |snapshot| storage.project_keyed_snapshot(&original, snapshot, true, context.clone());
     let current = if let Some(edge) = expected {
-        if edge.storage_object != documents.object_id {
-            return Ok(None);
-        }
         let current = resolve_view_documents_at_snapshot(
             documents,
             catalog,
@@ -282,10 +297,9 @@ fn project_storage_candidate(
     }))
 }
 
-pub(crate) async fn complete_governed_storage(
+async fn complete_governed_storage(
     planning: &ConnectorControlPlanningPin,
     original: &ConnectorTableMetadata,
-    io: Option<&MvRefreshPreparationIo>,
     context: ConnectorRequestContext,
 ) -> Result<ConnectorTableMetadata, SqlCompileError> {
     use crate::connector::schema_creation::{connector_schema_error, with_schema_creation};
@@ -299,18 +313,10 @@ pub(crate) async fn complete_governed_storage(
     {
         return Ok(original.clone());
     }
-    let prepared = match io {
-        Some(io) => {
-            io.complete_table_observation(planning, original, context.clone())
-                .await
-        }
-        None => {
-            provider
-                .complete_table_observation(original, context.clone())
-                .await
-        }
-    }
-    .map_err(provider_error)?;
+    let prepared = provider
+        .complete_table_observation(original, context.clone())
+        .await
+        .map_err(provider_error)?;
     with_schema_creation(&context, |creation| {
         provider.create_prepared_table(prepared, creation)
     })

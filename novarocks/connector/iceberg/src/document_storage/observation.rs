@@ -266,14 +266,15 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
             MV_STORAGE_RESET_RECORD_NAME,
         };
         Box::pin(async move {
-            let table =
-                load_keyed_table_async(self, &request, crate::catalog::SnapshotLoading::All)
-                    .await?;
-            let metadata = table.metadata();
-            let view = super::keyed::project_view(metadata, &request, committed_version(&table)?)?;
+            use crate::catalog::SnapshotLoading;
+
+            let mut table = load_keyed_table_async(self, &request, SnapshotLoading::Refs).await?;
+            let version = committed_version(&table)?;
+            let mut view = super::keyed::project_view(table.metadata(), &request, version.clone())?;
             let mut snapshot_path = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
             let mut next = view.current_snapshot;
+            let mut complete = false;
             while let Some(id) = next {
                 super::context::check_context(&request.context)?;
                 if !seen.insert(id) {
@@ -283,6 +284,32 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                     )
                     .into());
                 }
+                // Refs retains main. A missing snapshot after a visited Replace
+                // needs history from the same committed metadata revision.
+                if !complete
+                    && !snapshot_path.is_empty()
+                    && table.metadata().snapshot_by_id(id).is_none()
+                {
+                    let unavailable = |reason| {
+                        ConnectorError::new(
+                            ConnectorErrorKind::Unavailable,
+                            format!("Frozen Iceberg MV publication history cannot be completed: {reason}"),
+                        )
+                        .with_retryable_before_progress()
+                    };
+                    if table.metadata_location().is_none_or(str::is_empty) {
+                        return Err(unavailable("the held metadata location is missing").into());
+                    }
+                    let history =
+                        load_keyed_table_async(self, &request, SnapshotLoading::All).await?;
+                    if committed_version(&history)? != version {
+                        return Err(unavailable("the committed metadata revision changed").into());
+                    }
+                    table = history;
+                    complete = true;
+                    view = super::keyed::project_view(table.metadata(), &request, version.clone())?;
+                }
+                let metadata = table.metadata();
                 let Some(snapshot) = metadata.snapshot_by_id(id) else {
                     break;
                 };
