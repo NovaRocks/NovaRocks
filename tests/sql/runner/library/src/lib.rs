@@ -6976,6 +6976,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             .get(suite)
             .is_some_and(|purposes| purposes.iter().any(|purpose| purpose.uses_rest()))
     };
+    let prepared_dataset = |suite: &str| suite_configs[suite].manifest.prepared_dataset.is_some();
+    ensure!(
+        !selected_suites.iter().any(|suite| prepared_dataset(suite))
+            || FixtureEndpoints::storage_kind(&runner_config)? == config::FixtureStorageKind::Minio,
+        "READY benchmark registration requires MinIO and a private REST catalog; the shared OSS REST catalog is unsupported"
+    );
     FixtureEndpoints::preflight_cloud(&runner_config, &selected_suites)?;
     FixtureEndpoints::reject_unsupported_sources(&runner_config, &selected_sources.files)?;
     let external_proof = cli
@@ -6992,6 +6998,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         for suite in &selected_suites {
             if uses_private_rest(&runner_config, suite, needs_rest(suite))?
                 || publication_catalog_fixture_suite(suite)
+                || prepared_dataset(suite)
                 || suite_configs[suite].manifest.case_input.is_some()
             {
                 if prepare_external.is_some() {
@@ -7079,8 +7086,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     // an isolated one has to exist first.
     let results_writer =
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
-    let batches =
-        fixture_launch_batches(&runner_config, &suite_names, &selected_suites, needs_rest)?;
+    let batches = fixture_launch_batches(
+        &runner_config,
+        &suite_names,
+        &selected_suites,
+        needs_rest,
+        prepared_dataset,
+    )?;
     let multiple_launches = batches.len() > 1;
     let fixture_root = batches
         .iter()
@@ -7135,12 +7147,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let mut all_writers_exited = true;
     let mut batch_cleanup_ok = true;
     let mut server_cleanup_observed = false;
+    let original_config = &runner_config;
     let fixture_primary = (|| -> Result<i32> {
         for (index, batch) in batches.into_iter().enumerate() {
             if cli.fail_fast && suite_exit != 0 {
                 break;
             }
-            let mut runner_config = runner_config.clone();
+            let mut runner_config = original_config.clone();
             let suite_names = batch.suites;
             let selected_suites = suite_names
                 .iter()
@@ -7172,6 +7185,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         start_isolated_rest_catalog(
                             batch.private_rest,
                             &selected_suites,
+                            selected_suites.iter().any(|suite| prepared_dataset(suite)),
                             &fixture_budget,
                         )
                     },
@@ -7251,10 +7265,29 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 for suite_name in &selected_suites {
                     if let Some(requirement) = &suite_configs[suite_name].manifest.prepared_dataset
                     {
+                        let benchmark_rest = isolated_rest_catalog
+                            .as_ref()
+                            .context("READY benchmark requires a private REST catalog")?;
+                        let storage = fixture_storage
+                            .as_ref()
+                            .context("READY benchmark requires an original shared MinIO binding")?;
+                        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
+                            benchmark_rest
+                                .runtime_env_file()?
+                                .with_file_name("manifest.json"),
+                        )?)?;
+                        storage.validate_against(
+                            fixture_budget.identity(),
+                            &manifest["runtime"]["machine"],
+                        )?;
                         let binding = dataset_fixture::bind_prepared_dataset_with_budget(
                             requirement,
-                            &runner_config,
+                            original_config,
                             &base_dir,
+                            &fixture_budget,
+                        )?;
+                        binding.register_in_private_rest(
+                            &benchmark_rest.endpoints().rest_uri,
                             &fixture_budget,
                         )?;
                         failure_artifacts.record_provenance(
@@ -8488,11 +8521,13 @@ fn fixture_launch_batches(
     suite_names: &[String],
     executable_suites: &[String],
     needs_rest: impl Fn(&str) -> bool,
+    prepared_dataset: impl Fn(&str) -> bool,
 ) -> Result<Vec<FixtureLaunchBatch>> {
     #[derive(PartialEq, Eq)]
     enum DiscoveryDomain {
         Shared { private: bool, mv_primary: bool },
         Publication(String),
+        PreparedDataset(String),
     }
     let mut batches: Vec<(DiscoveryDomain, FixtureLaunchBatch)> = Vec::new();
     let mut without_executable_input = Vec::new();
@@ -8501,8 +8536,11 @@ fn fixture_launch_batches(
             without_executable_input.push(suite.clone());
             continue;
         }
-        let private_rest = uses_private_rest(config, suite, needs_rest(suite))?;
-        let domain = if publication_catalog_fixture_suite(suite) {
+        let prepared_dataset = prepared_dataset(suite);
+        let private_rest = prepared_dataset || uses_private_rest(config, suite, needs_rest(suite))?;
+        let domain = if prepared_dataset {
+            DiscoveryDomain::PreparedDataset(suite.clone())
+        } else if publication_catalog_fixture_suite(suite) {
             DiscoveryDomain::Publication(suite.clone())
         } else {
             DiscoveryDomain::Shared {
@@ -8537,13 +8575,14 @@ fn fixture_launch_batches(
     Ok(batches)
 }
 
-/// Starts a private REST Catalog and MinIO for the selected suites. Its caller
-/// projects the resulting endpoints before launching any consumer.
+/// Starts a private REST catalog for the selected suites. READY datasets use
+/// the original MinIO so REST can load the admitted metadata in place.
 ///
 /// Returning no fixture or control URI is the ordinary shared-runtime case.
 fn start_isolated_rest_catalog(
     private_rest: bool,
     selected_suites: &[String],
+    prepared_dataset: bool,
     budget: &novarocks_cluster_harness::fixture_run::RunBudget,
 ) -> Result<(
     Option<novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture>,
@@ -8561,7 +8600,12 @@ fn start_isolated_rest_catalog(
         )
     })?;
     println!("→ starting an isolated Iceberg REST catalog for this run");
-    let (fixture, control_uri) = if selected_suites
+    let (fixture, control_uri) = if prepared_dataset {
+        (
+            IsolatedIcebergRestFixture::start_with_shared_minio(&scenario_root, budget)?,
+            None,
+        )
+    } else if selected_suites
         .iter()
         .any(|suite| suite == "mv-publication-v11")
     {
@@ -11320,12 +11364,18 @@ oss_sk = "private-secret"
     #[test]
     fn selected_rest_catalogs_and_plain_suites_get_separate_batches() {
         let config = crate::types::RunnerConfig::default();
-        let suites = ["aggregate", "plain_a", "analytic", "plain_b"].map(str::to_owned);
-        let batches = super::fixture_launch_batches(&config, &suites, &suites, |name| {
-            matches!(name, "aggregate" | "analytic")
-        })
+        let suites = ["aggregate", "plain_a", "analytic", "plain_b", "ssb"].map(str::to_owned);
+        let batches = super::fixture_launch_batches(
+            &config,
+            &suites,
+            &suites,
+            |name| matches!(name, "aggregate" | "analytic" | "ssb"),
+            |name| name == "ssb",
+        )
         .unwrap();
-        assert_eq!(batches.len(), 2);
+        assert_eq!(batches.len(), 3);
+        assert!(batches[2].private_rest);
+        assert_eq!(batches[2].suites, ["ssb"]);
         assert!(batches[0].private_rest);
         assert_eq!(batches[0].suites, ["aggregate", "analytic"]);
         assert!(!batches[1].private_rest);
@@ -11343,7 +11393,8 @@ oss_sk = "private-secret"
             "lake-publication",
         ]
         .map(str::to_owned);
-        let batches = super::fixture_launch_batches(&config, &suites, &suites, |_| true).unwrap();
+        let batches =
+            super::fixture_launch_batches(&config, &suites, &suites, |_| true, |_| false).unwrap();
         let observed = batches
             .iter()
             .map(|batch| batch.suites.as_slice())
@@ -11372,6 +11423,7 @@ oss_sk = "private-secret"
                 "without_fixture_one".to_string(),
                 "without_fixture_two".to_string(),
             ],
+            false,
             &test_fixture_budget(),
         )
         .expect("an ordinary selection is not an error");

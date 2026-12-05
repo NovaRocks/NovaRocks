@@ -17,9 +17,10 @@
 
 use crate::suite_manifest::PreparedDatasetRequirement;
 use crate::types::RunnerConfig;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_harness::fixture_run::{RunBudget, canonical_s3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,6 +34,8 @@ pub struct ReadyDatasetBinding {
     pub ready_uri: String,
     pub publication_identity: String,
     pub publication_etag: String,
+    #[serde(skip_serializing)]
+    tables: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -124,8 +127,177 @@ fn bind_prepared_dataset_impl(
         );
     }
     validate_typed_check_output(runner_config, base_dir, suite, scale, &output, budget)?;
-    parse_check_output(&output, &resolved, &preview)
-        .with_context(|| format!("prepared dataset required for {suite}"))
+    let mut binding = parse_check_output(&output, &resolved, &preview)
+        .with_context(|| format!("prepared dataset required for {suite}"))?;
+    let env_file = runner_config
+        .values
+        .get("fixture_env_file")
+        .context("READY manifest requires the original fixture publication")?;
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", READ_READY_MANIFEST, "read-ready-manifest"])
+        .arg(base_dir)
+        .arg(env_file)
+        .arg(resolved_file.path())
+        .arg(&binding.manifest_uri);
+    let output = bounded_output(command, budget).context("read the checked READY manifest")?;
+    ensure!(
+        output.status.success(),
+        "read the checked READY manifest for {suite} failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    binding.tables = manifest_tables(&output.stdout, &resolved, &binding.exact_warehouse)
+        .with_context(|| format!("invalid READY manifest for {suite}"))?;
+    Ok(binding)
+}
+
+const READ_READY_MANIFEST: &str = r#"
+set -euo pipefail
+SOURCE_ROOT="$1"
+ENV_FILE="$2"
+resolved_dataset_file="$3"
+prefix="${4%/}"
+source "$SOURCE_ROOT/tests/sql/fixtures/benchmarks/benchmark_fixture_publication.sh"
+source "$ENV_FILE"
+objects="$(fixture_publication_list_prefix "$prefix/")"
+success=
+part=
+while IFS= read -r uri; do
+    case "$uri" in
+        "$prefix/_SUCCESS") success=true ;;
+        "$prefix/part-"*)
+            if [[ -n "$part" || "${uri#"$prefix/"}" == */* ]]; then
+                echo "READY manifest requires one direct part object" >&2
+                exit 1
+            fi
+            part="$uri"
+            ;;
+    esac
+done <<< "$objects"
+if [[ -z "$success" || -z "$part" ]]; then
+    echo "READY manifest is missing its success marker or part object" >&2
+    exit 1
+fi
+fixture_publication_get "$part"
+printf '%s' "$FIXTURE_PUBLICATION_BODY"
+"#;
+
+#[derive(Deserialize)]
+struct DatasetManifest {
+    dataset_key: BTreeMap<String, String>,
+    fixture_contract: serde_json::Value,
+    producer_fingerprint: serde_json::Value,
+    tables: Vec<DatasetTable>,
+}
+
+#[derive(Deserialize)]
+struct DatasetTable {
+    name: String,
+    metadata_uri: String,
+}
+
+fn manifest_tables(
+    bytes: &[u8],
+    resolved: &ResolvedDataset,
+    warehouse: &str,
+) -> Result<BTreeMap<String, String>> {
+    let manifest: DatasetManifest = serde_json::from_slice(bytes)?;
+    ensure!(
+        manifest.dataset_key == resolved.dataset_key
+            && Some(&manifest.fixture_contract) == resolved.extra.get("contract")
+            && Some(&manifest.producer_fingerprint) == resolved.extra.get("producer_fingerprint"),
+        "READY manifest differs from the checked dataset identity"
+    );
+    let expected: BTreeSet<String> =
+        serde_json::from_value(manifest.fixture_contract["tables"].clone())?;
+    let prefix = format!("{}/", canonical_s3(warehouse)?);
+    let mut tables = BTreeMap::new();
+    for DatasetTable { name, metadata_uri } in manifest.tables {
+        let metadata_uri = if let Some(path) = metadata_uri.strip_prefix("s3a://") {
+            format!("s3://{path}")
+        } else {
+            metadata_uri
+        };
+        ensure!(
+            !metadata_uri.ends_with('/'),
+            "READY table metadata URI is a prefix"
+        );
+        let metadata_uri = canonical_s3(&metadata_uri)?;
+        ensure!(
+            expected.contains(&name)
+                && !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                && metadata_uri.starts_with(&prefix),
+            "READY manifest has a table outside its checked contract or warehouse"
+        );
+        ensure!(
+            tables.insert(name, metadata_uri).is_none(),
+            "READY manifest names a table twice"
+        );
+    }
+    ensure!(
+        !tables.is_empty() && tables.len() == expected.len(),
+        "READY manifest does not cover the checked dataset tables"
+    );
+    Ok(tables)
+}
+
+impl ReadyDatasetBinding {
+    /// Install catalog pointers only, in a fresh REST instance bound to the original MinIO.
+    pub(crate) fn register_in_private_rest(
+        &self,
+        rest_uri: &str,
+        budget: &RunBudget,
+    ) -> Result<()> {
+        let suite = self.dataset_key.get("suite").map(String::as_str);
+        let namespace = match suite {
+            Some("ssb") => "ssb",
+            Some("tpc-h") => "tpch",
+            Some("tpc-ds") => "tpcds",
+            _ => bail!("READY dataset has no benchmark namespace"),
+        };
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let namespaces = format!("{}/v1/namespaces", rest_uri.trim_end_matches('/'));
+        budget.check_work()?;
+        let response = client
+            .post(&namespaces)
+            .timeout(budget.work_remaining())
+            .json(&serde_json::json!({"namespace": [namespace], "properties": {}}))
+            .send()
+            .with_context(|| format!("create private benchmark namespace {namespace}"))?;
+        ensure!(
+            response.status().is_success(),
+            "create private benchmark namespace {namespace} returned HTTP {}",
+            response.status()
+        );
+        for (name, metadata) in &self.tables {
+            budget.check_work()?;
+            let response = client
+                .post(format!("{namespaces}/{namespace}/register"))
+                .timeout(budget.work_remaining())
+                .json(&serde_json::json!({"name": name, "metadata-location": metadata}))
+                .send()
+                .with_context(|| format!("register READY table {namespace}.{name}"))?;
+            ensure!(
+                response.status().is_success(),
+                "register READY table {namespace}.{name} returned HTTP {}",
+                response.status()
+            );
+            let registered: serde_json::Value = response.json().with_context(|| {
+                format!("read REST registration response for {namespace}.{name}")
+            })?;
+            ensure!(
+                registered["metadata-location"].as_str() == Some(metadata.as_str()),
+                "REST registration of {namespace}.{name} returned a different metadata location"
+            );
+        }
+        Ok(())
+    }
 }
 
 fn bounded_output(
@@ -372,6 +544,11 @@ fn validate_checked_result(
     {
         bail!("dataset check emitted an invalid CheckedDatasetResult");
     }
+    ensure!(
+        canonical_s3(&result.manifest_uri)?
+            .starts_with(&format!("{}/", canonical_s3(&result.exact_warehouse)?)),
+        "READY manifest is outside the checked warehouse"
+    );
     Ok(ReadyDatasetBinding {
         dataset_key: result.dataset_key,
         exact_warehouse: result.exact_warehouse,
@@ -379,6 +556,7 @@ fn validate_checked_result(
         ready_uri: result.publication.ready_uri,
         publication_identity: result.publication.identity,
         publication_etag: result.publication.etag,
+        tables: BTreeMap::new(),
     })
 }
 
@@ -467,7 +645,7 @@ if '--validate-ensure-result' in args or '--validate-error' in args:
  flag='--validate-ensure-result' if '--validate-ensure-result' in args else '--validate-error'
  value=json.load(open(args[args.index(flag)+1])); assert value['dataset_key']==key
 else:
- print(json.dumps({'schema_version':1,'dataset_key':key,'dataset_root':'s3://fixture/'+suite,'ready_uri':'s3://fixture/'+suite+'/READY','contract':{'retained':True}}))
+ print(json.dumps({'schema_version':1,'dataset_key':key,'dataset_root':'s3://fixture/'+suite,'ready_uri':'s3://fixture/'+suite+'/READY','contract':{'retained':True,'tables':['lineitem']},'producer_fingerprint':'producer'}))
 "#).unwrap();
         let driver = temp.path().join("check.sh");
         std::fs::write(&driver, r#"#!/usr/bin/env bash
@@ -483,6 +661,44 @@ print(json.dumps({'schema_version':1,'dataset_key':r['dataset_key'],'state':'Rea
 END
 "#).unwrap();
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helpers = temp.path().join("tests/sql/fixtures/benchmarks");
+        std::fs::create_dir_all(&helpers).unwrap();
+        std::fs::write(
+            helpers.join("benchmark_fixture_publication.sh"),
+            include_str!("../../../fixtures/benchmarks/benchmark_fixture_publication.sh"),
+        )
+        .unwrap();
+        let publication = temp.path().join("published");
+        std::fs::create_dir_all(&publication).unwrap();
+        std::fs::write(
+            publication.join("env.sh"),
+            format!(
+                "export BENCHMARK_FIXTURE_STORAGE_DIR='{}'\n",
+                temp.path().join("store").display()
+            ),
+        )
+        .unwrap();
+        for (suite, scale) in [("ssb", "1"), ("tpc-h", "1"), ("tpc-ds", "1GB")] {
+            let prefix = temp
+                .path()
+                .join(format!("store/fixture/{suite}/warehouse/manifest"));
+            std::fs::create_dir_all(&prefix).unwrap();
+            std::fs::write(prefix.join("_SUCCESS"), "").unwrap();
+            std::fs::write(
+                prefix.join("part-0"),
+                serde_json::json!({
+                    "dataset_key": {"suite": suite, "scale": scale, "fixture_contract_id": "contract"},
+                    "fixture_contract": {"retained": true, "tables": ["lineitem"]},
+                    "producer_fingerprint": "producer",
+                    "tables": [{
+                        "name": "lineitem",
+                        "metadata_uri": format!("s3a://fixture/{suite}/warehouse/data/lineitem/metadata/v1.json"),
+                    }],
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
         let mut config = RunnerConfig::default();
         config.values.insert(
             "benchmark_fixture_resolver".to_string(),
@@ -527,6 +743,10 @@ END
                 format!("s3://fixture/{suite}/warehouse")
             );
             assert_eq!(binding.publication_identity, format!("publication-{suite}"));
+            assert_eq!(
+                binding.tables["lineitem"],
+                format!("s3://fixture/{suite}/warehouse/data/lineitem/metadata/v1.json")
+            );
         }
         assert_eq!(
             std::fs::read_to_string(temp.path().join("calls"))
@@ -573,6 +793,49 @@ END
             1,
             "cloud consumption remains one check-only call"
         );
+    }
+
+    #[test]
+    fn refuses_a_ready_manifest_without_its_success_marker() {
+        let (temp, config) = fixture();
+        std::fs::remove_file(
+            temp.path()
+                .join("store/fixture/ssb/warehouse/manifest/_SUCCESS"),
+        )
+        .unwrap();
+        let error = bind_prepared_dataset(
+            &PreparedDatasetRequirement {
+                dataset: DatasetName::Ssb,
+                scale: "1".into(),
+            },
+            &config,
+            temp.path(),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("missing its success marker"));
+    }
+
+    #[test]
+    fn refuses_manifest_pointers_outside_the_checked_warehouse() {
+        let (temp, config) = fixture();
+        let part = temp
+            .path()
+            .join("store/fixture/ssb/warehouse/manifest/part-0");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&part).unwrap()).unwrap();
+        manifest["tables"][0]["metadata_uri"] =
+            serde_json::json!("s3://fixture/ssb/warehouse-other/table/metadata.json");
+        std::fs::write(part, manifest.to_string()).unwrap();
+        let error = bind_prepared_dataset(
+            &PreparedDatasetRequirement {
+                dataset: DatasetName::Ssb,
+                scale: "1".into(),
+            },
+            &config,
+            temp.path(),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("outside its checked contract or warehouse"));
     }
 
     #[test]

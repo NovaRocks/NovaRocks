@@ -153,13 +153,16 @@ impl FixtureCatalogs {
                 CatalogPurpose::Hms => ("hive", Some(format!("{scratch_root}/hms")), None),
                 CatalogPurpose::Ssb | CatalogPurpose::TpcH | CatalogPurpose::TpcDs => {
                     let suite = purpose.dataset_suite().expect("READY dataset purpose");
-                    let dataset = datasets.get(suite).with_context(|| {
-                        format!(
-                            "fixture catalog {} requires an admitted READY input",
-                            purpose.name()
-                        )
-                    })?;
-                    ("hadoop", Some(dataset.exact_warehouse.clone()), None)
+                    ensure!(
+                        datasets.contains_key(suite),
+                        "fixture catalog {} requires an admitted READY input",
+                        purpose.name()
+                    );
+                    (
+                        "rest",
+                        Some(field("iceberg_rest_stock_warehouse")?),
+                        Some(field("iceberg_rest_stock_uri")?),
+                    )
                 }
                 CatalogPurpose::RestMv => (
                     "rest",
@@ -215,9 +218,6 @@ impl FixtureCatalogs {
                         properties
                             .insert("iceberg.rest-catalog.warehouse".into(), warehouse.clone());
                     }
-                    "hadoop" => {
-                        properties.insert("iceberg.catalog.warehouse".into(), warehouse.clone());
-                    }
                     "hive" => {
                         extension.insert("hms.warehouse".into(), warehouse.clone());
                     }
@@ -243,25 +243,20 @@ impl FixtureCatalogs {
             );
             let physical = if let Some(origin) = &origin {
                 properties.insert("iceberg.rest-catalog.uri".into(), origin.clone());
-                Catalog::Rest(origin.trim_end_matches('/').to_owned())
-            } else if purpose.dataset_suite().is_some() {
-                Catalog::ReadyDataset
+                if purpose.dataset_suite().is_some() {
+                    Catalog::ReadyDataset
+                } else {
+                    Catalog::Rest(origin.trim_end_matches('/').to_owned())
+                }
             } else {
                 Catalog::Other
             };
             let name = purpose.name();
-            let trino_compatible = kind != "hadoop";
-            let extension = if trino_compatible {
-                (!extension.is_empty()).then_some(extension)
-            } else {
-                properties.extend(extension);
-                None
-            };
             entries.push(RoleCatalogFixture {
                 name: name.to_owned(),
                 properties,
-                extension,
-                trino_compatible,
+                extension: (!extension.is_empty()).then_some(extension),
+                trino_compatible: true,
             });
             facts.bind_preconfigured(name, physical)?;
             bindings.insert(
