@@ -59,6 +59,8 @@ use std::{
     reason = "Preparation returns the original governance, runtime or channel cause to the send owner."
 )]
 pub(crate) enum PreparationFailure {
+    /// The original workload authority refused to issue a local offer.
+    WorkloadAdmission(WorkError),
     Governance(WorkError),
     Runtime(RuntimeError),
     Role(RegistrationFailure),
@@ -174,9 +176,9 @@ impl PrepareSend {
                 },
                 quote,
             )
-            .map_err(PreparationFailure::Governance)?
+            .map_err(PreparationFailure::WorkloadAdmission)?
             .begin_when_available()
-            .map_err(|failure| PreparationFailure::Governance(failure.error))?;
+            .map_err(|failure| PreparationFailure::WorkloadAdmission(failure.error))?;
         let items = inputs.len();
         assert!(
             items != 0,
@@ -331,7 +333,7 @@ impl Future for PrepareSend {
         {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(failure)) => {
-                return Poll::Ready(Err(PreparationFailure::Governance(failure.error)));
+                return Poll::Ready(Err(PreparationFailure::WorkloadAdmission(failure.error)));
             }
             Poll::Ready(Ok(offer)) => offer,
         };
