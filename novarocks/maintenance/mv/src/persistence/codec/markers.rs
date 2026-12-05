@@ -170,7 +170,7 @@ impl Marker {
                 }
                 (
                     "pending",
-                    Body::Pending(proto::PendingMarker {
+                    Body::Pending(Box::new(proto::PendingMarker {
                         attempt: Some(evidence.attempt.to_vec()),
                         refresh_identity: Some(evidence.refresh_identity.as_bytes().to_vec()),
                         source_windows: evidence
@@ -193,7 +193,7 @@ impl Marker {
                         verification_requirement: Some(
                             evidence.verification_requirement.encode().to_vec(),
                         ),
-                    }),
+                    })),
                     Some(evidence.attempt),
                 )
             }

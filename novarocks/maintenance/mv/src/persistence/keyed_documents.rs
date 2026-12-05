@@ -1285,7 +1285,7 @@ pub fn resolve_current_view_documents_with_history(
 ) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
     let search = resolve_refresh_state(view.current_snapshot, observe, true)?;
     let selection = match search.resolution {
-        Ok(carrier) => CurrentPublicationSelection::History(carrier, search.visited),
+        Ok(carrier) => CurrentPublicationSelection::History(Box::new(carrier), search.visited),
         Err(_) => CurrentPublicationSelection::Head,
     };
     resolve_current_view_documents_impl(view, catalog, public_view, selection)
@@ -1303,7 +1303,7 @@ pub fn resolve_view_documents_at_snapshot(
 ) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
     let search = resolve_refresh_state(Some(scan_snapshot), observe, true)?;
     let selection = match search.resolution {
-        Ok(carrier) => CurrentPublicationSelection::History(carrier, search.visited),
+        Ok(carrier) => CurrentPublicationSelection::History(Box::new(carrier), search.visited),
         Err(reason) => CurrentPublicationSelection::MissingHistory {
             scan_snapshot,
             path: search.visited,
@@ -1315,7 +1315,7 @@ pub fn resolve_view_documents_at_snapshot(
 
 enum CurrentPublicationSelection {
     Head,
-    History(MvNativeCarrier, Vec<i64>),
+    History(Box<MvNativeCarrier>, Vec<i64>),
     MissingHistory {
         scan_snapshot: i64,
         path: Vec<i64>,

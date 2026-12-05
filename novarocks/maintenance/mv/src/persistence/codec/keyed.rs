@@ -235,10 +235,14 @@ pub fn encode_publication_payload(
         let state = value
             .refresh_state
             .as_ref()
-            .ok_or_else(|| PersistenceCodecError::MissingField("publication.refresh_state"))?;
-        let rows = value.logical_result_rows.ok_or_else(|| {
-            PersistenceCodecError::MissingField("publication.logical_result_rows")
-        })?;
+            .ok_or(PersistenceCodecError::MissingField(
+                "publication.refresh_state",
+            ))?;
+        let rows = value
+            .logical_result_rows
+            .ok_or(PersistenceCodecError::MissingField(
+                "publication.logical_result_rows",
+            ))?;
         let exact = MvPublicationInputs::from_refresh_state(binding, state)
             .map_err(|cause| PersistenceCodecError::MalformedWire(cause.to_string()))?;
         if exact.inputs() != value.inputs
