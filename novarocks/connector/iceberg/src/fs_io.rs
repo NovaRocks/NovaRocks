@@ -1562,6 +1562,7 @@ mod tests {
         type Lister = ();
         type Deleter = ();
         type Copier = ();
+        type Composer = ();
         fn info(&self) -> crate::opendal::raw::ServiceInfo {
             crate::opendal::raw::ServiceInfo::with_scheme("mock")
         }
@@ -1625,9 +1626,8 @@ mod tests {
             from: &str,
             to: &str,
             args: crate::opendal::raw::OpCopy,
-            opts: crate::opendal::raw::OpCopier,
         ) -> crate::opendal::Result<Self::Copier> {
-            crate::opendal::raw::Service::copy(&(), ctx, from, to, args, opts)
+            crate::opendal::raw::Service::copy(&(), ctx, from, to, args)
         }
         async fn rename(
             &self,
@@ -1672,14 +1672,12 @@ mod tests {
                 self.0.events.resume.notified().await;
             }
             self.0.events.log.lock().unwrap().push("close-exit");
-            Ok(
-                crate::opendal::Metadata::new(crate::opendal::EntryMode::FILE).with_content_length(
-                    self.0
-                        .events
-                        .reported_size
-                        .load(std::sync::atomic::Ordering::SeqCst),
-                ),
-            )
+            let size = self
+                .0
+                .events
+                .reported_size
+                .load(std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::opendal::MetadataBuilder::file(size).build())
         }
         async fn abort(&mut self) -> crate::opendal::Result<()> {
             self.0.events.log.lock().unwrap().push("abort-exit");

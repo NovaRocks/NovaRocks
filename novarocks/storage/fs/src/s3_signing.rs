@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use http::{Method, Request, Response, StatusCode, Uri, header};
 use opendal::raw::{
-    Layer, OpCopier, OpCopy, OpCreateDir, OpList, OpPresign, OpRead, OpRename, OpStat, OpWrite,
+    Layer, OpCopy, OpCreateDir, OpList, OpPresign, OpRead, OpRename, OpStat, OpWrite,
     PresignedRequest, RpCreateDir, RpPresign, RpRename, RpStat, Service, ServiceInfo, Servicer,
     oio,
 };
@@ -523,6 +523,7 @@ impl Service for S3PresignService {
     type Lister = oio::Lister;
     type Deleter = oio::Deleter;
     type Copier = oio::Copier;
+    type Composer = oio::Composer;
     fn info(&self) -> ServiceInfo {
         self.inner.info()
     }
@@ -578,10 +579,18 @@ impl Service for S3PresignService {
         from: &str,
         to: &str,
         args: OpCopy,
-        opts: OpCopier,
     ) -> opendal::Result<Self::Copier> {
-        self.inner.copy(ctx, from, to, args, opts)
+        self.inner.copy(ctx, from, to, args)
     }
+    fn compose(
+        &self,
+        ctx: &OperationContext,
+        to: &str,
+        args: opendal::raw::OpCompose,
+    ) -> opendal::Result<Self::Composer> {
+        self.inner.compose(ctx, to, args)
+    }
+
     async fn rename(
         &self,
         ctx: &OperationContext,

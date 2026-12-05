@@ -753,8 +753,7 @@ async fn denied_child_directory_is_a_filesystem_failure() {
 
 #[test]
 fn listed_file_without_modification_time_is_rejected() {
-    let incomplete =
-        crate::opendal::Metadata::new(crate::opendal::EntryMode::FILE).with_content_length(1);
+    let incomplete = crate::opendal::MetadataBuilder::file(1).build();
     let error = required_file_facts(&incomplete, "n.t").unwrap_err();
     assert_eq!(error.failure_fact().reason(), ICEBERG_FILESYSTEM_ERROR);
 }

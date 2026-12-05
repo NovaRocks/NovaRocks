@@ -32,8 +32,8 @@ use novarocks_spi::connector::read_stack::ConnectorWorkObservation;
 use novarocks_spi::connector::{CatalogHandle, StaticCredentialReference, StorageAccessDomainId};
 use opendal::layers::{ConcurrentLimitLayer, RetryLayer, TimeoutLayer};
 use opendal::raw::{
-    Layer, OpCopier, OpCopy, OpCreateDir, OpDelete, OpList, OpPresign, OpRead, OpRename, OpStat,
-    OpWrite, RpCreateDir, RpPresign, RpRead, RpRename, RpStat, Service, ServiceInfo, Servicer, oio,
+    Layer, OpCopy, OpCreateDir, OpDelete, OpList, OpPresign, OpRead, OpRename, OpStat, OpWrite,
+    RpCreateDir, RpPresign, RpRead, RpRename, RpStat, Service, ServiceInfo, Servicer, oio,
 };
 use opendal::{Buffer, HttpTransporter, Metadata, OperationContext, Operator};
 use url::{Host, Url};
@@ -2638,6 +2638,7 @@ impl Service for CredentialDenialService {
     type Lister = CredentialDenialStream<oio::Lister>;
     type Deleter = CredentialDenialStream<oio::Deleter>;
     type Copier = oio::Copier;
+    type Composer = oio::Composer;
 
     fn info(&self) -> ServiceInfo {
         self.inner.info()
@@ -2717,9 +2718,17 @@ impl Service for CredentialDenialService {
         from: &str,
         to: &str,
         args: OpCopy,
-        opts: OpCopier,
     ) -> opendal::Result<Self::Copier> {
-        self.inner.copy(ctx, from, to, args, opts)
+        self.inner.copy(ctx, from, to, args)
+    }
+
+    fn compose(
+        &self,
+        ctx: &OperationContext,
+        to: &str,
+        args: opendal::raw::OpCompose,
+    ) -> opendal::Result<Self::Composer> {
+        self.inner.compose(ctx, to, args)
     }
 
     async fn rename(
@@ -3510,6 +3519,7 @@ mod tests {
         type Lister = oio::Lister;
         type Deleter = oio::Deleter;
         type Copier = oio::Copier;
+        type Composer = oio::Composer;
 
         fn info(&self) -> ServiceInfo {
             self.inner.info()
@@ -3583,9 +3593,17 @@ mod tests {
             from: &str,
             to: &str,
             args: OpCopy,
-            opts: OpCopier,
         ) -> opendal::Result<Self::Copier> {
-            self.inner.copy(ctx, from, to, args, opts)
+            self.inner.copy(ctx, from, to, args)
+        }
+
+        fn compose(
+            &self,
+            ctx: &OperationContext,
+            to: &str,
+            args: opendal::raw::OpCompose,
+        ) -> opendal::Result<Self::Composer> {
+            self.inner.compose(ctx, to, args)
         }
 
         async fn rename(
