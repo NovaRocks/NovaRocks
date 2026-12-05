@@ -24,7 +24,9 @@
 
 pub(crate) use super::source_proof::MvViewBindingTarget;
 use super::source_proof::{ObservedFieldPaths, bind_field_uses};
-use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use crate::catalog_application::query_bindings::{
+    QueryTableBindingAdmission, QueryTableBindingStore,
+};
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::mv::domain::storage_observation as storage;
 use bytes::Bytes;
@@ -192,11 +194,16 @@ pub(crate) fn observe_mv_view_binding(
             .observe_source_schema(&lease, metadata, context.clone())
             .map_err(|error| provider(error, "observe exact MV source schema"))?;
         validate_same_generation(metadata, &schema).map_err(invalid)?;
-        let revision = lease
-            .binding()
-            .metadata()
-            .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
-            .map_err(|error| provider(error, "freeze MV source data version"))?;
+        let revision = match &binding.admission {
+            // A Current reference in the view definition can resolve to a
+            // historical publication while proving a parent's saved inputs.
+            QueryTableBindingAdmission::MvRewriteSnapshot(_, revision) => revision.clone(),
+            _ => lease
+                .binding()
+                .metadata()
+                .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
+                .map_err(|error| provider(error, "freeze MV source data version"))?,
+        };
         if fact.catalog_instance != metadata.identity.instance_id
             || fact.object_id != *schema.object_id()
             || revision.object_identity().value() != fact.object_id.as_bytes()

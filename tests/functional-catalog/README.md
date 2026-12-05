@@ -1159,6 +1159,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-mv-apply/iceberg_mv_join_incremental_delete`
 - `sql-case:iceberg-rest/iceberg_rest_ivm_change_op_delta_source`
 - `sql-case:materialized-view/mv_external_view_definition_reset`
+- `sql-case:materialized-view/mv_refresh_policy_rest`
 - `sql-case:mv-storage-contract/mv_storage_contract_full_refresh`
 - `sql-case:mv-storage-contract/mv_view_rebound_refresh`
 - `sql-case:optimizer/imv_aggregate_filter_join_logical`

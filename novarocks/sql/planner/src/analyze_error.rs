@@ -1135,6 +1135,7 @@ mod tests {
                 "sql.analyze.expression_not_in_distinct",
                 "sql.analyze.missing_order_by",
                 "sql.analyze.invalid_window_frame",
+                "sql.analyze.invalid_grace_period",
                 "sql.analyze.invalid_literal",
                 "sql.analyze.numeric_out_of_range",
                 "sql.analyze.invalid_argument",

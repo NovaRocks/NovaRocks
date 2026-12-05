@@ -3,6 +3,8 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use crate::column_id::ColumnId;
 use crate::common::OutputColumn;
@@ -19,7 +21,7 @@ use crate::planning::catalog::SqlTimeTravelSelection;
 use arrow::datatypes::DataType;
 use bytes::Bytes;
 use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
-use novarocks_type_contract::FunctionValueType;
+use novarocks_type_contract::{CompileControlError, FunctionValueType};
 use novarocks_types::schema::ColumnDef;
 
 fn column(id: u32) -> OutputColumn {
@@ -213,27 +215,48 @@ fn search_replaces_only_the_member_needed_to_keep_a_compatible_materialization_p
 }
 
 #[test]
-fn explicit_snapshots_remain_independent_of_an_mv_for_the_current_selection() {
+fn snapshots_and_named_refs_remain_independent_of_an_mv_for_current() {
     let current = scan("orders", 1, 1, 0);
     let published = publication_scan(&current, "older_current", 10, 101, 1);
     let mut memo = Memo::new();
     let current = scan_group(&mut memo, [published]);
-    let fixed_read = |snapshot, output_id| {
+    let fixed_read = |snapshot, output_id, selection, key| {
         let mut fixed = scan("orders", 1, output_id, 0);
         let ScanSource::Sql(source) = &mut fixed.table.source;
         source.kind = SqlScanKind::Data {
             version: SqlTableVersionSelector::Snapshot(snapshot),
         };
-        source.set_mv_read_selection(
-            SqlMvReadSelection::Snapshot,
-            SqlTimeTravelSelection::SnapshotId(snapshot),
-        );
+        source.set_mv_read_selection(selection, key);
         assert!(ScanChoice::from_scan(&fixed).is_none());
         fixed
     };
-    let fixed_101 = scan_group(&mut memo, [fixed_read(101, 2)]);
-    let fixed_102 = scan_group(&mut memo, [fixed_read(102, 3)]);
-    let root = union_group(&mut memo, vec![current, fixed_101, fixed_102]);
+    let explicit = |snapshot| {
+        (
+            snapshot,
+            SqlMvReadSelection::Snapshot,
+            SqlTimeTravelSelection::SnapshotId(snapshot),
+        )
+    };
+    let branch = |snapshot, name: &str| {
+        (
+            snapshot,
+            SqlMvReadSelection::Branch,
+            SqlTimeTravelSelection::NamedReference(name.into()),
+        )
+    };
+    let inputs = [
+        explicit(101),
+        explicit(102),
+        branch(101, "dev"),
+        branch(101, "dev"),
+        branch(102, "canary"),
+    ];
+    let mut children = vec![current];
+    for (output_id, (snapshot, selection, key)) in (2..).zip(inputs.iter()) {
+        let scan = fixed_read(*snapshot, output_id, *selection, key.clone());
+        children.push(scan_group(&mut memo, [scan]));
+    }
+    let root = union_group(&mut memo, children);
 
     let selected = search(
         &mut memo,
@@ -244,22 +267,120 @@ fn explicit_snapshots_remain_independent_of_an_mv_for_the_current_selection() {
         test_optimizer_control(),
     )
     .unwrap();
-    assert_eq!(scan_names(&selected), ["older_current", "orders", "orders"]);
-    let selected_endpoints = selected.children[1..]
-        .iter()
-        .map(|child| {
-            let Operator::PhysicalScan(scan) = &child.op else {
-                panic!("expected fixed scan")
-            };
-            let ScanSource::Sql(source) = &scan.table.source;
-            source.mv_read_selection_key().cloned().unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        selected_endpoints,
-        [
-            SqlTimeTravelSelection::SnapshotId(101),
-            SqlTimeTravelSelection::SnapshotId(102)
-        ]
-    );
+    assert_eq!(selected.children.len(), inputs.len() + 1);
+    assert_eq!(scan_names(&selected)[0], "older_current");
+    for (child, (snapshot, selection, key)) in selected.children[1..].iter().zip(inputs) {
+        let Operator::PhysicalScan(scan) = &child.op else {
+            panic!("expected fixed scan");
+        };
+        assert_eq!(scan.table.name, "orders");
+        let ScanSource::Sql(source) = &scan.table.source;
+        assert!(matches!(
+            source.kind,
+            SqlScanKind::Data {
+                version: SqlTableVersionSelector::Snapshot(selected)
+            } if selected == snapshot
+        ));
+        assert_eq!(source.mv_read_selection(), selection);
+        assert_eq!(source.mv_read_selection_key(), Some(&key));
+    }
+}
+
+fn incompatible_rewrite_memo() -> (Memo, GroupId, OptimizerStatsInput) {
+    let left = scan("orders", 1, 1, 0);
+    let right = scan("orders", 1, 2, 0);
+    let historical = publication_scan(&left, "older_left", 10, 101, 1);
+    let mut memo = Memo::new();
+    let left = scan_group(&mut memo, [left, historical]);
+    let right = scan_group(&mut memo, [right]);
+    let root = union_group(&mut memo, vec![left, right]);
+    let mut stats = QueryStatsSnapshot::empty();
+    stats.set_file_bytes(StatsRef::new(0), 100_000);
+    stats.set_file_bytes(StatsRef::new(1), 100);
+    (memo, root, OptimizerStatsInput::from_query_stats(&stats))
+}
+
+struct SearchClock {
+    ticks: AtomicUsize,
+    stop_at: usize,
+    failure: CompileControlError,
+}
+
+impl PureCompileControl for SearchClock {
+    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+        if self.ticks.fetch_add(1, Ordering::Relaxed) >= self.stop_at {
+            return Err(self.failure.clone());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn search_restores_the_original_scans_with_the_same_control() {
+    let (mut memo, root, stats) = incompatible_rewrite_memo();
+    let required = PhysicalPropertySet::any();
+    let costs = CostOptions::default();
+    let clock = SearchClock {
+        ticks: AtomicUsize::new(0),
+        stop_at: usize::MAX,
+        failure: CompileControlError::DeadlineExceeded,
+    };
+    let initial = best_plan(
+        &mut memo,
+        root,
+        &required,
+        &stats,
+        &costs,
+        &clock,
+        ScanRestrictions::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(scan_names(&initial.tree), ["older_left", "orders"]);
+    assert!(conflict(&initial.tree, &clock).unwrap().is_some());
+    // Include the checkpoint that search makes before inspecting its winner.
+    let first_reselection_tick = clock.ticks.load(Ordering::Relaxed) + 1;
+    let control = test_optimizer_control();
+    let selected = search(&mut memo, root, &required, &stats, &costs, control).unwrap();
+    assert_eq!(scan_names(&selected), ["orders", "orders"]);
+    assert!(conflict(&selected, control).unwrap().is_none());
+    for (child, output_id) in selected.children.iter().zip([1, 2]) {
+        let Operator::PhysicalScan(scan) = &child.op else {
+            panic!("expected original scan");
+        };
+        let ScanSource::Sql(source) = &scan.table.source;
+        assert_eq!(source.binding, SqlTableBindingId::new_for_test(1));
+        assert_eq!(source.mv_read_selection(), SqlMvReadSelection::Current);
+        assert!(source.mv_read_selection_key().is_none());
+        assert_eq!(scan.columns[0].column_id, ColumnId(output_id));
+        assert_eq!(scan.stats_ref, Some(StatsRef::new(0)));
+        assert!(scan.mv_rewritten_from.is_none());
+    }
+
+    for (failure, expected) in [
+        (
+            CompileControlError::DeadlineExceeded,
+            SqlCompileError::DeadlineExceeded,
+        ),
+        (CompileControlError::Cancelled, SqlCompileError::Cancelled),
+        (
+            CompileControlError::ResourceExhausted,
+            SqlCompileError::ResourceExhausted,
+        ),
+    ] {
+        let (mut memo, root, stats) = incompatible_rewrite_memo();
+        let control = SearchClock {
+            ticks: AtomicUsize::new(0),
+            stop_at: first_reselection_tick,
+            failure,
+        };
+        assert_eq!(
+            search(&mut memo, root, &required, &stats, &costs, &control).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            control.ticks.load(Ordering::Relaxed),
+            first_reselection_tick + 1
+        );
+    }
 }
