@@ -1805,7 +1805,17 @@ impl LocalWarehouseRestFixture {
         let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
             .map_err(|_| anyhow::anyhow!("local warehouse has no file URI"))?
             .to_string();
-        let suffix = sha256_hex(warehouse.as_os_str().as_encoded_bytes());
+        let identity = budget.identity();
+        identity.validate()?;
+        // These Docker resources use exact owner labels. Hash the original
+        // scope and fixture path to fit both names within a DNS label.
+        let suffix = hex_encode(
+            &Sha256::new()
+                .chain_update(identity.scope_root.as_bytes())
+                .chain_update(b"\0")
+                .chain_update(warehouse.as_os_str().as_encoded_bytes())
+                .finalize(),
+        );
         let warehouse_uri = match &s3 {
             Some(storage) => {
                 crate::fixture_run::canonical_s3(storage.warehouse_uri)?;
@@ -1813,12 +1823,8 @@ impl LocalWarehouseRestFixture {
             }
             None => warehouse_uri,
         };
-        let container = budget
-            .identity()
-            .resource_name(&format!("lr{}", &suffix[..10]))?;
-        let network = budget
-            .identity()
-            .resource_name(&format!("ln{}", &suffix[..10]))?;
+        let container = format!("nr-local-rest-{}", &suffix[..32]);
+        let network = format!("nr-local-rest-net-{}", &suffix[..32]);
         let label = format!("novarocks.local-rest-fixture={container}");
         let registration = register(&root, "local-warehouse-rest", &container, &label)?;
         let mut fixture = Self {
