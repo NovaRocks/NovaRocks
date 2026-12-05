@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,filter,target_state
 -- Test Point: aggregate over a FILTERED inner join (Aggregate(Filter(Join)))
 -- refreshes incrementally. The WHERE sits between the aggregate and the join,
 -- exercising the decomposed pure Delta(Join) rule + delta pushdown through Filter.

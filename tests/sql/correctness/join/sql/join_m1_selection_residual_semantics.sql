@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,m1,residual,selection
 -- Test Objective:
 -- 1. Validate M1 selection-path residual predicates after hash-key matching.
 -- 2. Preserve duplicate build-row matches that pass the residual predicate.

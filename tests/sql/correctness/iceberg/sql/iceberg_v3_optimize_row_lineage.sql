@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,iceberg,optimize,row_lineage
 -- Test Point:
 --   OPTIMIZE on a v3 row-lineage Iceberg table preserves `_row_id` and
 --   `_last_updated_sequence_number` for every surviving row, even after

@@ -10,3 +10,6 @@ paths = ["novarocks/connector/iceberg/src/catalog/**", "novarocks/connector/iceb
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "iceberg.interop"

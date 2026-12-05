@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_dml,datetime,delete
 -- Test Objective:
 -- 1. Validate DATETIME stores sub-second fractional precision up to microseconds (6 digits).
 -- 2. Validate DELETE by exact DATETIME value including sub-second comparisons on an Iceberg v3 table.

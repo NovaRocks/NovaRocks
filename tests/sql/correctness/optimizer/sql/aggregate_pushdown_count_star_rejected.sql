@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,aggregate_pushdown,negative
 -- Test Objective:
 -- COUNT(*) must NOT be pushed underneath the join. OQ-4 may split the
 -- top aggregate into Local/Global stages, but both stages must stay above

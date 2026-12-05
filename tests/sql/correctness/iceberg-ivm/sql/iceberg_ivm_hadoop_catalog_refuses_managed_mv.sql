@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,hadoop,fail_closed
 -- Test Point: a managed MV is refused on a Hadoop catalog, at admission.
 -- Method: attach a Hadoop catalog, create an ordinary base table in it, and
 --   ask for a storage_engine='iceberg' MV over that base.

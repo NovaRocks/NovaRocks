@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_ddl,struct
 -- Test Objective:
 -- 1. Validate dropping then re-adding a STRUCT field with the same name but a different
 --    type is accepted on Iceberg.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,session_rule_disable
 -- Test Objective:
 -- 1. Verify SET disable_optimizer_rules = 'JoinCommutativity' changes plan shape.
 -- 2. Two EXPLAIN VERBOSE statements; the .result captures both and the

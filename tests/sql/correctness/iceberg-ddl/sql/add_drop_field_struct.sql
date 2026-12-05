@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_ddl,struct
 -- Test Objective:
 -- 1. Validate nested STRUCT field add/drop via dotted-path syntax on Iceberg.
 -- 2. Verify add-field on a non-struct path is rejected.

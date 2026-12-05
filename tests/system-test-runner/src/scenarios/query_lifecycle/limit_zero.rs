@@ -14,6 +14,7 @@
 // under the License.
 
 use super::*;
+use crate::scenario::ScenarioFeatures;
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use std::time::Instant;
 
@@ -33,6 +34,10 @@ pub(super) struct LimitZeroUnknownSender {
 }
 
 impl Scenario for LimitZeroUnknownSender {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("limit")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "query_lifecycle",

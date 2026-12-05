@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract,document-retention
 -- A wide definition remains inline. Every graph observation lists both private
 -- object prefixes and rejects any document sidecar, including before refresh.
 

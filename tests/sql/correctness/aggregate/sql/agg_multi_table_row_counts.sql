@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,row_count,self_contained
 -- Test Objective:
 -- 1. Validate row-count aggregation across multiple base tables.
 -- 2. Prevent regressions where this case depends on SSB schema presence.

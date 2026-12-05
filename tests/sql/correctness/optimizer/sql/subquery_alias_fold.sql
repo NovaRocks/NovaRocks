@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq6,subquery_alias_fold
 -- @order_sensitive=true
 -- Test Objective:
 -- 1. Derived-table aliases are carried as an identity Project's output_qualifier

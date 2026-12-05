@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq13,ranking_window_topn_rejected
 -- Test Objective: RankingWindowPredicatePushdown must NOT fire when:
 --   (a) the window contains a non-ranking aggregate (avg) alongside rank,
 --   (b) the filter only gives a lower bound (rk >= 2, no finite upper bound),

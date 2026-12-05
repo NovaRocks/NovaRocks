@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,atomic,repartition,fe-restart
 -- A repartition must publish the next partition spec, data snapshot, main
 -- ref, P, and the changed L revision as one lake publication. The
 -- runner-owned FE restart after ALTER ensures the subsequent refresh uses the

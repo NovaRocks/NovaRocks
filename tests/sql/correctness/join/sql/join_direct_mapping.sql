@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,direct_mapping
 -- Test Objective:
 -- Validate direct column mapping correctness across all join types (INNER, LEFT/RIGHT OUTER,
 -- LEFT/RIGHT SEMI/ANTI, FULL OUTER) with boolean, tinyint, and smallint join keys.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union,null
 -- Test Objective:
 -- 1. Validate UNION distinct NULL dedup semantics.
 -- 2. Prevent regressions in NULL equality behavior in set operations.

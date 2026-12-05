@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,lazy_materialize,broadcast,shuffle
 -- Test Objective:
 -- Validate join late materialization correctness for both non-nullable and nullable
 -- columns across INNER, RIGHT OUTER, and LEFT OUTER joins with broadcast/shuffle hints.

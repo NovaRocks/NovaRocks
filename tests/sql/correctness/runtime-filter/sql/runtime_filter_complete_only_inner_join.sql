@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,complete_only,inner_join
 -- Test Objective:
 -- 1. Inner join result is identical with RF enabled and disabled.
 -- 2. Complete-only lifecycle must never expose a partial filter to the probe.

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,detail_state,delete,boundary
 -- Test Point (headline IVM-P5 case): DELETE of the CURRENT MIN row in an
 -- Iceberg-backed MIN/MAX MV correctly re-derives the new MIN from the value-
 -- count detail-state map -- WITHOUT triggering a full refresh, which is the

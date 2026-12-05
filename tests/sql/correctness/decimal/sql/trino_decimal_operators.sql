@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=decimal,arithmetic,trino
 -- Test Objective: Preserve Trino decimal result domains, rounding, nulls, and checked failures.
 -- Oracle: Trino 484 terminal values, type signatures, and error names.
 -- Maintenance: Decimal suite owner; VALUES and one small case-owned scan exercise ordinary distributed execution.

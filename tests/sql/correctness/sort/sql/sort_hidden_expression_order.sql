@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,expression,projection
 -- Test Objective:
 -- 1. Validate ORDER BY on expressions that are not projected in output.
 -- 2. Prevent regressions where hidden sort expressions are mis-evaluated with NULL handling.

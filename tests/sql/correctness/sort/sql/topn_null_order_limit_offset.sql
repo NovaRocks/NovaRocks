@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,topn,null_order,offset
 -- Test Objective:
 -- 1. Validate ORDER BY with explicit NULLS FIRST/LAST under LIMIT/OFFSET.
 -- 2. Prevent regressions in multi-key null ordering for TopN output slicing.

@@ -18,7 +18,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- A selective MV may remove only rows already excluded by the query prefix.
 -- Disable Scan pushdown to exercise MV authorization and compensation directly.
 

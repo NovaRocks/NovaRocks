@@ -10,3 +10,6 @@ paths = ["novarocks/server/frontend/src/statistics/**", "novarocks/server/fronte
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "state.lifecycle"

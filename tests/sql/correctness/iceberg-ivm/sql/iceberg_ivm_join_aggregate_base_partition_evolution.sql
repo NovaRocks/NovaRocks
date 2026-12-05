@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,partition_evolution
 -- Test Point: Iceberg join aggregate MV refresh treats one-side base partition evolution as transparent when schema contract remains compatible.
 -- Method: Create unpartitioned fact/dim bases, refresh join aggregate MV, evolve fact partition spec through Spark, write new fact rows, refresh, and compare with base query.
 -- Scope: Iceberg target MV, join aggregate, base partition evolution.

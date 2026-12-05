@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,cross_process,distributed
 -- Test Objective:
 -- 1. Force a partitioned hash join whose producer fragment has multiple
 --    participants and shares at least one BE with a distinct consumer fragment.

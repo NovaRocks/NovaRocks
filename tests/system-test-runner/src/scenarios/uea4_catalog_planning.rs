@@ -26,7 +26,7 @@ use super::provider_mysql_actors::{
     record_cancelled_proxy_read, unsigned_first, unsigned_pairs, unsigned_rows,
 };
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::{
@@ -381,6 +381,10 @@ impl CatalogPlanningResponsibility {
 }
 
 impl Scenario for CatalogPlanningResponsibility {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.planning")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_catalog_planning",
@@ -566,6 +570,13 @@ impl CatalogPlanningNoFeQuota {
 }
 
 impl Scenario for CatalogPlanningNoFeQuota {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "catalog.planning",
+            secondary: &["query.memory"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_catalog_planning",
@@ -685,6 +696,10 @@ impl IcebergHeldReadCancellation {
 }
 
 impl Scenario for IcebergHeldReadCancellation {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.cancel")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_catalog_planning",
@@ -1223,6 +1238,10 @@ struct CatalogPlanningSmoke {
 }
 
 impl Scenario for CatalogPlanningSmoke {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.planning")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_catalog_planning",
@@ -1315,6 +1334,10 @@ struct ProviderReadQueuedProgress {
 }
 
 impl Scenario for ProviderReadQueuedProgress {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.planning")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_catalog_planning",

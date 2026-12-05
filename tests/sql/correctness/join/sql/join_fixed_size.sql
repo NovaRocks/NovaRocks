@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,fixed_size
 -- Test Objective:
 -- 1. Validate hash join correctness on fixed-size type keys (bool, tinyint, smallint, int, bigint, float, double, date, datetime).
 -- 2. Verify both equality (=) and null-safe equality (<=>) join semantics on nullable columns.

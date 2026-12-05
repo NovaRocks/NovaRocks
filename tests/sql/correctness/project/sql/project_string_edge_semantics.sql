@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,string,regexp
 -- query 1
 SELECT regexp_extract('foo=123', 'bar=([0-9]+)', 1) AS re_no_match,
        regexp_extract(NULL, 'x', 1) AS re_null_input;

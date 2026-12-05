@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=iceberg_dml,insert_values
 -- Test Objective:
 -- 1. Validate repeated INSERT ... VALUES writes are visible through SELECT.
 -- 2. Prevent regressions where first insert succeeds but subsequent inserts are lost.

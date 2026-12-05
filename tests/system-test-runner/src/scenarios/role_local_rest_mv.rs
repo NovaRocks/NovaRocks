@@ -10,7 +10,8 @@ use super::mv_uea7::{
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata};
 use crate::actors::sql::{self, SqlSession, TrinoValue};
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioHeavyReason, ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioHeavyReason,
+    ScenarioLaunchConfig,
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use novarocks_cluster_harness::RpcTrustFixture;
@@ -37,6 +38,10 @@ pub(super) struct RoleLocalRestMv {
 }
 
 impl Scenario for RoleLocalRestMv {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.storage")
+    }
+
     fn name(&self) -> &'static str {
         "connector/role-local-rest-mv"
     }

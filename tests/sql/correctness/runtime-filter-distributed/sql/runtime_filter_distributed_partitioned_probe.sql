@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,cross_process,distributed
 -- Test Objective:
 -- 1. M2: partitioned (Shuffle) hash-join probe runtime filters now cross a
 --    key-aligned HASH_PARTITIONED exchange into the producing fragment

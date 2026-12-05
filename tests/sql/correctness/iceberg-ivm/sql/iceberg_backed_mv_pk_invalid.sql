@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,validation
 -- Test Objective:
 -- 1. Validate that CREATE MATERIALIZED VIEW with PRIMARY KEY is rejected for
 --    Iceberg-target aggregate MVs (PRIMARY KEY is unsupported at the storage level).

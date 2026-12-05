@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=session,protocol
 -- Test Objective:
 -- Retired MySQL session spellings fail with the approved Trino error names.
 -- Each rejected statement leaves the session usable and emits no mutation.

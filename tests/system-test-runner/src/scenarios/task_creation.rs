@@ -46,7 +46,7 @@ use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
 
 use crate::actors::sql::SqlSession;
 use crate::actors::trino_protocol::{HeldHttpResponse, TrinoClient as RawTrinoClient};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
 use super::query_lifecycle::{
     NID2_FENCE_QUERY, await_backend_exit, await_fresh_task_create, await_resource_convergence,
@@ -130,6 +130,10 @@ struct FrozenReplayAndMembership {
 }
 
 impl Scenario for FrozenReplayAndMembership {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "task_creation",
@@ -1322,6 +1326,10 @@ fn creation_statement(sql: &str, attempts: &[u64], fault: Option<&'static str>) 
 }
 
 impl Scenario for CreationPayloadLifetime {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.memory")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "task_creation",
@@ -1934,6 +1942,10 @@ struct FixedPlanRecovery {
 }
 
 impl Scenario for FixedPlanRecovery {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "task_creation",
@@ -2147,6 +2159,10 @@ struct NormalCloseRetainedAdmission {
 }
 
 impl Scenario for NormalCloseRetainedAdmission {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "task_creation",
@@ -2452,6 +2468,10 @@ fn normal_close_response_bytes(
 struct AcceptedPreparationControlRaces;
 
 impl Scenario for AcceptedPreparationControlRaces {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "task_creation",

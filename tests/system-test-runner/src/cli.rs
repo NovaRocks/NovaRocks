@@ -8,6 +8,7 @@ pub struct Cli {
     pub list_default: bool,
     pub list_declarations: bool,
     pub only: Vec<String>,
+    pub features: Vec<String>,
     pub binary: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub artifact_root: Option<PathBuf>,
@@ -27,6 +28,7 @@ impl Cli {
             list_default: false,
             list_declarations: false,
             only: Vec::new(),
+            features: Vec::new(),
             binary: None,
             config: None,
             artifact_root: None,
@@ -47,6 +49,7 @@ impl Cli {
                 "--list-declarations" => cli.list_declarations = true,
                 "--list-default" => cli.list_default = true,
                 "--only" => cli.only.push(value("--only")?),
+                "--feature" => cli.features.push(value("--feature")?),
                 "--binary" => cli.binary = Some(PathBuf::from(value("--binary")?)),
                 "--config" => cli.config = Some(PathBuf::from(value("--config")?)),
                 "--artifact-root" => {
@@ -85,6 +88,9 @@ impl Cli {
         {
             bail!("list modes are mutually exclusive");
         }
+        if !cli.features.is_empty() && (!cli.only.is_empty() || cli.list || cli.list_default) {
+            bail!("--feature cannot be used with --only, --list, or --list-default");
+        }
         if cli.cluster_size == 0 {
             bail!("--cluster-size must be >= 1");
         }
@@ -96,7 +102,8 @@ impl Cli {
 
     pub const fn usage() -> &'static str {
         concat!(
-            "usage: novarocks-system-tests [--list | --list-default | --list-declarations] [--only <exact-name>]... ",
+            "usage: novarocks-system-tests [--list | --list-default | --list-declarations] ",
+            "[[--only <exact-name>]... | [--feature <id>]...] ",
             "[--binary <path> --config <path> ",
             "--artifact-root <path>] [--cluster-size <N>] [--timeout-secs <N>] [--fixture-budget-secs <N>] ",
             "[--launch-profile <fault-scenario|performance>]"
@@ -135,6 +142,32 @@ mod tests {
         ])
         .expect("parse repeated selectors");
         assert_eq!(cli.only.len(), 2);
+    }
+
+    #[test]
+    fn feature_is_repeatable_and_only_composes_with_declaration_listing() {
+        let cli = Cli::parse(
+            [
+                "--list-declarations",
+                "--feature",
+                "limit",
+                "--feature",
+                "exchange.gather",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(cli.list_declarations);
+        assert_eq!(cli.features, ["limit", "exchange.gather"]);
+        for flag in ["--list", "--list-default", "--only"] {
+            let mut args = vec!["--feature", "limit", flag];
+            if flag == "--only" {
+                args.push("query-lifecycle/distributed-limit-stages");
+            }
+            let error = Cli::parse(args.into_iter().map(str::to_owned)).unwrap_err();
+            assert!(error.to_string().starts_with("--feature cannot be used"));
+        }
+        assert!(Cli::parse(["--feature".to_owned()]).is_err());
     }
 
     #[test]

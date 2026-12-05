@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,merge,delete
 -- Test Objective:
 -- 1. Validate MERGE INTO on an Iceberg v3 table updates existing rows and inserts new ones.
 -- 2. Validate a follow-up DELETE removes the target row from visible result.

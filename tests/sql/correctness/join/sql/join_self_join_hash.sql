@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,self_join,hash_join
 -- Test Objective:
 -- Validate that hash-join self-joins (same table joining itself) produce correct
 -- results for all join types. Self-joins expose schema mapping bugs because both

@@ -19,6 +19,7 @@
 //! Literal DML counts come from this finite input, independently of the wire.
 
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
+use crate::scenario::ScenarioFeatures;
 use crate::{
     actors::sql,
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -47,6 +48,13 @@ pub(super) struct SharedSqlClient {
 }
 
 impl Scenario for SharedSqlClient {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "trino.client",
+            secondary: &["sql.session"],
+        }
+    }
+
     fn name(&self) -> &'static str {
         "trino-protocol/shared-client-session-and-control"
     }

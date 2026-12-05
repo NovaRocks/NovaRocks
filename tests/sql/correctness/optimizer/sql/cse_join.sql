@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,cse
 -- Test Objective:
 -- A repeated single-side scalar subexpression inside a join condition is
 -- materialized once below that side of the Join while visible results stay stable.

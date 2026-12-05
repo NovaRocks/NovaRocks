@@ -22,6 +22,7 @@ use super::{
     CATALOG, DATABASE, Scenario, ScenarioContext, SqlIntentOwner, SqlSession, StatementResult,
     StatementSpec, TrinoValue, require_result_types,
 };
+use crate::scenario::ScenarioFeatures;
 use crate::scenarios::{
     connector::{connector_launch_config, create_catalog, create_warehouse},
     exchange_flow::{self, ExplainedReceiver, explain_with_settings, file_geometry, retain},
@@ -125,6 +126,10 @@ impl Phase {
 }
 
 impl Scenario for JsonRelationalKeys {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("json")
+    }
+
     fn name(&self) -> &'static str {
         "query-lifecycle/json-relational-keys"
     }

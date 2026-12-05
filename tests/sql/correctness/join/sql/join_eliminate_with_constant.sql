@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,eliminate,constant
 -- Test Objective:
 -- 1. Validate join elimination and correctness when one side is a constant subquery.
 -- 2. Cover all join types: INNER, LEFT OUTER, RIGHT OUTER, LEFT SEMI, RIGHT SEMI,

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,inner,multi_key,null
 -- Test Objective:
 -- 1. Validate multi-column INNER JOIN key matching semantics with NULL keys.
 -- 2. Prevent regressions where rows with any NULL join key are incorrectly matched.

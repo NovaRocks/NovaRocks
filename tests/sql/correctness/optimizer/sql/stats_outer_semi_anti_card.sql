@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,stats,oq12
 -- Test Objective:
 -- Capture outer, semi, and anti join cardinality without one-row collapse.
 DROP TABLE IF EXISTS ${case_db}.oq12_stats_join_l;

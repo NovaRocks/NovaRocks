@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,target_state
 -- Test Point: Iceberg-backed aggregate MV publishes the original COUNT, SUM, and AVG results.
 -- Method: Refresh a v3 Iceberg source after insert, delete, and update, then check the visible result schema.
 -- Scope: Single-source aggregate output and isolation of the private state table. Native System cases check the chosen refresh technique.

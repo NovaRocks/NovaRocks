@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,min,max
 -- Test Objective:
 -- 1. Validate MIN/MAX as partition windows.
 -- 2. Prevent regressions in partition-scoped extrema propagation.

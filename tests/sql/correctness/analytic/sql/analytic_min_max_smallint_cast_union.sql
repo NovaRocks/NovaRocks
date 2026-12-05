@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,min,max,cast,smallint
 -- Test Objective:
 -- 1. Validate MIN/MAX window output type follows FE SMALLINT return type.
 -- 2. Prevent runtime schema mismatch on UNION-based inline inputs.

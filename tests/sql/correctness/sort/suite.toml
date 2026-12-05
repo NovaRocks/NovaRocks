@@ -29,3 +29,21 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "sort"
+
+[case_functions.canonical_view_retention]
+primary = "catalog.view"
+
+[case_functions.ranking_window_topn_correctness]
+primary = "window"
+
+[case_functions.topn_dense_rank_filter_tie_expand]
+primary = "window"
+
+[case_functions.topn_rank_filter_tie_expand]
+primary = "window"
+
+[case_functions.topn_rank_partition_filter_tie_expand]
+primary = "window"

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=array,cast,trc5e
 -- Explicit arrays use Trino conversion failures. Scalar conversion policy is independent.
 -- query 1
 SELECT CAST([CAST(1 AS INT),CAST(2 AS INT)] AS ARRAY<BIGINT>) AS widened;

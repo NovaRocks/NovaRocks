@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=low-cardinality,dictionary,runtime-filter
 -- Runtime filters keep value-domain semantics over low-cardinality string data
 -- carried directly from Parquet dictionary pages.
 

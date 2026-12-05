@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective: rewrite against a non-aggregated (SPJ) MV.
 -- 1. SPJ query, exact predicate match -> rewritten to scan the MV.
 -- 2. SPJ query, tighter predicate on a projected column -> hit with a Filter

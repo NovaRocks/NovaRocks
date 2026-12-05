@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,large_in_predicate
 -- Test Objective:
 -- 1. Validate large IN predicate rewrite to join optimization.
 -- 2. Cover integer, string, date types in IN lists; expressions inside IN;

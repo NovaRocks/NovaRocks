@@ -20,7 +20,7 @@ use super::result_delivery_support::await_idle;
 use super::trino_protocol::{await_observation, observation, require_error};
 use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use serde_json::json;
@@ -44,6 +44,13 @@ enum Closing {
 }
 
 impl Scenario for Closing {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary(match self {
+            Self::Unread => "query.cancel",
+            Self::Interrupted => "query.result",
+        })
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         super::declarations::for_module(
             "result_delivery_closing",

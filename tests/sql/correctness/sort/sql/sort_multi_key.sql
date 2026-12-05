@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort
 -- Test Objective:
 -- 1. Validate ORDER BY on multiple keys with mixed directions.
 -- 2. Prevent regressions in tie-breaking behavior for same primary sort key.

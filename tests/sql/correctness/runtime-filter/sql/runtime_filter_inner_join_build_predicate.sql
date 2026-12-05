@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,inner_join,predicate
 -- Test Objective:
 -- 1. Validate join results with additional build-side range predicate.
 -- 2. Prevent regressions where runtime-filter pruning changes join semantics.

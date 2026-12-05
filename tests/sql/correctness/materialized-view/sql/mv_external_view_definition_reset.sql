@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,lake_native,lifecycle
 -- Only a REST commit changes V. Before refresh, SQL runs the new definition.
 -- After refresh, S keeps its UUID and adds a documented reset and a new publication.
 

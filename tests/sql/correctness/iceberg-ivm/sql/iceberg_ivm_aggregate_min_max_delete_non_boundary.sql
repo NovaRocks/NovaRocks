@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,detail_state,delete
 -- Test Point: DELETE of a non-boundary row in an Iceberg-backed MIN/MAX MV
 -- updates only COUNT; visible MIN/MAX remain unchanged because the detail-state
 -- map still records the boundary values.

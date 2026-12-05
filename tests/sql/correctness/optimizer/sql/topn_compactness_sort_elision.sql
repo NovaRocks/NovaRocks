@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,topn,sort,compactness
 -- Test Objective:
 -- Lock in redundant Sort elision under TopN and the rule-disable escape hatch.
 

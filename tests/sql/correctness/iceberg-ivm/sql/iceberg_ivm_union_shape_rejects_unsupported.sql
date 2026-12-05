@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,union,negative,shape_validation
 -- Test Point: Iceberg IMV UNION shape validation rejects unsupported
 -- neighboring shapes at CREATE time.
 -- Scope: UNION DISTINCT, mixed projection/aggregate branches, incompatible

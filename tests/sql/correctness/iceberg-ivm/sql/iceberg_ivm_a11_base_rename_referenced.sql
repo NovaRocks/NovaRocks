@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,base_rename,projection,filter
 -- An invalid original definition is stale on refresh and invalid on direct read. The original storage remains.
 
 -- query 1

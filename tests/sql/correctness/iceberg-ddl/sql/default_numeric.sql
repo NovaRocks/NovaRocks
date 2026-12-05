@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl,default,numeric
 -- Test Objective:
 -- 1. Validate ALTER ADD COLUMN ... DEFAULT for numeric types at boundary values
 --    (negative, zero, very large), which v3_default_primitive_types.sql does not.

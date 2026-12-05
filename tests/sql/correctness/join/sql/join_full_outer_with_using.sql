@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,full_outer,using
 -- Test Objective:
 -- Validate FULL OUTER JOIN with USING clause across single-key, multi-key, multi-table
 -- chained joins, mixed join types, CTEs, subqueries, inline VALUES, and aggregations.

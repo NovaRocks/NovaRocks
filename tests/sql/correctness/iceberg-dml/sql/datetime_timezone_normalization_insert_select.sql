@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,datetime,timezone
 -- Test Objective:
 -- 1. Validate timezone-tagged temporal rows can be normalized to deterministic DATETIME values before sink writes.
 -- 2. Validate normalized DATETIME values remain stable after persistence.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,one_key
 -- Test Objective:
 -- Validate single-key hash join correctness across all supported data types.
 -- For each type, tests INNER JOIN, FULL OUTER JOIN, and LEFT SEMI JOIN to verify

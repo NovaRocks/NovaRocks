@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union,decimal,null
 -- Test Objective:
 -- 1. Validate UNION DISTINCT semantics on DECIMAL values with NULLs.
 -- 2. Prevent regressions in decimal key comparison and deduplication logic.

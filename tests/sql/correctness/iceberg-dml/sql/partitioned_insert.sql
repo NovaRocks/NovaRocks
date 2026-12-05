@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,partition
 -- Test Objective:
 -- 1. Validate Iceberg identity-partitioned table accepts multi-row INSERT spanning partitions.
 -- 2. Validate read-back returns the inserted rows.

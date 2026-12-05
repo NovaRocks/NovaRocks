@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=column-naming,self_contained
 -- Test Objective: Keep unaliased UNNEST fields anonymous and accept explicit relation column names for the existing scalar array shape.
 
 -- query 1

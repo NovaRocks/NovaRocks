@@ -11,7 +11,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,retain,cold-restart
 -- This is the retained-Accelerator counterpart to mv_wipe_restart.sql.  The
 -- runner restarts FE without deleting the MV Accelerator family, then reads
 -- the requested lake inventory and the fully-qualified target. An explicit

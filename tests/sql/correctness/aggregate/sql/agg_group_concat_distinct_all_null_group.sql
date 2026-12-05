@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,group_concat,distinct,null
 -- Test Objective:
 -- 1. Validate group_concat DISTINCT+ORDER output when one group has only NULL values.
 -- 2. Prevent regressions where all-NULL groups return empty string instead of NULL.

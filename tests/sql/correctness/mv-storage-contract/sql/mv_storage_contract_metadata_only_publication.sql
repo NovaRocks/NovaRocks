@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,storage_contract,metadata_only,publication
 -- A signed base change filtered out of the view advances the MV watermark
 -- through a new P and retains the existing target data files. The runner checks the exact REST
 -- document graph and counts every target mutation between publications.

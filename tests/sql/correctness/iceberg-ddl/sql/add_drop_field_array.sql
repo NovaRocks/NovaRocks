@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_ddl,struct,array
 -- Test Objective:
 -- 1. Validate ARRAY<STRUCT> element field add/drop via Iceberg `element` notation.
 -- 2. Verify negative paths (drop the element itself, drop non-existent field,

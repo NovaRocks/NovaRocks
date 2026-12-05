@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,projection_filter,row_lineage,delete,partition_evolution
 -- Test Point:
 --   Validate projection MV incremental refresh over Iceberg v3 row-lineage
 --   deletion-vector deletes after partition evolution.

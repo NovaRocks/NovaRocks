@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,inner,duplicate
 -- Test Objective:
 -- 1. Validate duplicate-key multiplicity in INNER JOIN (cartesian per matched key).
 -- 2. Prevent regressions that incorrectly deduplicate join output rows.

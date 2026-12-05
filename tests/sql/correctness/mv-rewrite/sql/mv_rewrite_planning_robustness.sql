@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective (migrated from materialized-view/test_mv_rewrite_bugs1 plus the
 -- portable slices of test_refresh_mv_with_different_dbs and
 -- test_mv_with_multi_partition_columns_basic):

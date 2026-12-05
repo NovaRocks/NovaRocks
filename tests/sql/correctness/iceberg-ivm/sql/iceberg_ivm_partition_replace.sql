@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,ivm,partition_replace
 
 -- query 1
 -- @skip_result_check=true

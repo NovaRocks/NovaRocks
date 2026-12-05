@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=optimizer,join,residual,runtime_filter
 -- With equality first, only matching non-NULL pairs need the checked CAST.
 -- The independent oracles are k=2 when the bad source row cannot match,
 -- a typed error when it matches k=1, and an empty result with an empty side.

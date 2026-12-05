@@ -24,7 +24,7 @@ use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{
     HeldHttpResponse, JoinedHttpResponse, RawResponse, TrinoClient,
 };
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_result_types::RootProfileV1;
@@ -55,6 +55,10 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     ]
 }
 impl Scenario for ClientProgress {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("result_delivery_progress", self.name(), true)
     }

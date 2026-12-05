@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,inner,residual
 -- Test Objective:
 -- 1. Validate INNER JOIN with additional residual predicate in ON clause.
 -- 2. Prevent regressions where residual filters are ignored after key matching.

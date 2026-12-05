@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,null_safe_equal
 -- Test Objective:
 -- 1. Validate null-safe equality (<=>) join semantics across shuffle, broadcast, and bucket hints.
 -- 2. Verify inner, left, right joins with <=> on nullable and non-nullable columns.

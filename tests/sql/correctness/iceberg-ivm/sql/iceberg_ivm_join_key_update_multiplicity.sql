@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,join,multiplicity,key_update
 -- Test Point: Join IMV preserves multiplicity across join-key updates and both-side changes.
 -- Method: Refresh a two-base join MV after one-to-many and many-to-many changes on both bases.
 -- Scope: Iceberg v3 row-lineage, inner equi-join, composite join row key, left/right delta windows.

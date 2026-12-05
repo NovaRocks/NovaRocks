@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,null
 -- Test Objective:
 -- 1. Validate OR predicate behavior when one side depends on IS NULL checks.
 -- 2. Prevent regressions in boolean short-circuit style evaluation for nullable columns.

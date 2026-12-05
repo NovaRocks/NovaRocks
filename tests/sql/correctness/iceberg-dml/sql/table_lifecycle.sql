@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,lifecycle
 -- Test Objective:
 -- 1. Iceberg TRUNCATE TABLE clears rows but keeps the table available for new writes.
 -- 2. Iceberg DROP TABLE removes the table from the catalog.

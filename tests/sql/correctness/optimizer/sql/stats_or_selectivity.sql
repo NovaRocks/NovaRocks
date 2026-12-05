@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,stats,oq12
 -- Test Objective:
 -- Capture OR selectivity so inclusion-exclusion does not collapse to one row.
 DROP TABLE IF EXISTS ${case_db}.oq12_stats_or;

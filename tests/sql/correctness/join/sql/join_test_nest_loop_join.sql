@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,nljoin,non_equi,runtime_filter
 -- Test Objective:
 -- 1. Validate non-equality nested-loop join semantics across broadcast and shuffle paths.
 -- 2. Cover empty-side handling for inner, outer, semi, and anti joins.

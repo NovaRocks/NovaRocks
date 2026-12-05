@@ -35,7 +35,12 @@ pub(crate) const MV_DOCUMENT_OBSERVATION_TAG: &str = "test-capability:mv-documen
 
 pub(crate) fn validate_test_capability_tags(tags: &[String]) -> Result<()> {
     for tag in tags {
-        if tag.starts_with("test-capability:") && tag != MV_DOCUMENT_OBSERVATION_TAG {
+        if !tag.starts_with("test-capability:") {
+            bail!(
+                "ordinary @tags value {tag:?} is not supported; declare test features in suite.toml"
+            );
+        }
+        if tag != MV_DOCUMENT_OBSERVATION_TAG {
             bail!("unknown reserved test capability tag: {tag}");
         }
     }
@@ -112,6 +117,7 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                     | "cancel_query_after_be_log_contains"
                     | "kill_fe_after_be_log_contains"
                     | "kill_be_after_be_log_contains"
+                    | "tags"
             ) && value.trim().is_empty())
             .then(|| (key.trim().to_ascii_lowercase(), String::new()));
         }
@@ -765,6 +771,10 @@ fn parse_meta_with_name_binding(
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .collect();
+                ensure!(
+                    !meta.tags.is_empty(),
+                    "@tags requires a test-capability tag"
+                );
                 validate_test_capability_tags(&meta.tags)?;
             }
             "skip_result_check" => {
@@ -3850,33 +3860,37 @@ mod opt5_directive_tests {
         }
     }
     #[test]
-    fn reserved_test_capability_tags_are_explicit_and_ordinary_tags_keep_their_meaning() {
+    fn reserved_test_capability_tags_are_explicit_and_inherited() {
         let regex = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
         let parsed = parse_meta(
-            &["-- @tags=regression,test-capability:mv-document-observation,package".into()],
+            &["-- @tags=test-capability:mv-document-observation".into()],
             &regex,
         )
         .unwrap();
-        assert_eq!(
-            parsed.tags,
-            vec![
-                "regression",
-                "test-capability:mv-document-observation",
-                "package"
-            ]
-        );
+        assert_eq!(parsed.tags, [MV_DOCUMENT_OBSERVATION_TAG]);
         assert!(parsed.imv_accelerator_wipe_restart.is_none());
-        assert!(parse_meta(&["-- @tags=test-capability:wipe-everything".into()], &regex).is_err());
+        let unknown =
+            parse_meta(&["-- @tags=test-capability:future-observer".into()], &regex).unwrap_err();
         assert!(
-            parse_meta(
-                &["-- @tags=regression,test-capability:future-observer".into()],
-                &regex
-            )
-            .is_err()
+            unknown
+                .to_string()
+                .contains("unknown reserved test capability")
         );
         let merged = merge_meta(&parsed, &QueryMeta::default());
         assert_eq!(merged.tags, parsed.tags);
         assert!(merged.imv_accelerator_wipe_restart.is_none());
+    }
+    #[test]
+    fn reserved_test_capability_tags_reject_ordinary_values() {
+        for values in [
+            "regression",
+            "test-capability:mv-document-observation,package",
+        ] {
+            let error = parse_meta(&[format!("-- @tags={values}")], &meta_re()).unwrap_err();
+            assert!(error.to_string().contains("suite.toml"), "{error:#}");
+        }
+        let error = parse_meta(&["-- @tags=".into()], &meta_re()).unwrap_err();
+        assert!(error.to_string().contains("requires a test-capability tag"));
     }
     #[test]
     fn execution_observation_attempts_parse_and_inherit_explicit_finite_slots() {

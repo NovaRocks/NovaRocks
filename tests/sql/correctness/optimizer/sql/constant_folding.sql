@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,constant_folding
 -- Test Objective:
 -- 1. FoldConstant evaluates constant scalar sub-trees during LogicalNormalize,
 --    so the plan carries literals instead of arithmetic / cast / function nodes.

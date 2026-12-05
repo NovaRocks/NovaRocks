@@ -19,7 +19,7 @@
 
 use super::query_lifecycle;
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     LaunchProfile, QueryLifecycleFailureSite, QueryLifecycleStatementObservation,
@@ -101,6 +101,10 @@ struct ExecutionFailureScene {
     stage: Stage,
 }
 impl Scenario for ExecutionFailureScene {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         super::declarations::for_module(
             "execution_failure_streaming",

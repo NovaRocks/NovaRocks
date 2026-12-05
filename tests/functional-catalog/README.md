@@ -1,0 +1,2268 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# SQL 与 System 功能目录
+
+功能 ID 表示一个可独立选择的行为领域，例如 `limit`。在 [catalog.toml](catalog.toml)
+中给每个 ID 写一行英文描述。相邻领域容易混淆时，用 `boundary` 说明归属。
+只有领域内的行为经常被独立修改，且合并选择带来明显运行成本时，才拆成更细的词条。
+点号用于组织 ID。runner 始终按完整 ID 匹配。
+
+SQL 用例在 `suite.toml` 中继承 `[functional].primary`。用
+`[case_functions.<stem>]` 覆盖主功能或添加次功能。System 场景用
+`Scenario::features()` 声明。每个成员有一个主功能。添加次功能时，成员须有保护
+该领域的独立断言。
+
+使用下面的命令从同一次准备的两个 runner 刷新本页和 SQL suite 表。加上 `--check`
+可检查生成区是否需要更新。
+
+```bash
+python3 tools/ci/functional-catalog-map.py --prepared "$OUT/inputs"
+```
+
+## 按功能查找成员
+
+<!-- functional-catalog-map:start -->
+### `aggregate`
+
+Group formation, aggregate evaluation, and partial-state merging
+
+**SQL primary**
+
+- `sql-case:aggregate/agg_bool_or_grouped`
+- `sql-case:aggregate/agg_collection_string_dict_semantics`
+- `sql-case:aggregate/agg_count_distinct_multi_column`
+- `sql-case:aggregate/agg_count_distinct_single`
+- `sql-case:aggregate/agg_count_if_global`
+- `sql-case:aggregate/agg_count_if_grouped`
+- `sql-case:aggregate/agg_count_if_nullable_composite`
+- `sql-case:aggregate/agg_covar_corr`
+- `sql-case:aggregate/agg_cube_multicast_pipeline_dop`
+- `sql-case:aggregate/agg_empty_input_null_semantics`
+- `sql-case:aggregate/agg_empty_set_node_global_aggregate`
+- `sql-case:aggregate/agg_group_concat_distinct_all_null_group`
+- `sql-case:aggregate/agg_group_concat_distinct_grouped`
+- `sql-case:aggregate/agg_group_concat_empty_separator`
+- `sql-case:aggregate/agg_group_concat_ordered`
+- `sql-case:aggregate/agg_group_concat_ordered_default_separator`
+- `sql-case:aggregate/agg_group_sum_count_avg`
+- `sql-case:aggregate/agg_grouping_sets_v1`
+- `sql-case:aggregate/agg_grouping_sets_v2`
+- `sql-case:aggregate/agg_having_threshold`
+- `sql-case:aggregate/agg_map_agg_extract`
+- `sql-case:aggregate/agg_max_min_by_null_value`
+- `sql-case:aggregate/agg_multi_table_row_counts`
+- `sql-case:aggregate/agg_ndv_empty_null_contract`
+- `sql-case:aggregate/agg_percentile_semantics`
+- `sql-case:aggregate/agg_quantity_discount_ranges`
+- `sql-case:aggregate/agg_region_distribution`
+- `sql-case:aggregate/agg_self_contained_aggregate_checks`
+- `sql-case:aggregate/agg_sketch_bitmap_varbinary_semantics`
+- `sql-case:aggregate/agg_state_typedesc_contract`
+- `sql-case:aggregate/agg_statistic_null_window_semantics`
+- `sql-case:aggregate/agg_sum_distinct`
+- `sql-case:aggregate/agg_test_agg_set_prefetch`
+- `sql-case:aggregate/agg_test_agg_split_two_phase`
+- `sql-case:aggregate/agg_test_agg_with_limit`
+- `sql-case:aggregate/agg_test_agg_with_limit_seq`
+- `sql-case:aggregate/agg_test_always_null_statistic_funcs`
+- `sql-case:aggregate/agg_test_approx_top_k`
+- `sql-case:aggregate/agg_test_approx_top_k_with_null`
+- `sql-case:aggregate/agg_test_array_agg`
+- `sql-case:aggregate/agg_test_avg_over_flow`
+- `sql-case:aggregate/agg_test_bitmap_agg`
+- `sql-case:aggregate/agg_test_bool_or`
+- `sql-case:aggregate/agg_test_bucket_agg`
+- `sql-case:aggregate/agg_test_count_distinct`
+- `sql-case:aggregate/agg_test_count_if`
+- `sql-case:aggregate/agg_test_distinct_agg`
+- `sql-case:aggregate/agg_test_eliminate_agg`
+- `sql-case:aggregate/agg_test_empty_input`
+- `sql-case:aggregate/agg_test_groupby_array`
+- `sql-case:aggregate/agg_test_grouping_set`
+- `sql-case:aggregate/agg_test_hll`
+- `sql-case:aggregate/agg_test_map_agg`
+- `sql-case:aggregate/agg_test_max_min_by_not_filter_nulls_with_nulls`
+- `sql-case:aggregate/agg_test_max_min_by_not_filter_nulls_without_nulls`
+- `sql-case:aggregate/agg_test_meta_scan_agg`
+- `sql-case:aggregate/agg_test_meta_scan_with_renamed_column`
+- `sql-case:aggregate/agg_test_min_max_n`
+- `sql-case:aggregate/agg_test_ndv_with_varbinary_type`
+- `sql-case:aggregate/agg_test_orderby_agg`
+- `sql-case:aggregate/agg_test_percentile_approx`
+- `sql-case:aggregate/agg_test_percentile_approx_weighted`
+- `sql-case:aggregate/agg_test_serialize_key_agg`
+- `sql-case:aggregate/agg_test_statistic`
+- `sql-case:aggregate/agg_test_streaming_agg`
+- `sql-case:aggregate/agg_test_tinyint_agg`
+- `sql-case:aggregate/agg_topk_extrema_misc_semantics`
+- `sql-case:aggregate/agg_variance_stddev`
+- `sql-case:aggregate/aggregate_filter_calls`
+- `sql-case:aggregate/aggregate_filter_two_phase`
+- `sql-case:aggregate/array_agg_json_semantic_schema`
+- `sql-case:aggregate/avg_distinct_partition_union`
+- `sql-case:aggregate/b7a_map_grouping_identity`
+- `sql-case:aggregate/compressed_key`
+- `sql-case:aggregate/compressed_key2`
+- `sql-case:aggregate/distinct_group_by_multi_phase`
+- `sql-case:aggregate/f7_json_exact_distinct`
+- `sql-case:aggregate/f7_json_grouping_identity`
+- `sql-case:aggregate/group_concat_persisted_semantics`
+- `sql-case:aggregate/grouping_sets_original_aggregate_input`
+- `sql-case:aggregate/ordered_aggregate_topn`
+- `sql-case:aggregate/pushdown_topn_to_preagg_result`
+- `sql-case:aggregate/scalar_integer_mutation_domain`
+- `sql-case:aggregate/scalar_integer_persistent_domain`
+- `sql-case:aggregate/temporal_extrema`
+- `sql-case:aggregate/trino_approx_distinct`
+- `sql-case:aggregate/trino_exact_aggregates`
+- `sql-case:aggregate/trino_listagg`
+- `sql-case:aggregate/trino_retired_aggregate_syntax`
+- `sql-case:aggregate/weighted_percentile_cdf_controls`
+- `sql-case:complex-type/complex_any_value`
+- `sql-case:complex-type/complex_group_by`
+- `sql-case:function/map_aggregate_input_schema`
+
+**System primary**
+
+- `system-scenario:query-output/ordered-aggregate-depth64`
+
+### `backend.membership`
+
+Backend registration, placement eligibility, and process replacement
+
+**SQL primary**
+
+- `sql-case:distributed-resilience/be-restart-rejoin`
+
+**System primary**
+
+- `system-scenario:membership/drain-and-replacement`
+- `system-scenario:membership/self-registration`
+- `system-scenario:membership/worker-drain-shutdown`
+- `system-scenario:query-lifecycle/live-backend-partition`
+
+### `catalog.lifecycle`
+
+Catalog attachment, role-local installation, versions, and restart
+
+**System primary**
+
+- `system-scenario:catalog-state/catalog-attachment-restart`
+- `system-scenario:connector/catalog-fe-restart-cache`
+- `system-scenario:connector/catalog-read-write-runtime`
+- `system-scenario:connector/catalog-ready-lifecycle`
+- `system-scenario:connector/catalog-version-drain`
+
+**System secondary**
+
+- `system-scenario:frontend-lifecycle/static-file-disposable-carrier`
+
+### `catalog.listing`
+
+Catalog and schema enumeration, metadata visibility, and inspection
+
+**SQL primary**
+
+- `sql-case:iceberg-ddl/trc7_jdbc_metadata`
+- `sql-case:iceberg-ddl/trc7_jdbc_predicate_order`
+- `sql-case:iceberg-ddl/trino_information_schema_views`
+- `sql-case:materialized-view/mv_inventory_cross_namespace`
+- `sql-case:materialized-view/mv_show_create`
+- `sql-case:materialized-view/mv_show_metadata_shape`
+- `sql-case:materialized-view/system_materialized_views`
+- `sql-case:sql-reject/system_catalog_contract`
+
+**System primary**
+
+- `system-scenario:catalog/mem-1-m07-opendal-listing-boundary`
+- `system-scenario:catalog/mem-1-m07-real-rest-listing`
+- `system-scenario:catalog/mem-1-m07-sdk-listing`
+- `system-scenario:catalog/mem-1-m07-sdk-listing-cancellation`
+
+### `catalog.placement`
+
+Task placement against installed or advertised catalog definitions
+
+**System primary**
+
+- `system-scenario:connector/static-catalog-placement`
+- `system-scenario:frontend-lifecycle/catalog-partial-readiness`
+- `system-scenario:membership/catalog-manifest-pages`
+
+### `catalog.planning`
+
+Connector metadata planning, admission, and scan preparation
+
+**System primary**
+
+- `system-scenario:catalog/provider-read-queued-progress`
+- `system-scenario:uea4/catalog-planning-no-fe-quota`
+- `system-scenario:uea4/catalog-planning-responsibility`
+- `system-scenario:uea4/catalog-planning-smoke`
+
+### `catalog.publication`
+
+Catalog commit outcomes, preparation replay, and visibility
+
+**System primary**
+
+- `system-scenario:catalog-publication/expiry-concurrency`
+- `system-scenario:catalog-publication/late-commit-observation`
+- `system-scenario:catalog-publication/manifest-reprepare`
+- `system-scenario:catalog-publication/stream-deadline`
+- `system-scenario:connector/vended-credential-create-database-post-publish-404`
+- `system-scenario:connector/vended-credential-write-outcome`
+- `system-scenario:connector/vended-credential-write-outcome-post-publish-400`
+- `system-scenario:connector/vended-credential-write-outcome-post-publish-404`
+
+### `catalog.view`
+
+View definition, replacement, resolution, and removal
+
+**SQL primary**
+
+- `sql-case:iceberg-ddl/drop_database_force_needs_view_enumeration`
+- `sql-case:iceberg-ddl/trino_definition_column_names`
+- `sql-case:iceberg-ddl/trino_view_schema_contract`
+- `sql-case:iceberg-rest/iceberg_rest_view_materialized_view_guard`
+- `sql-case:iceberg-rest/iceberg_rest_view_replace`
+- `sql-case:sort/canonical_view_retention`
+
+### `collection.array`
+
+Array construction, indexing, ordering, coercion, and value comparison
+
+**SQL primary**
+
+- `sql-case:complex-type/array_common_coercion`
+- `sql-case:complex-type/array_comparison_null_contract`
+- `sql-case:complex-type/array_generate_temporal_domain`
+- `sql-case:complex-type/array_null_elements`
+- `sql-case:complex-type/array_ordered_logical_null`
+- `sql-case:complex-type/array_sortby_null_order_controls`
+- `sql-case:complex-type/array_varchar_common_coercion`
+- `sql-case:complex-type/complex_array_basic_functions`
+- `sql-case:complex-type/complex_array_slice_concat_distinct`
+- `sql-case:complex-type/complex_array_slice_zero_offset_semantics`
+- `sql-case:complex-type/complex_array_sort_join`
+- `sql-case:complex-type/complex_test_array`
+- `sql-case:complex-type/complex_test_array_contains`
+- `sql-case:complex-type/complex_test_array_distinct`
+- `sql-case:complex-type/complex_test_array_intersect`
+- `sql-case:complex-type/complex_test_array_min_max`
+- `sql-case:complex-type/complex_test_array_remove`
+- `sql-case:complex-type/complex_test_array_sortby`
+- `sql-case:complex-type/complex_test_arrays_overlap`
+- `sql-case:complex-type/complex_test_arrays_zip`
+- `sql-case:function/concat_array_family`
+
+### `collection.lambda`
+
+Lambda binding and evaluation in higher-order collection functions
+
+**SQL primary**
+
+- `sql-case:complex-type/b7c_collection_lambda_contract`
+- `sql-case:complex-type/complex_map_higher_order`
+- `sql-case:complex-type/complex_test_array_filter`
+- `sql-case:complex-type/complex_test_array_map`
+- `sql-case:complex-type/complex_test_array_map_2`
+- `sql-case:complex-type/complex_test_array_sort_lambda`
+
+### `collection.map`
+
+Map construction, lookup, key identity, and entry manipulation
+
+**SQL primary**
+
+- `sql-case:complex-type/b7a_map_ordered_null`
+- `sql-case:complex-type/complex_map_basic_functions`
+- `sql-case:complex-type/complex_map_concat_override`
+- `sql-case:complex-type/complex_map_empty_concat_entries`
+- `sql-case:complex-type/complex_map_entries_semantics`
+- `sql-case:complex-type/complex_map_keys_values_unnest`
+- `sql-case:complex-type/complex_map_subscript_access`
+- `sql-case:complex-type/map_null_values_lookup`
+- `sql-case:function/function_str_to_map`
+
+### `cte`
+
+Common table expression binding, sharing, and consumer execution
+
+**SQL primary**
+
+- `sql-case:cte/cte_in_where_subquery`
+- `sql-case:cte/cte_multi_alias`
+- `sql-case:cte/cte_multicast_branch_withdrawal`
+- `sql-case:cte/cte_multicast_consumer_layouts`
+- `sql-case:cte/cte_multicast_evaluated_once`
+- `sql-case:cte/cte_multicast_retained_self_join`
+- `sql-case:cte/cte_recursive`
+
+**System primary**
+
+- `system-scenario:task-execution/cte-retained-branch-progress`
+- `system-scenario:task-execution/cte-retained-cancel`
+
+### `decimal`
+
+Decimal precision, arithmetic, storage, and overflow behavior
+
+**SQL primary**
+
+- `sql-case:decimal/abs_result_width_contract`
+- `sql-case:decimal/decimal_error_policy_contract`
+- `sql-case:decimal/decimal_largeint_add_sub`
+- `sql-case:decimal/decimal_legacy_mul_effect`
+- `sql-case:decimal/decimal_overflow_promotion_contract`
+- `sql-case:decimal/decimal_type_carrier_boundary`
+- `sql-case:decimal/test_decimal256_aggregate_function`
+- `sql-case:decimal/test_decimal256_arithmetic_overflow`
+- `sql-case:decimal/test_decimal256_cast_operations`
+- `sql-case:decimal/test_decimal256_complex_types`
+- `sql-case:decimal/test_decimal256_partitioned_tables`
+- `sql-case:decimal/test_decimal256_predicate`
+- `sql-case:decimal/test_decimal256_string_functions`
+- `sql-case:decimal/test_decimal256_subquery_cte`
+- `sql-case:decimal/test_decimal256_window_functions`
+- `sql-case:decimal/test_decimal_cast`
+- `sql-case:decimal/test_decimal_overflow`
+- `sql-case:decimal/test_decimal_to_double`
+- `sql-case:decimal/test_read_write_decimal256`
+- `sql-case:decimal/trino_decimal_operators`
+
+### `dictionary`
+
+Dictionary-encoded values and their retention across operators
+
+**SQL primary**
+
+- `sql-case:low-cardinality/aggregate_fastpath`
+- `sql-case:low-cardinality/filter_fastpath`
+- `sql-case:low-cardinality/iceberg_dictionary_output_entry`
+- `sql-case:low-cardinality/null_roundtrip`
+- `sql-case:low-cardinality/observability`
+- `sql-case:low-cardinality/ordinary_view_cutover_oracle`
+- `sql-case:low-cardinality/runtime_filter_value_domain`
+
+### `distributed-writer`
+
+Writer placement, partition routing, batching, and result delivery
+
+**SQL primary**
+
+- `sql-case:iceberg-dml/writer_large_prepared_set`
+- `sql-case:iceberg-dml/writer_open_partition_limit`
+- `sql-case:iceberg-rest/pir8_iceberg_write_sink_shape`
+- `sql-case:iceberg-rest/writer_hot_partition`
+- `sql-case:iceberg-rest/writer_partition_affinity`
+- `sql-case:iceberg-rest/writer_target_size`
+
+**System primary**
+
+- `system-scenario:connector/distributed-writer-concurrent-progress`
+- `system-scenario:connector/distributed-writer-dataflow`
+- `system-scenario:connector/distributed-writer-faults`
+- `system-scenario:connector/distributed-writer-row-level`
+- `system-scenario:connector/distributed-writer-row-level-small-slots`
+
+**System secondary**
+
+- `system-scenario:connector/managed-output-storage-conformance`
+
+### `exchange.flow`
+
+Exchange flow control, backpressure, and progress
+
+**System primary**
+
+- `system-scenario:exchange/bounded-backpressure`
+- `system-scenario:exchange/control-liveness`
+- `system-scenario:exchange/long-wait-without-idle-failure`
+
+### `exchange.gather`
+
+Gather exchange delivery from many senders to one receiver
+
+This entry covers delivery through the gather stage and its use in a distributed query.
+
+**System secondary**
+
+- `system-scenario:query-lifecycle/distributed-limit-stages`
+
+### `exchange.layout`
+
+Exchange distribution requirements and payload layout preservation
+
+**SQL primary**
+
+- `sql-case:complex-type/schema_free_exchange_count_only`
+- `sql-case:complex-type/schema_free_exchange_depth64_list`
+- `sql-case:complex-type/schema_free_exchange_depth64_map`
+- `sql-case:complex-type/schema_free_exchange_depth64_map_aggregate`
+- `sql-case:complex-type/schema_free_exchange_depth64_struct`
+- `sql-case:complex-type/schema_free_exchange_dictionary_values`
+
+### `exchange.lifecycle`
+
+Exchange identity, route replay, and independently closing delivery edges
+
+**System primary**
+
+- `system-scenario:exchange/cross-query-probe-build`
+- `system-scenario:exchange/grant-subscription-rebuild`
+- `system-scenario:exchange/unit-replay`
+- `system-scenario:task-execution/multicast-normal-close-keeps-sibling`
+- `system-scenario:task-execution/same-edge-normal-close-keeps-sibling`
+
+### `filter`
+
+Predicate evaluation, coercion, and SQL three-valued filtering
+
+**SQL primary**
+
+- `sql-case:complex-type/complex_binary_comparison`
+- `sql-case:complex-type/complex_in_predicate`
+- `sql-case:filter/filter_basic_comparison`
+- `sql-case:filter/filter_binary_pred_child_type_coercion`
+- `sql-case:filter/filter_boolean_truth_tests`
+- `sql-case:filter/filter_case_when_simplify`
+- `sql-case:filter/filter_customer_dates_metrics`
+- `sql-case:filter/filter_decimal_binary_pred_mixed_precision`
+- `sql-case:filter/filter_flat_in_membership`
+- `sql-case:filter/filter_in_between_like`
+- `sql-case:filter/filter_is_not_null_and_range`
+- `sql-case:filter/filter_mixed_float_int_comparison`
+- `sql-case:filter/filter_multiple_subqueries`
+- `sql-case:filter/filter_null_or_predicate`
+- `sql-case:filter/filter_nullable_three_valued_logic`
+- `sql-case:filter/filter_region_group_by_threshold`
+- `sql-case:filter/test_clone_expr`
+- `sql-case:filter/test_scan_predicate_expr_reuse`
+
+### `frontend.lifecycle`
+
+Frontend start, drain, shutdown, and in-flight control
+
+**System primary**
+
+- `system-scenario:frontend-lifecycle/blue-green-session-cutover`
+- `system-scenario:frontend-lifecycle/forced-drain`
+- `system-scenario:frontend-lifecycle/graceful-drain`
+- `system-scenario:frontend-lifecycle/management-response-drain`
+- `system-scenario:query-lifecycle/fe-crash`
+- `system-scenario:query-lifecycle/fe-terminal-retained-crash`
+- `system-scenario:trino-protocol/drain`
+
+### `iceberg.ddl`
+
+Iceberg namespace and table definition and property management
+
+**SQL primary**
+
+- `sql-case:iceberg-ddl/alter_column_comment`
+- `sql-case:iceberg-ddl/alter_table_comment`
+- `sql-case:iceberg-ddl/b7a_iceberg_row_schema`
+- `sql-case:iceberg-ddl/catalog_complex_type`
+- `sql-case:iceberg-ddl/catalog_time_type`
+- `sql-case:iceberg-ddl/create_table_like`
+- `sql-case:iceberg-ddl/full_metadata_depth64_hadoop`
+- `sql-case:iceberg-ddl/pkfk_property`
+- `sql-case:iceberg-ddl/table_properties_combined_reject`
+- `sql-case:iceberg-ddl/table_properties_reject_document_prefix`
+- `sql-case:iceberg-ddl/table_properties_reject_reserved`
+- `sql-case:iceberg-ddl/table_properties_set_unset`
+- `sql-case:iceberg-ddl/table_properties_unset_if_exists`
+- `sql-case:iceberg-ddl/trc6c_temporal_storage`
+- `sql-case:iceberg-ddl/trino_reject_provider_contract`
+- `sql-case:iceberg-dml/create_database`
+- `sql-case:iceberg-rest/iceberg_rest_namespace_ddl`
+- `sql-case:iceberg-rest/iceberg_rest_table_ddl`
+
+### `iceberg.defaults`
+
+Iceberg column defaults and their application to existing and new rows
+
+**SQL primary**
+
+- `sql-case:iceberg-ddl/default_boolean`
+- `sql-case:iceberg-ddl/default_complex`
+- `sql-case:iceberg-ddl/default_date`
+- `sql-case:iceberg-ddl/default_decimal`
+- `sql-case:iceberg-ddl/default_json`
+- `sql-case:iceberg-ddl/default_json_strict_validation`
+- `sql-case:iceberg-ddl/default_numeric`
+- `sql-case:iceberg-ddl/default_string`
+- `sql-case:iceberg-ddl/default_varbinary`
+- `sql-case:iceberg-ddl/v3_default_add_column_existing_data`
+- `sql-case:iceberg-ddl/v3_default_alter_v2_rejected`
+- `sql-case:iceberg-ddl/v3_default_bounded_character`
+- `sql-case:iceberg-ddl/v3_default_complex_type_rejected`
+- `sql-case:iceberg-ddl/v3_default_create_table`
+- `sql-case:iceberg-ddl/v3_default_decimal_scale_mismatch`
+- `sql-case:iceberg-ddl/v3_default_insert_select`
+- `sql-case:iceberg-ddl/v3_default_null_on_v2`
+- `sql-case:iceberg-ddl/v3_default_positional_count_mismatch`
+- `sql-case:iceberg-ddl/v3_default_primitive_types`
+- `sql-case:iceberg-ddl/v3_default_v2_rejected`
+- `sql-case:iceberg-rest/iceberg_rest_v3_default_columns`
+
+### `iceberg.delete`
+
+Iceberg delete planning, applicability, and row removal
+
+Applying already-published delete records during scans belongs to iceberg.delete-read.
+
+**SQL primary**
+
+- `sql-case:iceberg-dml/datetime_microsecond_precision_delete`
+- `sql-case:iceberg-dml/delete_complex_where`
+- `sql-case:iceberg-dml/delete_data_file_rows_span_chunks`
+- `sql-case:iceberg-dml/delete_in_list`
+- `sql-case:iceberg-dml/delete_is_null`
+- `sql-case:iceberg-dml/delete_no_match`
+- `sql-case:iceberg-dml/delete_non_key_col`
+- `sql-case:iceberg-dml/dv_delete_distributed`
+- `sql-case:iceberg-dml/equality_delete_schema_evolution`
+- `sql-case:iceberg-dml/partition_evolution_delete`
+- `sql-case:iceberg-dml/partition_evolution_v3_delete`
+- `sql-case:iceberg-dml/rwm18_delete_without_where`
+- `sql-case:iceberg-dml/rwm18_explain_delete`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_existing_deletes`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_identity`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_null_partition`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_partition_evolution`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_row_level_fallback`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_transforms`
+- `sql-case:iceberg-dml/rwm18_read_absorption`
+- `sql-case:iceberg-dml/sqlx2_delete_unsupported_predicate_rejected`
+- `sql-case:iceberg-rest/iceberg_rest_distributed_delete`
+
+### `iceberg.delete-read`
+
+Application of Iceberg delete records to reads across formats and snapshots
+
+**System primary**
+
+- `system-scenario:connector/iceberg-delete-applicability`
+- `system-scenario:connector/iceberg-delete-warm-concurrent`
+
+### `iceberg.dml`
+
+Iceberg insert, update, merge, and write-side value adaptation
+
+**SQL primary**
+
+- `sql-case:iceberg-compatibility/connector_data_mutation_add_files`
+- `sql-case:iceberg-compatibility/connector_data_mutation_add_files_hadoop`
+- `sql-case:iceberg-compatibility/connector_data_mutation_add_files_nested`
+- `sql-case:iceberg-ddl/truncate`
+- `sql-case:iceberg-dml/create_insert_select`
+- `sql-case:iceberg-dml/ctas`
+- `sql-case:iceberg-dml/date_datetime_insert_select`
+- `sql-case:iceberg-dml/datetime_insert_values`
+- `sql-case:iceberg-dml/datetime_invalid_literal_sanitize_insert_select`
+- `sql-case:iceberg-dml/datetime_timezone_normalization_insert_select`
+- `sql-case:iceberg-dml/decimal_insert_select`
+- `sql-case:iceberg-dml/decimal_overflow_to_null_insert_select`
+- `sql-case:iceberg-dml/decimal_rounding_insert_select`
+- `sql-case:iceberg-dml/deep_nested_mor`
+- `sql-case:iceberg-dml/insert_delete_select`
+- `sql-case:iceberg-dml/insert_exact_numeric_input`
+- `sql-case:iceberg-dml/insert_implicit_varchar_varbinary_rejected`
+- `sql-case:iceberg-dml/insert_values_select_repeated`
+- `sql-case:iceberg-dml/int_insert_cast`
+- `sql-case:iceberg-dml/merge_insert_row_id_unique`
+- `sql-case:iceberg-dml/merge_into_matched_delete`
+- `sql-case:iceberg-dml/merge_into_matched_delete_insert`
+- `sql-case:iceberg-dml/merge_into_mor`
+- `sql-case:iceberg-dml/merge_into_upsert_delete`
+- `sql-case:iceberg-dml/merge_multiple_matches`
+- `sql-case:iceberg-dml/mor_lineage_sequence_inheritance`
+- `sql-case:iceberg-dml/none_write_mode`
+- `sql-case:iceberg-dml/null_insert_select`
+- `sql-case:iceberg-dml/partitioned_insert`
+- `sql-case:iceberg-dml/rwm12_empty_row_mutations`
+- `sql-case:iceberg-dml/sqlx2_mor_update_from_duplicate_source_rejected`
+- `sql-case:iceberg-dml/sqlx2_update_from_source`
+- `sql-case:iceberg-dml/struct_named_metadata_value`
+- `sql-case:iceberg-dml/table_lifecycle`
+- `sql-case:iceberg-dml/trc6c_temporal_map_assignment`
+- `sql-case:iceberg-dml/update_assignment_conversion`
+- `sql-case:iceberg-dml/update_mor`
+- `sql-case:iceberg-dml/update_multi_file`
+- `sql-case:iceberg-dml/v3_lineage_without_property`
+- `sql-case:iceberg-dml/variant_insert`
+- `sql-case:iceberg-dml/variant_mutations`
+- `sql-case:iceberg-dml/write_adaptation_types`
+- `sql-case:iceberg-rest/iceberg_rest_ctas_many_files`
+- `sql-case:iceberg-rest/iceberg_rest_distributed_insert_append`
+- `sql-case:iceberg-rest/iceberg_rest_insert_select`
+- `sql-case:iceberg-rest/iceberg_rest_standard_ctas`
+- `sql-case:iceberg-rest/iceberg_rest_update_merge`
+- `sql-case:iceberg-rest/timestamp_ns_roundtrip`
+- `sql-case:iceberg-rest/trc6c_temporal_ctas`
+- `sql-case:iceberg-rest/trino_prepared_write`
+- `sql-case:sql-reject/insert_overwrite_retired`
+- `sql-case:sql-reject/sqlp5_dml_capability`
+
+**System secondary**
+
+- `system-scenario:connector/distributed-writer-row-level`
+- `system-scenario:connector/distributed-writer-row-level-small-slots`
+
+### `iceberg.interop`
+
+Iceberg metadata and data compatibility across engines
+
+**SQL primary**
+
+- `sql-case:iceberg-compatibility/java_timestamptz_write_adaptation`
+- `sql-case:iceberg-compatibility/java_uuid_write_rejected`
+- `sql-case:iceberg-compatibility/java_variant_bounds_hint`
+- `sql-case:iceberg-compatibility/java_variant_dv_delete`
+- `sql-case:iceberg-compatibility/java_variant_nested_projection`
+- `sql-case:iceberg-compatibility/java_variant_shredded_read`
+- `sql-case:iceberg-compatibility/java_variant_timestamp_render`
+- `sql-case:iceberg-compatibility/java_variant_unshredded_read`
+- `sql-case:iceberg-compatibility/java_variant_write_rejected`
+- `sql-case:iceberg-compatibility/novarocks_affine_write_read_by_spark`
+- `sql-case:iceberg-compatibility/novarocks_mor_lineage_spark_read`
+- `sql-case:iceberg-compatibility/novarocks_rest_minio_v2_position_delete_read_by_spark`
+- `sql-case:iceberg-compatibility/rwm16_append_manifests_read_by_spark`
+- `sql-case:iceberg-compatibility/rwm16_row_delta_manifests_read_by_spark`
+- `sql-case:iceberg-compatibility/rwm18_metadata_delete_read_by_spark`
+- `sql-case:iceberg-compatibility/spark_fixed_width_writes`
+- `sql-case:iceberg-compatibility/spark_multi_dv_puffin_novarocks_dml`
+- `sql-case:iceberg-compatibility/spark_rest_delete_applicability`
+- `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
+- `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
+- `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
+- `sql-case:iceberg-compatibility/spark_rest_minio_composite_scan_units`
+- `sql-case:iceberg-compatibility/spark_rest_minio_row_group_scan_units`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_metadata_tables`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_partition_evolution`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_partition_read`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_primitive_types`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_read`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_refs_time_travel`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_row_level_delete`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_schema_evolution`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_schema_readd`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_timestamp_ns`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_update_merge`
+- `sql-case:iceberg-compatibility/spark_v2_upgrade_first_novarocks_write`
+- `sql-case:iceberg-compatibility/spark_v2_upgrade_lineage_mor`
+- `sql-case:iceberg-compatibility/trc6c_temporal_add_files_range`
+- `sql-case:iceberg-compatibility/writer_wide_page`
+- `sql-case:iceberg-hms/iceberg_hms_read_only_compatibility`
+
+### `iceberg.metadata`
+
+Iceberg metadata projections and snapshot or manifest inspection
+
+**SQL primary**
+
+- `sql-case:iceberg/iceberg_metadata_entries`
+- `sql-case:iceberg/iceberg_metadata_files`
+- `sql-case:iceberg/iceberg_metadata_history`
+- `sql-case:iceberg/iceberg_metadata_manifests`
+- `sql-case:iceberg/iceberg_metadata_partitions`
+- `sql-case:iceberg/iceberg_metadata_refs`
+- `sql-case:iceberg/iceberg_metadata_snapshots`
+- `sql-case:iceberg/iceberg_snapshot_summary_totals`
+- `sql-case:iceberg/novarocks_full_metadata_depth64`
+- `sql-case:iceberg/novarocks_history_future_partition_source`
+
+### `iceberg.partitioning`
+
+Iceberg partition specs and evolution of partition transforms
+
+**SQL primary**
+
+- `sql-case:iceberg-ddl/partition_evolution_basic`
+- `sql-case:iceberg-ddl/partition_evolution_replace`
+- `sql-case:iceberg-ddl/partition_evolution_unsupported`
+
+### `iceberg.pruning`
+
+Iceberg file, manifest, and partition elimination during scans
+
+**SQL primary**
+
+- `sql-case:iceberg/iceberg_min_max_opt`
+- `sql-case:iceberg/iceberg_scan_pruning_correctness`
+- `sql-case:iceberg/runtime_file_pruning`
+
+**System primary**
+
+- `system-scenario:connector/iceberg-manifest-pruning`
+- `system-scenario:connector/predicate-page-index-pruning`
+- `system-scenario:connector/static-page-index-defaults`
+
+### `iceberg.publication`
+
+Iceberg commit validation, conflict handling, and snapshot publication
+
+**SQL primary**
+
+- `sql-case:iceberg-ddl/hadoop_atomic_create_fencing`
+- `sql-case:lake-publication/iru5_append_reprepare`
+- `sql-case:lake-publication/iru5_read_dependency_conflict`
+- `sql-case:lake-publication/rwm12_dangling_dv`
+- `sql-case:lake-publication/rwm12_disjoint_partitions`
+- `sql-case:lake-publication/rwm12_format_upgrade`
+- `sql-case:lake-publication/rwm12_month_transform`
+- `sql-case:lake-publication/rwm12_retries_exhausted`
+- `sql-case:lake-publication/rwm12_rewrite_removes_target`
+- `sql-case:lake-publication/rwm12_rollback_start`
+- `sql-case:lake-publication/rwm12_serializable_append`
+- `sql-case:lake-publication/rwm12_snapshot_append`
+- `sql-case:lake-publication/rwm12_update_replaced_file`
+- `sql-case:lake-publication/rwm12_update_vs_delete`
+- `sql-case:lake-publication/rwm12_v2_delete_same_row`
+- `sql-case:lake-publication/rwm12_v3_delete_same_file`
+- `sql-case:lake-publication/rwm17a_ctas_contracts`
+- `sql-case:lake-publication/rwm17a_ctas_publication_failures`
+- `sql-case:lake-publication/rwm17a_insert_concurrency`
+- `sql-case:lake-publication/rwm17b_optimize_add_column`
+- `sql-case:lake-publication/rwm17b_optimize_competing_rewrite`
+- `sql-case:lake-publication/rwm17b_optimize_contention`
+- `sql-case:lake-publication/rwm17b_optimize_default_spec_change`
+- `sql-case:lake-publication/rwm17b_optimize_disjoint_append`
+- `sql-case:lake-publication/rwm17b_optimize_expired_start`
+- `sql-case:lake-publication/rwm17b_optimize_position_delete`
+- `sql-case:lake-publication/rwm17b_truncate_append`
+- `sql-case:lake-publication/rwm17b_truncate_commit_unknown`
+- `sql-case:lake-publication/rwm17b_truncate_concurrent_delete`
+- `sql-case:lake-publication/rwm17b_truncate_contention`
+- `sql-case:lake-publication/rwm18_metadata_delete_append`
+- `sql-case:lake-publication/rwm18_metadata_delete_concurrent_delete`
+- `sql-case:lake-publication/rwm18_metadata_delete_evolution_conflict`
+- `sql-case:lake-publication/standard_rest_ctas`
+
+### `iceberg.read`
+
+Iceberg scan results, lineage, and data decoding
+
+**SQL primary**
+
+- `sql-case:iceberg-compatibility/iceberg_read_block_output_policy`
+- `sql-case:iceberg-dml/group_by_aggregate`
+- `sql-case:iceberg-dml/trc6c_temporal_pruning`
+- `sql-case:iceberg-dml/two_part_name_select`
+- `sql-case:iceberg-dml/variant_get`
+- `sql-case:iceberg-dml/variant_relational_keys`
+- `sql-case:iceberg-rest/iceberg_rest_cardinality`
+- `sql-case:iceberg/iceberg_in_list_predicate`
+- `sql-case:iceberg/iceberg_read_semantics_equality_partition`
+- `sql-case:iceberg/iceberg_read_semantics_row_lineage_evolution`
+- `sql-case:iceberg/iceberg_v3_row_lineage_uniqueness`
+
+**System primary**
+
+- `system-scenario:connector/iceberg-short-range-concurrent`
+- `system-scenario:connector/iceberg-typed-read-data`
+- `system-scenario:uea4/iceberg-range-functional`
+
+### `iceberg.refs`
+
+Iceberg branches, tags, and historical snapshot resolution
+
+**SQL primary**
+
+- `sql-case:iceberg-dml/branch_write`
+- `sql-case:iceberg-dml/update_branch_sequence`
+- `sql-case:iceberg-rest/iceberg_rest_branch_tag_ddl`
+- `sql-case:iceberg-rest/iceberg_rest_time_travel`
+- `sql-case:iceberg-rest/time_travel_unreferenced_snapshot_schema`
+- `sql-case:iceberg/iceberg_branch_tag_ddl`
+- `sql-case:iceberg/iceberg_time_travel_select`
+- `sql-case:iceberg/iceberg_v3_branch_row_lineage`
+
+### `iceberg.rest`
+
+Iceberg REST catalog integration and request behavior
+
+**System primary**
+
+- `system-scenario:connector/role-local-rest-identity`
+- `system-scenario:connector/vended-credential-late-close`
+- `system-scenario:connector/vended-credential-read-write`
+- `system-scenario:connector/vended-credential-refresh`
+- `system-scenario:connector/vended-credential-targeted-deadline`
+- `system-scenario:connector/vended-credential-unreachable`
+
+**System secondary**
+
+- `system-scenario:connector/vended-credential-write-outcome`
+- `system-scenario:rpc-trust/vended-credential-transport-parity`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem`
+
+### `iceberg.schema`
+
+Iceberg field evolution, stable identity, and supported type changes
+
+**SQL primary**
+
+- `sql-case:iceberg-ddl/add_column_count_star`
+- `sql-case:iceberg-ddl/add_drop_field_array`
+- `sql-case:iceberg-ddl/add_drop_field_struct`
+- `sql-case:iceberg-ddl/drop_add_same_name_field`
+- `sql-case:iceberg-ddl/drop_last_field`
+- `sql-case:iceberg-ddl/schema_evolution_array_map_widen`
+- `sql-case:iceberg-ddl/schema_evolution_date_to_timestamp_widen`
+- `sql-case:iceberg-ddl/schema_evolution_decimal_widen`
+- `sql-case:iceberg-ddl/schema_evolution_local`
+- `sql-case:iceberg-ddl/schema_evolution_nested`
+- `sql-case:iceberg-ddl/schema_evolution_nullability`
+- `sql-case:iceberg-ddl/schema_evolution_reorder`
+- `sql-case:iceberg-ddl/schema_evolution_s3`
+- `sql-case:iceberg-ddl/schema_evolution_widen_reject`
+- `sql-case:iceberg-rest/iceberg_rest_schema_evolution`
+
+### `join`
+
+Join matching, multiplicity, null semantics, and outer row preservation
+
+**SQL primary**
+
+- `sql-case:join/b7e_composite_predicate_routes`
+- `sql-case:join/composite_mark_relation`
+- `sql-case:join/f7_json_join_keys`
+- `sql-case:join/join_alias_scope`
+- `sql-case:join/join_apply_to_join`
+- `sql-case:join/join_array_not_in_element_null`
+- `sql-case:join/join_array_type`
+- `sql-case:join/join_b3_composite_naa_scope_and_eligibility`
+- `sql-case:join/join_bucket_shuffle_right_outer_equivalence`
+- `sql-case:join/join_composite_in_unknown`
+- `sql-case:join/join_cross_join_small`
+- `sql-case:join/join_direct_mapping`
+- `sql-case:join/join_duplicate_key_multiplicity`
+- `sql-case:join/join_eliminate_with_constant`
+- `sql-case:join/join_exists_subquery_semantics`
+- `sql-case:join/join_fixed_size`
+- `sql-case:join/join_fixed_size_string`
+- `sql-case:join/join_force_partition_hash`
+- `sql-case:join/join_full_outer_null_fill`
+- `sql-case:join/join_full_outer_with_using`
+- `sql-case:join/join_inner_basic`
+- `sql-case:join/join_inner_with_residual_predicate`
+- `sql-case:join/join_interleaving`
+- `sql-case:join/join_large_in_predicate`
+- `sql-case:join/join_lazy_materialize`
+- `sql-case:join/join_left_anti_basic`
+- `sql-case:join/join_left_outer_null_fill`
+- `sql-case:join/join_left_outer_residual_nullable`
+- `sql-case:join/join_left_semi_basic`
+- `sql-case:join/join_linear_chained`
+- `sql-case:join/join_m1_selection_residual_semantics`
+- `sql-case:join/join_m1_semi_anti_null_slots`
+- `sql-case:join/join_map_type`
+- `sql-case:join/join_multi_key_null_semantics`
+- `sql-case:join/join_non_finite_float_key_null_semantics`
+- `sql-case:join/join_not_exists_subquery_semantics`
+- `sql-case:join/join_not_in_correlated_conjunct_null_aware`
+- `sql-case:join/join_not_in_with_null`
+- `sql-case:join/join_not_in_without_null`
+- `sql-case:join/join_null_aware_anti`
+- `sql-case:join/join_null_key_inner_no_match`
+- `sql-case:join/join_null_key_left_outer`
+- `sql-case:join/join_null_safe_equal`
+- `sql-case:join/join_null_safe_equal_match`
+- `sql-case:join/join_one_key`
+- `sql-case:join/join_partition`
+- `sql-case:join/join_partition_hash`
+- `sql-case:join/join_predicate_expr_reuse`
+- `sql-case:join/join_predicate_move_around`
+- `sql-case:join/join_pruned_right_outer_bucket_shuffle`
+- `sql-case:join/join_range_direct_mapping`
+- `sql-case:join/join_reorder_no_op_invocations`
+- `sql-case:join/join_retained_reverse_shared_ctes`
+- `sql-case:join/join_right_anti_basic`
+- `sql-case:join/join_right_outer_null_fill`
+- `sql-case:join/join_right_outer_runtime_empty_build`
+- `sql-case:join/join_right_semi_basic`
+- `sql-case:join/join_right_semi_residual_predicate`
+- `sql-case:join/join_self_join_hash`
+- `sql-case:join/join_self_join_nljoin`
+- `sql-case:join/join_skew`
+- `sql-case:join/join_skew_v2`
+- `sql-case:join/join_struct_type`
+- `sql-case:join/join_test_nest_loop_join`
+- `sql-case:join/join_three_table_chain`
+- `sql-case:join/join_using_comprehensive`
+- `sql-case:join/join_with_exception`
+- `sql-case:join/join_with_other_predicate`
+- `sql-case:join/join_with_using`
+- `sql-case:join/push_topn_through_outer_join_result`
+- `sql-case:join/temporal_zoned_shuffle`
+
+### `json`
+
+JSON value identity, field and path access, and SQL conversion semantics
+
+**SQL primary**
+
+- `sql-case:complex-type/f7_json_relations`
+- `sql-case:complex-type/json_list_semantic_schema`
+- `sql-case:complex-type/json_path_array_lambda`
+- `sql-case:function/json_path_scalar`
+- `sql-case:sql-reject/json_path_analyze_error`
+
+**System primary**
+
+- `system-scenario:query-lifecycle/json-membership-cancel`
+- `system-scenario:query-lifecycle/json-membership-capacity`
+- `system-scenario:query-lifecycle/json-membership-full-eos`
+- `system-scenario:query-lifecycle/json-relational-keys`
+
+### `limit`
+
+LIMIT and OFFSET row counts, including distributed execution stages
+
+Ordered Top-N selection belongs to sort; its optimizer rewrites belong to optimizer.topn.
+
+**SQL primary**
+
+- `sql-case:limit/limit_global_distributed`
+- `sql-case:limit/limit_offset_basic`
+
+**SQL secondary**
+
+- `sql-case:cte/cte_multicast_branch_withdrawal`
+
+**System primary**
+
+- `system-scenario:query-lifecycle/distributed-limit-stages`
+- `system-scenario:query-lifecycle/limit-zero-unknown-sender`
+
+### `mv.admission`
+
+Materialized view definition eligibility and explicit capability rejection
+
+**SQL primary**
+
+- `sql-case:iceberg-ivm/iceberg_backed_mv_pk_invalid`
+- `sql-case:iceberg-ivm/iceberg_ivm_hadoop_catalog_refuses_managed_mv`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_reject_unsupported`
+- `sql-case:iceberg-ivm/iceberg_ivm_rejects_non_v3_base`
+- `sql-case:iceberg-ivm/iceberg_ivm_source_v2_admission`
+- `sql-case:iceberg-ivm/iceberg_ivm_union_shape_rejects_unsupported`
+- `sql-case:iceberg-ivm/trino_mv_aggregate_admission`
+- `sql-case:iceberg-rest/iceberg_rest_mv_ddl_errors`
+- `sql-case:iceberg-rest/iceberg_rest_mv_storage_capability_required`
+- `sql-case:materialized-view/b8a_mv_definition_effects`
+- `sql-case:materialized-view/reject_starrocks_storage_engine`
+
+### `mv.aggregate`
+
+Incremental aggregate state, repair, and refresh continuation
+
+**System primary**
+
+- `system-scenario:mv/aggregate-reset-cold-continuation`
+- `system-scenario:mv/private-aggregate-conformance/bigint-avg`
+- `system-scenario:mv/private-aggregate-conformance/empty-repair-scope`
+- `system-scenario:mv/private-aggregate-conformance/floating-extrema-refusal`
+- `system-scenario:mv/private-aggregate-conformance/hll-default`
+- `system-scenario:mv/private-aggregate-conformance/hll-explicit`
+- `system-scenario:mv/private-aggregate-conformance/hll-explicit-p14`
+- `system-scenario:mv/private-aggregate-conformance/integral-extrema`
+- `system-scenario:mv/private-aggregate-conformance/join-empty-repair-scope`
+- `system-scenario:mv/private-aggregate-conformance/present-repair-scope`
+
+### `mv.lifecycle`
+
+Materialized view creation, discovery, administration, and dependency lifecycle
+
+**SQL primary**
+
+- `sql-case:iceberg-ivm/iceberg_backed_mv_basic_lifecycle`
+- `sql-case:iceberg-ivm/iceberg_ivm_drop_base_with_mv`
+- `sql-case:iceberg-ivm/iceberg_ivm_mv_dependency_graph`
+- `sql-case:lnp-3d-mv-accelerator/mv_catalog_discovery_isolation`
+- `sql-case:lnp-3d-mv-accelerator/mv_catalog_isolation`
+- `sql-case:materialized-view/lake_native_mv_smoke`
+- `sql-case:materialized-view/materialized_view_states_contract`
+- `sql-case:materialized-view/mv_lifecycle_edges`
+- `sql-case:materialized-view/mv_public_view_lifecycle`
+- `sql-case:materialized-view/mv_retired_management_calls`
+- `sql-case:materialized-view/mv_view_non_current_read_rejected`
+
+**System primary**
+
+- `system-scenario:catalog-state/drop-blocked-by-mv`
+- `system-scenario:mv/base-identity-replacement`
+
+### `mv.publication`
+
+Materialized view visibility, publication conflicts, and verification
+
+**SQL primary**
+
+- `sql-case:iceberg-compatibility/spark_mv_pending_external_maintenance`
+- `sql-case:iceberg-ivm/iceberg_ivm_empty_delta_metadata_only`
+- `sql-case:iceberg-ivm/iceberg_ivm_refresh_policy_metadata`
+- `sql-case:iceberg-mv-apply/iceberg_mv_delete_verification_insufficient`
+- `sql-case:iceberg-mv-apply/iceberg_mv_target_enumeration_incomplete`
+- `sql-case:lnp-3d-mv-accelerator/mv_atomic_repartition`
+- `sql-case:lnp-3d-mv-accelerator/mv_known_committed_crash`
+- `sql-case:mv-publication-v11/mv_publication_v11_external_held`
+- `sql-case:mv-publication-v11/mv_publication_v11_full_refresh_retry`
+- `sql-case:mv-publication-v11/mv_publication_v11_incremental_external_held`
+- `sql-case:mv-publication-v11/mv_publication_v11_incremental_storage_moved`
+- `sql-case:mv-publication-v11/mv_publication_v11_metadata_only_external_held`
+- `sql-case:mv-publication-v11/mv_publication_v11_repartition_external_held`
+- `sql-case:mv-publication-v11/mv_publication_v11_service_occ_conflict`
+- `sql-case:mv-storage-contract/mv_storage_contract_external_cleanup`
+- `sql-case:mv-storage-contract/mv_storage_contract_frozen_external_main`
+- `sql-case:mv-storage-contract/mv_storage_contract_metadata_only_publication`
+- `sql-case:mv-storage-contract/mv_storage_contract_postcommit_projection_failure`
+- `sql-case:mv-storage-contract/mv_storage_contract_shared_document_revisions`
+- `sql-case:mv-storage-physical-occ/mv_storage_contract_physical_occ_conflict`
+
+**System primary**
+
+- `system-scenario:mv/current-dependency-recheck`
+- `system-scenario:mv/first-refresh-staging`
+
+### `mv.recovery`
+
+Materialized view reconstruction and recovery after interrupted or lost state
+
+**SQL primary**
+
+- `sql-case:lnp-3a-mv-rebuild/mv_lake_wipe_rebuild`
+- `sql-case:lnp-3d-mv-accelerator/mv_retain_restart`
+- `sql-case:lnp-3d-mv-accelerator/mv_runtime_forget_and_fifo`
+- `sql-case:lnp-3d-mv-accelerator/mv_wipe_restart`
+- `sql-case:mv-storage-contract/mv_definition_recovery`
+- `sql-case:mv-storage-contract/mv_storage_contract_late_discovery`
+- `sql-case:mv-storage-contract/mv_storage_contract_refresh_commit_unknown`
+
+**System primary**
+
+- `system-scenario:mv/content-deployment-budget`
+- `system-scenario:mv/content-pending-slot-change`
+- `system-scenario:mv/content-strict-recovery-restart`
+- `system-scenario:mv/content-unknown-pending-release`
+- `system-scenario:mv/lake-publication-restart-rebuild`
+- `system-scenario:mv/name-grace-restart`
+- `system-scenario:mv/staged-published-recovery`
+- `system-scenario:mv/state-store-restart`
+
+### `mv.refresh`
+
+Materialized view refresh strategies and incremental result maintenance
+
+**SQL primary**
+
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_mv_refresh`
+- `sql-case:iceberg-ivm/iceberg_backed_mv_aggregate_avg_min_max`
+- `sql-case:iceberg-ivm/iceberg_backed_mv_merge_mor`
+- `sql-case:iceberg-ivm/iceberg_backed_mv_projection_filter`
+- `sql-case:iceberg-ivm/iceberg_backed_mv_projection_hidden_pk_delete`
+- `sql-case:iceberg-ivm/iceberg_backed_mv_projection_partition_evolution_delete`
+- `sql-case:iceberg-ivm/iceberg_backed_mv_refresh_strategy`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_add_unrelated_column`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_drop_add_same_name`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_drop_referenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_drop_unreferenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_rename_referenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_rename_unreferenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_reorder_columns`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_type_change_referenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_base_uuid_changed`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_full_rebuild_after_evolution`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_target_field_id_mismatch`
+- `sql-case:iceberg-ivm/iceberg_ivm_a1_large_delta_mixed`
+- `sql-case:iceberg-ivm/iceberg_ivm_a1_update_only`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_a11_base_nullability_change_referenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_a11_base_rename_group_key`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_a11_base_rename_measure`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_base_partition_evolution`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_bool_and`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_bool_or`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_count_distinct_scope`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_count_only_delete_boundary`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_cross_join`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_cross_join_bag_delta`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_filter_join`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_bool`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_date`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_decimal128`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_delete_boundary`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_delete_non_boundary`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_float`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_insert_only`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_partitioned`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_string`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_timestamp`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_nested_join`
+- `sql-case:iceberg-ivm/iceberg_ivm_base_delete_row_lineage`
+- `sql-case:iceberg-ivm/iceberg_ivm_branch_union_aggregate`
+- `sql-case:iceberg-ivm/iceberg_ivm_content_apply_bag`
+- `sql-case:iceberg-ivm/iceberg_ivm_cost_explain`
+- `sql-case:iceberg-ivm/iceberg_ivm_delete_applicability`
+- `sql-case:iceberg-ivm/iceberg_ivm_fan_in_aggregate_union`
+- `sql-case:iceberg-ivm/iceberg_ivm_fan_in_aggregate_union_calibrated`
+- `sql-case:iceberg-ivm/iceberg_ivm_full_after_repartition`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_a11_base_drop_referenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_a11_base_type_change_referenced`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_a11_base_rename_group_key`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_a11_base_rename_join_key`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_base_partition_evolution`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_aggregate_min_max`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_content_apply`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_full_refresh_runtime_filter`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_key_update_multiplicity`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_refresh_logical_plan`
+- `sql-case:iceberg-ivm/iceberg_ivm_join_two_base_delta`
+- `sql-case:iceberg-ivm/iceberg_ivm_noop_and_stale_refresh`
+- `sql-case:iceberg-ivm/iceberg_ivm_optimize_replace_refresh`
+- `sql-case:iceberg-ivm/iceberg_ivm_optimize_truncate_projection_refresh`
+- `sql-case:iceberg-ivm/iceberg_ivm_partition_replace`
+- `sql-case:iceberg-ivm/iceberg_ivm_partitioned_aggregate_day_transform`
+- `sql-case:iceberg-ivm/iceberg_ivm_partitioned_join_aggregate_dim_move`
+- `sql-case:iceberg-ivm/iceberg_ivm_projection_repartition`
+- `sql-case:iceberg-ivm/iceberg_ivm_strategy_explain`
+- `sql-case:iceberg-ivm/iceberg_ivm_union_of_aggregate_over_join`
+- `sql-case:iceberg-ivm/iceberg_ivm_union_projection_filter`
+- `sql-case:iceberg-ivm/iceberg_ivm_whole_file_delete_matches_row_delete`
+- `sql-case:iceberg-ivm/imv_projection_filter_cutover_basic`
+- `sql-case:iceberg-ivm/rwm18_ivm_refresh_after_metadata_delete`
+- `sql-case:iceberg-mv-apply/iceberg_mv_aggregate_change_stream_apply`
+- `sql-case:iceberg-mv-apply/iceberg_mv_demand_filter`
+- `sql-case:iceberg-mv-apply/iceberg_mv_join_incremental_delete`
+- `sql-case:iceberg-rest/iceberg_rest_ivm_change_op_delta_source`
+- `sql-case:materialized-view/mv_external_view_definition_reset`
+- `sql-case:mv-storage-contract/mv_storage_contract_full_refresh`
+- `sql-case:mv-storage-contract/mv_view_rebound_refresh`
+- `sql-case:optimizer/imv_aggregate_filter_join_logical`
+- `sql-case:optimizer/imv_aggregate_logical_cutover`
+- `sql-case:optimizer/imv_aggregate_nested_join_logical`
+- `sql-case:optimizer/imv_join_aggregate_logical_cutover`
+- `sql-case:optimizer/imv_projection_filter_logical_cutover`
+- `sql-case:optimizer/pir8_mv_refresh_shape`
+
+**System primary**
+
+- `system-scenario:mv/concurrent-external-refresh`
+- `system-scenario:mv/content-late-landing`
+- `system-scenario:mv/content-late-pending-marker`
+- `system-scenario:mv/content-late-retirement`
+- `system-scenario:mv/content-unknown-pending-marker`
+- `system-scenario:mv/content-unknown-publication`
+- `system-scenario:mv/content-unknown-retirement`
+- `system-scenario:mv/external-refresh-and-cold-recovery`
+
+### `mv.rewrite`
+
+Query substitution using materialized views and rewrite eligibility
+
+**SQL primary**
+
+- `sql-case:iceberg-ivm/iceberg_backed_mv_base_recreate_and_rewrite`
+- `sql-case:mv-rewrite/mv_rewrite_aggregate_filter`
+- `sql-case:mv-rewrite/mv_rewrite_count_rollup_empty`
+- `sql-case:mv-rewrite/mv_rewrite_expr_agg`
+- `sql-case:mv-rewrite/mv_rewrite_freshness`
+- `sql-case:mv-rewrite/mv_rewrite_hit_basic`
+- `sql-case:mv-rewrite/mv_rewrite_miss`
+- `sql-case:mv-rewrite/mv_rewrite_or_residual`
+- `sql-case:mv-rewrite/mv_rewrite_ordered_predicate`
+- `sql-case:mv-rewrite/mv_rewrite_planning_robustness`
+- `sql-case:mv-rewrite/mv_rewrite_range_containment`
+- `sql-case:mv-rewrite/mv_rewrite_single_table_multi_mv`
+- `sql-case:mv-rewrite/mv_rewrite_spj`
+- `sql-case:mv-rewrite/mv_rewrite_switches`
+- `sql-case:mv-rewrite/mv_rewrite_unordered_alias_expr`
+- `sql-case:mv-rewrite/mv_view_version_blocks_rewrite`
+
+**System primary**
+
+- `system-scenario:mv/rewrite-final-target-binding`
+- `system-scenario:mv/rewrite-pinned-projection`
+
+### `mv.storage`
+
+Materialized view storage identities, layout, and result read contracts
+
+**SQL primary**
+
+- `sql-case:iceberg-compatibility/novarocks_mv_recursive_schema`
+- `sql-case:iceberg-compatibility/novarocks_mv_visible_content_encodings`
+- `sql-case:iceberg-compatibility/novarocks_rest_minio_mv_table_read_by_spark`
+- `sql-case:iceberg-compatibility/spark_rest_minio_v3_mv_direct_read`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_target`
+- `sql-case:iceberg-ivm/iceberg_ivm_partitioned_aggregate_target`
+- `sql-case:iceberg-ivm/iceberg_ivm_target_visibility_and_drop`
+- `sql-case:iceberg-ivm/trino_mv_column_names`
+- `sql-case:iceberg-rest/iceberg_rest_mv_target_catalog`
+- `sql-case:materialized-view/mv_backing_table_physical_purge`
+- `sql-case:materialized-view/mv_partition_affinity`
+- `sql-case:materialized-view/mv_private_state_layout_transition`
+- `sql-case:materialized-view/mv_public_view_read_receipts`
+- `sql-case:mv-storage-contract/mv_actual_storage_mapping`
+- `sql-case:mv-storage-contract/mv_hidden_equality_key_visibility`
+- `sql-case:mv-storage-contract/mv_storage_contract_configuration_only`
+- `sql-case:mv-storage-contract/mv_storage_contract_create_location`
+- `sql-case:mv-storage-contract/mv_storage_contract_empty_and_avg`
+- `sql-case:mv-storage-contract/mv_storage_contract_inline_documents`
+- `sql-case:mv-storage-contract/mv_storage_contract_repeated_source`
+- `sql-case:mv-storage-contract/mv_storage_contract_result_rows`
+- `sql-case:mv-storage-contract/mv_storage_contract_slot_change`
+- `sql-case:mv-storage-contract/mv_storage_contract_spine`
+
+**System primary**
+
+- `system-scenario:connector/role-local-rest-mv`
+- `system-scenario:mv/document-consistent-read`
+- `system-scenario:mv/document-expiry-channel`
+- `system-scenario:mv/document-keyed-writes`
+- `system-scenario:mv/storage-contract`
+
+### `native.ingress`
+
+Native request bounds, admission, and concurrent control
+
+**System primary**
+
+- `system-scenario:rpc-ingress/async-scheduling-pressure`
+- `system-scenario:rpc-ingress/blocking-saturation-control`
+- `system-scenario:rpc-ingress/current-gate-observation`
+- `system-scenario:rpc-ingress/outer-preflight-rejection`
+- `system-scenario:rpc-ingress/partial-body-deadline`
+- `system-scenario:rpc-ingress/query-message-bounds`
+
+### `native.trust`
+
+Role-local transport authentication and authorization
+
+**System primary**
+
+- `system-scenario:rpc-trust/automatic-dns`
+- `system-scenario:rpc-trust/automatic-encoded-ip`
+- `system-scenario:rpc-trust/directional-automatic-dns`
+- `system-scenario:rpc-trust/directional-pem-ip`
+- `system-scenario:rpc-trust/directional-plaintext-ip`
+- `system-scenario:rpc-trust/pem-encoded-ip`
+- `system-scenario:rpc-trust/pem-ip`
+- `system-scenario:rpc-trust/plaintext-ip`
+- `system-scenario:rpc-trust/reject-automatic-pem-mismatch`
+- `system-scenario:rpc-trust/reject-jwt-domain-mismatch`
+- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch`
+- `system-scenario:rpc-trust/vended-credential-transport-parity`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic`
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem`
+
+### `object-storage`
+
+Object-store access and object read, write, and delete behavior
+
+**SQL primary**
+
+- `sql-case:iceberg-rest-object-store/object_store_read_write_delete`
+
+**System primary**
+
+- `system-scenario:connector/access-domain-cache-isolation`
+- `system-scenario:connector/managed-output-storage-conformance`
+- `system-scenario:connector/static-credential-generation`
+
+### `optimizer.aggregate`
+
+Aggregate rewrites, stage splitting, and placement in optimized plans
+
+**SQL primary**
+
+- `sql-case:optimizer-dist/union_distinct_to_aggregate_dist`
+- `sql-case:optimizer/aggregate_filter_left_outer_join`
+- `sql-case:optimizer/aggregate_pushdown_count_star_rejected`
+- `sql-case:optimizer/aggregate_pushdown_disabled`
+- `sql-case:optimizer/aggregate_pushdown_inner_join`
+- `sql-case:optimizer/aggregate_pushdown_left_outer_preserved`
+- `sql-case:optimizer/oq1a_aggregate_output_pruning`
+- `sql-case:optimizer/split_aggregate_disabled`
+- `sql-case:optimizer/split_aggregate_grouped`
+- `sql-case:optimizer/split_aggregate_scalar`
+
+### `optimizer.column-pruning`
+
+Column demand and output layout through optimized relational plans
+
+**SQL primary**
+
+- `sql-case:optimizer/oq1c_cte_receive_column_remap`
+- `sql-case:optimizer/oq1w_window_pruning`
+- `sql-case:optimizer/p8_boundary_schema_explain`
+
+### `optimizer.distribution`
+
+Distribution choices, reuse, and broadcast admission in optimized plans
+
+**SQL primary**
+
+- `sql-case:optimizer-dist/broadcast_risk_fallback_large_build_rejected_dist`
+- `sql-case:optimizer-dist/broadcast_risk_narrow_build_medium_rows_kept_dist`
+- `sql-case:optimizer-dist/broadcast_risk_small_build_kept_dist`
+- `sql-case:optimizer-dist/broadcast_risk_wide_build_uncertain_rejected_dist`
+- `sql-case:optimizer-dist/broadcast_risk_zero_stats_dist`
+- `sql-case:optimizer-dist/materialized_output_layout_dist`
+- `sql-case:optimizer/broadcast_risk_backend_count_flip`
+- `sql-case:optimizer/broadcast_risk_fallback_large_build_rejected`
+- `sql-case:optimizer/broadcast_risk_narrow_build_medium_rows_kept`
+- `sql-case:optimizer/broadcast_risk_scale_invariance`
+- `sql-case:optimizer/broadcast_risk_single_node`
+- `sql-case:optimizer/broadcast_risk_small_build_kept`
+- `sql-case:optimizer/broadcast_risk_wide_build_uncertain_rejected`
+- `sql-case:optimizer/broadcast_risk_zero_stats`
+- `sql-case:optimizer/distribution_join_broadcast_gate`
+- `sql-case:optimizer/distribution_join_downstream_reuse`
+- `sql-case:optimizer/distribution_join_shuffle_reuse`
+- `sql-case:optimizer/g3_broadcast_join_output_inherits_left_hash`
+- `sql-case:optimizer/g3_broadcast_right_outer_does_not_inherit`
+- `sql-case:optimizer/g3_passthrough_chain_output_inherits_child`
+- `sql-case:optimizer/g4_hash_distribution_source`
+- `sql-case:optimizer/g7_equivalence_inner_join`
+- `sql-case:optimizer/g7_equivalence_outer_join_guard`
+
+### `optimizer.expression`
+
+Scalar simplification, constant folding, and expression sharing
+
+**SQL primary**
+
+- `sql-case:optimizer/constant_folding`
+- `sql-case:optimizer/cse_agg`
+- `sql-case:optimizer/cse_filter`
+- `sql-case:optimizer/cse_join`
+- `sql-case:optimizer/cse_projection`
+- `sql-case:optimizer/strict_equivalence_facts`
+- `sql-case:optimizer/trino_numeric_operator_folding`
+
+### `optimizer.plan`
+
+Plan inspection and general optimizer decisions visible in the plan
+
+**SQL primary**
+
+- `sql-case:optimizer/analyze_header_present`
+- `sql-case:optimizer/baseline_inner_join`
+- `sql-case:optimizer/column_id_binding_repeat_using`
+- `sql-case:optimizer/cost_model_explain`
+- `sql-case:optimizer/disable_join_commutativity`
+- `sql-case:optimizer/explain_analyze_actuals`
+- `sql-case:optimizer/explain_logical`
+- `sql-case:optimizer/union_distinct_to_aggregate`
+- `sql-case:optimizer/window_ordering_reuses_child_sort`
+
+### `optimizer.predicate`
+
+Predicate derivation, movement, and pushdown in optimized plans
+
+**SQL primary**
+
+- `sql-case:optimizer-dist/predicate_pushdown_scan_disabled_dist`
+- `sql-case:optimizer/derive_join_not_null_anti`
+- `sql-case:optimizer/derive_join_not_null_disabled`
+- `sql-case:optimizer/derive_join_not_null_inner`
+- `sql-case:optimizer/derive_join_not_null_leftsemi`
+- `sql-case:optimizer/join_residual_effects`
+- `sql-case:optimizer/predicate_relation_demand`
+- `sql-case:optimizer/residual_lowest_cover_join`
+- `sql-case:optimizer/residual_move_around_disabled`
+- `sql-case:optimizer/residual_or_side_filter_inner`
+- `sql-case:optimizer/residual_outer_join_guard`
+- `sql-case:optimizer/residual_range_envelope_inner`
+- `sql-case:optimizer/residual_semi_anti_guard`
+
+### `optimizer.subquery`
+
+Subquery decorrelation and equivalent relational rewrites
+
+**SQL primary**
+
+- `sql-case:optimizer/subquery_alias_fold`
+- `sql-case:optimizer/subquery_exists_to_join`
+- `sql-case:optimizer/subquery_in_to_join`
+- `sql-case:optimizer/subquery_scalar_to_window`
+- `sql-case:optimizer/subquery_scalar_to_window_rejected`
+
+**SQL secondary**
+
+- `sql-case:tpc-h/q17`
+- `sql-case:tpc-h/q2`
+
+### `optimizer.topn`
+
+Top-N, ranking, and ordering rewrites in optimized plans
+
+**SQL primary**
+
+- `sql-case:optimizer/push_topn_through_outer_join`
+- `sql-case:optimizer/pushdown_topn_to_preagg`
+- `sql-case:optimizer/ranking_window_topn`
+- `sql-case:optimizer/ranking_window_topn_rejected`
+- `sql-case:optimizer/topn_compactness_join_aggregate_setop`
+- `sql-case:optimizer/topn_compactness_merge`
+- `sql-case:optimizer/topn_compactness_scan_project`
+- `sql-case:optimizer/topn_compactness_sort_elision`
+
+### `paimon`
+
+Paimon catalog admission and query behavior
+
+**SQL primary**
+
+- `sql-case:paimon/append_and_types`
+- `sql-case:paimon/deduplicate_current_snapshot`
+- `sql-case:paimon/filter_limit`
+- `sql-case:paimon/iceberg_paimon_read`
+- `sql-case:paimon/schema_evolution`
+- `sql-case:paimon/unsupported_capabilities`
+
+**System primary**
+
+- `system-scenario:connector/iceberg-paimon-read`
+- `system-scenario:connector/paimon-cancel-and-budget`
+- `system-scenario:connector/paimon-merge-filter-correctness`
+- `system-scenario:connector/paimon-read-data`
+- `system-scenario:connector/paimon-snapshot-and-schema`
+- `system-scenario:connector/paimon-unsupported-and-binding`
+
+### `plan.capacity`
+
+Admission limits for compiled plan packages and constant payloads
+
+**System primary**
+
+- `system-scenario:task-creation/default-optional-fold`
+- `system-scenario:task-creation/default-static-values`
+- `system-scenario:task-creation/large-static-values`
+- `system-scenario:task-creation/oversize-fragment-refusal`
+
+### `projection`
+
+Output expression binding, naming, and row projection
+
+**SQL primary**
+
+- `sql-case:project/project_arithmetic_cast`
+- `sql-case:project/project_projection_and_limit_counts`
+- `sql-case:project/trino_output_column_naming`
+
+### `query.admission`
+
+Query concurrency, capacity, and Work admission
+
+**System primary**
+
+- `system-scenario:query-concurrency/16-64-256-governance`
+- `system-scenario:query-concurrency/terminal-releases-slot`
+- `system-scenario:query-concurrency/warehouse-admission`
+
+### `query.cancel`
+
+Query cancellation and cleanup of canceled execution
+
+**SQL primary**
+
+- `sql-case:distributed-resilience/task-cancel-query`
+
+**System primary**
+
+- `system-scenario:connector/distributed-reader-cancel`
+- `system-scenario:connector/distributed-reader-kill-connection`
+- `system-scenario:query-lifecycle/client-abandonment`
+- `system-scenario:result-delivery/unread-body-cancel`
+- `system-scenario:trino-protocol/abandon-releases`
+- `system-scenario:trino-protocol/delete-cancels`
+- `system-scenario:trino-protocol/query-observation-and-kill`
+- `system-scenario:uea4/iceberg-held-read-cancellation`
+- `system-scenario:uea4/scan-producer-cancel`
+
+**System secondary**
+
+- `system-scenario:catalog/mem-1-m07-sdk-listing-cancellation`
+- `system-scenario:connector/paimon-cancel-and-budget`
+- `system-scenario:task-execution/cte-retained-cancel`
+
+### `query.memory`
+
+Runtime query memory attribution and retention
+
+**System primary**
+
+- `system-scenario:execution-failure/heterogeneous-node-query-limits`
+- `system-scenario:memory-attribution/observation-families`
+- `system-scenario:task-creation/creation-payload-lifetime`
+- `system-scenario:task-creation/replacement-memory-60-60-released`
+- `system-scenario:task-creation/replacement-memory-60-60-retained`
+- `system-scenario:task-creation/replacement-memory-70-50-released`
+- `system-scenario:task-creation/replacement-memory-70-50-retained`
+- `system-scenario:task-execution/cte-retained-query-limit`
+
+**System secondary**
+
+- `system-scenario:uea4/catalog-planning-no-fe-quota`
+
+### `query.recovery`
+
+Query recovery or explicit failure after execution participants exit
+
+**SQL primary**
+
+- `sql-case:distributed-resilience/fragment-execution-failure`
+- `sql-case:distributed-resilience/kill-be-during-query`
+- `sql-case:distributed-resilience/query-control-be-restart`
+
+**System primary**
+
+- `system-scenario:execution-failure/after-visible-row`
+- `system-scenario:execution-failure/before-schema`
+- `system-scenario:execution-failure/representation-recovery-policy`
+- `system-scenario:execution-failure/resource-recovery-policy`
+- `system-scenario:membership/pre-ready-dml-no-recovery`
+- `system-scenario:membership/pre-ready-replan`
+- `system-scenario:query-lifecycle/no-effect-read-after-backend-exit`
+- `system-scenario:task-creation/fixed-plan-recovery`
+
+### `query.result`
+
+Query result layout, delivery, replay, and retention
+
+**System primary**
+
+- `system-scenario:query-output/deep-wide-types`
+- `system-scenario:query-output/typed-layout`
+- `system-scenario:result-delivery/concurrent-results-drain`
+- `system-scenario:result-delivery/held-response-late-ack`
+- `system-scenario:result-delivery/installed-root-replay-final-ack-interference`
+- `system-scenario:result-delivery/installed-root-zero-ack-normal-wire`
+- `system-scenario:result-delivery/interrupted-large-body-replay`
+- `system-scenario:result-delivery/large-row-cross-segment`
+- `system-scenario:result-delivery/many-small-rows-cross-segment`
+- `system-scenario:result-delivery/minimum-new-row-normal-wire`
+- `system-scenario:result-delivery/one-byte-continuation-normal-wire`
+- `system-scenario:result-delivery/producer-exit-participation-retention`
+- `system-scenario:result-delivery/producer-wait-query-deadline-separation`
+- `system-scenario:result-delivery/root-read-profile-kind-refusal`
+- `system-scenario:result-delivery/root-reply-kind-refusal`
+- `system-scenario:result-delivery/root-reply-prefix-only-refusal`
+- `system-scenario:result-delivery/root-reply-profile-refusal`
+- `system-scenario:result-delivery/root-reply-valid-row-prefix-suffix-refusal`
+- `system-scenario:result-delivery/slow-client-progress`
+- `system-scenario:result-delivery/unread-client-progress`
+
+### `query.timeout`
+
+Query deadlines, timeout reporting, and cleanup
+
+**SQL primary**
+
+- `sql-case:distributed-resilience/sqlx1-timeout-cleanup`
+- `sql-case:distributed-resilience/sqlx2-profile-timeout-cleanup`
+
+**System primary**
+
+- `system-scenario:query-lifecycle/query-timeout`
+- `system-scenario:result-delivery/original-query-deadline-cancels-producer-wait`
+
+### `role.configuration`
+
+Native role settings, directories, and startup readiness
+
+**System primary**
+
+- `system-scenario:deployment/role-directories-trino-484`
+- `system-scenario:deployment/role-startup-sigterm`
+
+### `role.health`
+
+Native role health discovery and endpoint behavior
+
+**System primary**
+
+- `system-scenario:deployment/role-health-trino-484`
+
+### `row-type`
+
+ROW fields, nested structure, ordering, and type compatibility
+
+**SQL primary**
+
+- `sql-case:complex-type/b7a_row_field_contract`
+- `sql-case:complex-type/b7e_nested_value_contract`
+- `sql-case:complex-type/complex_nested_map_array_access`
+- `sql-case:complex-type/complex_prune_nested`
+- `sql-case:complex-type/complex_struct_prune`
+- `sql-case:complex-type/complex_struct_union_field_order`
+- `sql-case:complex-type/complex_struct_uppercase`
+- `sql-case:complex-type/temporal_nested_grouping`
+
+### `runtime-filter`
+
+Runtime filter generation, delivery, and safe application
+
+**SQL primary**
+
+- `sql-case:optimizer/pir8_cross_fragment_rf`
+- `sql-case:optimizer/runtime_filter_cross_exchange`
+- `sql-case:optimizer/runtime_filter_cross_fragment_shuffle`
+- `sql-case:optimizer/runtime_filter_equivalence`
+- `sql-case:optimizer/runtime_filter_inner_join`
+- `sql-case:optimizer/runtime_filter_project_setop_remap`
+- `sql-case:optimizer/runtime_filter_semi_anti_orientation`
+- `sql-case:runtime-filter-distributed/runtime_filter_active_same_be_partial_coverage`
+- `sql-case:runtime-filter-distributed/runtime_filter_complete_only_cross_process`
+- `sql-case:runtime-filter-distributed/runtime_filter_distributed_bilateral_probe`
+- `sql-case:runtime-filter-distributed/runtime_filter_distributed_broadcast_anyof`
+- `sql-case:runtime-filter-distributed/runtime_filter_distributed_cross_process`
+- `sql-case:runtime-filter-distributed/runtime_filter_distributed_partitioned_probe`
+- `sql-case:runtime-filter-distributed/runtime_filter_low_cardinality_value_domain`
+- `sql-case:runtime-filter-distributed/runtime_filter_topn_planner_generated`
+- `sql-case:runtime-filter/runtime_filter_anti_join_not_exists`
+- `sql-case:runtime-filter/runtime_filter_bitset`
+- `sql-case:runtime-filter/runtime_filter_bitset_decimal_width`
+- `sql-case:runtime-filter/runtime_filter_bitset_with_or`
+- `sql-case:runtime-filter/runtime_filter_complete_only_inner_join`
+- `sql-case:runtime-filter/runtime_filter_complete_only_semi_join`
+- `sql-case:runtime-filter/runtime_filter_global_exceed_limit`
+- `sql-case:runtime-filter/runtime_filter_in_subquery`
+- `sql-case:runtime-filter/runtime_filter_inner_join_build_predicate`
+- `sql-case:runtime-filter/runtime_filter_inner_join_mixed_null_safe_composite_key`
+- `sql-case:runtime-filter/runtime_filter_inner_join_null_key_semantics`
+- `sql-case:runtime-filter/runtime_filter_inner_join_null_safe_equal`
+- `sql-case:runtime-filter/runtime_filter_inner_join_null_safe_string_key`
+- `sql-case:runtime-filter/runtime_filter_inner_join_selective`
+- `sql-case:runtime-filter/runtime_filter_left_join_preserve`
+- `sql-case:runtime-filter/runtime_filter_left_semi_null_probe`
+- `sql-case:runtime-filter/runtime_filter_membership_binary_key`
+- `sql-case:runtime-filter/runtime_filter_multi_columns`
+- `sql-case:runtime-filter/runtime_filter_ordered_nested_payload`
+- `sql-case:runtime-filter/runtime_filter_ordered_timestamp_zone_key`
+- `sql-case:runtime-filter/runtime_filter_outer_cross_exchange_guard`
+- `sql-case:runtime-filter/runtime_filter_partial_exceed`
+- `sql-case:runtime-filter/runtime_filter_partition_crash`
+- `sql-case:runtime-filter/runtime_filter_push_down_grf_broadcast`
+- `sql-case:runtime-filter/runtime_filter_push_down_on_left_join`
+- `sql-case:runtime-filter/runtime_filter_right_join_preserve`
+- `sql-case:runtime-filter/runtime_filter_right_semi_residual_predicate`
+- `sql-case:runtime-filter/runtime_filter_row_group_prune`
+- `sql-case:runtime-filter/runtime_filter_semi_join_exists`
+- `sql-case:runtime-filter/runtime_filter_three_table_chain`
+
+**System primary**
+
+- `system-scenario:runtime-filter/accepted-after-ack-drop`
+- `system-scenario:runtime-filter/cancel-terminal-ack-replay`
+- `system-scenario:runtime-filter/ncp-5-feedback-contract-digest-corrupt`
+- `system-scenario:runtime-filter/ncp-5-feedback-unavailable`
+- `system-scenario:runtime-filter/ncp-5-partitioned-feedback-pruning`
+- `system-scenario:runtime-filter/nid-2-foreign-attempt-rejection`
+
+**System secondary**
+
+- `system-scenario:rpc-trust/directional-automatic-dns`
+- `system-scenario:rpc-trust/directional-pem-ip`
+- `system-scenario:rpc-trust/directional-plaintext-ip`
+
+### `scalar-function`
+
+Scalar function binding, admission, and general evaluation
+
+**SQL primary**
+
+- `sql-case:function/function_binary_functions`
+- `sql-case:function/function_binary_type`
+- `sql-case:function/function_filter_same_columns`
+- `sql-case:function/function_intrinsic_admission`
+- `sql-case:function/function_named_arguments`
+- `sql-case:function/function_synopse`
+- `sql-case:function/function_typeof`
+- `sql-case:function/function_typeof_temporal`
+- `sql-case:function/function_uuid`
+- `sql-case:function/murmur_numeric_text`
+- `sql-case:sql-reject/legacy_function_calls_retired`
+
+### `scalar-function.control`
+
+Conditional scalar evaluation, null propagation, and argument demand
+
+**SQL primary**
+
+- `sql-case:function/function_conditional`
+- `sql-case:function/function_greatest_least_coalesce_datetime`
+- `sql-case:function/strict_unary_nullable_argument`
+- `sql-case:project/project_case_coalesce`
+
+### `scalar-function.numeric`
+
+Numeric scalar functions and arithmetic or bitwise operator semantics
+
+**SQL primary**
+
+- `sql-case:function/function_cbrt`
+- `sql-case:function/function_math`
+- `sql-case:function/function_number`
+- `sql-case:function/function_round`
+- `sql-case:project/project_abs_largeint_boundary`
+- `sql-case:project/project_bitnot_operator_semantics`
+- `sql-case:project/trino_float_operators`
+- `sql-case:project/trino_integer_semantics`
+
+### `scalar-function.string`
+
+String matching, pattern functions, and character operations
+
+**SQL primary**
+
+- `sql-case:function/function_regex`
+- `sql-case:function/function_substr`
+- `sql-case:function/function_translate`
+- `sql-case:project/project_locate_semantics`
+- `sql-case:project/project_string_edge_semantics`
+- `sql-case:project/project_string_functions`
+- `sql-case:project/project_string_int_argument_semantics`
+- `sql-case:project/project_string_length_limit_semantics`
+- `sql-case:project/trc_6b_character_like`
+
+### `scalar-function.temporal`
+
+Date and time functions, formatting, and boundary arithmetic
+
+**SQL primary**
+
+- `sql-case:function/function_date_format`
+- `sql-case:project/project_date_add_invalid_input_null_semantics`
+- `sql-case:project/project_date_function_semantics`
+- `sql-case:project/project_date_trunc_months_diff_boundary_semantics`
+
+### `scan.parallelism`
+
+Data-split placement and scan producer execution across pipelines
+
+**System primary**
+
+- `system-scenario:connector/uea5d-multi-split-dop`
+- `system-scenario:uea4/scan-producer-readiness`
+
+### `set-operation`
+
+UNION, INTERSECT, and EXCEPT alignment, duplicates, and null behavior
+
+**SQL primary**
+
+- `sql-case:set-op/b7a_map_set_identity`
+- `sql-case:set-op/set_chain_ops`
+- `sql-case:set-op/set_distinct_distributed_coercion`
+- `sql-case:set-op/set_distinct_distributed_float`
+- `sql-case:set-op/set_except_basic`
+- `sql-case:set-op/set_except_multi_stage_null`
+- `sql-case:set-op/set_except_three_stage_null_duplicates`
+- `sql-case:set-op/set_except_varchar_cast`
+- `sql-case:set-op/set_except_with_null`
+- `sql-case:set-op/set_intersect_basic`
+- `sql-case:set-op/set_intersect_multi_column_null`
+- `sql-case:set-op/set_intersect_three_way_null_duplicates`
+- `sql-case:set-op/set_intersect_with_null`
+- `sql-case:set-op/set_retained_shared_cte_distinct`
+- `sql-case:set-op/set_union_all_duplicates`
+- `sql-case:set-op/set_union_all_projection_alignment`
+- `sql-case:set-op/set_union_all_then_group`
+- `sql-case:set-op/set_union_distinct_decimal_const_scale`
+- `sql-case:set-op/set_union_distinct_decimal_null`
+- `sql-case:set-op/set_union_distinct_dedup`
+- `sql-case:set-op/set_union_distinct_nan_dedup`
+- `sql-case:set-op/set_union_distinct_with_null`
+- `sql-case:set-op/set_union_mixed_all_distinct_chain`
+- `sql-case:set-op/set_unsupported_distinct_all`
+
+### `sort`
+
+Ordering and ordered Top-N selection, including tie and null behavior
+
+**SQL primary**
+
+- `sql-case:filter/filter_project_sort_limit_combo`
+- `sql-case:sort/sort_case_non_finite_float_null_semantics`
+- `sql-case:sort/sort_case_non_finite_math_null_semantics`
+- `sql-case:sort/sort_expression_distance`
+- `sql-case:sort/sort_hidden_expression_order`
+- `sql-case:sort/sort_multi_key`
+- `sql-case:sort/sort_non_finite_float_null_semantics`
+- `sql-case:sort/topn_large_k_limit_offset`
+- `sql-case:sort/topn_null_order_limit_offset`
+- `sql-case:sort/topn_order_limit`
+- `sql-case:sort/topn_order_limit_offset`
+
+### `sql.cast`
+
+SQL cast admission, value conversion, and row-level conversion errors
+
+**SQL primary**
+
+- `sql-case:complex-type/array_explicit_cast_semantics`
+- `sql-case:complex-type/complex_semi_cast`
+- `sql-case:complex-type/complex_test_cast_array`
+- `sql-case:function/cast_intrinsic_row_error`
+- `sql-case:function/function_cast`
+- `sql-case:function/function_cast_string_to_datetime`
+- `sql-case:function/function_to_datetime`
+- `sql-case:project/project_cast_decimal_empty_string_semantics`
+- `sql-case:project/project_cast_json_to_map`
+- `sql-case:project/project_cast_json_to_struct`
+- `sql-case:project/project_cast_large_int_to_datetime`
+- `sql-case:project/project_cast_string_sign_to_int`
+- `sql-case:project/project_cast_time_semantics`
+- `sql-case:project/project_cast_varchar_to_boolean_numeric_semantics`
+- `sql-case:project/trc_6b_cast_contexts`
+
+### `sql.prepared`
+
+SQL prepared-statement binding and parameter execution
+
+**SQL primary**
+
+- `sql-case:project/trino_prepared_statements`
+
+### `sql.session`
+
+SQL session configuration and property semantics
+
+**SQL primary**
+
+- `sql-case:session/iceberg_read_block_session_properties`
+- `sql-case:session/session_client_compat_statements`
+- `sql-case:session/session_property_registry`
+- `sql-case:session/trc5e_trino_session_semantics`
+- `sql-case:sql-reject/session_retired_syntax`
+- `sql-case:sql-reject/sqlp9_session_contract`
+
+**System secondary**
+
+- `system-scenario:connector/static-page-index-defaults`
+- `system-scenario:execution-failure/heterogeneous-node-query-limits`
+- `system-scenario:query-output/single-statement-and-effects`
+- `system-scenario:trino-protocol/session-effects`
+- `system-scenario:trino-protocol/shared-client-session-and-control`
+
+### `sql.syntax`
+
+SQL parsing, syntax boundaries, and unsupported command forms
+
+**SQL primary**
+
+- `sql-case:project/trc5e_deep_nesting`
+- `sql-case:project/trc5e_trino_lexical_semantics`
+- `sql-case:sql-reject/command_family_drift`
+- `sql-case:sql-reject/legacy_statements_retired`
+- `sql-case:sql-reject/metadata_retired_syntax`
+- `sql-case:sql-reject/trailing_token_drift`
+
+### `state.lifecycle`
+
+Frontend state lifecycle and restart behavior
+
+**SQL primary**
+
+- `sql-case:lnp-3c-runtime-cut/runtime_state_cut`
+
+**System primary**
+
+- `system-scenario:frontend-lifecycle/static-file-disposable-carrier`
+- `system-scenario:state-family/wipe-start-rebuild`
+
+### `statistics`
+
+Statistics collection, publication, visibility, and cardinality estimation
+
+**SQL primary**
+
+- `sql-case:iceberg/analyze_ndv_join`
+- `sql-case:iceberg/optimize_retains_statistics`
+- `sql-case:optimizer/stats_aggregate_group_ndv`
+- `sql-case:optimizer/stats_catalog_row_count_not_table_name`
+- `sql-case:optimizer/stats_multikey_join_ndv`
+- `sql-case:optimizer/stats_no_collapse_and_chain`
+- `sql-case:optimizer/stats_or_selectivity`
+- `sql-case:optimizer/stats_outer_semi_anti_card`
+- `sql-case:optimizer/stats_overflow_saturation`
+- `sql-case:optimizer/stats_setop_rowcount`
+- `sql-case:sql-reject/sqlp7_analyze_contract`
+- `sql-case:statistics/analyze_synchronous_terminal`
+- `sql-case:statistics/analyze_target_replaced`
+- `sql-case:statistics/ancestor_ndv_survives_table_advance`
+- `sql-case:statistics/collect_on_write_snapshot_truth`
+- `sql-case:statistics/iceberg_statistics_puffin_read_by_spark`
+- `sql-case:statistics/show_stats_for_contract`
+- `sql-case:trino-reference/trino_rest_puffin_show_stats`
+
+**System primary**
+
+- `system-scenario:statistics/aggregate-and-collect-on-write`
+
+### `subquery`
+
+Subquery evaluation, cardinality checks, and correlated results
+
+**SQL primary**
+
+- `sql-case:subquery/correlated_scalar_subquery_cardinality`
+- `sql-case:subquery/json_mark_membership`
+- `sql-case:subquery/json_mark_trino_semantics`
+- `sql-case:subquery/scalar_subquery_multi_row_error`
+
+### `table-function`
+
+Table function binding, output rows, and use as a relation
+
+**SQL primary**
+
+- `sql-case:limit/trino_table_sequence`
+- `sql-case:limit/trino_table_sequence_cte`
+- `sql-case:limit/trino_table_sequence_insert`
+- `sql-case:limit/trino_table_sequence_view`
+- `sql-case:table-function/table_function_unnest_basic`
+- `sql-case:table-function/table_function_unnest_cross_empty_result`
+- `sql-case:table-function/table_function_unnest_left_join_empty_null`
+- `sql-case:table-function/table_function_unnest_multi_array_uneven_left_join`
+- `sql-case:table-function/table_function_unnest_multi_array_zip`
+- `sql-case:table-function/table_function_unnest_outer_if`
+- `sql-case:table-function/trino_unnest_column_naming`
+
+### `table-maintenance`
+
+Snapshot expiration, file compaction, and maintenance procedures
+
+**SQL primary**
+
+- `sql-case:iceberg-compatibility/spark_v2_upgrade_optimize_unnumbered_history`
+- `sql-case:iceberg-compatibility/spark_v3_optimize_preserves_row_ids`
+- `sql-case:iceberg/iceberg_spark_procedures_basic`
+- `sql-case:iceberg/iceberg_spark_procedures_errors`
+- `sql-case:iceberg/iceberg_v3_expire_snapshots`
+- `sql-case:iceberg/iceberg_v3_optimize_compact_data_files`
+- `sql-case:iceberg/iceberg_v3_optimize_row_lineage`
+- `sql-case:iceberg/iceberg_v3_remove_orphan_files`
+- `sql-case:iceberg/iceberg_v3_rewrite_manifests`
+- `sql-case:iceberg/optimize_parameters`
+- `sql-case:iceberg/optimize_trino_selection`
+
+**System primary**
+
+- `system-scenario:table-maintenance/target-replacement`
+
+### `task.lifecycle`
+
+Native Task creation, progress, retry, and closure
+
+**SQL primary**
+
+- `sql-case:distributed-resilience/task-context-establish-ack-loss`
+- `sql-case:distributed-resilience/task-create-ack-loss`
+- `sql-case:distributed-resilience/task-lease-renewal-ack-loss`
+- `sql-case:distributed-resilience/task-update-ack-loss`
+
+**System primary**
+
+- `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit`
+- `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation`
+- `system-scenario:execution-failure/participation-owner-panic-isolation`
+- `system-scenario:execution-failure/participation-owner-panic-retained-expiry`
+- `system-scenario:execution-failure/participation-owner-panic-retained-isolation`
+- `system-scenario:query-concurrency/late-participation-lease-expiry`
+- `system-scenario:query-concurrency/remote-cleanup-retires`
+- `system-scenario:query-lifecycle/distributed-baseline`
+- `system-scenario:query-lifecycle/nid-2-create-receipt-foreign-task`
+- `system-scenario:query-lifecycle/nid-2-create-rejected`
+- `system-scenario:query-lifecycle/nid-2-foreign-status-process`
+- `system-scenario:rpc-ingress/registry-contention-control`
+- `system-scenario:task-creation/accepted-preparation-control-races`
+- `system-scenario:task-creation/frozen-replay-and-membership`
+- `system-scenario:task-creation/normal-close-byte-capacity`
+- `system-scenario:task-creation/normal-close-count-capacity`
+
+**System secondary**
+
+- `system-scenario:task-creation/replacement-memory-60-60-released`
+- `system-scenario:task-creation/replacement-memory-60-60-retained`
+- `system-scenario:task-creation/replacement-memory-70-50-released`
+- `system-scenario:task-creation/replacement-memory-70-50-retained`
+
+### `task.preparation`
+
+Task preparation admission, resource custody, and independent progress
+
+**System primary**
+
+- `system-scenario:task-creation/preparation-byte-capacity`
+- `system-scenario:task-creation/preparation-cross-backend-nonparking`
+- `system-scenario:task-creation/preparation-fifo-capacity`
+- `system-scenario:task-creation/preparation-same-batch-fast-slow`
+
+### `trino.client`
+
+SQL client session, statement completion, and query control
+
+**System primary**
+
+- `system-scenario:tools/trino-query`
+- `system-scenario:trino-protocol/shared-client-ctas-count`
+- `system-scenario:trino-protocol/shared-client-session-and-control`
+
+### `trino.interop`
+
+Compatibility with Trino clients and independent Trino oracles
+
+**System primary**
+
+- `system-scenario:trino-interop/encoding-conformance`
+- `system-scenario:trino-interop/jdbc-probe`
+- `system-scenario:trino-interop/official-cli`
+
+### `trino.protocol`
+
+Trino HTTP statement, metadata, and control protocol behavior
+
+**System primary**
+
+- `system-scenario:query-output/single-statement-and-effects`
+- `system-scenario:trino-protocol/command-completion-shape`
+- `system-scenario:trino-protocol/ddl-update-type`
+- `system-scenario:trino-protocol/info-and-head`
+- `system-scenario:trino-protocol/interrupted-response-retry`
+- `system-scenario:trino-protocol/paging-ack-and-replay`
+- `system-scenario:trino-protocol/refusals`
+- `system-scenario:trino-protocol/row-exceeds-page-budget`
+- `system-scenario:trino-protocol/session-effects`
+- `system-scenario:trino-protocol/show-metadata-type-signatures`
+- `system-scenario:trino-protocol/statement-too-large`
+
+**System secondary**
+
+- `system-scenario:trino-protocol/abandon-releases`
+- `system-scenario:trino-protocol/delete-cancels`
+- `system-scenario:trino-protocol/drain`
+- `system-scenario:trino-protocol/query-observation-and-kill`
+
+### `variant`
+
+Variant value storage, access, and supported type boundaries
+
+**SQL primary**
+
+- `sql-case:complex-type/variant_native`
+- `sql-case:iceberg-ddl/variant_nested_rejected`
+- `sql-case:iceberg-ddl/variant_requires_v3`
+
+### `window`
+
+Window partitions, frames, offsets, and ranking results
+
+**SQL primary**
+
+- `sql-case:analytic-exhaustive/analytic_test_basic_window_function`
+- `sql-case:analytic-exhaustive/analytic_test_basic_window_function_2`
+- `sql-case:analytic/analytic_avg_rows_sliding`
+- `sql-case:analytic/analytic_count_window_nulls`
+- `sql-case:analytic/analytic_filter_topn_with_window`
+- `sql-case:analytic/analytic_first_last_value_frame`
+- `sql-case:analytic/analytic_lag_lead_default`
+- `sql-case:analytic/analytic_lead_lag_array_type`
+- `sql-case:analytic/analytic_lead_lag_col_default`
+- `sql-case:analytic/analytic_lead_lag_multi_type`
+- `sql-case:analytic/analytic_min_max_partition`
+- `sql-case:analytic/analytic_min_max_smallint_cast_union`
+- `sql-case:analytic/analytic_ntile_percentile`
+- `sql-case:analytic/analytic_preagg_state_contract`
+- `sql-case:analytic/analytic_range_unbounded_current`
+- `sql-case:analytic/analytic_range_unbounded_following_full_partition`
+- `sql-case:analytic/analytic_row_rank_dense`
+- `sql-case:analytic/analytic_rows_following_empty_frame`
+- `sql-case:analytic/analytic_sum_rows_cumulative`
+- `sql-case:analytic/analytic_test_array_agg_over_window`
+- `sql-case:analytic/analytic_test_basic_multi_window_function`
+- `sql-case:analytic/analytic_test_cume_dist_percent_rank`
+- `sql-case:analytic/analytic_test_ignore_nulls`
+- `sql-case:analytic/analytic_test_leadlag_window_function`
+- `sql-case:analytic/analytic_test_minmax_by_window_function`
+- `sql-case:analytic/analytic_test_removable_cumulative_process`
+- `sql-case:analytic/analytic_test_window_function_half_bounded_streaming`
+- `sql-case:analytic/analytic_test_window_function_streaming`
+- `sql-case:analytic/analytic_test_window_function_with_join`
+- `sql-case:analytic/analytic_test_window_functions_with_complex_types`
+- `sql-case:analytic/analytic_test_window_pre_agg_with_rank`
+- `sql-case:analytic/analytic_test_window_with_null_child`
+- `sql-case:analytic/b9_window_contract`
+- `sql-case:analytic/trino_offset_window`
+- `sql-case:analytic/window_result_domain_handoff`
+- `sql-case:sort/ranking_window_topn_correctness`
+- `sql-case:sort/topn_dense_rank_filter_tie_expand`
+- `sql-case:sort/topn_rank_filter_tie_expand`
+- `sql-case:sort/topn_rank_partition_filter_tie_expand`
+
+### `workload-query`
+
+Result correctness for multi-operator analytical workloads
+
+**SQL primary**
+
+- `sql-case:ssb/q1.1`
+- `sql-case:ssb/q1.2`
+- `sql-case:ssb/q1.3`
+- `sql-case:ssb/q2.1`
+- `sql-case:ssb/q2.2`
+- `sql-case:ssb/q2.3`
+- `sql-case:ssb/q3.1`
+- `sql-case:ssb/q3.2`
+- `sql-case:ssb/q3.3`
+- `sql-case:ssb/q3.4`
+- `sql-case:ssb/q4.1`
+- `sql-case:ssb/q4.2`
+- `sql-case:ssb/q4.3`
+- `sql-case:tpc-ds/q1`
+- `sql-case:tpc-ds/q10`
+- `sql-case:tpc-ds/q11`
+- `sql-case:tpc-ds/q12`
+- `sql-case:tpc-ds/q13`
+- `sql-case:tpc-ds/q14`
+- `sql-case:tpc-ds/q15`
+- `sql-case:tpc-ds/q16`
+- `sql-case:tpc-ds/q17`
+- `sql-case:tpc-ds/q18`
+- `sql-case:tpc-ds/q19`
+- `sql-case:tpc-ds/q2`
+- `sql-case:tpc-ds/q20`
+- `sql-case:tpc-ds/q21`
+- `sql-case:tpc-ds/q22`
+- `sql-case:tpc-ds/q23`
+- `sql-case:tpc-ds/q24`
+- `sql-case:tpc-ds/q25`
+- `sql-case:tpc-ds/q26`
+- `sql-case:tpc-ds/q27`
+- `sql-case:tpc-ds/q28`
+- `sql-case:tpc-ds/q29`
+- `sql-case:tpc-ds/q3`
+- `sql-case:tpc-ds/q30`
+- `sql-case:tpc-ds/q31`
+- `sql-case:tpc-ds/q32`
+- `sql-case:tpc-ds/q33`
+- `sql-case:tpc-ds/q34`
+- `sql-case:tpc-ds/q35`
+- `sql-case:tpc-ds/q36`
+- `sql-case:tpc-ds/q37`
+- `sql-case:tpc-ds/q38`
+- `sql-case:tpc-ds/q39`
+- `sql-case:tpc-ds/q4`
+- `sql-case:tpc-ds/q40`
+- `sql-case:tpc-ds/q41`
+- `sql-case:tpc-ds/q42`
+- `sql-case:tpc-ds/q43`
+- `sql-case:tpc-ds/q44`
+- `sql-case:tpc-ds/q45`
+- `sql-case:tpc-ds/q46`
+- `sql-case:tpc-ds/q47`
+- `sql-case:tpc-ds/q48`
+- `sql-case:tpc-ds/q49`
+- `sql-case:tpc-ds/q5`
+- `sql-case:tpc-ds/q50`
+- `sql-case:tpc-ds/q51`
+- `sql-case:tpc-ds/q52`
+- `sql-case:tpc-ds/q53`
+- `sql-case:tpc-ds/q54`
+- `sql-case:tpc-ds/q55`
+- `sql-case:tpc-ds/q56`
+- `sql-case:tpc-ds/q57`
+- `sql-case:tpc-ds/q58`
+- `sql-case:tpc-ds/q59`
+- `sql-case:tpc-ds/q6`
+- `sql-case:tpc-ds/q60`
+- `sql-case:tpc-ds/q61`
+- `sql-case:tpc-ds/q62`
+- `sql-case:tpc-ds/q63`
+- `sql-case:tpc-ds/q64`
+- `sql-case:tpc-ds/q65`
+- `sql-case:tpc-ds/q66`
+- `sql-case:tpc-ds/q67`
+- `sql-case:tpc-ds/q68`
+- `sql-case:tpc-ds/q69`
+- `sql-case:tpc-ds/q7`
+- `sql-case:tpc-ds/q70`
+- `sql-case:tpc-ds/q71`
+- `sql-case:tpc-ds/q72`
+- `sql-case:tpc-ds/q73`
+- `sql-case:tpc-ds/q74`
+- `sql-case:tpc-ds/q75`
+- `sql-case:tpc-ds/q76`
+- `sql-case:tpc-ds/q77`
+- `sql-case:tpc-ds/q78`
+- `sql-case:tpc-ds/q79`
+- `sql-case:tpc-ds/q8`
+- `sql-case:tpc-ds/q80`
+- `sql-case:tpc-ds/q81`
+- `sql-case:tpc-ds/q82`
+- `sql-case:tpc-ds/q83`
+- `sql-case:tpc-ds/q84`
+- `sql-case:tpc-ds/q85`
+- `sql-case:tpc-ds/q86`
+- `sql-case:tpc-ds/q87`
+- `sql-case:tpc-ds/q88`
+- `sql-case:tpc-ds/q89`
+- `sql-case:tpc-ds/q9`
+- `sql-case:tpc-ds/q90`
+- `sql-case:tpc-ds/q91`
+- `sql-case:tpc-ds/q92`
+- `sql-case:tpc-ds/q93`
+- `sql-case:tpc-ds/q94`
+- `sql-case:tpc-ds/q95`
+- `sql-case:tpc-ds/q96`
+- `sql-case:tpc-ds/q97`
+- `sql-case:tpc-ds/q98`
+- `sql-case:tpc-ds/q99`
+- `sql-case:tpc-h/q1`
+- `sql-case:tpc-h/q10`
+- `sql-case:tpc-h/q11`
+- `sql-case:tpc-h/q12`
+- `sql-case:tpc-h/q13`
+- `sql-case:tpc-h/q14`
+- `sql-case:tpc-h/q15`
+- `sql-case:tpc-h/q16`
+- `sql-case:tpc-h/q17`
+- `sql-case:tpc-h/q18`
+- `sql-case:tpc-h/q19`
+- `sql-case:tpc-h/q2`
+- `sql-case:tpc-h/q20`
+- `sql-case:tpc-h/q21`
+- `sql-case:tpc-h/q22`
+- `sql-case:tpc-h/q3`
+- `sql-case:tpc-h/q4`
+- `sql-case:tpc-h/q5`
+- `sql-case:tpc-h/q6`
+- `sql-case:tpc-h/q7`
+- `sql-case:tpc-h/q8`
+- `sql-case:tpc-h/q9`
+<!-- functional-catalog-map:end -->

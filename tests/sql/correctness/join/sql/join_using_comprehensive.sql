@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,using,comprehensive,multi_table
 -- Test Objective:
 -- Comprehensive validation of USING-clause joins with many tables (up to 8) and
 -- mixed join types (FULL OUTER, INNER, LEFT, RIGHT). Tables use different integer

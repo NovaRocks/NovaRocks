@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,fixed_size_string
 -- Test Objective:
 -- 1. Validate hash join correctness on fixed-size string keys (4, 8, 16, 32 bytes).
 -- 2. Verify both equality (=) and null-safe equality (<=>) join semantics on string columns.

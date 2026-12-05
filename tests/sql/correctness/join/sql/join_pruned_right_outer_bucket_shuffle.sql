@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,right_outer,bucket_shuffle
 -- Test Objective:
 -- 1. Validate RIGHT OUTER JOIN with [bucket] and [colocate] hints produces correct row counts.
 -- 2. Prevent regressions where pruned right-outer local bucket-shuffle joins lose unmatched rows.

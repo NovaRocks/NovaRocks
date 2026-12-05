@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_ddl
 -- Test Objective:
 -- 1. Validate CREATE TABLE ... LIKE copies the source schema on an Iceberg table.
 -- 2. Verify INSERT into the LIKE'd table works and the row count is correct.

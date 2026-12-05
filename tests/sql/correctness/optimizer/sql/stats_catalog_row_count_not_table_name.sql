@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,stats,regression
 -- Test Objective:
 -- Regression input for the removed name-based scan row fallback. The table
 -- name intentionally contains sales/fact/dim/lineitem tokens; scan row count

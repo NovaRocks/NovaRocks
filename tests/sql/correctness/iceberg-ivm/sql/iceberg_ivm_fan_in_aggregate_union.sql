@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,union,aggregate,fan_in,target_state
 -- Test Point: Iceberg aggregate-over-UNION-ALL IMV merges branch deltas into
 -- one shared aggregate state by group key.
 -- Method: Aggregate over a UNION ALL subquery, refresh after branch-local

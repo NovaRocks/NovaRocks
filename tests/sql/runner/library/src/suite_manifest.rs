@@ -17,8 +17,9 @@
 
 use crate::types::SuiteConfig;
 use anyhow::{Context, Result, bail};
+use novarocks_test_functional_catalog::{Member, Selection, catalog};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -27,6 +28,9 @@ use std::path::Path;
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SuiteManifest {
+    pub functional: SuiteFeatures,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub case_functions: BTreeMap<String, CaseFeatureOverride>,
     pub explicit_only: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fixture_catalogs: Vec<crate::preconfigured_catalogs::CatalogPurpose>,
@@ -47,6 +51,132 @@ pub struct SuiteManifest {
     pub reuse: ReuseDeclaration,
     #[serde(skip_serializing_if = "SuiteSessionDefaults::is_empty")]
     pub session: SuiteSessionDefaults,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SuiteFeatures {
+    pub primary: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaseFeatureOverride {
+    pub primary: Option<String>,
+    pub secondary: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ResolvedFeatures<'a> {
+    primary: &'a str,
+    secondary: Vec<&'a str>,
+}
+
+pub(crate) type FunctionalMembers<'a> = BTreeMap<&'a str, BTreeMap<String, ResolvedFeatures<'a>>>;
+
+/// Validate every native case before selection so an unrelated selector cannot
+/// hide an incomplete declaration.
+pub(crate) fn functional_members(
+    suites: &BTreeMap<String, SuiteConfig>,
+) -> Result<FunctionalMembers<'_>> {
+    let catalog = catalog();
+    let mut violations = Vec::new();
+    let mut members = BTreeMap::new();
+    for (name, suite) in suites {
+        let mut cases = BTreeMap::new();
+        let manifest = &suite.manifest;
+        let suite_primary = manifest.functional.primary.as_deref();
+        let manifest_path = suite.sql_dir.with_file_name("suite.toml");
+        if let Some(id) = suite_primary
+            && catalog.get(id).is_none()
+        {
+            violations.push(format!(
+                "{} [functional]: unknown feature {id:?}",
+                manifest_path.display()
+            ));
+        }
+        for file in crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)? {
+            let case = file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .with_context(|| format!("invalid SQL case name: {}", file.display()))?;
+            let override_features = manifest.case_functions.get(case);
+            let primary = override_features
+                .and_then(|features| features.primary.as_deref())
+                .or(suite_primary);
+            let secondary = override_features
+                .into_iter()
+                .flat_map(|features| features.secondary.iter().map(String::as_str))
+                .collect::<Vec<_>>();
+            violations.extend(
+                catalog
+                    .member_violations(primary, secondary.iter().copied())
+                    .into_iter()
+                    .map(|error| format!("{}: {error}", file.display())),
+            );
+            cases.insert(
+                case.to_owned(),
+                ResolvedFeatures {
+                    primary: primary.unwrap_or_default(),
+                    secondary,
+                },
+            );
+        }
+        for case in manifest.case_functions.keys() {
+            if !cases.contains_key(case) {
+                violations.push(format!(
+                    "{} [case_functions.{case}]: no such case",
+                    manifest_path.display()
+                ));
+            }
+        }
+        members.insert(name.as_str(), cases);
+    }
+    if !violations.is_empty() {
+        bail!(
+            "invalid SQL functional declarations\n{}",
+            violations.join("\n")
+        );
+    }
+    Ok(members)
+}
+
+pub(crate) type FeatureCases = BTreeMap<String, BTreeSet<String>>;
+
+pub(crate) struct FeatureSelection {
+    pub report: Selection,
+    pub cases: FeatureCases,
+}
+
+pub(crate) fn select_features(
+    requested: &[String],
+    members: &FunctionalMembers<'_>,
+    suites: &BTreeMap<String, SuiteConfig>,
+) -> Result<FeatureSelection> {
+    let report = Selection::expand(
+        requested,
+        members.iter().flat_map(|(&suite, cases)| {
+            cases.iter().map(move |(case, features)| Member {
+                id: format!("sql-case:{suite}/{case}"),
+                primary: features.primary,
+                secondary: features.secondary.clone(),
+                paused_reason: suites[suite].manifest.disabled_reason.as_deref(),
+            })
+        }),
+    )?;
+    let mut cases = BTreeMap::<_, BTreeSet<_>>::new();
+    for member in &report.members {
+        let (suite, case) = member
+            .id
+            .strip_prefix("sql-case:")
+            .and_then(|identity| identity.split_once('/'))
+            .expect("selection retains native SQL case identity");
+        cases
+            .entry(suite.to_owned())
+            .or_default()
+            .insert(case.to_owned());
+    }
+    Ok(FeatureSelection { report, cases })
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -344,7 +474,7 @@ pub fn select_suite_names(
 
 #[cfg(test)]
 mod tests {
-    use super::{SuiteManifest, select_suite_names};
+    use super::{SuiteManifest, functional_members, select_suite_names};
     use crate::types::SuiteConfig;
     use std::collections::BTreeMap;
     use std::fs;
@@ -520,5 +650,75 @@ heavy = { reason = "cost", detail = "" }
             std::env::temp_dir().join(format!("novarocks-suite-manifest-{}", std::process::id()));
         let manifest = SuiteManifest::load(&temp_dir.join("missing-suite.toml")).unwrap();
         assert_eq!(manifest, SuiteManifest::default());
+    }
+
+    #[test]
+    fn functional_manifest_rejects_unknown_fields() {
+        for input in [
+            "[functional]\nprimarry = 'cte'",
+            "[functional]\nsecondary = ['limit']",
+            "[case_functions.example]\nsecondaries = ['cte']",
+        ] {
+            assert!(SuiteManifest::parse(input).is_err(), "accepted {input:?}");
+        }
+    }
+
+    #[test]
+    fn functional_validation_reports_missing_unknown_duplicate_and_stale_declarations() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut suites = fixture_suites([("fixture-a", false), ("fixture-b", false)]);
+        for (name, suite) in &mut suites {
+            suite.sql_dir = directory.path().join(name).join("sql");
+            fs::create_dir_all(&suite.sql_dir).unwrap();
+        }
+        fs::write(suites["fixture-a"].sql_dir.join("missing.sql"), "SELECT 1;").unwrap();
+        let broken = suites.get_mut("fixture-b").unwrap();
+        fs::write(broken.sql_dir.join("broken.sql"), "SELECT 2;").unwrap();
+        broken.manifest = SuiteManifest::parse(
+            "[functional]\nprimary = 'cte'\n\
+             [case_functions.broken]\nsecondary = ['cte', 'unknown-s1-fixture', 'limit', 'limit']\n\
+             [case_functions.stale]\nprimary = 'limit'",
+        )
+        .unwrap();
+        let error = functional_members(&suites).unwrap_err().to_string();
+        for expected in [
+            "missing.sql: missing primary feature",
+            "broken.sql: unknown feature \"unknown-s1-fixture\"",
+            "broken.sql: duplicate feature \"cte\"",
+            "broken.sql: duplicate feature \"limit\"",
+            "suite.toml [case_functions.stale]: no such case",
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn native_corpus_declares_all_functions_and_uses_only_reserved_tags() {
+        let root = crate::config::resolve_repo_root().unwrap();
+        let suites = crate::config::build_suite_configs(&root).unwrap();
+        assert!(!suites.is_empty());
+        let members = functional_members(&suites).unwrap();
+        assert!(members.values().any(|cases| !cases.is_empty()));
+
+        let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
+        for suite in suites.values() {
+            let files = crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob).unwrap();
+            for file in files
+                .iter()
+                .chain(&suite.init_sql)
+                .chain(&suite.cleanup_sql)
+            {
+                let source = fs::read_to_string(file).unwrap();
+                for (index, line) in source.lines().enumerate() {
+                    if crate::parser::parse_meta_line(line, &meta)
+                        .is_some_and(|(key, _)| key == "tags")
+                    {
+                        crate::parser::parse_meta(&[line.to_owned()], &meta).unwrap_or_else(
+                            |error| panic!("{}:{}: {error:#}", file.display(), index + 1),
+                        );
+                    }
+                }
+            }
+        }
     }
 }

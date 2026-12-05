@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,right_semi
 -- Test Objective:
 -- 1. Validate RIGHT SEMI JOIN existence semantics on right-side output rows.
 -- 2. Prevent regressions where unmatched right rows leak into output.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl,default
 -- Test Objective:
 -- 1. Validate BOOLEAN initial-default + write-default in isolation (one column, two
 --    explicit INSERT patterns: full-list and subset-list).

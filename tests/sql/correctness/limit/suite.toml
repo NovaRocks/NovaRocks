@@ -44,3 +44,18 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "limit"
+
+[case_functions.trino_table_sequence]
+primary = "table-function"
+
+[case_functions.trino_table_sequence_cte]
+primary = "table-function"
+
+[case_functions.trino_table_sequence_insert]
+primary = "table-function"
+
+[case_functions.trino_table_sequence_view]
+primary = "table-function"

@@ -13,3 +13,6 @@ scope = "suite"
 
 [fixture_case_catalogs]
 mv_storage_contract_physical_occ_conflict = ["ice_rest"]
+
+[functional]
+primary = "mv.publication"

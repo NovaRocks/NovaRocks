@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,join,aggregate,base_rename
 -- A referenced rename makes the original definition stale and preserves the published bag.
 
 -- query 1

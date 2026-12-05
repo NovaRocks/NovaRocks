@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,storage-contract,concurrency
 -- The external REST request freezes its original nonempty main condition
 -- before the MV publishes again. Sending those same bytes after the MV commit
 -- must not overwrite or rebase the exact MV output.

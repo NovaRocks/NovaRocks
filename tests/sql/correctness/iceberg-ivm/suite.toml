@@ -57,3 +57,57 @@ scope = "suite"
 
 [fixture_case_catalogs]
 iceberg_ivm_hadoop_catalog_refuses_managed_mv = ["ice_hadoop"]
+
+[functional]
+primary = "mv.refresh"
+
+[case_functions.iceberg_backed_mv_base_recreate_and_rewrite]
+primary = "mv.rewrite"
+
+[case_functions.iceberg_backed_mv_basic_lifecycle]
+primary = "mv.lifecycle"
+
+[case_functions.iceberg_backed_mv_pk_invalid]
+primary = "mv.admission"
+
+[case_functions.iceberg_ivm_aggregate_target]
+primary = "mv.storage"
+
+[case_functions.iceberg_ivm_drop_base_with_mv]
+primary = "mv.lifecycle"
+
+[case_functions.iceberg_ivm_empty_delta_metadata_only]
+primary = "mv.publication"
+
+[case_functions.iceberg_ivm_hadoop_catalog_refuses_managed_mv]
+primary = "mv.admission"
+
+[case_functions.iceberg_ivm_join_reject_unsupported]
+primary = "mv.admission"
+
+[case_functions.iceberg_ivm_mv_dependency_graph]
+primary = "mv.lifecycle"
+
+[case_functions.iceberg_ivm_partitioned_aggregate_target]
+primary = "mv.storage"
+
+[case_functions.iceberg_ivm_refresh_policy_metadata]
+primary = "mv.publication"
+
+[case_functions.iceberg_ivm_rejects_non_v3_base]
+primary = "mv.admission"
+
+[case_functions.iceberg_ivm_source_v2_admission]
+primary = "mv.admission"
+
+[case_functions.iceberg_ivm_target_visibility_and_drop]
+primary = "mv.storage"
+
+[case_functions.iceberg_ivm_union_shape_rejects_unsupported]
+primary = "mv.admission"
+
+[case_functions.trino_mv_aggregate_admission]
+primary = "mv.admission"
+
+[case_functions.trino_mv_column_names]
+primary = "mv.storage"

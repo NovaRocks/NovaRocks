@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,g3
 -- Test Objective:
 -- 1. Lock in the G3 contract: a BROADCAST Inner Join preserves its left
 --    child's distribution through passthrough join output derivation.

@@ -17,7 +17,7 @@
 
 use super::result_delivery_support::await_idle;
 use crate::actors::sql::{SqlSession, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
@@ -204,6 +204,10 @@ fn assert_root_refusal_response(
 struct RootReadRefusal;
 
 impl Scenario for RootReadRefusal {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "result_delivery",

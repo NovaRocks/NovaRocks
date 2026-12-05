@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,aggregate_pushdown,aggregate-filter,outer
 -- The preserved side retains unmatched rows. The per-call predicate reads the
 -- nullable side after the join, while the sibling sees all original rows.
 -- Keep enough left-side rows per key to exercise aggregate-pushdown costing.

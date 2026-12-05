@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,max_by,min_by,null
 -- Test Objective:
 -- Select the value at the extremal non-null key, retaining a NULL winning value.
 -- query 1

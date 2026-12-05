@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,cold-restart
 -- Compare executed scans and rows with independently captured REST publications.
 
 -- query 1

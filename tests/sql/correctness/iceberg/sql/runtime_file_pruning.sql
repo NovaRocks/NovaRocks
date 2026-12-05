@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg,runtime_filter
 -- RFD-6 activates native runtime-filter deployment. Validate that the Iceberg
 -- join preserves results and reports active filter application instead of the
 -- retired RFD-5B dormancy seam.

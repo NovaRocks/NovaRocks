@@ -7,7 +7,9 @@ use super::{
     run_original_pending, terminal_json, write_artifact,
 };
 use crate::actors::sql::{PendingStatement, StatementFailure, expect_update_count};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+};
 use crate::scenarios::static_catalog_placement::new_catalog;
 use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
@@ -61,6 +63,13 @@ fn observe_sql(sql: String, backends: &[usize]) -> StatementSpec {
 }
 
 impl Scenario for NodeQueryLimits {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "query.memory",
+            secondary: &["sql.session"],
+        }
+    }
+
     fn name(&self) -> &'static str {
         "execution-failure/heterogeneous-node-query-limits"
     }

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,iceberg,imv,join,aggregate,logical_cutover
 -- Test Objective:
 -- Validate optimizer-visible plan evidence for join aggregate IMV
 -- incremental refresh after the refresh path has cut over to IMV rewrite

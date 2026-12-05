@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract,concurrency
 -- The real REST service holds the MV target commit after validating its
 -- original main requirement and before the JDBC compare-and-swap. Spark
 -- advances main while that exact request is held.

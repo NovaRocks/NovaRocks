@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,derive_join_not_null
 -- Test Objective:
 -- LEFT ANTI JOIN must NOT derive any IS NOT NULL (left NULL keys are emitted).
 -- The recorded golden is the regression guard for absence.

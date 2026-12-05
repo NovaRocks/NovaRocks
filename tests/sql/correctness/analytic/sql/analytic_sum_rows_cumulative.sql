@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,sum,rows_frame
 -- Test Objective:
 -- 1. Validate cumulative SUM over ROWS frame.
 -- 2. Prevent regressions in running-aggregate window updates.

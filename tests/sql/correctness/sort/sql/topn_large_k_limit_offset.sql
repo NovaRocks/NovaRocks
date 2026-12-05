@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,topn,limit,offset,large_k
 -- Test Objective:
 -- 1. Validate ORDER BY + LIMIT/OFFSET semantics when requested top-k is much larger than heap threshold.
 -- 2. Prevent regressions in large-k page slicing behavior.

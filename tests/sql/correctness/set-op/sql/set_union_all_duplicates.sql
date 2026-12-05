@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union_all
 -- Test Objective:
 -- 1. Validate UNION ALL duplicate-preserving semantics.
 -- 2. Prevent regressions where UNION ALL incorrectly deduplicates rows.

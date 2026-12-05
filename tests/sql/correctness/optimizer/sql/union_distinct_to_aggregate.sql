@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,union_distinct,aggregate
 DROP TABLE IF EXISTS ${case_db}.union_distinct_l;
 DROP TABLE IF EXISTS ${case_db}.union_distinct_r;
 CREATE TABLE ${case_db}.union_distinct_l (k INT, s VARCHAR);

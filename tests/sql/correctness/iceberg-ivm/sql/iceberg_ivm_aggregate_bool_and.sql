@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,bool_and,detail_state,boolean
 -- Test Point (IVM-BoolAgg 2026-05-23): BOOL_AND over a BOOLEAN base column
 -- round-trips through Map<Boolean, Int64> detail-state. Boundary DELETE
 -- re-derives correctly: deleting the last `false` row flips visible to

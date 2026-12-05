@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,count_if
 -- Test Objective:
 -- 1. Validate grouped count_if semantics with deterministic ordering.
 -- 2. Prevent regressions in partial/final merge handling for count_if.

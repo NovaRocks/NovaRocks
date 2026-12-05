@@ -12,3 +12,12 @@ paths = ["novarocks/sql/planner/**", "novarocks/sql/testkit/**", "novarocks/exec
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "workload-query"
+
+[case_functions.q2]
+secondary = ["optimizer.subquery"]
+
+[case_functions.q17]
+secondary = ["optimizer.subquery"]

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=decimal,overflow,session
 -- Test Objective: Preserve Decimal cast policy, persistence admission, and outer-join NULL behavior.
 
 -- query 1

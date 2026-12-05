@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl,default,complex
 -- Test Objective:
 -- 1. Validate ARRAY<INT> and MAP<STRING, INT> DEFAULT with empty-collection literals
 --    ('[]' / '{}'). Positive counterpart to v3_default_complex_type_rejected.sql

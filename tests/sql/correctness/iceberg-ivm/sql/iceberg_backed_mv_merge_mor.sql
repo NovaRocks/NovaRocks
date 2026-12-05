@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,projection_filter,row_lineage,merge,mor
 -- Test Point:
 --   Validate projection/filter MV incremental refresh after a MERGE INTO
 --   on a v3 row-lineage Iceberg base table whose update mode is

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,in_subquery
 -- Test Objective:
 -- 1. Validate IN-subquery semantics in runtime-filter-enabled paths.
 -- 2. Prevent regressions where IN filtering diverges from join semantics.

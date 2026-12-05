@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,cast
 -- Test Objective:
 -- 1. Regression coverage for writing INT target columns through Iceberg sink.
 -- 2. Validate INT INSERT casts with statement-local integer inputs.

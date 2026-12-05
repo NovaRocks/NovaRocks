@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,ivm
 
 -- query 1
 CREATE SCHEMA ice_rest.ns_${uuid0};

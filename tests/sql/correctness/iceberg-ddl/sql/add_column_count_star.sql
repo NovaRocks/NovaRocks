@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_ddl
 -- Test Objective:
 -- 1. Validate ALTER TABLE ADD COLUMN on an Iceberg table preserves COUNT(*).
 -- 2. Verify the new column is visible with NULL backfill after schema change.

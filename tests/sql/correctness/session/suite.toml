@@ -36,3 +36,6 @@ scope = "suite"
 [fixture_case_catalogs]
 iceberg_read_block_session_properties = ["ice_rest_parquet_session"]
 trc5e_trino_session_semantics = ["ice_rest"]
+
+[functional]
+primary = "sql.session"

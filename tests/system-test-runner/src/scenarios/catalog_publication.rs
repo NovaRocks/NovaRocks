@@ -21,7 +21,7 @@ use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::publication::PublicationFixture;
@@ -101,6 +101,10 @@ struct PublicationScenario {
     statement_observer: Mutex<Option<StatementObservationOnly>>,
 }
 impl Scenario for PublicationScenario {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.publication")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "catalog_publication",

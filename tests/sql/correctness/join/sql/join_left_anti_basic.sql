@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,left_anti
 -- Test Objective:
 -- 1. Validate LEFT ANTI JOIN non-existence semantics.
 -- 2. Prevent regressions where matching left rows leak into anti-join output.

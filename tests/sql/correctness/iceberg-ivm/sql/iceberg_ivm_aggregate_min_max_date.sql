@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,detail_state,date
 -- Test Point (IVM-P5 follow-up: non-Int64 SQL coverage): MIN/MAX over a
 -- DATE (Date32) base column round-trips through Map<Date32, Int64>
 -- detail-state. Boundary DELETE re-derives correctly. Date ordering

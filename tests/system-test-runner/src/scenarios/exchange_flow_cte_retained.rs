@@ -19,6 +19,7 @@
 //! build receiver must exhaust its original input before the probe is released.
 
 use super::*;
+use crate::scenario::ScenarioFeatures;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_SNAPSHOT,
@@ -85,6 +86,17 @@ pub(super) fn scenarios() -> impl Iterator<Item = Box<dyn Scenario>> {
 }
 
 impl Scenario for RetainedCase {
+    fn features(&self) -> ScenarioFeatures {
+        match self.case {
+            Case::Progress => ScenarioFeatures::primary("cte"),
+            Case::Cancel => ScenarioFeatures {
+                primary: "cte",
+                secondary: &["query.cancel"],
+            },
+            Case::QueryLimit => ScenarioFeatures::primary("query.memory"),
+        }
+    }
+
     fn name(&self) -> &'static str {
         match self.case {
             Case::Progress => "task-execution/cte-retained-branch-progress",

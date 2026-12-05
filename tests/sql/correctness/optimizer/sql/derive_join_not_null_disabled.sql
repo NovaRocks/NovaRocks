@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,derive_join_not_null,session_rule_disable
 -- Test Objective:
 -- SET disable_optimizer_rules='DeriveJoinNotNullPredicate' suppresses the
 -- derivation. Keep JoinCommutativity disabled in both plans so this case only

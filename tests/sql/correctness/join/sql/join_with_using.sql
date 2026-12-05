@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,using
 -- Test Objective:
 -- Validate JOIN USING clause semantics across all join types (INNER, LEFT, RIGHT,
 -- FULL OUTER, LEFT SEMI, LEFT ANTI, RIGHT SEMI, RIGHT ANTI, CROSS).

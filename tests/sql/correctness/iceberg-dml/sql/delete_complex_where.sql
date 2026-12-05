@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete
 -- Test Objective:
 -- DELETE with a function-call WHERE on an Iceberg v3 table.
 DROP TABLE IF EXISTS ${case_db}.t_delete_complex_where;

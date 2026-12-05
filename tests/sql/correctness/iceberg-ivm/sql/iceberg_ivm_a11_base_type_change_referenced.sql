@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,base_type_change,referenced,error
 -- A referenced input widening rebuilds the MV when its declared output stays unchanged.
 
 -- query 1

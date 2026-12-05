@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,right_semi,residual
 -- Test Objective:
 -- 1. Validate RIGHT SEMI JOIN behavior with additional residual predicate.
 -- 2. Prevent regressions where runtime-filter application or match marking ignores residual checks.

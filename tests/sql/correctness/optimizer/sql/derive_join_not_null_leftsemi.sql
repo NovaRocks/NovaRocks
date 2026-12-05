@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,derive_join_not_null
 -- Test Objective:
 -- LEFT SEMI JOIN on nullable keys derives IS NOT NULL on the RIGHT (build)
 -- side only; the left (probe) side is unchanged (StarRocks-faithful).

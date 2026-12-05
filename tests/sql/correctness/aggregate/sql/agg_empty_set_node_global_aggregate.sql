@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,empty_set
 -- Test Objective:
 -- 1. Validate EMPTY_SET_NODE lowering for global aggregate queries.
 -- 2. Prevent regressions where EMPTY_SET_NODE fails at plan lowering.

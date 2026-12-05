@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq1w,window_pruning
 -- Test Objective:
 -- 1. An unused window result is pruned from the Window node.
 -- 2. A Window node is removed when no window result is required by its parent.

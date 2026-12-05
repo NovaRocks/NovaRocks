@@ -14,7 +14,7 @@ use super::mv_uea7::{
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use super::sql_execution_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use control_plan::FeLaunchIntent;
 use novarocks_cluster_harness::TestClusterOwner;
@@ -104,6 +104,10 @@ impl MvExternallyTriggeredRefresh {
 }
 
 impl Scenario for MvExternallyTriggeredRefresh {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.refresh")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
     }
@@ -829,6 +833,10 @@ impl TwoStagePublicationProxy {
 }
 
 impl Scenario for MvConcurrentExternalRefresh {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.refresh")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
     }
@@ -2155,6 +2163,10 @@ struct MvNameGraceRestart {
 }
 
 impl Scenario for MvNameGraceRestart {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -2435,6 +2447,10 @@ impl MvContentEffect {
 }
 
 impl Scenario for MvContentEffect {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.refresh")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -3048,6 +3064,10 @@ impl MvContentPendingRecovery {
 }
 
 impl Scenario for MvContentPendingRecovery {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -4019,6 +4039,10 @@ struct MvStateStoreRestart {
 }
 
 impl Scenario for MvStateStoreRestart {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -4399,6 +4423,10 @@ impl MvRewriteBindingBarrier {
 }
 
 impl Scenario for MvRewriteBindingBarrier {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.rewrite")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -5155,6 +5183,10 @@ fn register_window_source(
 }
 
 impl Scenario for MvCurrentDependencyRecheck {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.publication")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -5341,6 +5373,10 @@ struct MvStagedPublishedRecovery {
 }
 
 impl Scenario for MvStagedPublishedRecovery {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -5547,6 +5583,10 @@ struct MvFirstRefreshStaging {
 }
 
 impl Scenario for MvFirstRefreshStaging {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.publication")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -5774,6 +5814,10 @@ struct MvBaseIdentityReplacement {
 }
 
 impl Scenario for MvBaseIdentityReplacement {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
@@ -5990,6 +6034,10 @@ struct MvLakePublicationRestartRebuild {
 }
 
 impl Scenario for MvLakePublicationRestartRebuild {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.recovery")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_recovery",

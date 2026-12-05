@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=aggregate,p5,typedesc,intermediate-state,cross-process
 CREATE TABLE ${case_db}.agg_state_typedesc_contract (
     grp INT,
     k INT,

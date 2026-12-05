@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,window_ordering
 -- Test Objective:
 -- 1. Lock in physical ordering reuse for standalone window planning.
 -- 2. A child Sort that already provides the required ORDER BY for a

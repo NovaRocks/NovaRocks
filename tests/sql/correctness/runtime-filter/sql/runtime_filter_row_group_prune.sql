@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,row_group_prune
 -- Test Objective:
 -- 1. Build-side (probe) keys are confined to a narrow sub-range [0, 49] while
 --    the joined table is written as multiple data files with disjoint key

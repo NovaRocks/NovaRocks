@@ -100,3 +100,99 @@ variant_get = ["ice_rest"]
 variant_insert = ["ice_rest"]
 variant_mutations = ["ice_rest"]
 writer_large_prepared_set = ["ice_rest_large_writer"]
+
+[functional]
+primary = "iceberg.dml"
+
+[case_functions.branch_write]
+primary = "iceberg.refs"
+
+[case_functions.create_database]
+primary = "iceberg.ddl"
+
+[case_functions.datetime_microsecond_precision_delete]
+primary = "iceberg.delete"
+
+[case_functions.delete_complex_where]
+primary = "iceberg.delete"
+
+[case_functions.delete_data_file_rows_span_chunks]
+primary = "iceberg.delete"
+
+[case_functions.delete_in_list]
+primary = "iceberg.delete"
+
+[case_functions.delete_is_null]
+primary = "iceberg.delete"
+
+[case_functions.delete_no_match]
+primary = "iceberg.delete"
+
+[case_functions.delete_non_key_col]
+primary = "iceberg.delete"
+
+[case_functions.dv_delete_distributed]
+primary = "iceberg.delete"
+
+[case_functions.equality_delete_schema_evolution]
+primary = "iceberg.delete"
+
+[case_functions.group_by_aggregate]
+primary = "iceberg.read"
+
+[case_functions.partition_evolution_delete]
+primary = "iceberg.delete"
+
+[case_functions.partition_evolution_v3_delete]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_delete_without_where]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_explain_delete]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_metadata_delete_existing_deletes]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_metadata_delete_identity]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_metadata_delete_null_partition]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_metadata_delete_partition_evolution]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_metadata_delete_row_level_fallback]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_metadata_delete_transforms]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_read_absorption]
+primary = "iceberg.delete"
+
+[case_functions.sqlx2_delete_unsupported_predicate_rejected]
+primary = "iceberg.delete"
+
+[case_functions.trc6c_temporal_pruning]
+primary = "iceberg.read"
+
+[case_functions.two_part_name_select]
+primary = "iceberg.read"
+
+[case_functions.update_branch_sequence]
+primary = "iceberg.refs"
+
+[case_functions.variant_get]
+primary = "iceberg.read"
+
+[case_functions.variant_relational_keys]
+primary = "iceberg.read"
+
+[case_functions.writer_large_prepared_set]
+primary = "distributed-writer"
+
+[case_functions.writer_open_partition_limit]
+primary = "distributed-writer"

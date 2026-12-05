@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,partitioned,target_state
 -- Test Point: Iceberg-backed partitioned aggregate MV refreshes incrementally using
 -- the partition-pruned touched-group lookup path.
 -- Method: Create v3 row-lineage base table, create storage_engine='iceberg'

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,group_by,self_contained
 -- Test Objective:
 -- 1. Validate GROUP BY region distribution counting behavior.
 -- 2. Prevent regressions where this case assumes pre-existing SSB customer data.

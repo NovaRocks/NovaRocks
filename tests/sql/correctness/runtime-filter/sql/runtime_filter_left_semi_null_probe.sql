@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,left_semi,null_key
 -- Test Objective:
 -- 1. Validate LEFT SEMI JOIN semantics for probe-side NULL keys.
 -- 2. Prevent regressions where runtime-filter pruning changes NULL-key semi-join behavior.

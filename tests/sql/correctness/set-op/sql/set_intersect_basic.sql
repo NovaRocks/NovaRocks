@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,intersect
 -- Test Objective:
 -- 1. Validate INTERSECT distinct semantics.
 -- 2. Prevent regressions in common-row extraction.

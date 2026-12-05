@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,lake_native,lifecycle
 -- A new result generation reuses T. Its live schema and files change together on first refresh.
 
 -- query 1

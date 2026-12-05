@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,cross_process,distributed
 -- Test Objective:
 -- 1. Validate distributed runtime filter transport with coord + multiple BE processes.
 -- 2. Cover inner, multi-column, string, decimal, and empty build-side filters.

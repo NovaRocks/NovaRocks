@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3a,native-rebuild
 -- Verify physical publication recovery and stale reads across a normal FE restart.
 -- Whole-Store recovery is exercised by the preconfigured native System fixture.
 

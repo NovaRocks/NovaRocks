@@ -24,7 +24,7 @@ use super::mv_uea7::{
 use super::mv_uea7::{mv_public_error, mv_text_lines};
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use crate::actors::sql::{SqlSession, StatementFailure};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::recording_rest_catalog::RestTransportFailure;
@@ -50,6 +50,10 @@ pub(super) struct MvStorageContract {
 }
 
 impl Scenario for MvStorageContract {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.storage")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_uea7_storage",

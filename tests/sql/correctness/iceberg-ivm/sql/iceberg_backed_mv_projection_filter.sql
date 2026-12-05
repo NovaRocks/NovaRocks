@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,phase4a
 -- Test Objective:
 -- 1. CREATE MATERIALIZED VIEW with PROPERTIES('storage_engine' = 'iceberg') succeeds.
 -- 2. First REFRESH writes visible projection/filter result into the iceberg-backed MV.

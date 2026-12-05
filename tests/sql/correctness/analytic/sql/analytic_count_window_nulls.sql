@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,count,null
 -- Test Objective:
 -- 1. Validate COUNT(*) vs COUNT(expr) in window context.
 -- 2. Prevent regressions in NULL-aware window counting.

@@ -20,7 +20,7 @@ use super::{
     wait_for_active_statement, wait_for_drain_observation,
 };
 use crate::actors::sql::SqlSession;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenarios::role_startup::RoleRendezvous;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
@@ -63,6 +63,10 @@ struct Bearers {
 }
 
 impl Scenario for ManagementResponseDrain {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("frontend.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "frontend_lifecycle",

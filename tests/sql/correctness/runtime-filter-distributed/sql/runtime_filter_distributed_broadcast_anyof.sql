@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,cross_process,distributed
 -- Test Objective:
 -- 1. Force a Broadcast hash join with a small selective build side.
 -- 2. Prove RF-off and RF-on return the same deterministic fingerprint.

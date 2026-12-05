@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq9,residual,range_envelope
 -- Test Objective:
 -- Derive conservative range envelopes from OR branches while preserving the
 -- original OR predicate.

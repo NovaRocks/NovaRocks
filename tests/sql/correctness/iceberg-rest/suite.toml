@@ -42,3 +42,63 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "iceberg.dml"
+
+[case_functions.iceberg_rest_branch_tag_ddl]
+primary = "iceberg.refs"
+
+[case_functions.iceberg_rest_cardinality]
+primary = "iceberg.read"
+
+[case_functions.iceberg_rest_distributed_delete]
+primary = "iceberg.delete"
+
+[case_functions.iceberg_rest_ivm_change_op_delta_source]
+primary = "mv.refresh"
+
+[case_functions.iceberg_rest_mv_ddl_errors]
+primary = "mv.admission"
+
+[case_functions.iceberg_rest_mv_storage_capability_required]
+primary = "mv.admission"
+
+[case_functions.iceberg_rest_mv_target_catalog]
+primary = "mv.storage"
+
+[case_functions.iceberg_rest_namespace_ddl]
+primary = "iceberg.ddl"
+
+[case_functions.iceberg_rest_schema_evolution]
+primary = "iceberg.schema"
+
+[case_functions.iceberg_rest_table_ddl]
+primary = "iceberg.ddl"
+
+[case_functions.iceberg_rest_time_travel]
+primary = "iceberg.refs"
+
+[case_functions.iceberg_rest_v3_default_columns]
+primary = "iceberg.defaults"
+
+[case_functions.iceberg_rest_view_materialized_view_guard]
+primary = "catalog.view"
+
+[case_functions.iceberg_rest_view_replace]
+primary = "catalog.view"
+
+[case_functions.pir8_iceberg_write_sink_shape]
+primary = "distributed-writer"
+
+[case_functions.time_travel_unreferenced_snapshot_schema]
+primary = "iceberg.refs"
+
+[case_functions.writer_hot_partition]
+primary = "distributed-writer"
+
+[case_functions.writer_partition_affinity]
+primary = "distributed-writer"
+
+[case_functions.writer_target_size]
+primary = "distributed-writer"

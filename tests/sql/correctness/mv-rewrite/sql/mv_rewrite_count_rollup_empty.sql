@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective (migrated from materialized-view/test_count_rollup_with_empty_table):
 -- COUNT rollup correctness over an EMPTY (zero-row, but snapshot-bearing) base
 -- table and across the first insert:

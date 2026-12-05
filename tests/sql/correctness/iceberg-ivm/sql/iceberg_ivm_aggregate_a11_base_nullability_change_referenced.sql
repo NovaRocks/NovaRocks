@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,aggregate,nullability,error
 -- Test Point: An aggregate MV rebuilds after a referenced input becomes nullable.
 -- Method: Relax a required filter input through Spark and verify the rebuilt count excludes NULL.
 -- Scope: Iceberg target MV, single-base aggregate, schema contract.

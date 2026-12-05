@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,lag,lead
 -- Test Objective:
 -- 1. Validate LAG/LEAD default-value behavior.
 -- 2. Prevent regressions in offset window navigation.

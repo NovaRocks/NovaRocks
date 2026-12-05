@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,ivm,projection,optimize,truncate
 -- Exercise both replacement and full-file deletion with the same projection MV.
 
 -- query 1

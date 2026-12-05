@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,covar,corr
 -- Test Objective:
 -- 1. Validate covariance/correlation aggregates.
 -- 2. Prevent regressions in pairwise statistical aggregations.

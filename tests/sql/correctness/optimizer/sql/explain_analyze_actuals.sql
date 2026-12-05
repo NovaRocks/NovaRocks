@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,explain_analyze,actuals
 -- Test Objective:
 -- 1. EXPLAIN ANALYZE executes the distributed plan and renders actual metrics.
 DROP TABLE IF EXISTS ${case_db}.explain_analyze_actuals_l;

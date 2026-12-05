@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete
 -- Test Objective:
 -- DELETE matching zero rows on an Iceberg v3 table is a no-op: no error, all
 -- original rows remain visible.

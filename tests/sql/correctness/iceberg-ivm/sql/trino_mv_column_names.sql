@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=false
--- @tags=column-naming,view-schema
 -- Test Objective: Reject anonymous and duplicate MV output declarations before publication using the current MV syntax.
 
 -- query 1

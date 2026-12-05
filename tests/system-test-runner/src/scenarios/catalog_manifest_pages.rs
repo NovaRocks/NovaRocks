@@ -2,7 +2,9 @@
 
 use super::rpc::{HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until};
 use crate::actors::sql::{SqlSession, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
@@ -26,6 +28,10 @@ const PAGE_BYTES: usize = 2048;
 const CATALOG_COUNT: usize = 48;
 
 impl Scenario for CatalogManifestPages {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.placement")
+    }
+
     fn name(&self) -> &'static str {
         "membership/catalog-manifest-pages"
     }

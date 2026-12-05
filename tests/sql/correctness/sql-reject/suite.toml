@@ -26,3 +26,30 @@ scope = "suite"
 
 [fixture_case_catalogs]
 sqlp5_dml_capability = ["ice_hadoop"]
+
+[functional]
+primary = "sql.syntax"
+
+[case_functions.insert_overwrite_retired]
+primary = "iceberg.dml"
+
+[case_functions.json_path_analyze_error]
+primary = "json"
+
+[case_functions.legacy_function_calls_retired]
+primary = "scalar-function"
+
+[case_functions.session_retired_syntax]
+primary = "sql.session"
+
+[case_functions.sqlp5_dml_capability]
+primary = "iceberg.dml"
+
+[case_functions.sqlp7_analyze_contract]
+primary = "statistics"
+
+[case_functions.sqlp9_session_contract]
+primary = "sql.session"
+
+[case_functions.system_catalog_contract]
+primary = "catalog.listing"

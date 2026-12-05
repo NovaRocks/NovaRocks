@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=false
--- @tags=column-naming,view-schema
 -- Test Objective: Validate saved view headers and types, definition contexts, recursion layers, and local and Iceberg view declarations.
 
 -- query 1

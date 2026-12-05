@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union_distinct,float,nan
 -- Test Objective:
 -- 1. Validate UNION DISTINCT deduplicates FLOAT/DOUBLE NaN values.
 -- 2. Prevent hash-key equality regressions where NaN rows are treated as distinct.

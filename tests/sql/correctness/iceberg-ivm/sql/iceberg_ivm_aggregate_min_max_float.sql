@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,float,nan
 -- DOUBLE extrema are supported by ordinary queries. Iceberg MV refresh
 -- requires reproducible extrema representatives and rejects this overload.
 

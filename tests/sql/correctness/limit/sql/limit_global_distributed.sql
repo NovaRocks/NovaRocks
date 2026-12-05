@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=limit,distributed
 -- Test Objective:
 -- Validate that LIMIT without ORDER BY is still a global LIMIT in distributed
 -- execution. A LIMIT 1 marker must produce one row for the query, not one row

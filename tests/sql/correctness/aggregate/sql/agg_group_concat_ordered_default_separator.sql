@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,group_concat
 -- Test Objective:
 -- 1. Validate ordered group_concat with default separator under two-phase finalize execution.
 -- 2. Prevent regressions where merge-stage input typing breaks intermediate ARRAY decoding.

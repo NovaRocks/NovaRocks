@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,inner_join,null_safe
 -- Test Objective:
 -- 1. Validate NULL-safe equality join (`<=>`) keeps NULL-key matches on runtime-filter-enabled hash-join path.
 -- 2. Prevent regressions where runtime filter incorrectly prunes probe NULL keys under null-safe join semantics.

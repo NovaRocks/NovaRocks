@@ -37,7 +37,7 @@ use super::task_creation::{
     observe_all_canceled_and_stopped, outcome, quiesce_session, raw_create_identity,
     receipt_verdict,
 };
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -66,6 +66,10 @@ struct PreparationCapacity {
 }
 
 impl Scenario for PreparationCapacity {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.preparation")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         let mut declaration = crate::scenarios::declarations::for_module(
             "preparation_capacity",
@@ -160,6 +164,10 @@ struct PreparationInterleaving {
 }
 
 impl Scenario for PreparationInterleaving {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.preparation")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "preparation_capacity",

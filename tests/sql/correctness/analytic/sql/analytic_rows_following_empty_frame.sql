@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,rows_frame,empty_frame
 -- Test Objective:
 -- 1. Validate ROWS FOLLOWING window-frame behavior when tail rows produce empty frames.
 -- 2. Prevent regressions where empty frames return non-NULL SUM or non-zero COUNT(expr).

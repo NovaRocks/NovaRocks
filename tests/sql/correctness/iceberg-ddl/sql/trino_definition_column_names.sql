@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=false
--- @tags=column-naming,view-schema
 -- Test Objective: Reject missing and duplicate definition names in output order; reject view definition column lists and preserve relation column lists.
 
 -- query 1

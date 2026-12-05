@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=iceberg_ddl,trc5e
 
 
 -- query 1

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,topn,compactness
 -- Test Objective:
 -- Lock in compact consecutive TopN planning and the rule-disable escape hatch.
 

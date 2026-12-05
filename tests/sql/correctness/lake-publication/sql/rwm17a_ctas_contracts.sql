@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg,ctas,write,location,statistics
 
 -- query 1
 -- @skip_result_check=true

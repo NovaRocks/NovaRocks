@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=float,arithmetic,trino,self_contained
 -- Test Objective: Preserve REAL and DOUBLE arithmetic width, IEEE results, and predicate semantics.
 -- Oracle: Trino 484 terminal values, type signatures, and error names.
 -- Maintenance: Project suite owner; constant and VALUES inputs require no additional fixture.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,cast,time
 -- TIME defaults to millisecond precision. A parsed timestamp can project its
 -- clock at an explicit precision. TRY_CAST captures invalid time text.
 

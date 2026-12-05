@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::scenario::ScenarioFeatures;
 
 #[derive(Clone, Copy)]
 enum ConformanceCase {
@@ -85,6 +86,10 @@ impl AggregateConformance {
 }
 
 impl Scenario for AggregateConformance {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.aggregate")
+    }
+
     fn name(&self) -> &'static str {
         match self.case {
             ConformanceCase::EmptyScope => "mv/private-aggregate-conformance/empty-repair-scope",

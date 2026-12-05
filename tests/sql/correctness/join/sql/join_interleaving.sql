@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,interleaving
 -- Test Objective:
 -- Validate join correctness under different interleaving_group_size and chunk_size
 -- settings. The interleaving parameter controls how probe rows are grouped during

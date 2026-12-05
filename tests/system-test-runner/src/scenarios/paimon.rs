@@ -31,7 +31,7 @@ use super::task_evidence::assert_query_completed_across_boundary;
 #[path = "scan_statement_actor.rs"]
 pub(super) mod scan_statement_actor;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use scan_statement_actor::ScanActor;
@@ -111,6 +111,10 @@ fn read_data_sqls() -> Vec<String> {
 }
 
 impl Scenario for PaimonReadData {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("paimon")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
@@ -227,6 +231,10 @@ struct PaimonSnapshotAndSchema {
 }
 
 impl Scenario for PaimonSnapshotAndSchema {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("paimon")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
@@ -379,6 +387,10 @@ impl Scenario for PaimonSnapshotAndSchema {
 struct PaimonMergeFilterCorrectness;
 
 impl Scenario for PaimonMergeFilterCorrectness {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("paimon")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
@@ -487,6 +499,13 @@ struct PaimonCancelAndBudget {
 }
 
 impl Scenario for PaimonCancelAndBudget {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "paimon",
+            secondary: &["query.cancel"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
@@ -581,6 +600,10 @@ impl Scenario for PaimonCancelAndBudget {
 struct PaimonUnsupportedAndBinding;
 
 impl Scenario for PaimonUnsupportedAndBinding {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("paimon")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }
@@ -712,6 +735,10 @@ fn cross_provider_sql() -> String {
 }
 
 impl Scenario for IcebergPaimonRead {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("paimon")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("paimon", self.name(), self.is_explicit_stage())
     }

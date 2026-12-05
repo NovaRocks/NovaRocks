@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,merge,delete
 -- Test Point: Iceberg v3 MERGE INTO that combines `WHEN MATCHED THEN DELETE`
 --             with `WHEN NOT MATCHED THEN INSERT` commits as a SINGLE snapshot
 --             and preserves row lineage.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,g4,hash_source
 -- Test Objective:
 -- 1. The window is partitioned by l.v while the join is keyed by l.k.
 --    The incompatible join partition requires a separate window exchange.

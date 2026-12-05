@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,aggregate,avg,min,max
 -- Test Objective:
 -- 1. AVG over Int and Decimal inputs (output type follows analyzer).
 -- 2. MIN/MAX over numeric, string, and timestamp inputs.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,array_agg,string_agg
 -- Check grouped array and string aggregation with nullable inputs.
 -- query 1
 CREATE TABLE ${case_db}.t_agg_collection_string_dict (

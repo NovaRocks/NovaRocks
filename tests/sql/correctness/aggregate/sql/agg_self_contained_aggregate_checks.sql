@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,regression,self_contained
 -- Test Objective:
 -- 1. Validate mixed aggregate metrics over customer and lineorder-like data.
 -- 2. Prevent regressions where this case depends on shared SSB fixture tables.

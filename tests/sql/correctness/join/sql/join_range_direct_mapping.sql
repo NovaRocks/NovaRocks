@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,range_direct_mapping,broadcast
 -- Test Objective:
 -- Validate hash join correctness with broadcast join hint and StarRocks-style
 -- range-direct-mapping SET inputs. In standalone these SETs are compatibility

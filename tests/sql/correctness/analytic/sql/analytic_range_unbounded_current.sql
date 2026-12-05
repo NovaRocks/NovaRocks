@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,range_frame
 -- Test Objective:
 -- 1. Validate RANGE UNBOUNDED PRECEDING TO CURRENT ROW semantics.
 -- 2. Prevent regressions in RANGE frame ordering behavior.

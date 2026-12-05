@@ -325,12 +325,38 @@ fn suite_impact(manifest: &SuiteManifest) -> crate::suite_manifest::ImpactDeclar
     impact
 }
 
-pub(crate) fn declarations(suites: &BTreeMap<String, SuiteConfig>) -> Result<Value> {
+pub(crate) fn declarations(
+    suites: &BTreeMap<String, SuiteConfig>,
+    members: &crate::suite_manifest::FunctionalMembers<'_>,
+    selection: Option<&crate::suite_manifest::FeatureSelection>,
+) -> Result<Value> {
     let entries = suites
         .values()
+        .filter(|suite| selection.is_none_or(|selected| selected.cases.contains_key(&suite.name)))
         .map(|suite| {
             let mut facts = suite_inputs(suite)?;
+            let cases = facts["cases"]
+                .as_array_mut()
+                .context("SQL case facts must be an array")?;
+            if let Some(selected) = selection {
+                cases.retain(|entry| {
+                    entry["case"]
+                        .as_str()
+                        .is_some_and(|case| selected.cases[&suite.name].contains(case))
+                });
+            }
+            for entry in cases {
+                let case = entry["case"]
+                    .as_str()
+                    .context("SQL case identity is missing")?;
+                entry["features"] = serde_json::to_value(
+                    members[suite.name.as_str()]
+                        .get(case)
+                        .with_context(|| format!("undeclared SQL case {}/{case}", suite.name))?,
+                )?;
+            }
             facts["name"] = json!(suite.name);
+            facts["functional"] = json!(suite.manifest.functional);
             facts["explicit_only"] = json!(suite.manifest.explicit_only);
             facts["disabled_reason"] = json!(suite.manifest.disabled_reason);
             facts["heavy"] = json!(suite.manifest.heavy);
@@ -348,7 +374,11 @@ pub(crate) fn declarations(suites: &BTreeMap<String, SuiteConfig>) -> Result<Val
             Ok(facts)
         })
         .collect::<Result<Vec<Value>>>()?;
-    Ok(json!({"schema":1,"suites":entries}))
+    let mut result = json!({"schema":1,"suites":entries});
+    if let Some(selected) = selection {
+        result["selection"] = json!(selected.report);
+    }
+    Ok(result)
 }
 
 /// Every requirement comes from the parsed native case, independent of CLI policy.
@@ -1190,6 +1220,7 @@ mod lifecycle_tests {
         for (name, explicit) in [("regular", false), ("heavy", true)] {
             let mut suite = original.clone();
             suite.name = name.to_owned();
+            suite.manifest.functional.primary = Some("limit".to_owned());
             suite.manifest.impact.paths = vec![
                 "novarocks/sql/planner/src/optimizer/**".to_owned(),
                 "tests/sql/runner/**".to_owned(),
@@ -1208,7 +1239,9 @@ mod lifecycle_tests {
             }
             suites.insert(name.to_owned(), suite);
         }
-        let declared = declarations(&suites).unwrap();
+        let members = crate::suite_manifest::functional_members(&suites).unwrap();
+        let declared = declarations(&suites, &members, None).unwrap();
+        assert!(declared.get("selection").is_none());
         assert_eq!(declared["suites"].as_array().unwrap().len(), suites.len());
         for entry in declared["suites"].as_array().unwrap() {
             let name = entry["name"].as_str().unwrap();
@@ -1244,7 +1277,13 @@ mod lifecycle_tests {
                 json!(original.manifest.prepared_dataset)
             );
             assert_eq!(entry["reuse"], json!(original.manifest.reuse));
-            assert_eq!(entry["cases"], suite_inputs(original).unwrap()["cases"]);
+            assert_eq!(entry["functional"], json!({"primary":"limit"}));
+            let mut case = entry["cases"][0].clone();
+            assert_eq!(
+                case.as_object_mut().unwrap().remove("features").unwrap(),
+                json!({"primary":"limit","secondary":[]})
+            );
+            assert_eq!(case, suite_inputs(original).unwrap()["cases"][0]);
             assert_eq!(
                 original.manifest.impact.paths.len(),
                 2,

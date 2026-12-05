@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,map
 -- Test Objective:
 -- 1. Validate MAP_KEYS/MAP_VALUES/MAP_ENTRIES outputs for string-key maps.
 -- 2. Prevent regressions that panic on map_entries struct field nullability.

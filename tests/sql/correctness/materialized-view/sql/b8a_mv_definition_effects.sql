@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,definition-effects
 
 -- query 1
 -- @skip_result_check=true

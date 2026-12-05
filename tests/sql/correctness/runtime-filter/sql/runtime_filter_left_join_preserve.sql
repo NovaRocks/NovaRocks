@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,left_join
 -- Test Objective:
 -- 1. Validate LEFT JOIN unmatched-row preservation with runtime filter enabled.
 -- 2. Prevent regressions where probe-side rows are incorrectly dropped.

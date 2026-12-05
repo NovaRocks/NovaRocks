@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=join,float,null_semantics
 -- Test Objective: Preserve IEEE equality, null-safe identity, and evaluation of fallible join conditions.
 -- Oracle: Trino 484 terminal values, type signatures, and error names.
 -- Maintenance: Join suite owner; small case-owned tables exercise distributed build, probe, and cleanup.

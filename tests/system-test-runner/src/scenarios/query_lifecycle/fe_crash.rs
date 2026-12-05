@@ -20,6 +20,7 @@ use super::super::mv_uea7::install_role_local_catalogs;
 use super::super::paimon::scan_statement_actor::combine;
 use super::super::static_catalog_placement::new_catalog;
 use super::*;
+use crate::scenario::ScenarioFeatures;
 use novarocks_cluster_harness::process_resources::{
     ProcessLaunchIdentity, recheck_process_launch_identity,
 };
@@ -295,6 +296,10 @@ impl FrontendCrash {
 }
 
 impl Scenario for FrontendCrash {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("frontend.lifecycle")
+    }
+
     fn name(&self) -> &'static str {
         if self.retained_build {
             "query-lifecycle/fe-terminal-retained-crash"

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq9,residual,or_side_filter
 -- Test Objective:
 -- Derive an opposite-side IN filter from an OR group on an inner join key
 -- without expanding the original OR group into separate joins.

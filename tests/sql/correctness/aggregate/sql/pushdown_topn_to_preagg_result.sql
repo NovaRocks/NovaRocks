@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,topn,optimizer,session_rule_disable
 -- Test Objective:
 -- 1. Preserve all contributions for the returned complete grouping keys.
 -- 2. Compare normal SplitTopN with a single-stage Rows budget. The independent

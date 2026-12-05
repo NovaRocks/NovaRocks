@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,explain_analyze
 -- Test Objective:
 -- 1. EXPLAIN ANALYZE executes the distributed plan and renders the summary header.
 DROP TABLE IF EXISTS ${case_db}.t_analyze_header;

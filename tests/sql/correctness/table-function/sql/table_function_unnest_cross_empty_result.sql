@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=table_function,unnest,empty_result
 -- Test Objective:
 -- 1. Validate CROSS JOIN LATERAL UNNEST behavior for empty and NULL arrays.
 -- 2. Prevent regressions in empty-result handling while preserving output schema header.

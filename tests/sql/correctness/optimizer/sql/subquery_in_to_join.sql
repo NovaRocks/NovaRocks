@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,subquery_apply,in_to_join
 -- Test Objective:
 -- Apply-mode IN / NOT IN subqueries are eliminated into semi/null-aware anti joins.
 -- The nullable NOT IN case includes a NULL inner value so NAAJ semantics matter.

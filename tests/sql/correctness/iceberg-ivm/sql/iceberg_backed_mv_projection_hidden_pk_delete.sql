@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,projection_filter,delete,hidden_pk
 -- Test Point:
 --   Validate projection/filter MV delete apply when the MV PRIMARY KEY is not
 --   part of the user-visible SELECT output.

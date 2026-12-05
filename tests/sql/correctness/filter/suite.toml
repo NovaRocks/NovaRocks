@@ -49,3 +49,9 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "filter"
+
+[case_functions.filter_project_sort_limit_combo]
+primary = "sort"

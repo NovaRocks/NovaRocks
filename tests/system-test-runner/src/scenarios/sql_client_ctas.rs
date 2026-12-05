@@ -19,6 +19,7 @@
 
 use super::catalog_publication::{publication_catalog_binding, publication_role_config};
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
+use crate::scenario::ScenarioFeatures;
 use crate::{
     actors::{sql, trino_protocol::TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -40,6 +41,10 @@ pub(super) struct SharedCtasCount {
 }
 
 impl Scenario for SharedCtasCount {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("trino.client")
+    }
+
     fn name(&self) -> &'static str {
         "trino-protocol/shared-client-ctas-count"
     }

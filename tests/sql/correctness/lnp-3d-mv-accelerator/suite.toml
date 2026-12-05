@@ -12,3 +12,18 @@ scope = "suite"
 initial_state = "isolated"
 basis = "The SQL runner starts and shuts down a private REST Catalog and MinIO for this suite; its Server and fixture lifecycle is recorded."
 env_inputs = []
+
+[functional]
+primary = "mv.recovery"
+
+[case_functions.mv_atomic_repartition]
+primary = "mv.publication"
+
+[case_functions.mv_catalog_discovery_isolation]
+primary = "mv.lifecycle"
+
+[case_functions.mv_catalog_isolation]
+primary = "mv.lifecycle"
+
+[case_functions.mv_known_committed_crash]
+primary = "mv.publication"

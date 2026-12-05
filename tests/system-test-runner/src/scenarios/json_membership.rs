@@ -23,6 +23,7 @@ use super::{
     sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
     writer_statement_actor::{ReadSessionSettings, WriterActor, retain_write_result},
 };
+use crate::scenario::ScenarioFeatures;
 use crate::{
     actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -85,6 +86,10 @@ fn selected_sql(case: Case) -> String {
     )
 }
 impl Scenario for JsonMembership {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("json")
+    }
+
     fn name(&self) -> &'static str {
         match self.case {
             Case::FullEos => "query-lifecycle/json-membership-full-eos",

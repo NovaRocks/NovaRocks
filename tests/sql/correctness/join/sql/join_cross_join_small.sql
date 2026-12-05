@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,cross,nestloop
 -- Test Objective:
 -- 1. Validate CROSS JOIN cartesian semantics.
 -- 2. Prevent regressions in nested-loop style cross product generation.

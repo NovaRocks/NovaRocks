@@ -5,7 +5,6 @@
 -- to you under the Apache License, Version 2.0.
 --
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract
 -- FULL publishes consecutive delete/append snapshots in one REST commit.
 -- Lose the second FULL's commit response and require exact reconciliation.
 

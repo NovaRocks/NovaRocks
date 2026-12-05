@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,approx_top_k,min_n,avg,mann_whitney
 -- Test Objective:
 -- 1. Validate approx_top_k, min_n, average-on-expression, and mann_whitney_u_test semantics.
 -- 2. Cover grouped and nullable inputs without relying on external schemas.

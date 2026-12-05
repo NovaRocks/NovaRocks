@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,cross_join,target_state
 -- Test Point: aggregate over a direct CROSS JOIN refreshes incrementally.
 -- Method: regions CROSS JOIN amounts, GROUP BY region. Initial REFRESH,
 -- then INSERT into the right base and DELETE from the left base; cross-check MV == full recompute.

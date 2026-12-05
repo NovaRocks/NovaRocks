@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg,aggregate-filter
 
 -- query 1
 -- @skip_result_check=true

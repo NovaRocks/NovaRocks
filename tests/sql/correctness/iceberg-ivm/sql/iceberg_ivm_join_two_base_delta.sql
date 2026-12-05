@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,join,two_base_delta
 -- Test Point: Iceberg-backed join IMV supports two-table inner equi-join with both bases changing in one refresh.
 -- Method: Create two Iceberg v3 row-lineage base tables, create join MV, mutate both bases, refresh, and compare MV result with base join.
 -- Scope: Iceberg v3 row-lineage, two-table inner equi-join, telescoping delta, composite join row key.

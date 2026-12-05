@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,avg,rows_frame
 -- Test Objective:
 -- 1. Validate AVG over sliding ROWS frame.
 -- 2. Prevent regressions in bounded frame aggregation.

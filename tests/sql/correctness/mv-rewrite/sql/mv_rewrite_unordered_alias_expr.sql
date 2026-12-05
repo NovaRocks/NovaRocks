@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=optimizer,mv,rewrite,iceberg
 -- Test Objective (migrated from materialized-view/test_sync_materialized_view_unorder
 -- and the portable slice of test_materialized_view_text_based_rewrite):
 -- Normalization robustness of the structural matcher:

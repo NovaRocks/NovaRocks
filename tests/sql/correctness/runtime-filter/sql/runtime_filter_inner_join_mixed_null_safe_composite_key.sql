@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,inner_join,null_safe,composite_key
 -- Test Objective:
 -- 1. Validate mixed composite-key semantics: `<=>` on key1 and `=` on key2.
 -- 2. Prevent regressions where mixed null-safe/non-null-safe keys produce false matches or false pruning.

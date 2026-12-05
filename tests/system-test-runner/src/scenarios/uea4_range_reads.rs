@@ -27,7 +27,7 @@ use super::provider_mysql_actors::{
     unsigned_rows,
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::fixture_run::{RunBudget, canonical_s3};
@@ -225,6 +225,10 @@ struct RangeFunctional {
 }
 
 impl Scenario for RangeFunctional {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.read")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "uea4_range_reads",

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,iceberg,branch,row_lineage
 -- Test Point:
 --   Branch writes do not perturb main's row-lineage state, and a tag
 --   captures a stable (id, _row_id) snapshot accessible via time travel.

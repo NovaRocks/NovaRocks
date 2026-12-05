@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=write_path,mv,iceberg,ivm,storage_engine_iceberg,aggregate,recreate,rewrite
 -- Test Objective:
 -- 1. Validate an Iceberg-target aggregate MV over an Iceberg base table can
 --    refresh correctly before and after the base table is dropped and recreated.

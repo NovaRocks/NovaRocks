@@ -4213,6 +4213,7 @@ dependencies = [
  "novarocks-spi",
  "novarocks-sql",
  "novarocks-sql-parser",
+ "novarocks-test-functional-catalog",
  "novarocks-test-support",
  "novarocks-test-trino-client",
  "novarocks-types",
@@ -4395,6 +4396,7 @@ dependencies = [
  "novarocks-secret",
  "novarocks-spi",
  "novarocks-task-codec",
+ "novarocks-test-functional-catalog",
  "novarocks-test-support",
  "novarocks-test-trino-client",
  "novarocks-transport-io",
@@ -4460,6 +4462,15 @@ dependencies = [
  "novarocks-type-contract",
  "novarocks-types",
  "prost 0.13.5",
+]
+
+[[package]]
+name = "novarocks-test-functional-catalog"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "toml",
 ]
 
 [[package]]

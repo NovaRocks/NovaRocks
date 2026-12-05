@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete,deletion_vector
 -- Test Objective:
 -- DELETE whose deleted rows for a single data file span more than one chunk.
 --

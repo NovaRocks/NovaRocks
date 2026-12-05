@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::actors::sql::{self, SqlSession, StatementFailure};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -14,6 +16,10 @@ pub(super) struct StaticCatalogPlacement;
 const CLUSTER_SIZE: usize = 3;
 
 impl Scenario for StaticCatalogPlacement {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.placement")
+    }
+
     fn name(&self) -> &'static str {
         "connector/static-catalog-placement"
     }

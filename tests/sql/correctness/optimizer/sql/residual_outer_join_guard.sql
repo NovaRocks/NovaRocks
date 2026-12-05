@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq9,residual,outer_guard
 -- Test Objective:
 -- LEFT OUTER JOIN keeps preserved-side ON predicates in the join residual
 -- instead of pushing them below the preserved side scan.

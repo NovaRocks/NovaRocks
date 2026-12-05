@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=low-cardinality,dictionary,observability
 -- Verify EXPLAIN ANALYZE exposes dictionary carrier runtime counters.
 
 CREATE TABLE ${case_db}.dict_observability_orders (

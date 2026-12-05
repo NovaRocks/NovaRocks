@@ -25,7 +25,7 @@ use super::result_delivery_support::await_idle;
 use super::result_delivery_trino_protocol::{ProtocolMode, installed_root_protocol};
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue, expect_error};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     RootReplyFaultBounds, RootReplyFaultControl, RootReplyFaultObservation,
@@ -60,6 +60,10 @@ struct RetainedRoot {
     intent: SqlIntentOwner,
 }
 impl Scenario for RetainedRoot {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "result_delivery",

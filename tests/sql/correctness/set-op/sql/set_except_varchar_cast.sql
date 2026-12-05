@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,except,varchar
 -- Test Objective:
 -- 1. Validate set operations over explicit VARCHAR casts.
 -- 2. Prevent regressions in string-typed set comparisons.

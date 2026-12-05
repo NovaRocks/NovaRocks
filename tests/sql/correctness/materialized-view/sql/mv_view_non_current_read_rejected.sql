@@ -6,7 +6,6 @@
 --
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg
 
 -- query 1
 -- @skip_result_check=true

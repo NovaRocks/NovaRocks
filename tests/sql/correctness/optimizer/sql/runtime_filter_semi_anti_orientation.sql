@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq10,runtime_filter
 -- Test Objective:
 -- LEFT SEMI builds runtime filters now that the complete-only lifecycle and
 -- presence-only build-key collection make them safe; LEFT ANTI stays RF-free.

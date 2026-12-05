@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter
 -- Test Objective:
 -- 1. Validate basic comparison filtering with nullable numeric columns.
 -- 2. Prevent regressions where NULL rows are incorrectly included in range predicates.

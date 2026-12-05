@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,complete_only,cross_process,distributed
 -- Test Objective:
 -- 1. Validate complete-only RF correctness under cross-process 1FE+3BE execution.
 -- 2. Result is identical with RF enabled and disabled.

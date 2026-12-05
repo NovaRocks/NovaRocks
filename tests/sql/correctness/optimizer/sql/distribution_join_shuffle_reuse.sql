@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq8,distribution
 -- Small iceberg join feeding a grouped aggregate; plan-shape golden over iceberg
 -- base tables. Shuffle-reuse at scale is covered by the benchmark suites.
 DROP TABLE IF EXISTS ${case_db}.oq8_reuse_l;

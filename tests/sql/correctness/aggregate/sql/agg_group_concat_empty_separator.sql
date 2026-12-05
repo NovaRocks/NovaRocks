@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,group_concat,separator
 -- Test Objective:
 -- 1. Validate group_concat ORDER BY behavior with empty-string separator.
 -- 2. Prevent regressions where empty separator falls back to default comma.

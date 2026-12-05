@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,union,aggregate,join,branch_union,composed,target_state
 -- Test Point: Iceberg UNION ALL of aggregate-over-join branches (composed
 -- branch-union aggregate) creates and refreshes incrementally when every
 -- branch shares the same base set + join structure (homogeneous-base case).

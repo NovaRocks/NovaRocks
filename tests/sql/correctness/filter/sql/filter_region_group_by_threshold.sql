@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,group_by,self_contained
 -- Test Objective:
 -- 1. Validate filtered GROUP BY counting with a numeric threshold predicate.
 -- 2. Prevent regressions where this case assumes SSB customer table availability.

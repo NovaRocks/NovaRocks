@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,topn,outer_join
 -- Test Objective:
 -- Lock in PushTopNThroughJoin plan-shape coverage. LEFT OUTER JOIN
 -- preserved-side ORDER BY can push a TopN below the join. RIGHT OUTER JOIN

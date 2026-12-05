@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,hive,read_only,fail_closed
 -- Spark owns all writes and cleanup. Refused SQL must leave the complete
 -- namespace inventory and current HMS metadata pointers unchanged.
 

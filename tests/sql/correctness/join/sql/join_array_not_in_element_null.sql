@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,array,not_in,element_null
 -- Test Objective:
 -- Validate that `array NOT IN (subq)` propagates element-level NULL semantics
 -- correctly. SQL standard: when comparing two arrays where either contains a

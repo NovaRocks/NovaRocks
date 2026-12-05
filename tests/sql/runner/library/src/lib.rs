@@ -85,7 +85,9 @@ use crate::session::TrinoCaseSession;
 use crate::sql_error_codes::{
     SqlErrorDescriptor, SqlErrorPhase, is_sql_error_identity, lookup_sql_error_descriptor,
 };
-use crate::suite_manifest::{SuiteManifest, select_suite_names};
+use crate::suite_manifest::{
+    SuiteManifest, functional_members, select_features, select_suite_names,
+};
 use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgAction, Parser, ValueEnum};
@@ -479,8 +481,15 @@ fn annotate_failure_with_engine_error_code(message: &str, source: &str) -> Strin
 )]
 pub(crate) struct Cli {
     /// Suite name(s), comma-separated. Use "all" for the default non-explicit suites.
-    #[arg(long, required_unless_present_any = ["list_extensions", "list_suites", "list_declarations", "list_legacy_goldens"])]
+    #[arg(long, required_unless_present_any = ["list_extensions", "list_suites", "list_declarations", "list_legacy_goldens", "feature"])]
     suite: Option<String>,
+
+    /// Run cases asserting this feature. Repeat to select the union.
+    #[arg(long, value_name = "ID", conflicts_with_all = [
+        "suite", "only", "skip", "limit", "sql_dir", "sql_glob",
+        "list_extensions", "list_suites", "list_legacy_goldens"
+    ])]
+    feature: Vec<String>,
 
     /// Print the deterministic manifest derived from @nova_extension annotations and exit.
     #[arg(long, action = ArgAction::SetTrue)]
@@ -6742,11 +6751,21 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         );
         return Ok(1);
     }
+    let members = functional_members(&suite_configs)?;
+    let feature_selection = if cli.feature.is_empty() {
+        None
+    } else {
+        Some(select_features(&cli.feature, &members, &suite_configs)?)
+    };
 
     if cli.list_declarations {
         println!(
             "{}",
-            serde_json::to_string_pretty(&results_record::declarations(&suite_configs)?)?
+            serde_json::to_string_pretty(&results_record::declarations(
+                &suite_configs,
+                &members,
+                feature_selection.as_ref(),
+            )?)?
         );
         return Ok(0);
     }
@@ -6792,20 +6811,33 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     if cli.list_legacy_goldens {
         return golden_commands::inventory(&cli, &suite_configs);
     }
-    let config_path = resolve_config_path(cli.config.as_deref(), &base_dir);
-    let mut runner_config = load_runner_config(config_path.as_deref())?;
-    let suite_names = match select_suite_names(
-        cli.suite
+    let suite_names = if let Some(selected) = &feature_selection {
+        println!("{}", serde_json::json!({"selection": selected.report}));
+        let suites: Vec<_> = selected
+            .cases
+            .keys()
+            .filter(|suite| suite_configs[*suite].manifest.disabled_reason.is_none())
+            .cloned()
+            .collect();
+        if suites.is_empty() {
+            return Ok(0);
+        }
+        suites
+    } else {
+        let suite = cli
+            .suite
             .as_deref()
-            .expect("clap requires --suite unless --list-extensions is set"),
-        &suite_configs,
-    ) {
-        Ok(suite_names) => suite_names,
-        Err(error) => {
-            println!("❌ ERROR: {error}");
-            return Ok(1);
+            .expect("clap requires --suite or --feature");
+        match select_suite_names(suite, &suite_configs) {
+            Ok(suite_names) => suite_names,
+            Err(error) => {
+                println!("❌ ERROR: {error}");
+                return Ok(1);
+            }
         }
     };
+    let config_path = resolve_config_path(cli.config.as_deref(), &base_dir);
+    let mut runner_config = load_runner_config(config_path.as_deref())?;
     let failure_artifact_override = cli
         .failure_artifact_dir
         .clone()
@@ -6850,6 +6882,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         &cli,
         &naming_sources,
         &suite_configs,
+        feature_selection.as_ref().map(|selected| &selected.cases),
         &meta_re,
         &marker_re,
     )?;
@@ -7055,6 +7088,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         &suite_names,
         fixture_root.as_deref(),
     )?;
+    if let Some(selected) = &feature_selection {
+        run_record["selection"]["functional"] = serde_json::to_value(&selected.report)?;
+    }
     run_record["fixture_run"] = serde_json::to_value(fixture_budget.context())?;
     run_record["selection"]["cases"] = serde_json::to_value(
         selected_sources
@@ -10484,9 +10520,122 @@ mod tests {
                 "--config",
                 "/no/runtime/config",
             ],
+            vec![
+                "novarocks-sql-test",
+                "--list-declarations",
+                "--feature",
+                "limit",
+                "--config",
+                "/no/runtime/config",
+            ],
         ] {
             assert_eq!(super::run_cli(Cli::parse_from(args)).unwrap(), 0);
         }
+    }
+
+    #[test]
+    fn cli_accepts_repeated_features_and_refuses_other_selection_arguments() {
+        let cli =
+            Cli::try_parse_from(["runner", "--feature", "cte", "--feature", "limit"]).unwrap();
+        assert_eq!(cli.feature, ["cte", "limit"]);
+        for (selector, value) in [
+            ("--suite", "all"),
+            ("--only", "case"),
+            ("--skip", "case"),
+            ("--sql-dir", "other"),
+            ("--sql-glob", "other.sql"),
+            ("--limit", "1"),
+        ] {
+            let error =
+                Cli::try_parse_from(["runner", "--feature", "limit", selector, value]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
+    fn functional_selection_uses_qualified_ids_and_retains_paused_reasons() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, manifest, files) in [
+            (
+                "active",
+                "explicit_only = true\n\
+                 [heavy]\nreason = 'cost'\ndetail = 'Explicit fixture'\n\
+                 [functional]\nprimary = 'cte'\n\
+                 [case_functions.same]\nprimary = 'limit'\nsecondary = ['cte']",
+                &["same.sql", "default.sql"][..],
+            ),
+            (
+                "paused",
+                "disabled_reason = 'Temporarily paused'\n\
+                 [functional]\nprimary = 'table-function'",
+                &["same.sql"][..],
+            ),
+        ] {
+            let suite = root.path().join("tests/sql/correctness").join(name);
+            std::fs::create_dir_all(suite.join("sql")).unwrap();
+            std::fs::write(suite.join("suite.toml"), manifest).unwrap();
+            for file in files {
+                std::fs::write(suite.join("sql").join(file), "SELECT 1;").unwrap();
+            }
+        }
+        let suites = super::build_suite_configs(root.path()).unwrap();
+        let members = super::functional_members(&suites).unwrap();
+        let features =
+            ["limit", "cte", "limit", "table-function", "exchange.gather"].map(ToOwned::to_owned);
+        let selection = super::select_features(&features, &members, &suites).unwrap();
+        let declared =
+            crate::results_record::declarations(&suites, &members, Some(&selection)).unwrap();
+        let cases = &declared["suites"][0]["cases"];
+        assert_eq!(cases[0]["case"], "default");
+        assert_eq!(cases[0]["features"]["primary"], "cte");
+        assert_eq!(cases[1]["case"], "same");
+        assert_eq!(cases[1]["features"]["primary"], "limit");
+        let report = &declared["selection"];
+        assert_eq!(report["members"].as_array().unwrap().len(), 3);
+        assert_eq!(report["members"][1]["id"], "sql-case:active/same");
+        assert_eq!(
+            report["members"][1]["reasons"],
+            serde_json::json!([
+                {"feature": "limit", "role": "primary"},
+                {"feature": "cte", "role": "secondary"}
+            ])
+        );
+        assert_eq!(report["paused"][0]["id"], "sql-case:paused/same");
+        assert_eq!(report["paused"][0]["reason"], "Temporarily paused");
+        assert_eq!(
+            report["empty"],
+            serde_json::json!([
+                {"feature": "exchange.gather", "reason": "no members on this side"},
+                {"feature": "table-function", "reason": "all members paused"}
+            ])
+        );
+        assert!(super::select_features(&["unknown-s1-fixture".into()], &members, &suites).is_err());
+
+        let cli = Cli::try_parse_from(["runner", "--feature", "limit"]).unwrap();
+        let active_only = super::select_features(&cli.feature, &members, &suites).unwrap();
+        let sources = crate::fixture_context::selected_sources(
+            &cli,
+            root.path(),
+            &["active".into()],
+            &suites,
+        )
+        .unwrap();
+        let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
+        let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+        let execution = crate::fixture_context::filter_selected_sources(
+            &cli,
+            &sources,
+            &suites,
+            Some(&active_only.cases),
+            &meta,
+            &marker,
+        )
+        .unwrap();
+        assert_eq!(
+            execution.files["active"],
+            [suites["active"].sql_dir.join("same.sql")]
+        );
+        assert!(execution.load_failures["active"].is_empty());
     }
 
     #[test]

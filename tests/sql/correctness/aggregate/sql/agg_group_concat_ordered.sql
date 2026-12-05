@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,group_concat
 -- Test Objective:
 -- 1. Validate group_concat ORDER BY behavior with explicit separator.
 -- 2. Prevent regressions where merge-stage extra separator args break intermediate decoding.

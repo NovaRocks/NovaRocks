@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,count_if,null,composite
 -- Test Objective:
 -- 1. Validate count_if over nullable composite boolean expressions.
 -- 2. Prevent regressions where NULL predicate values are counted as TRUE.

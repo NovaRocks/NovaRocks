@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq8,distribution
 -- With real iceberg stats a small build side joins via BROADCAST. Plan-shape
 -- golden over iceberg base tables; broadcast-gate behavior at scale is covered
 -- by the ssb/tpc-* benchmark suites.

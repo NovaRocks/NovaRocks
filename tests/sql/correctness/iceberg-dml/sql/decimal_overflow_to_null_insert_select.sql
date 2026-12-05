@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,decimal,overflow
 -- Test Objective:
 -- 1. Validate overflow-range decimal rows can be sanitized to NULL before sink writes.
 -- 2. Validate in-range boundary rows are still written after scale narrowing.

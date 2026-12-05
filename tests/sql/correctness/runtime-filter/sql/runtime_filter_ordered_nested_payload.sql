@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,ordered_domain,nested_payload
 -- Test Objective:
 -- 1. A nested scan payload must not install an optional ordered filter.
 -- 2. The grouped TopN result must match the same query with RF disabled.

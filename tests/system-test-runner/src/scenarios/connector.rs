@@ -9,7 +9,7 @@ pub(super) use connector_control_plan::with_cleanup;
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture,
@@ -174,6 +174,10 @@ struct Uea5dDopObservation {
 }
 
 impl Scenario for Uea5dMultiSplitDop {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("scan.parallelism")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -334,6 +338,10 @@ struct TypedReadData {
 }
 
 impl Scenario for TypedReadData {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.read")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -502,6 +510,10 @@ struct DistributedReaderCancel {
 }
 
 impl Scenario for DistributedReaderCancel {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.cancel")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -635,6 +647,10 @@ struct DistributedReaderKillConnection {
 }
 
 impl Scenario for DistributedReaderKillConnection {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.cancel")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -770,6 +786,10 @@ struct CatalogReadyLifecycle {
 }
 
 impl Scenario for CatalogReadyLifecycle {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -1207,6 +1227,10 @@ struct CatalogReadWriteRuntime {
 }
 
 impl Scenario for CatalogReadWriteRuntime {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -1368,6 +1392,10 @@ struct VendedRestSystemFixture {
 }
 
 impl Scenario for VendedRestReadWritePem {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.rest")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -1598,6 +1626,13 @@ struct VendedRestWriteOutcomePem {
 }
 
 impl Scenario for VendedRestWriteOutcomePem {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "catalog.publication",
+            secondary: &["iceberg.rest"],
+        }
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -1895,6 +1930,10 @@ impl VendedRestPostPublishAnswerPem {
 }
 
 impl Scenario for VendedRestPostPublishAnswerPem {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.publication")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -2219,6 +2258,10 @@ struct VendedRestRefreshPem {
 }
 
 impl Scenario for VendedRestRefreshPem {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.rest")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -2698,6 +2741,10 @@ impl VendedCredentialFaultPem {
 }
 
 impl Scenario for VendedCredentialFaultPem {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.rest")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -3285,6 +3332,10 @@ impl CatalogFeRestartCache {
 }
 
 impl Scenario for CatalogFeRestartCache {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -3499,6 +3550,10 @@ const COLLISION_TABLE: &str = "cache_domain_data";
 const COLLISION_WAREHOUSE: &str = "s3://cca-cache-domain-collision/warehouse";
 
 impl Scenario for StaticCredentialGeneration {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("object-storage")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -3557,6 +3612,10 @@ impl Scenario for StaticCredentialGeneration {
 }
 
 impl Scenario for AccessDomainCacheIsolation {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("object-storage")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -4098,6 +4157,13 @@ impl StaticPageIndexDefaults {
 }
 
 impl Scenario for StaticPageIndexDefaults {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "iceberg.pruning",
+            secondary: &["sql.session"],
+        }
+    }
+
     fn name(&self) -> &'static str {
         "connector/static-page-index-defaults"
     }
@@ -4340,6 +4406,10 @@ fn check_static_page_index_readers(
 }
 
 impl Scenario for PredicatePageIndexPruning {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.pruning")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",
@@ -4425,6 +4495,10 @@ impl Scenario for PredicatePageIndexPruning {
 }
 
 impl Scenario for CatalogVersionDrain {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("catalog.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "connector",

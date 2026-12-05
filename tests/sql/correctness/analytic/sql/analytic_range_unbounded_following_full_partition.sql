@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,range_frame,unbounded_following
 -- Test Objective:
 -- 1. Validate RANGE UNBOUNDED PRECEDING TO UNBOUNDED FOLLOWING semantics.
 -- 2. Prevent regressions where RANGE full-partition frame is truncated by peer groups.

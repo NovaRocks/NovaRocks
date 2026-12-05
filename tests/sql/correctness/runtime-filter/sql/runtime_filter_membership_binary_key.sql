@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,membership_domain,binary_key
 -- Test Objective:
 -- 1. A VARBINARY join key must not install a canonical membership filter that
 --    cannot represent it.

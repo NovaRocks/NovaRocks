@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,subquery_apply,exists_to_join
 -- Test Objective:
 -- Apply-mode EXISTS / NOT EXISTS subqueries are eliminated into semi/anti joins.
 -- Disabling ExistentialApplyToJoin is covered by an explicit sanity query.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=runtime_filter,multi_join
 -- Test Objective:
 -- 1. Validate multi-join chain semantics under runtime filter propagation.
 -- 2. Prevent regressions where intermediate runtime filters over-prune downstream joins.

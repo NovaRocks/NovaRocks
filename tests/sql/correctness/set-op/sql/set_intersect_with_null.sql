@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,intersect,null
 -- Test Objective:
 -- 1. Validate INTERSECT behavior when both sides contain NULL.
 -- 2. Prevent regressions in NULL handling for INTERSECT.

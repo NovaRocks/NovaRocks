@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=analytic,row_number,filter
 -- Test Objective:
 -- 1. Validate filtering over window outputs via subquery.
 -- 2. Prevent regressions in window + outer predicate integration.

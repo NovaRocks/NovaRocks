@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=pir8,optimizer,runtime_filter,distributed
 -- PIR-8 M3 guard: a partitioned hash join must keep the runtime-filter probe
 -- target visible across the shuffle exchange after planner/codegen layering
 -- guards are tightened.

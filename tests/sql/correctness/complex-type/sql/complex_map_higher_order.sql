@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,map
 -- Test Objective:
 -- Regression for the map higher-order functions transform_keys and
 -- transform_values. Their (key, value) lambda parameters must bind as lambda

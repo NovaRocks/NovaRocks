@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,detail_state
 -- Test Point: Iceberg-backed aggregate MV with MIN/MAX detail-state refreshes
 -- incrementally on INSERT-only deltas via the value-count map state path.
 -- Method: Create v3 row-lineage base table, create storage_engine='iceberg'

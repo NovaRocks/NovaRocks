@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,metadata_only,empty_delta,delete,update,stateless
 -- Test Objective:
 -- 1. Exercise a filtered Iceberg MV's native FE/BE first-refresh lifecycle.
 -- 2. Advance the base with an inserted row the MV filter excludes, then

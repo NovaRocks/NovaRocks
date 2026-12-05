@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,row_lineage,join,negative
 -- Test Point: Unsupported join IMV shapes fail at CREATE time.
 -- Method: Try outer join, non-equi join, projection cross join, and three-table join.
 -- Scope: Iceberg-backed join IMV shape validation.

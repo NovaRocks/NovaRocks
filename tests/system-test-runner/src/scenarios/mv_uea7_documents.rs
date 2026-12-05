@@ -15,7 +15,7 @@ use super::mv_uea7::{
 use super::mv_uea7::{mv_public_error, mv_response_needs_cancel, mv_response_with_cleanup};
 use super::mv_uea7_storage::assert_full_refresh_snapshots;
 use crate::actors::sql::{self, SqlSession, StatementFailure};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
@@ -64,6 +64,10 @@ impl Documents {
     }
 }
 impl Scenario for Documents {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mv.storage")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "mv_uea7_documents",

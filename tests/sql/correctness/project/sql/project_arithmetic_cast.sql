@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,expression
 -- Test Objective:
 -- 1. Validate arithmetic projection with nullable inputs.
 -- 2. Validate explicit cast projection in the same operator pipeline.

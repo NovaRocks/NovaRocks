@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=complex,exchange,dictionary
 -- Test Objective:
 -- Preserve repeated non-inline strings and SQL NULL in both join placements.
 -- The partitioned query requests a real Iceberg dictionary at scan output.

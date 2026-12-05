@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,cold-restart
 -- The wipe directive clears only the current StateStore MV Accelerator family
 -- and immediately restarts the runner-owned FE. The subsequent read can only
 -- succeed if startup rediscovers D/L/P/C from REST Catalog + MinIO.

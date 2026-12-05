@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,target,field_id_mismatch,error
 -- Test Objective:
 -- Dropping a visible target column makes the current storage mapping
 -- incompatible with the original output declaration.

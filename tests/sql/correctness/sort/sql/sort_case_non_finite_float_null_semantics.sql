@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,float,null_semantics,case
 -- Test Objective:
 -- Verify ascending order with NULLS FIRST when CASE returns NULL, NaN, infinity, or a finite value.
 -- query 1

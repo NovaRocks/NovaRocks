@@ -26,6 +26,7 @@
 mod query_observation;
 
 use super::result_delivery_support::{await_idle, metric};
+use crate::scenario::ScenarioFeatures;
 use crate::{
     actors::trino_protocol::{RawResponse, TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -100,6 +101,25 @@ struct WarehouseResource {
     registration: Registration,
 }
 impl Scenario for TrinoProtocol {
+    fn features(&self) -> ScenarioFeatures {
+        let (primary, secondary): (&str, &[&str]) = match self.case {
+            Case::Session => ("trino.protocol", &["sql.session"]),
+            Case::Delete | Case::Abandon | Case::QueryObservation => {
+                ("query.cancel", &["trino.protocol"])
+            }
+            Case::Drain => ("frontend.lifecycle", &["trino.protocol"]),
+            Case::Paging
+            | Case::Interrupted
+            | Case::RowBudget
+            | Case::Refusals
+            | Case::UpdateType
+            | Case::Completion
+            | Case::StatementSize
+            | Case::Info => ("trino.protocol", &[]),
+        };
+        ScenarioFeatures { primary, secondary }
+    }
+
     fn name(&self) -> &'static str {
         match self.case {
             Case::Paging => "trino-protocol/paging-ack-and-replay",

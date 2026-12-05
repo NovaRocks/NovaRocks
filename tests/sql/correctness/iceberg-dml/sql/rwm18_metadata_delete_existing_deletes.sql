@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete,metadata_delete
 -- The metadata count subtracts position deletes, including a v3 deletion vector.
 
 -- query 1

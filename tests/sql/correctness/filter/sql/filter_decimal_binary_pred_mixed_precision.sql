@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,comparison,decimal,child_type
 -- Test Objective:
 -- 1. Validate decimal BINARY_PRED with mixed precision/scale operands.
 -- 2. Prevent regressions where FE child_type=DECIMAL64 rejects compatible decimal children.

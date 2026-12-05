@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete
 -- Test Objective:
 -- DELETE WHERE on a non-PK-equivalent column on an Iceberg v3 table.
 DROP TABLE IF EXISTS ${case_db}.t_delete_non_key;

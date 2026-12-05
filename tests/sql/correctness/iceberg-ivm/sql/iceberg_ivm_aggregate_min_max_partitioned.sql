@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,detail_state,partitioned
 -- Test Point: MIN/MAX detail-state IMV refresh combined with the
 -- affected-partition planner (PR #145). Deltas that touch only a subset of
 -- partitions should re-derive MIN/MAX only for those partitions; untouched

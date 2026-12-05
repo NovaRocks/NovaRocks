@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=filter,comparison,numeric
 -- Test Objective:
 -- 1. Validate mixed float/int comparison for scalar predicates.
 -- 2. Prevent regressions where numeric comparison rejects Float64 vs Int32.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract,concurrency
 -- The runner's private REST proxy holds only the MV's target commit. Spark
 -- advances the real target through the downstream catalog before that exact
 -- request can reach the catalog requirement check.

@@ -24,3 +24,12 @@ paths = ["novarocks/sql/planner/src/optimizer/**"]
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[functional]
+primary = "optimizer.distribution"
+
+[case_functions.predicate_pushdown_scan_disabled_dist]
+primary = "optimizer.predicate"
+
+[case_functions.union_distinct_to_aggregate_dist]
+primary = "optimizer.aggregate"

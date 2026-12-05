@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,struct
 -- Test Objective:
 -- Validate JOIN correctness for STRUCT-typed columns across all join types.
 -- Covers: INNER, LEFT/RIGHT/FULL OUTER with ON and WHERE syntax,

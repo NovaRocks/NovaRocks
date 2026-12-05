@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=iceberg_dml,delete,metadata_delete
 -- Aligned transforms select whole files, and partial partitions keep row-level DELETE.
 
 -- query 1

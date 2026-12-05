@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg_rest,mv,ivm,change_op,projection,aggregate,overwrite
 -- Test Point:
 --   Validate Iceberg-backed MV refresh over an Iceberg REST v3 row-lineage table
 --   uses tagged delta source semantics for both projection and signed aggregate

@@ -16,6 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub trait Scenario: Send + Sync {
     fn name(&self) -> &'static str;
 
+    fn features(&self) -> ScenarioFeatures;
+
     /// Owner-declared impact and initial-state facts; absent contracts disable reuse.
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::default()
@@ -87,6 +89,21 @@ pub trait Scenario: Send + Sync {
     /// fixture.
     fn teardown(&self) -> Result<()> {
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ScenarioFeatures {
+    pub primary: &'static str,
+    pub secondary: &'static [&'static str],
+}
+
+impl ScenarioFeatures {
+    pub const fn primary(primary: &'static str) -> Self {
+        Self {
+            primary,
+            secondary: &[],
+        }
     }
 }
 

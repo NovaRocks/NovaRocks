@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,union,aggregate,branch_union,target_state
 -- Test Point: Iceberg UNION ALL of aggregate branches keeps same group keys
 -- independent across branches.
 -- Method: Build a UNION ALL MV whose two aggregate branches both output

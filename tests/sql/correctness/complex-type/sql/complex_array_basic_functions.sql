@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=complex,array
 -- Test Objective:
 -- 1. Validate core ARRAY scalar functions.
 -- 2. Prevent regressions in ARRAY length/sum/contains/position semantics.

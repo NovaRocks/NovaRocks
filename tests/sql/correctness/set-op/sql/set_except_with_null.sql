@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,except,null
 -- Test Objective:
 -- 1. Validate EXCEPT behavior with NULL rows.
 -- 2. Prevent regressions where NULL rows are mishandled in set subtraction.

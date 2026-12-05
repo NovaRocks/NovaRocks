@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,union_all,projection
 -- Test Objective:
 -- 1. Validate UNION ALL output remains stable when child branches require projection alignment.
 -- 2. Prevent regressions in child projection mapping for UNION_NODE lowering.

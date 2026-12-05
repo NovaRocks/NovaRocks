@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,a11,aggregate,base_rename
 -- The stale definition cannot be read by name. The original S publication and its rows remain.
 
 -- query 1

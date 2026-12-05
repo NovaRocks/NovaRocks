@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,left_semi
 -- Test Objective:
 -- 1. Validate LEFT SEMI JOIN existence semantics.
 -- 2. Prevent regressions where semi-join emits non-matching left rows.

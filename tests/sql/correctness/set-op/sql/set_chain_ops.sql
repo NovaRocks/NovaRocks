@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=set_op,chain
 -- Test Objective:
 -- 1. Validate chained set-operation semantics.
 -- 2. Prevent regressions in operator composition ordering.

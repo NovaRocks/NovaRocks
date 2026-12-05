@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,dependency_graph,drop_guard,base_table
 -- Test Objective:
 -- 1. DROP TABLE on a base Iceberg table that backs a materialized view is
 --    rejected by the dependency guard with the

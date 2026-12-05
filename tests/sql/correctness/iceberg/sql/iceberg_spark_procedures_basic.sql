@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,procedures,spark
 -- Verify that retired Spark-style CALL procedures leave Iceberg data unchanged.
 
 -- query 1

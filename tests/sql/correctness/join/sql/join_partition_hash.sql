@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,partition_hash,broadcast
 -- Test Objective:
 -- Validate broadcast self-join correctness for partition-hash-style coverage at
 -- stable correctness scale. Physical partition-hash optimization coverage

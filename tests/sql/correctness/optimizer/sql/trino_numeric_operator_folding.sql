@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=false
--- @tags=arithmetic,constant_folding,trino,self_contained
 -- Test Objective: Fold valid bound arithmetic without evaluating a branch that is never selected.
 -- Oracle: Trino 484 terminal values, type signatures, and error names.
 -- Maintenance: Optimizer suite owner; the folded projection is checked against the original operator with folding disabled.

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,stats,oq12
 -- Test Objective:
 -- Q72 proxy: cross join estimates should stay finite and readable.
 DROP TABLE IF EXISTS ${case_db}.oq12_stats_big_a;

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,target_state
 -- Test Point: Iceberg-backed join aggregate IMV supports two-sided base retract changes.
 -- Method: Create fact/dim v3 row-lineage tables, refresh join aggregate MV, mutate both bases, and compare MV with base query.
 -- Scope: Iceberg target MV, two-table inner equi-join aggregate, telescoping delta, group row-id apply.

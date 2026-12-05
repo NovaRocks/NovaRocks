@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,self_join,nljoin
 -- Test Objective:
 -- Validate that nested-loop join self-joins (same table joining itself) produce
 -- correct results for all NL-join types. Non-equality conditions force NL Join

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,map_agg
 -- Test Objective:
 -- 1. Validate MAP_AGG materialization and key extraction.
 -- 2. Prevent regressions in map aggregate state merge/finalization.

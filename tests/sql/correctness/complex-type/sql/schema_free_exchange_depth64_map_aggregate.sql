@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=complex,exchange,depth64
 -- Test Objective:
 -- Keep a non-NULL logical-depth-64 value across derived input branches and
 -- explicit shuffle/broadcast joins using the installed map aggregate under the real distributed topology.

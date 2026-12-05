@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=project,string,int_args
 -- SQL integer arguments coerce to the BIGINT function profiles.
 -- query 1
 SELECT split_part('a,b,c', ',', 3) AS third_field,

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,semi,subquery
 -- Test Objective:
 -- 1. Validate EXISTS subquery semantics equivalent to semi-join behavior.
 -- 2. Prevent regressions in correlated subquery key matching.

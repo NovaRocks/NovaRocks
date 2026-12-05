@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=decimal,arithmetic,overflow
 -- Test Objective: Retain exact products and reject signed coefficient or declared precision overflow.
 -- Oracle: exact decimal coefficients and the Trino 484 multiplication overflow boundary.
 

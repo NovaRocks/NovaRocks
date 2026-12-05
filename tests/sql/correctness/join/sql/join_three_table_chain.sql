@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,multiway
 -- Test Objective:
 -- 1. Validate multi-join chain correctness across three tables.
 -- 2. Prevent regressions in join key propagation between consecutive joins.

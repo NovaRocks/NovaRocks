@@ -26,7 +26,7 @@ use super::task_creation::{
     quiesce_session, raw_create_identity,
 };
 use crate::actors::sql;
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
 use novarocks_execution_contract::{
@@ -72,6 +72,10 @@ struct AcceptedPreparedFailureDelayedExit {
     intent: DirectIntentOwner,
 }
 impl Scenario for AcceptedPreparedFailureDelayedExit {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         super::declarations::for_module(
             "execution_failure_prepared",
@@ -773,6 +777,10 @@ mod participation_owner_panic {
         }
     }
     impl Scenario for ParticipationOwnerPanicIsolation {
+        fn features(&self) -> ScenarioFeatures {
+            ScenarioFeatures::primary("task.lifecycle")
+        }
+
         fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
             super::super::declarations::for_module(
                 "execution_failure_prepared",
@@ -1078,6 +1086,10 @@ mod participation_owner_panic {
         }
     }
     impl Scenario for RetainedParticipationOwnerPanicIsolation {
+        fn features(&self) -> ScenarioFeatures {
+            ScenarioFeatures::primary("task.lifecycle")
+        }
+
         fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
             super::super::declarations::for_module(
                 "execution_failure_prepared",

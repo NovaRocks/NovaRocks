@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,limit,topn
 -- Test Objective:
 -- 1. Validate TopN behavior with ORDER BY + LIMIT.
 -- 2. Prevent regressions in tie-break ordering for same score rows.

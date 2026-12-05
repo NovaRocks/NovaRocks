@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,partitioned,day_transform,target_state
 -- Test Point: Iceberg-backed partitioned aggregate MV using day(ts) transform on a
 -- DATE group key refreshes incrementally with partition-pruned target state lookup.
 -- Method: Create v3 row-lineage base, create PARTITION BY day(ts) aggregate MV.

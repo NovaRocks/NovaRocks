@@ -21,7 +21,7 @@
 use super::result_delivery_support::await_idle;
 use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_test_trino_client::{Column, StatementFailure, TrinoError, TypeArgument};
@@ -85,6 +85,10 @@ enum BarrierEvent {
 }
 
 impl Scenario for ConcurrentResults {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.result")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module("result_delivery_concurrency", self.name(), true)
     }

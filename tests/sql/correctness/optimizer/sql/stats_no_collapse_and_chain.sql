@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,stats,oq12
 -- Test Objective:
 -- Q85 proxy: many AND predicates must not collapse selectivity to one row.
 DROP TABLE IF EXISTS ${case_db}.oq12_stats_and_chain;

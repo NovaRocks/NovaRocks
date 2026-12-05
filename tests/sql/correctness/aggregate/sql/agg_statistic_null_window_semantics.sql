@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,statistics,null,window
 -- Test Objective:
 -- 1. Validate corr/covar and variance/stddev families on empty, nullable, and windowed inputs.
 -- 2. Preserve legacy null/phase-sensitive semantics from test_statistic and test_always_null_statistic_funcs.

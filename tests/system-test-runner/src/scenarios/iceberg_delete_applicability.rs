@@ -25,7 +25,7 @@ use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::CrossProcessConfigOverlay;
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
@@ -280,6 +280,10 @@ async fn immutable_artifacts(
 }
 
 impl Scenario for IcebergDeleteApplicability {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.delete-read")
+    }
+
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "iceberg_delete_applicability",

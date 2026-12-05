@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,topn,rank,tie
 -- Test Objective:
 -- 1. Validate FE rank-topn rewrite path with deterministic output.
 -- 2. Cover rank-based topn behavior under duplicate order-by keys.

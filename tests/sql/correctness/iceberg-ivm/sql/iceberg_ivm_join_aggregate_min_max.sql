@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,join,aggregate,min_max,detail_state
 -- Test Point: Two-base inner-join aggregate IMV with MIN/MAX detail state.
 -- Verifies the Phase 4 join-aggregate path correctly maintains MIN/MAX on
 -- both INSERT and boundary-DELETE deltas applied to the fact side.

@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,optimize,replace_snapshot
 -- Test Point: an incremental aggregate MV crosses an Iceberg OPTIMIZE replace
 -- snapshot and still accounts for the append before and after the rewrite.
 -- Method: initial REFRESH, append a second batch, OPTIMIZE the base table,

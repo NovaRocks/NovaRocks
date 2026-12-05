@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=join,apply,subquery,correlated
 -- Test Objective:
 -- 1. Validate LEFT JOIN with correlated subqueries (IN, EXISTS, scalar) in ON clause.
 -- 2. Prevent regressions where apply-to-join transformation produces wrong row counts.

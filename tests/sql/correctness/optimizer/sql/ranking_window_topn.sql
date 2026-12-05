@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,oq13,ranking_window_topn
 -- Test Objective: RankingWindowPredicatePushdown rewrites Filter(rk<=K) over
 -- Window(rank/row_number/dense_rank OVER (PARTITION BY p ORDER BY o)) by
 -- setting partition_limit=K + topn_type on the analytic Sort.  The Window and

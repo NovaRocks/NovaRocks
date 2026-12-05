@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,procedures,errors
 -- Reject unknown and retired CALL names while preserving ordinary v2 deletes.
 
 -- query 1

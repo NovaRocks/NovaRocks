@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,source_admission
 -- Non-aggregate definitions accept v2 and v3 sources. Aggregate definitions
 -- still require v3, and v1 sources remain outside either refresh contract.
 

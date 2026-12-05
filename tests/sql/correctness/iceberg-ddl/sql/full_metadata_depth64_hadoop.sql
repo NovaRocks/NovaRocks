@@ -20,7 +20,6 @@
 -- uses --skip; preserve this input and its golden until explicit capability review.
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,metadata_depth,schema_history
 -- MinIO-only Hadoop test catalog (ADR-0196).
 -- This plain-table catalog test uses 63 ARRAY containers plus INT (logical64).
 -- Native id-only and non-NULL deep appends run before DROP; the saved tag

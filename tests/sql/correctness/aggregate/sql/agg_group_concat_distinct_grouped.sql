@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=aggregate,group_concat
 -- Test Objective:
 -- 1. Validate DISTINCT + ORDER BY group_concat behavior per group.
 -- 2. Prevent regressions in group_concat merge semantics for distributed aggregation.

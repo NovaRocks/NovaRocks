@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,cse
 -- Test Objective:
 -- Repeated aggregate argument scalar subexpressions are materialized once below
 -- the Aggregate as an internal CSE Project item while aggregate results stay stable.

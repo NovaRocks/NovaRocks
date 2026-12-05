@@ -17,7 +17,6 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=iceberg,view,system_catalog
 -- Correctness owner: iceberg-ddl. Trino C03/E04/E06/E07 provide
 -- independent row types, session binding and table_type filtering rules.
 -- Use an explicit REST catalog because Hadoop does not provide view listing.

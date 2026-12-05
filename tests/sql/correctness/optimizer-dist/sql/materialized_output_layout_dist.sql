@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,aggregate,materialized_layout,dist-only
 -- Test Objective:
 -- Keep the Local AVG intermediate-state layout intact across a hash exchange.
 DROP TABLE IF EXISTS ${case_db}.materialized_output_layout_dist_t;

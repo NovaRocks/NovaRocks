@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=iceberg_ddl,default,json,validation
 
 -- query 1
 -- @skip_result_check=true

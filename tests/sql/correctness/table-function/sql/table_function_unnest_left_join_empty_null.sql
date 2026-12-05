@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=table_function,unnest,left_join
 -- Test Objective:
 -- 1. Validate LEFT JOIN LATERAL UNNEST for empty/NULL arrays.
 -- 2. Prevent regressions where unmatched outer rows are dropped.

@@ -19,3 +19,6 @@ mv_publication_v11_incremental_storage_moved = ["ice_rest"]
 mv_publication_v11_metadata_only_external_held = ["ice_rest"]
 mv_publication_v11_repartition_external_held = ["ice_rest"]
 mv_publication_v11_service_occ_conflict = ["ice_rest"]
+
+[functional]
+primary = "mv.publication"

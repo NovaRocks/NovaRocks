@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @tags=optimizer,column_id_binding,repeat,using
 -- Test Objective:
 -- Lock in execution coverage for ColumnId continuity across computed ROLLUP keys,
 -- USING joins, FULL OUTER USING merged columns, and derived-table alias re-exposure.

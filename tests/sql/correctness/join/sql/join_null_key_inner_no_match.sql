@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,inner,null
 -- Test Objective:
 -- 1. Validate that NULL join keys do not match under equality INNER JOIN.
 -- 2. Prevent regressions where NULL=NULL is treated as a match in join keys.

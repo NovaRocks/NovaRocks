@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=join,left_outer,residual,null
 -- Test Objective:
 -- 1. Validate LEFT OUTER JOIN semantics when residual predicate evaluates to NULL.
 -- 2. Prevent regressions where residual-NULL candidates are treated as matched rows.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @tags=sort,topn,rank,partition,tie
 -- Test Objective:
 -- 1. Validate rank-based partition topn behavior with tie expansion at partition boundary.
 -- 2. Cover FE partition-topn rewrite path for rank window filter predicates.
