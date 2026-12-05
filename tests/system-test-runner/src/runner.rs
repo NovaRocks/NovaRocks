@@ -122,10 +122,10 @@ fn run_dispatch_with_reference_resolver(
             }
             let dispatch = invocation.as_mut().map(|record| (record, index));
             let result = run_one(scenario, &batch_config, dispatch);
-            if let Some(invocation) = &mut invocation {
-                if result.is_err() {
-                    invocation.finish(Some("scenario"))?;
-                }
+            if let Some(invocation) = &mut invocation
+                && result.is_err()
+            {
+                invocation.finish(Some("scenario"))?;
             }
             result?;
             index += 1;
@@ -471,9 +471,9 @@ fn run_one_inner(
     let bounded_binding = false;
     let preparation_budget = (|| -> Result<_> {
         config.fixture_budget.check_work()?;
-        Ok(std::time::Instant::now()
+        std::time::Instant::now()
             .checked_add(config.timeout)
-            .context("system original scenario deadline overflow")?)
+            .context("system original scenario deadline overflow")
     })();
     let member_deadline = match preparation_budget {
         Ok(deadline) => deadline,
