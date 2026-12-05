@@ -137,6 +137,44 @@ impl RestTestCatalog {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) async fn production_owner(
+        &self,
+        binding: crate::access_binding::IcebergReadBinding,
+    ) -> Arc<dyn crate::catalog::NovaRocksCatalog> {
+        let configuration =
+            crate::catalog_config::parse_catalog_configuration("ice", &self.catalog_properties())
+                .expect("fixture REST catalog definition");
+        let client = crate::catalog_runtime::build_catalog_client(
+            &configuration,
+            binding,
+            crate::iceberg::Runtime::try_current().unwrap(),
+        )
+        .await
+        .expect("production REST client");
+        crate::catalog::factory::NovaRocksCatalogFactory::adopt(&configuration, &client)
+            .expect("production REST owner")
+    }
+
+    /// An independent REST SDK observer used by fixtures that exercise the
+    /// production catalog owner's real dispatch.
+    #[cfg(test)]
+    pub(crate) async fn observer_catalog(&self) -> crate::iceberg_catalog_rest::RestCatalog {
+        crate::iceberg_catalog_rest::RestCatalogBuilder::default()
+            .with_storage_factory(Arc::new(crate::iceberg::io::LocalFsStorageFactory))
+            .with_runtime(crate::iceberg::Runtime::try_current().unwrap())
+            .load(
+                "fixture",
+                HashMap::from([
+                    ("uri".into(), self.uri()),
+                    ("warehouse".into(), self.warehouse.clone()),
+                    ("rest.auth.type".into(), "none".into()),
+                ]),
+            )
+            .await
+            .expect("independent fixture catalog observer")
+    }
+
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.server.requests()
     }

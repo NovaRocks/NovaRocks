@@ -55,20 +55,15 @@ fn context() -> novarocks_spi::connector::ConnectorRequestContext {
 
 fn adapter() -> (
     tokio::runtime::Runtime,
-    tempfile::TempDir,
+    crate::testkit::rest_catalog::RestTestCatalog,
     IcebergMetadataMaintenanceAdapter,
     ConnectorProviderBindingKey,
 ) {
     let executor = tokio::runtime::Runtime::new().expect("runtime");
-    let warehouse = tempfile::tempdir().expect("warehouse");
-    let configuration = crate::catalog_config::parse_catalog_configuration(
-        "ice",
-        &[(
-            "iceberg.catalog.warehouse".to_string(),
-            warehouse.path().display().to_string(),
-        )],
-    )
-    .expect("configuration");
+    let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+    let configuration =
+        crate::catalog_config::parse_catalog_configuration("ice", &warehouse.catalog_properties())
+            .expect("configuration");
     let binding = IcebergReadBinding::new(
         None,
         novarocks_fs::FsAccessResolver::new(),

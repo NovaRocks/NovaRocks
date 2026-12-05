@@ -2983,7 +2983,7 @@ fn test_rewrite_payload() -> novarocks_spi::connector::ConnectorProcessLocalPayl
 // owns FE/BE execution. TempDir and Runtime own isolation and real exit.
 pub(in crate::commit) struct FrozenRewriteLake {
     executor: tokio::runtime::Runtime,
-    _warehouse: tempfile::TempDir,
+    _warehouse: crate::testkit::rest_catalog::RestTestCatalog,
     runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
     rewrite: crate::distributed_rewrite::IcebergDistributedRewriteControl,
     pub(in crate::commit) control: crate::commit::write_stack::control::IcebergWriteSessionControl,
@@ -3001,13 +3001,10 @@ impl FrozenRewriteLake {
         activity: Option<Arc<crate::activity::GenerationActivity>>,
     ) -> Self {
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let warehouse = tempfile::tempdir().unwrap();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "rewrite-local",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .unwrap();
         let binding = IcebergReadBinding::new(

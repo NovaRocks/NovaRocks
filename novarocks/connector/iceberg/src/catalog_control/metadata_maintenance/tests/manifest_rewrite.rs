@@ -838,7 +838,7 @@ fn rewrite_real_lost_reply_keeps_one_dispatch_and_reconciles_the_original_journa
     assert_eq!(
         loaded.metadata().snapshots().len(),
         3,
-        "actual Hadoop metadata changed once"
+        "actual REST metadata changed once"
     );
     let current = loaded.metadata().current_snapshot().unwrap();
     let marker: IcebergMetadataMaintenanceMarkerV1 = decode_canonical_json(

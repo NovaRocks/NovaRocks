@@ -3218,21 +3218,42 @@ mod plan_splits_pruning_tests {
         .expect("request context")
     }
 
-    fn provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
-        provider_with_catalog("hadoop", "127.0.0.1:1")
+    fn provider() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadata,
+    ) {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let origin = warehouse.uri();
+        let (executor, provider) = provider_with_catalog_at(
+            "rest",
+            origin.strip_prefix("http://").unwrap(),
+            warehouse.path(),
+        );
+        (executor, warehouse, provider)
     }
 
     fn provider_with_catalog(
         catalog_type: &str,
         address: &str,
     ) -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
-        let executor = tokio::runtime::Runtime::new().expect("runtime");
         let warehouse = tempfile::tempdir().expect("warehouse");
+        let (executor, provider) =
+            provider_with_catalog_at(catalog_type, address, warehouse.path());
+        (executor, warehouse, provider)
+    }
+
+    fn provider_with_catalog_at(
+        catalog_type: &str,
+        address: &str,
+        warehouse: &std::path::Path,
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        let executor = tokio::runtime::Runtime::new().expect("runtime");
         let mut properties = vec![
             ("iceberg.catalog.type".to_string(), catalog_type.to_string()),
             (
                 "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
+                warehouse.display().to_string(),
             ),
         ];
         if catalog_type == "hive" {
@@ -3271,7 +3292,7 @@ mod plan_splits_pruning_tests {
             ProviderBindingEpoch::from_bytes([7; 16]),
             runtime,
         );
-        (executor, warehouse, provider)
+        (executor, provider)
     }
 
     #[test]

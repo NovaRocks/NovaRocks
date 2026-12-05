@@ -242,10 +242,14 @@ mod tests {
 
     #[tokio::test]
     async fn factory_builds_one_catalog_and_hides_the_concrete_kind() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let configuration = hadoop_configuration(warehouse.path());
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let configuration = crate::catalog_config::parse_catalog_configuration(
+            "ice",
+            &warehouse.catalog_properties(),
+        )
+        .unwrap();
         let catalog = adopted(&configuration).await.expect("catalog");
-        assert_eq!(catalog.implementation_name(), "hadoop");
+        assert_eq!(catalog.implementation_name(), "rest");
     }
 
     /// The behavior change this owner exists for.
@@ -296,10 +300,16 @@ mod tests {
     /// checks use `table_exists`, which the upstream catalog maps precisely.
     #[tokio::test]
     async fn absence_is_reported_as_not_found_rather_than_unavailable() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .expect("catalog");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let catalog = adopted(
+            &crate::catalog_config::parse_catalog_configuration(
+                "ice",
+                &warehouse.catalog_properties(),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("catalog");
         assert!(matches!(
             namespace_fixture(Arc::clone(&catalog)).await,
             CatalogOutcome::KnownCommitted { .. }
@@ -364,11 +374,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn frozen_create_cannot_replace_an_existing_hadoop_incarnation() {
-        let warehouse = tempfile::tempdir().unwrap();
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .unwrap();
+    async fn frozen_create_cannot_replace_an_existing_rest_incarnation() {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let catalog = adopted(
+            &crate::catalog_config::parse_catalog_configuration(
+                "ice",
+                &warehouse.catalog_properties(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
         assert!(matches!(
             namespace_fixture(Arc::clone(&catalog)).await,
             CatalogOutcome::KnownCommitted { .. }
@@ -408,6 +424,7 @@ mod tests {
             .into_static_table()
             .unwrap();
         assert_eq!(after.metadata(), before.metadata());
+        assert_eq!(after.metadata_location(), Some(location));
         assert_eq!(
             after
                 .file_io()
@@ -422,18 +439,24 @@ mod tests {
 
     #[tokio::test]
     async fn existing_table_admission_does_not_read_a_target_before_preparation() {
-        let warehouse = tempfile::tempdir().unwrap();
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .unwrap();
-        let before = std::fs::read_dir(warehouse.path()).unwrap().count();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let catalog = adopted(
+            &crate::catalog_config::parse_catalog_configuration(
+                "ice",
+                &warehouse.catalog_properties(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let before = warehouse.requests().len();
         catalog
             .admit_operation(
                 &super::super::admission::CatalogOperation::Append,
                 &CatalogTableName::new("db", "absent").into(),
             )
             .expect("pure operation admission");
-        assert_eq!(std::fs::read_dir(warehouse.path()).unwrap().count(), before);
+        assert_eq!(warehouse.requests().len(), before);
     }
 
     #[tokio::test]
