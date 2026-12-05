@@ -125,11 +125,18 @@ fn native_oss_signs_lists_and_ordinary_writes_and_preserves_upstream_error_kinds
             }
             assert!(headers.contains(&format!("\r\nhost: {host}\r\n")));
             assert!(!headers.contains("\r\nx-oss-forbid-overwrite:"));
+            let authorization = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("authorization: "))
+                .unwrap();
+            assert!(authorization.starts_with("oss4-hmac-sha256 credential=fixture-key/"));
+            let additional_headers = authorization
+                .split(',')
+                .find_map(|field| field.trim().strip_prefix("additionalheaders="));
             assert!(
-                headers.contains("\r\nauthorization: oss4-hmac-sha256 credential=fixture-key/")
+                additional_headers.is_some_and(|headers| headers.split(';').any(|h| h == "host"))
             );
-            assert!(headers.contains("additionalheaders=host"));
-            assert!(headers.contains("/cn-beijing/oss/aliyun_v4_request"));
+            assert!(authorization.contains("/cn-beijing/oss/aliyun_v4_request"));
             assert!(headers.contains("\r\nx-oss-security-token: fixture-token\r\n"));
             let body = if index == 0 {
                 "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>".into()
