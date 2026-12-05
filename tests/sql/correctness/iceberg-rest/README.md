@@ -19,11 +19,10 @@ under the License.
 
 # Iceberg REST SQL Suite
 
-Focused end-to-end smoke for NovaRocks's own behaviour against an Iceberg REST
-catalog. Unlike [`iceberg-compatibility/`](../iceberg-compatibility/) (cross-
-engine: Spark writes, NovaRocks reads), this suite has NovaRocks both write
-and read, exercising the REST commit protocol branches that the Hadoop-catalog
-[`iceberg/`](../iceberg/) suite does not touch.
+Focused end-to-end coverage for the Iceberg REST protocol. NovaRocks writes
+and reads the same catalog to check namespace and table DDL, data commits and
+catalog-visible rows. The [compatibility suite](../iceberg-compatibility/)
+covers cross-engine reads and writes.
 
 ## What this covers
 

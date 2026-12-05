@@ -21,7 +21,7 @@
 --   Iceberg v3 ALTER TABLE OPTIMIZE compacts visible rows from data + DV files
 --   into a fresh data file set and returns after publication.
 -- Method:
---   Create a v3 row-lineage Iceberg table in a Hadoop catalog, INSERT rows in
+--   Create a v3 row-lineage Iceberg table in the REST catalog, INSERT rows in
 --   two snapshots, DELETE rows to create deletion-vector state, run
 --   ALTER TABLE OPTIMIZE, consume its synchronous metrics, and verify
 --   visible rows are preserved before and after the rewrite.

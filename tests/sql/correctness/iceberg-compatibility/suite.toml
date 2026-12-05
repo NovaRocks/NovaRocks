@@ -117,9 +117,6 @@ primary = "iceberg.interop"
 [case_functions.connector_data_mutation_add_files]
 primary = "iceberg.dml"
 
-[case_functions.connector_data_mutation_add_files_hadoop]
-primary = "iceberg.dml"
-
 [case_functions.connector_data_mutation_add_files_nested]
 primary = "iceberg.dml"
 

@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Validate top-level Iceberg schema evolution over the local Hadoop-style catalog.
+-- Validate top-level Iceberg schema evolution over the suite's REST catalog.
 
 -- query 1
 CREATE SCHEMA ice_rest.schema_evolution_local_${uuid0};

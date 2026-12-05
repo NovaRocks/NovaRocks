@@ -31,11 +31,11 @@ INSERT INTO ${case_db}.src VALUES ROW(1, 'alice'), ROW(2, 'bob');
 
 -- query 3
 -- @expect_error=staged
-CREATE TABLE ${case_db}.hadoop_dst AS SELECT id, UPPER(name) AS uname FROM ${case_db}.src;
+CREATE TABLE ${case_db}.ctas_dst AS SELECT id, UPPER(name) AS uname FROM ${case_db}.src;
 
 -- query 4
 -- @expect_error=staged
-CREATE TABLE IF NOT EXISTS ${case_db}.hadoop_dst_if_missing AS SELECT id FROM ${case_db}.src;
+CREATE TABLE IF NOT EXISTS ${case_db}.ctas_dst_if_missing AS SELECT id FROM ${case_db}.src;
 
 -- query 5
 -- @skip_result_check=true
