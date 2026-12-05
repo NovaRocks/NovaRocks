@@ -39,9 +39,7 @@ use roaring::{RoaringBitmap, RoaringTreemap};
 use crate::access_binding::IcebergReadBinding;
 use crate::commit::data_writer::StagedPathJournal;
 use crate::commit::model::EntryIdentity;
-use crate::commit::position_delete_writer::{
-    PositionDeleteGroup, write_position_delete_file,
-};
+use crate::commit::position_delete_writer::{PositionDeleteGroup, write_position_delete_file};
 use crate::commit::puffin_dv::{DeletionVector, StagedPuffinBlob, StreamingPuffinDv};
 use crate::commit::report::partition_path_from_struct;
 use crate::commit::write_stack::domain::{
@@ -547,7 +545,14 @@ impl MaterializedDeleteWriter {
             self.next_puffin = sequence
                 .checked_add(1)
                 .ok_or_else(|| corrupt("Puffin sequence overflow"))?;
-            let path = staged_path(&self.handle, &self.physical, self.writer_instance, "", sequence, "puffin");
+            let path = staged_path(
+                &self.handle,
+                &self.physical,
+                self.writer_instance,
+                "",
+                sequence,
+                "puffin",
+            );
             self.journal.record(&path);
             let writer = StreamingPuffinDv::open(&self.file_io, &path)
                 .await

@@ -651,7 +651,10 @@ impl ConnectorBatchWriter for IcebergEqualityDeleteStackWriter {
         }
         let ordinal = self.next_file;
         self.next_file = ordinal.checked_add(1).ok_or_else(|| {
-            error(ConnectorErrorKind::Internal, "Iceberg equality-delete file ordinal overflow")
+            error(
+                ConnectorErrorKind::Internal,
+                "Iceberg equality-delete file ordinal overflow",
+            )
         })?;
         let path = format!(
             "{}/equality-delete-{}-{ordinal:016x}.parquet",
