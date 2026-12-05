@@ -30,8 +30,8 @@ use novarocks_task_codec::exchange_unit_codec::{
     self as codec, DecodedExchangeDeliveryOutcome, DecodedExchangeGrantSubscription,
     ExchangeProcessPair,
 };
-use novarocks_types::BackendProcessId;
 use novarocks_types::identity::QueryExecutionId;
+use novarocks_types::{BackendProcessId, StageId};
 use std::num::NonZeroU64;
 
 const DELIVER: &str = "/novarocks.NovaRocksGrpc/DeliverExchangeUnit";
@@ -49,17 +49,30 @@ pub enum ExchangeFaultAction {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ExchangeFaultSelector {
     pub destination_node: Option<i32>,
+    pub source_stage: Option<StageId>,
+    pub destination_stage: Option<StageId>,
+    pub cross_backend_only: bool,
     pub backend_index: Option<usize>,
     pub query_execution_id: Option<QueryExecutionId>,
 }
 impl ExchangeFaultSelector {
     fn matches(self, stream: ExchangeStreamIdentity, backend: usize) -> bool {
+        let source = stream.source().task();
+        let destination = stream.destination();
         self.destination_node
             .is_none_or(|node| node == stream.destination_node().get())
+            && self
+                .source_stage
+                .is_none_or(|stage| stage == source.stage_id())
+            && self
+                .destination_stage
+                .is_none_or(|stage| stage == destination.stage_id())
+            && (!self.cross_backend_only
+                || source.backend_process_id() != destination.backend_process_id())
             && self.backend_index.is_none_or(|index| index == backend)
             && self
                 .query_execution_id
-                .is_none_or(|query| query == stream.destination().query_execution_id())
+                .is_none_or(|query| query == destination.query_execution_id())
     }
 }
 
@@ -2411,7 +2424,7 @@ mod tests {
     use novarocks_execution_contract::{ExchangeSource, FragmentNodeId};
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
     use novarocks_secret::SecretValue;
-    use novarocks_types::{AttemptId, QueryId, StageId, TaskId, UniqueId};
+    use novarocks_types::{AttemptId, QueryId, TaskId, UniqueId};
     use std::collections::BTreeSet;
     use std::sync::atomic::AtomicBool;
 
@@ -2580,6 +2593,9 @@ mod tests {
             ExchangeFaultAction::HoldDataBeforeForward,
             ExchangeFaultSelector {
                 destination_node: Some(7),
+                source_stage: Some(stream.source().task().stage_id()),
+                destination_stage: Some(stream.destination().stage_id()),
+                cross_backend_only: true,
                 backend_index: Some(1),
                 query_execution_id: Some(stream.destination().query_execution_id()),
             },
@@ -2603,6 +2619,42 @@ mod tests {
         let mut different = exact.clone();
         different.backend_index = 0;
         assert!(select_unit(&core, different)?.is_none());
+        let source = stream.source();
+        let destination = stream.destination();
+        // Node IDs are fragment-local. Neither a matching node in another
+        // stage nor a same-BE stream may occupy this cross-BE capture.
+        let other_destination = TaskIdentity::new(
+            destination.query_execution_id(),
+            StageId::new(3)?,
+            destination.task_id(),
+            destination.backend_process_id(),
+        );
+        let local_source = ExchangeSource::new(
+            TaskIdentity::new(
+                source.task().query_execution_id(),
+                source.task().stage_id(),
+                source.task().task_id(),
+                destination.backend_process_id(),
+            ),
+            source.task_key(),
+            source.sender_ordinal(),
+        );
+        for (sender, receiver) in [(source, other_destination), (local_source, destination)] {
+            let other_stream = ExchangeStreamIdentity::try_new(
+                sender,
+                receiver,
+                stream.destination_task_key(),
+                stream.destination_node(),
+            )?;
+            let mut different = exact.clone();
+            different.caller = sender.task().backend_process_id();
+            different.target = ExchangeFaultTarget::Unit {
+                stream: other_stream,
+                sequence: ExchangeUnitSequence::FIRST,
+            };
+            assert!(select_unit(&core, different)?.is_none());
+        }
+        assert!(control.exchange_candidate().is_none());
         let first = select_unit(&core, exact.clone())?.unwrap();
         control.arm_exchange_exact(&exact)?;
         let mut changed = exact.clone();

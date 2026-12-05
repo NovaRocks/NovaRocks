@@ -50,8 +50,8 @@ mod cte_retained;
 
 const CATALOG: &str = "exchange_flow";
 const DATABASE: &str = "flow";
-const TABLE: &str = "exchange_flow.native_flow.rows";
-const BROADCAST_BUILD: &str = "exchange_flow.native_flow.broadcast_build";
+const TABLE: &str = "rows";
+const BROADCAST_BUILD: &str = "broadcast_build";
 const FILES: i64 = 6;
 const ROWS_PER_FILE: i64 = 4096;
 const BROADCAST_BUILD_ROWS_PER_FILE: i64 = 2048;
@@ -690,11 +690,16 @@ fn seed(context: &mut ScenarioContext, include_broadcast_build: bool) -> Result<
     Ok(())
 }
 
+fn qualified_table(relation: &str) -> String {
+    format!("{CATALOG}.{DATABASE}.{relation}")
+}
+
 fn seed_files(
     control: &mut SqlSession,
-    table: &str,
+    relation: &str,
     rows_per_file: i64,
 ) -> Result<Vec<FileGeometryRow>> {
+    let table = qualified_table(relation);
     control.execute(format!("CREATE TABLE {table} (k BIGINT NOT NULL)"))?;
     // Independent committed files make the scan eligible on the live BE
     // roster. Actual selected participants are checked, never guessed.
@@ -705,11 +710,8 @@ fn seed_files(
             "INSERT INTO {table} SELECT sequential_number FROM TABLE(sequence({first},{last}))"
         ))?;
     }
-    let (schema, relation) = table
-        .rsplit_once('.')
-        .expect("Exchange fixture table is qualified");
     let files = file_geometry(&control.execute(format!(
-        "SELECT content,file_path,file_format,record_count,file_size_in_bytes FROM {schema}.\"{relation}$files\" ORDER BY file_path"
+        "SELECT content,file_path,file_format,record_count,file_size_in_bytes FROM {CATALOG}.{DATABASE}.\"{relation}$files\" ORDER BY file_path"
     )).context("read original Exchange fixture file geometry")?)?;
     // Each file must receive Iceberg's minimum split weight, 0.05 of its
     // 128 MiB target.
@@ -730,17 +732,22 @@ fn seed_files(
 fn gather_sql() -> String {
     // A plain scan can deliver several root streams without an Exchange.
     // The original global ordering property requires a real singleton input.
-    format!("SELECT k FROM {TABLE} ORDER BY k")
+    format!("SELECT k FROM {} ORDER BY k", qualified_table(TABLE))
 }
 
 fn join_sql() -> String {
-    format!("SELECT p.k FROM {TABLE} p JOIN {TABLE} b ON p.k=b.k")
+    let table = qualified_table(TABLE);
+    format!("SELECT p.k FROM {table} p JOIN {table} b ON p.k=b.k")
 }
 
 fn broadcast_join_sql() -> String {
     // Keep the full probe result and a smaller build with enough data to
     // fill the original Exchange slots.
-    format!("SELECT p.k FROM {TABLE} p LEFT JOIN {BROADCAST_BUILD} b ON p.k=b.k")
+    format!(
+        "SELECT p.k FROM {} p LEFT JOIN {} b ON p.k=b.k",
+        qualified_table(TABLE),
+        qualified_table(BROADCAST_BUILD)
+    )
 }
 
 pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {

@@ -572,6 +572,7 @@ fn start_live_capture(
             destination_node: Some(NODE),
             backend_index: Some(receiver_session.index),
             query_execution_id: Some(execution),
+            ..Default::default()
         },
         deadline,
     )

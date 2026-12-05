@@ -18,6 +18,8 @@
 
 # Behaviour tests exercise native selection and Cargo orchestration with fakes.
 set -euo pipefail
+# Each synthetic run derives its identity from its own output directory.
+unset NOVA_VERIFY_RUN_ID NOVA_VERIFY_ATTEMPT_ID NOVA_VERIFY_INVOCATION_ID
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "$REPO_ROOT/tools/ci/lib/logging.sh"
 source "$REPO_ROOT/tools/ci/lib/command.sh"

@@ -59,7 +59,9 @@ ci_record_stage() { :; }
 ci_render_summary() { :; }
 run_fail_fast_stage 'CI build inputs' stage.log ci_validate_build_inputs dev
 """
-        result=subprocess.run(['bash','-c',shell,'fixture',str(output)],cwd=REPO,text=True,capture_output=True)
+        # This fixture exercises the standalone fallback inside the enclosing CI run.
+        environment = {key: value for key, value in os.environ.items() if key not in record.VERIFICATION_ENV.values()}
+        result=subprocess.run(['bash','-c',shell,'fixture',str(output)],cwd=REPO,env=environment,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         path=next(p for p in (output/'invocations').glob('*.json') if not p.name.endswith('.started.json'))
         actual=json.loads(path.read_text())
