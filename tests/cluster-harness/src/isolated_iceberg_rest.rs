@@ -1863,6 +1863,11 @@ impl LocalWarehouseRestFixture {
             output.status.success(),
             "create the private local REST network"
         );
+        let endpoint_env = s3
+            .as_ref()
+            .map(|storage| self.loopback_s3_endpoint(storage.endpoint, deadline))
+            .transpose()?
+            .map(|endpoint| format!("CATALOG_S3_ENDPOINT={endpoint}"));
         let warehouse_env = format!("CATALOG_WAREHOUSE={}", self.warehouse_uri);
         let mut args = vec![
             "run",
@@ -1882,17 +1887,14 @@ impl LocalWarehouseRestFixture {
         ];
         let mut command = controlled_command("docker");
         command.current_dir(&self.repository);
-        let endpoint_env;
         let local_mount;
         let local_user;
-        if let Some(storage) = s3 {
-            let endpoint = self.loopback_s3_endpoint(storage.endpoint, deadline)?;
-            endpoint_env = format!("CATALOG_S3_ENDPOINT={endpoint}");
+        if let (Some(storage), Some(endpoint_env)) = (s3, endpoint_env.as_deref()) {
             args.extend([
                 "--env",
                 "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
                 "--env",
-                &endpoint_env,
+                endpoint_env,
                 "--env",
                 "CATALOG_S3_PATH__STYLE__ACCESS=true",
                 "--env",

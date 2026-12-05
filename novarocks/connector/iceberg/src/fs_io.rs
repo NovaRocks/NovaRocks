@@ -241,7 +241,6 @@ pub struct IcebergFsStorage {
     #[serde(skip, default)]
     binding: Option<IcebergReadBinding>,
     #[serde(skip, default)]
-    #[serde(skip, default)]
     admission: Option<Arc<dyn IcebergWriteAdmission>>,
     #[serde(skip, default)]
     creation: Option<ManagedWriteObjects>,
