@@ -18,14 +18,14 @@
 -- @order_sensitive=true
 -- Validate representative IN/NOT IN predicate semantics on Iceberg string columns.
 -- query 1
-CREATE SCHEMA ice_hadoop.iceberg_in_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_in_db_${uuid0};
 -- query 2
-CREATE TABLE ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0} (
+CREATE TABLE ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0} (
   col_str VARCHAR,
   col_int INT
 );
 -- query 3
-INSERT INTO ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0} VALUES
+INSERT INTO ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0} VALUES
   ROW('1d8cf2a2c0e14fa89d8117792be6eb6f', 2000),
   ROW('3e82e36e56718dc4abc1168d21ec91ab', 2000),
   ROW('abc', 2000),
@@ -38,54 +38,54 @@ INSERT INTO ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0} VALUES
 SELECT
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND col_str NOT IN (lower(to_hex(md5(to_utf8('1d8cf2a2c0e14fa89d8117792be6eb6f')))), 'abc')
   ), '') AS not_in_mixed_literal,
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND col_str NOT IN (lower(to_hex(md5(to_utf8('1d8cf2a2c0e14fa89d8117792be6eb6f')))), lower(to_hex(md5(to_utf8('abc')))))
   ), '') AS not_in_all_hash,
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND col_str NOT IN ('1d8cf2a2c0e14fa89d8117792be6eb6f', lower(to_hex(md5(to_utf8('abc')))))
   ), '') AS not_in_literal_hash,
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND col_str IN (lower(to_hex(md5(to_utf8('1d8cf2a2c0e14fa89d8117792be6eb6f')))), 'abc')
   ), '') AS in_hash_literal,
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND col_str IN (lower(to_hex(md5(to_utf8('1d8cf2a2c0e14fa89d8117792be6eb6f')))), lower(to_hex(md5(to_utf8('abc')))))
   ), '') AS in_all_hash,
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND col_str IN ('1d8cf2a2c0e14fa89d8117792be6eb6f', lower(to_hex(md5(to_utf8('abc')))))
   ), '') AS in_literal_hash,
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND (col_str NOT IN (lower(to_hex(md5(to_utf8('1d8cf2a2c0e14fa89d8117792be6eb6f')))), 'abc') OR col_str IS NULL)
   ), '') AS not_in_or_null,
   COALESCE((
     SELECT LISTAGG(CAST(IFNULL(col_str, 'NULL') AS VARCHAR), ',') WITHIN GROUP (ORDER BY IF(col_str IS NULL, 1, 0), col_str)
-    FROM ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
+    FROM ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0}
     WHERE col_int = 2000
       AND (col_str IN ('1d8cf2a2c0e14fa89d8117792be6eb6f', lower(to_hex(md5(to_utf8('abc'))))) OR col_str IS NULL)
   ), '') AS in_or_null;
 -- query 5
 -- query 6
-DROP TABLE ice_hadoop.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0} ;
+DROP TABLE ice_rest.iceberg_in_db_${uuid0}.iceberg_in_tbl_${uuid0} ;
 -- query 7
-DROP SCHEMA ice_hadoop.iceberg_in_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_in_db_${uuid0};

@@ -56,7 +56,6 @@ scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [fixture_case_catalogs]
-iceberg_ivm_hadoop_catalog_refuses_managed_mv = ["ice_hadoop"]
 
 [functional]
 primary = "mv.refresh"

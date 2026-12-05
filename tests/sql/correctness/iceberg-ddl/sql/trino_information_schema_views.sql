@@ -107,5 +107,5 @@ WHERE table_schema = 'metadata_${uuid0}' AND table_name LIKE 'metadata\_view' ES
 DROP VIEW IF EXISTS ice_rest.metadata_${uuid0}.metadata_view;
 DROP TABLE IF EXISTS ice_rest.metadata_${uuid0}.metadata_capture;
 DROP TABLE IF EXISTS ice_rest.metadata_${uuid0}.metadata_base;
-USE ice_hadoop.${case_db};
+USE ice_rest.${case_db};
 DROP SCHEMA IF EXISTS ice_rest.metadata_${uuid0};

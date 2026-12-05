@@ -19,8 +19,8 @@
 -- Denylist coverage: each reserved category errors clearly.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.tblprops_reject_${uuid0};
-USE ice_hadoop.tblprops_reject_${uuid0};
+CREATE SCHEMA ice_rest.tblprops_reject_${uuid0};
+USE ice_rest.tblprops_reject_${uuid0};
 DROP TABLE IF EXISTS p;
 CREATE TABLE p (id INT) WITH (format_version = 2);
 
@@ -67,4 +67,4 @@ ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['novarocks.nominal-typ
 
 -- query 11
 DROP TABLE p;
-DROP SCHEMA ice_hadoop.tblprops_reject_${uuid0};
+DROP SCHEMA ice_rest.tblprops_reject_${uuid0};

@@ -19,8 +19,8 @@
 -- query 1
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.txn
 -- @result_not_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment
-CREATE SCHEMA ice_hadoop.iceberg_pkfk_db_${uuid0};
-USE ice_hadoop.iceberg_pkfk_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_pkfk_db_${uuid0};
+USE ice_rest.iceberg_pkfk_db_${uuid0};
 CREATE TABLE payment (
   id INT,
   created_at DATE,
@@ -59,7 +59,7 @@ LEFT JOIN payment
 -- query 2
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.txn
-USE ice_hadoop.iceberg_pkfk_db_${uuid0};
+USE ice_rest.iceberg_pkfk_db_${uuid0};
 EXPLAIN
 SELECT txn.id, txn.created_at, txn.payment_id
 FROM txn
@@ -70,7 +70,7 @@ INNER JOIN payment
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.txn
 -- @result_contains=payment_id IS NOT NULL
 -- @result_not_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment
-USE ice_hadoop.iceberg_pkfk_db_${uuid0};
+USE ice_rest.iceberg_pkfk_db_${uuid0};
 SET SESSION novarocks_enable_ukfk_opt = true;
 SET SESSION novarocks_enable_query_rewrite_table_prune = false;
 SET SESSION novarocks_enable_cbo_table_prune = false;
@@ -83,7 +83,7 @@ INNER JOIN payment
 
 -- query 4
 -- @result_contains=AGGREGATE
-USE ice_hadoop.iceberg_pkfk_db_${uuid0};
+USE ice_rest.iceberg_pkfk_db_${uuid0};
 SET SESSION novarocks_enable_eliminate_agg = false;
 EXPLAIN
 SELECT COUNT(1) AS cnt, payment.id
@@ -92,12 +92,12 @@ GROUP BY payment.id;
 
 -- query 5
 -- @result_not_contains=AGGREGATE
-USE ice_hadoop.iceberg_pkfk_db_${uuid0};
+USE ice_rest.iceberg_pkfk_db_${uuid0};
 SET SESSION novarocks_enable_eliminate_agg = true;
 EXPLAIN
 SELECT COUNT(1) AS cnt, payment.id
 FROM payment
 GROUP BY payment.id;
-DROP TABLE ice_hadoop.iceberg_pkfk_db_${uuid0}.txn ;
-DROP TABLE ice_hadoop.iceberg_pkfk_db_${uuid0}.payment ;
-DROP SCHEMA ice_hadoop.iceberg_pkfk_db_${uuid0};
+DROP TABLE ice_rest.iceberg_pkfk_db_${uuid0}.txn ;
+DROP TABLE ice_rest.iceberg_pkfk_db_${uuid0}.payment ;
+DROP SCHEMA ice_rest.iceberg_pkfk_db_${uuid0};

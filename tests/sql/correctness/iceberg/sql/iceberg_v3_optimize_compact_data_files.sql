@@ -30,19 +30,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.ns_${uuid0};
-CREATE TABLE ice_hadoop.ns_${uuid0}.orders (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id INT,
   user_id INT,
   amount INT
 ) WITH (format_version = 3);
-INSERT INTO ice_hadoop.ns_${uuid0}.orders VALUES ROW(1, 10, 100), ROW(2, 20, 200);
-INSERT INTO ice_hadoop.ns_${uuid0}.orders VALUES ROW(3, 30, 300), ROW(4, 40, 400);
-DELETE FROM ice_hadoop.ns_${uuid0}.orders WHERE id = 2;
-DELETE FROM ice_hadoop.ns_${uuid0}.orders WHERE id = 4;
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(1, 10, 100), ROW(2, 20, 200);
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(3, 30, 300), ROW(4, 40, 400);
+DELETE FROM ice_rest.ns_${uuid0}.orders WHERE id = 2;
+DELETE FROM ice_rest.ns_${uuid0}.orders WHERE id = 4;
 
 -- query 2
--- @db=ice_hadoop.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 SELECT id, user_id, amount FROM orders ORDER BY id;
 
 -- query 3
@@ -55,5 +55,5 @@ SELECT id, user_id, amount FROM orders ORDER BY id;
 
 -- query 5
 -- @skip_result_check=true
-DROP TABLE ice_hadoop.ns_${uuid0}.orders ;
-DROP SCHEMA ice_hadoop.ns_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders ;
+DROP SCHEMA ice_rest.ns_${uuid0};

@@ -16,7 +16,7 @@
 # under the License.
 
 explicit_only = true
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 heavy = { reason = "cost", detail = "Two exhaustive window frame matrices; run serially on 1FE+3BE." }
 
 [impact]

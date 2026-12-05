@@ -19,8 +19,8 @@
 -- Validate top-level Iceberg schema evolution against an S3-backed catalog.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.schema_evolution_s3_${uuid0};
-USE ice_hadoop.schema_evolution_s3_${uuid0};
+CREATE SCHEMA ice_rest.schema_evolution_s3_${uuid0};
+USE ice_rest.schema_evolution_s3_${uuid0};
 DROP TABLE IF EXISTS orders_s3;
 CREATE TABLE orders_s3 (
   id INT,
@@ -59,5 +59,5 @@ INSERT INTO orders_s3 (id, total_amount, note_text) VALUES ROW(4, 40.5, 's3-fres
 SELECT id, total_amount, note_text FROM orders_s3 ORDER BY id;
 
 -- query 11
-DROP TABLE ice_hadoop.schema_evolution_s3_${uuid0}.orders_s3 ;
-DROP SCHEMA ice_hadoop.schema_evolution_s3_${uuid0};
+DROP TABLE ice_rest.schema_evolution_s3_${uuid0}.orders_s3 ;
+DROP SCHEMA ice_rest.schema_evolution_s3_${uuid0};

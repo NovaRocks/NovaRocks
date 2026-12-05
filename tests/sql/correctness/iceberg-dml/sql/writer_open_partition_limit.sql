@@ -25,11 +25,11 @@ CREATE TABLE ${case_db}.rwm13_open_limit (p BIGINT) WITH (partitioning = ARRAY['
 
 -- query 2
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION ice_hadoop.max_partitions_per_writer = 101;
+SET SESSION ice_rest.max_partitions_per_writer = 101;
 
 -- query 3
 -- @skip_result_check=true
-SET SESSION ice_hadoop.max_partitions_per_writer = 1;
+SET SESSION ice_rest.max_partitions_per_writer = 1;
 
 -- query 4
 -- @expect_trino_error=ICEBERG_TOO_MANY_OPEN_PARTITIONS,USER_ERROR

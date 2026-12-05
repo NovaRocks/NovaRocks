@@ -137,5 +137,5 @@ DROP TABLE IF EXISTS ice_rest.names_${uuid0}.c05;
 DROP TABLE IF EXISTS ice_rest.names_${uuid0}.duplicate_first;
 DROP TABLE IF EXISTS ice_rest.names_${uuid0}.missing_first;
 DROP TABLE IF EXISTS ice_rest.names_${uuid0}.relation_names;
-USE ice_hadoop.${case_db};
+USE ice_rest.${case_db};
 DROP SCHEMA IF EXISTS ice_rest.names_${uuid0};

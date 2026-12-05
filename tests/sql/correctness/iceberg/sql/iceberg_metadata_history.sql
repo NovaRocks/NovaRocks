@@ -21,38 +21,38 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_meta_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metahist_${uuid0} (id INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iceberg_meta_db_${uuid0}.metahist_${uuid0} (id INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iceberg_meta_db_${uuid0}.metahist_${uuid0} VALUES ROW(1);
+INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metahist_${uuid0} VALUES ROW(1);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iceberg_meta_db_${uuid0}.metahist_${uuid0} VALUES ROW(2);
+INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metahist_${uuid0} VALUES ROW(2);
 
 -- query 5
 -- 2 history rows, one per snapshot.
 SELECT count(*) AS n_history
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history";
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history";
 
 -- query 6
 -- All history rows are ancestors of current after 2 sequential appends on main.
 SELECT count(*) AS n_ancestors
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history"
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history"
   WHERE is_current_ancestor = TRUE;
 
 -- query 7
-SELECT * FROM ice_hadoop.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history" LIMIT 0;
+SELECT * FROM ice_rest.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history" LIMIT 0;
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metahist_${uuid0};
+DROP TABLE ice_rest.iceberg_meta_db_${uuid0}.metahist_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
-DROP SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_meta_db_${uuid0};

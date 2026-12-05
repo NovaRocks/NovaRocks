@@ -18,8 +18,8 @@
 -- @order_sensitive=true
 -- Validate Iceberg bucket partition evolution query correctness and pruning explain text.
 -- query 1
-CREATE SCHEMA ice_hadoop.iceberg_part_db_${uuid0};
-USE ice_hadoop.iceberg_part_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_part_db_${uuid0};
+USE ice_rest.iceberg_part_db_${uuid0};
 DROP TABLE IF EXISTS test_users_bucketed;
 CREATE TABLE test_users_bucketed (
   user_id BIGINT,
@@ -43,14 +43,14 @@ SELECT COUNT(*) AS cnt, SUM(score) AS sum_score
 FROM test_users_bucketed;
 
 -- query 2
-USE ice_hadoop.iceberg_part_db_${uuid0};
+USE ice_rest.iceberg_part_db_${uuid0};
 SELECT country, COUNT(*) AS country_cnt, SUM(score) AS score_sum
 FROM test_users_bucketed
 GROUP BY country
 ORDER BY country;
 
 -- query 3
-USE ice_hadoop.iceberg_part_db_${uuid0};
+USE ice_rest.iceberg_part_db_${uuid0};
 SELECT COUNT(*) AS cnt, SUM(score) AS sum_score
 FROM test_users_bucketed
 WHERE user_id IN (1, 2, 3, 4);
@@ -58,7 +58,7 @@ WHERE user_id IN (1, 2, 3, 4);
 -- query 4
 -- @result_contains=min-max stats
 -- @result_contains=predicates: user_id IN (1, 2, 3, 4, 5, 6, 7, 16, 32)
-USE ice_hadoop.iceberg_part_db_${uuid0};
+USE ice_rest.iceberg_part_db_${uuid0};
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(*), SUM(score)
 FROM test_users_bucketed
@@ -67,10 +67,10 @@ WHERE user_id IN (1, 2, 3, 4, 5, 6, 7, 16, 32);
 -- query 5
 -- @result_contains=min-max stats
 -- @result_contains=predicates: user_id IN (1, 2, 3, 4)
-USE ice_hadoop.iceberg_part_db_${uuid0};
+USE ice_rest.iceberg_part_db_${uuid0};
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(*), SUM(score)
 FROM test_users_bucketed
 WHERE user_id IN (1, 2, 3, 4);
-DROP TABLE ice_hadoop.iceberg_part_db_${uuid0}.test_users_bucketed ;
-DROP SCHEMA ice_hadoop.iceberg_part_db_${uuid0};
+DROP TABLE ice_rest.iceberg_part_db_${uuid0}.test_users_bucketed ;
+DROP SCHEMA ice_rest.iceberg_part_db_${uuid0};

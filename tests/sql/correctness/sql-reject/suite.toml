@@ -25,7 +25,7 @@ scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [fixture_case_catalogs]
-sqlp5_dml_capability = ["ice_hadoop"]
+sqlp5_dml_capability = ["ice_rest"]
 
 [functional]
 primary = "sql.syntax"

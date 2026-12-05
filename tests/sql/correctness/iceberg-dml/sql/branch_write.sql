@@ -23,79 +23,79 @@
 -- query 1
 -- @skip_result_check=true
 -- Create test database.
-CREATE SCHEMA ice_hadoop.iceberg_bw_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_bw_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- Create v3 row-lineage table (branch writes require v3).
-CREATE TABLE ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0} (id INT, v INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} (id INT, v INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
 -- Initial INSERT to main (creates first snapshot).
-INSERT INTO ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
+INSERT INTO ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
 -- @skip_result_check=true
 -- Branch dev off main.
-CREATE BRANCH dev IN TABLE ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0};
+CREATE BRANCH dev IN TABLE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0};
 
 -- query 5
 -- @skip_result_check=true
 -- INSERT to branch dev.
-INSERT INTO ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev VALUES (3, 30);
+INSERT INTO ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev VALUES (3, 30);
 
 -- query 6
 -- main should still have only 2 rows.
-SELECT id, v FROM ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
+SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 7
 -- dev should now have 3 rows.
-SELECT id, v FROM ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
+SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 8
 -- @skip_result_check=true
 -- UPDATE on branch dev: set v=99 for row id=1.
-UPDATE ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev
+UPDATE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev
   SET v = 99 WHERE id = 1;
 
 -- query 9
 -- main: row 1 v=10 unchanged.
-SELECT id, v FROM ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
+SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 10
 -- dev: row 1 v=99.
-SELECT id, v FROM ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
+SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 11
 -- @skip_result_check=true
 -- DELETE on branch dev: remove row id=2.
-DELETE FROM ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev
+DELETE FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev
   WHERE id = 2;
 
 -- query 12
 -- main: row 2 still there.
-SELECT id, v FROM ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
+SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 13
 -- dev: row 2 gone.
-SELECT id, v FROM ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
+SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 14
 -- @skip_result_check=true
 -- Cleanup: drop branch, table, database.
-DROP BRANCH dev IN TABLE ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0};
+DROP BRANCH dev IN TABLE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0};
 
 -- query 15
 -- @skip_result_check=true
-DROP TABLE ice_hadoop.iceberg_bw_db_${uuid0}.t_bw_${uuid0};
+DROP TABLE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0};
 
 -- query 16
 -- @skip_result_check=true
-DROP SCHEMA ice_hadoop.iceberg_bw_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_bw_db_${uuid0};

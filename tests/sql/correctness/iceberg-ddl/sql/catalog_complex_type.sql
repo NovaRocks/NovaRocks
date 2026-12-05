@@ -18,8 +18,8 @@
 -- @order_sensitive=true
 -- Validate Iceberg complex-type readback and the frozen provider schema.
 -- query 1
-CREATE SCHEMA ice_hadoop.iceberg_db_${uuid0};
-CREATE TABLE ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0} (
+CREATE SCHEMA ice_rest.iceberg_db_${uuid0};
+CREATE TABLE ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0} (
   name ARRAY<ROW(
     user VARCHAR,
     family VARCHAR,
@@ -28,10 +28,10 @@ CREATE TABLE ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0} (
     suffix ARRAY<VARCHAR>
   )>
 );
-INSERT INTO ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0} VALUES
+INSERT INTO ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0} VALUES
 ROW([ROW('official', 'Glover433', ARRAY['Kira861'], ARRAY['Ms.'], NULL)]);
 SELECT filter(name, x -> x."user" = 'official')[1].family AS family_name
-FROM ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0};
+FROM ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0};
 
 -- query 2
 -- The previous label listed all five fields, so it did not prove pruning.
@@ -47,6 +47,6 @@ FROM ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0};
 -- @result_contains="suffix": List(Utf8
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT filter(name, x -> x."user" = 'official')[1].family AS family_name
-FROM ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0};
-DROP TABLE ice_hadoop.iceberg_db_${uuid0}.ice_tbl_${uuid0} ;
-DROP SCHEMA ice_hadoop.iceberg_db_${uuid0};
+FROM ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0};
+DROP TABLE ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0} ;
+DROP SCHEMA ice_rest.iceberg_db_${uuid0};

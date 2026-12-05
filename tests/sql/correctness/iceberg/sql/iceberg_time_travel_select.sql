@@ -21,8 +21,8 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.iceberg_tt_db_${uuid0};
-USE ice_hadoop.iceberg_tt_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_tt_db_${uuid0};
+USE ice_rest.iceberg_tt_db_${uuid0};
 CREATE TABLE t_tt_${uuid0} (id INT, v INT);
 
 -- query 2
@@ -31,7 +31,7 @@ INSERT INTO t_tt_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 3
 -- @skip_result_check=true
-CREATE BRANCH backup IN TABLE ice_hadoop.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
+CREATE BRANCH backup IN TABLE ice_rest.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
 
 -- query 4
 -- @skip_result_check=true
@@ -58,6 +58,6 @@ SELECT
 
 -- query 9
 -- @skip_result_check=true
-DROP BRANCH backup IN TABLE ice_hadoop.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
-DROP TABLE ice_hadoop.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
-DROP SCHEMA ice_hadoop.iceberg_tt_db_${uuid0};
+DROP BRANCH backup IN TABLE ice_rest.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
+DROP TABLE ice_rest.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
+DROP SCHEMA ice_rest.iceberg_tt_db_${uuid0};
