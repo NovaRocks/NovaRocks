@@ -1203,7 +1203,7 @@ mod keyed_tests {
     }
     #[tokio::test]
     async fn named_current_installs_a_new_view_version_with_the_same_storage_publication() {
-        let service = service().await;
+        let service = service().await.legacy();
         let (request, mut source) = input(true);
         let MvKeyedProjectionInstallOutcome::Installed(before) = service
             .observe_named_current_and_install(Uuid::now_v7(), request.clone(), &source)
