@@ -54,4 +54,4 @@ FROM ice_rest.ndv_db_${uuid0}.l_${uuid0} l
 JOIN ice_rest.ndv_db_${uuid0}.r_${uuid0} r ON l.k = r.k;
 
 -- @skip_result_check=true
-DROP SCHEMA ice_rest.ndv_db_${uuid0};
+DROP SCHEMA ice_rest.ndv_db_${uuid0} CASCADE;

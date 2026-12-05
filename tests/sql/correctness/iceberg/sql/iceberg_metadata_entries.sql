@@ -60,4 +60,4 @@ SELECT * FROM ice_rest.iv38e_db_${uuid0}."t_${uuid0}$entries" LIMIT 0;
 
 -- query 10
 -- @skip_result_check=true
-DROP SCHEMA ice_rest.iv38e_db_${uuid0};
+DROP SCHEMA ice_rest.iv38e_db_${uuid0} CASCADE;

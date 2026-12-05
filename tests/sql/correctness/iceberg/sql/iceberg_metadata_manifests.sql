@@ -64,4 +64,4 @@ SELECT * FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$manifests" LIMIT 0;
 
 -- query 12
 -- @skip_result_check=true
-DROP SCHEMA ice_rest.iv38m_db_${uuid0};
+DROP SCHEMA ice_rest.iv38m_db_${uuid0} CASCADE;

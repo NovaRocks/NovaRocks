@@ -76,4 +76,4 @@ FROM (
 
 -- query 8
 -- @skip_result_check=true
-DROP SCHEMA ice_rest.iv32_db_${uuid0};
+DROP SCHEMA ice_rest.iv32_db_${uuid0} CASCADE;
