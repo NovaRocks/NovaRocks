@@ -1184,7 +1184,6 @@ impl EffectSource for AttemptTransportSource {
                                 super::PreparationFailure::Role(_) => "Role",
                                 super::PreparationFailure::Channel(_) => "Channel",
                                 super::PreparationFailure::LocalCall(_) => "LocalCall",
-                                super::PreparationFailure::GenerationRetired => "GenerationRetired",
                                 super::PreparationFailure::Layout(_) => "Layout",
                             });
                             eprintln!(
