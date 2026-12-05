@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::rpc::{HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until};
+use super::static_catalog_placement::StaticRestCatalogs;
 use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
@@ -21,7 +22,10 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
 
-pub(super) struct CatalogManifestPages;
+#[derive(Default)]
+pub(super) struct CatalogManifestPages {
+    rest_catalogs: StaticRestCatalogs,
+}
 
 const MANIFEST_PATH: &str = "/novarocks.NovaRocksGrpc/FetchCatalogManifestPage";
 const PAGE_BYTES: usize = 2048;
@@ -52,15 +56,20 @@ impl Scenario for CatalogManifestPages {
             "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
             "tests/system-test-runner/src/scenarios/rpc.rs".into(),
         ]);
-        declaration.basis = Some("Fresh role configuration and isolated Hadoop warehouse");
+        declaration.basis = Some("Fresh role configuration and isolated REST warehouse");
         declaration
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
         let catalogs = (0..CATALOG_COUNT)
             .map(|ordinal| {
-                super::static_catalog_placement::new_catalog(
+                self.rest_catalogs.catalog(
                     root,
+                    budget,
                     &fixture_name(ordinal),
                     "manifest-warehouse",
                 )
@@ -86,6 +95,10 @@ impl Scenario for CatalogManifestPages {
             .be_catalog_roots
             .insert(0, large.root().to_owned());
         Ok(launch)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

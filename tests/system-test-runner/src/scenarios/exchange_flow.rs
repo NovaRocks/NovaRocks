@@ -667,7 +667,10 @@ fn plan_text(result: &StatementResult) -> Result<String> {
         .map(|lines| lines.join("\n"))
 }
 
-fn seed(context: &mut ScenarioContext, include_broadcast_build: bool) -> Result<()> {
+fn seed(
+    context: &mut ScenarioContext,
+    include_broadcast_build: bool,
+) -> Result<novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture> {
     let warehouse = create_warehouse(context, "exchange-flow")?;
     let mut control =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
@@ -687,7 +690,7 @@ fn seed(context: &mut ScenarioContext, include_broadcast_build: bool) -> Result<
             &files,
         )?;
     }
-    Ok(())
+    Ok(warehouse)
 }
 
 fn qualified_table(relation: &str) -> String {
@@ -925,7 +928,7 @@ impl Scenario for ExchangeFlow {
         // open long-lived grant subscriptions. No fault is captured here.
         let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
-        seed(context, matches!(self.case, Case::Bounded))?;
+        let _warehouse = seed(context, matches!(self.case, Case::Bounded))?;
         await_resource_convergence(context, &baseline, "ordinary private Exchange seed SQL")?;
         let idle = await_flow_idle(context)?;
         ensure!(
