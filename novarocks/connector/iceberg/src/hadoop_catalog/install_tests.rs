@@ -701,12 +701,15 @@ fn oss_create_requires_known_occupation_before_applying_create_policy() {
                         "preserve the install error: {failure:?}"
                     );
                 }
-                DispatchEvidence::Unknown { failure, .. } if unreadable => {
+                DispatchEvidence::Unknown {
+                    failure,
+                    observation,
+                } if unreadable => {
                     assert_eq!(
                         failure.kind(),
                         ConnectorMutationFailureKind::PermissionDenied
                     );
-                    assert!(failure.message().contains("AccessDenied"));
+                    assert_eq!(observation.stage, "conditional-install-readback");
                 }
                 other => panic!("wrong OSS publication verdict for {code}: {other:?}"),
             }
