@@ -2692,9 +2692,7 @@ fn real_begin_rejects_storage_i32_forgery_even_when_statistics_are_disabled() {
 // Reuse the catalog and filesystem tripwires used by document admission tests.
 use crate::document_storage::admission_support as owner_admission_support;
 
-fn refusing_write_runtime(
-    kind: &str,
-) -> (
+fn hms_write_runtime() -> (
     tokio::runtime::Runtime,
     Arc<crate::metadata_context::IcebergMetadataContext>,
     Arc<owner_admission_support::AdmissionCatalogSpy>,
@@ -2703,19 +2701,17 @@ fn refusing_write_runtime(
 ) {
     let executor = tokio::runtime::Runtime::new().expect("runtime");
     let warehouse = tempfile::tempdir().expect("warehouse");
-    let mut properties = vec![
-        ("iceberg.catalog.type".to_string(), kind.to_string()),
+    let properties = [
+        ("iceberg.catalog.type".to_string(), "hive".to_string()),
         (
             "warehouse".to_string(),
             format!("file://{}", warehouse.path().display()),
         ),
-    ];
-    if kind == "hive" {
-        properties.push((
+        (
             "hive.metastore.uris".to_string(),
             "thrift://127.0.0.1:1".to_string(),
-        ));
-    }
+        ),
+    ];
     let configuration = crate::catalog_config::parse_catalog_configuration("unit", &properties)
         .expect("configuration");
     let file_io = Arc::new(owner_admission_support::AdmissionFileIoSpy::default());
@@ -2885,29 +2881,8 @@ fn all_write_admission_requests(
 
 #[test]
 fn hms_write_admission_refuses_every_flavor_without_catalog_or_filesystem_io() {
-    assert_write_admission_refused_without_io(
-        "hive",
-        novarocks_spi::connector::ConnectorRequestInitiation::Statement,
-        "read-only compatibility entry",
-    );
-}
-
-#[test]
-fn hadoop_background_write_admission_refuses_every_flavor_without_io() {
-    assert_write_admission_refused_without_io(
-        "hadoop",
-        novarocks_spi::connector::ConnectorRequestInitiation::Background,
-        "Hadoop Iceberg catalog",
-    );
-}
-
-fn assert_write_admission_refused_without_io(
-    kind: &str,
-    initiation: novarocks_spi::connector::ConnectorRequestInitiation,
-    expected_message: &str,
-) {
     use novarocks_spi::connector::write_stack::session::ConnectorWriteControl;
-    let (_executor, runtime, catalog, file_io, _warehouse) = refusing_write_runtime(kind);
+    let (_executor, runtime, catalog, file_io, _warehouse) = hms_write_runtime();
     let incarnation = ProviderBindingEpoch::new();
     let catalog_handle = CatalogHandle::new(
         descriptor("unit").instance_id,
@@ -2937,30 +2912,14 @@ fn assert_write_admission_refused_without_io(
         ],
         "all surviving flavors and intents, including equality delete"
     );
-    for (name, mut request) in requests {
-        request.context = request.context.with_initiation(initiation);
+    for (name, request) in requests {
         let error = control
             .begin_write(request)
             .expect_err("owner must refuse before I/O");
-        assert_eq!(
-            error.kind(),
-            ConnectorErrorKind::Unsupported,
-            "{kind}: {name}"
-        );
-        let message = if kind == "hadoop" {
-            match name.as_str() {
-                "full document publication" | "incremental document publication" => {
-                    "application-document management requires an Iceberg REST catalog"
-                }
-                "staged create" => "staged-create protocol",
-                _ => "requires a single writer: background",
-            }
-        } else {
-            expected_message
-        };
+        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported, "HMS: {name}");
         assert!(
-            error.message().contains(message),
-            "{kind}: {name}: {}",
+            error.message().contains("read-only compatibility entry"),
+            "HMS: {name}: {}",
             error.message()
         );
         catalog.assert_no_io();

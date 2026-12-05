@@ -23,10 +23,7 @@ use novarocks_spi::connector::{ConnectorError, ConnectorListingPageSize};
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::error::{CatalogOutcome, CatalogUnsupported};
-use super::{
-    CatalogNamespaceName, CatalogTableName,
-    NovaRocksCatalog,
-};
+use super::{CatalogNamespaceName, CatalogTableName, NovaRocksCatalog};
 
 type FrozenRecorder =
     Arc<dyn Fn(&[crate::iceberg::TableRequirement], &[crate::iceberg::TableUpdate]) + Send + Sync>;
@@ -484,7 +481,6 @@ impl NovaRocksCatalog for AdmittedCatalog {
             .anchor_written_metadata(_table, _metadata_location)
             .await
     }
-
 }
 
 /// Fixture publication through the real prepared owner and sole journal. The

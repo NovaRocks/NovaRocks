@@ -122,7 +122,10 @@ pub(super) fn prepare_iceberg_catalog_file(
     };
     let mut declared = read_definition(registry, path, properties, false)?;
     if !declared.contains_key(CATALOG_TYPE) {
-        bail!("{}: property {CATALOG_TYPE} {CATALOG_TYPE_GUIDANCE}", path.display());
+        bail!(
+            "{}: property {CATALOG_TYPE} {CATALOG_TYPE_GUIDANCE}",
+            path.display()
+        );
     }
     if declared
         .get(CONNECTOR_NAME)

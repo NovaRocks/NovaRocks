@@ -380,32 +380,6 @@ fn document_managed_target_cannot_publish_without_application_documents() {
     );
 }
 
-fn hadoop_runtime() -> IcebergMetadataContext {
-    let executor = tokio::runtime::Runtime::new().expect("runtime");
-    let handle = executor.handle().clone();
-    let warehouse = tempfile::tempdir().expect("warehouse");
-    let configuration = crate::catalog_config::parse_catalog_configuration(
-        "ice",
-        &[(
-            "iceberg.catalog.warehouse".to_string(),
-            warehouse.path().display().to_string(),
-        )],
-    )
-    .expect("configuration");
-    let binding = IcebergReadBinding::new(
-        None,
-        novarocks_fs::FsAccessResolver::new(),
-        Arc::new(novarocks_fs::TokioFileIoRuntime::new(handle.clone())),
-        novarocks_fs::TokioRefreshExecutor::shared(handle.clone()),
-        Arc::new(novarocks_fs::TokioFileIoSpawner::new(handle.clone())),
-    );
-    IcebergMetadataContext::try_new(
-        IcebergCatalogControlState::new(configuration),
-        IcebergMetadataResources::new(binding, handle),
-    )
-    .expect("control runtime")
-}
-
 /// Inspects the staging schema before serialization for exact nested required fields.
 #[test]
 fn stateless_mv_output_declaration_preserves_nested_required_fields() {
@@ -1107,40 +1081,6 @@ fn an_undeclared_routing_header_refuses_a_vended_ctas_before_staging() {
     );
 }
 
-#[test]
-fn hadoop_generation_fails_closed_without_constructing_a_rest_client() {
-    let runtime = Arc::new(hadoop_runtime());
-    // The catalog owner answers this now; there is no concrete-client slot
-    // left to inspect.
-    assert_eq!(runtime.novarocks_catalog().implementation_name(), "hadoop");
-    let adapter = adapter_for(Arc::clone(&runtime));
-    let request = stage_http_request(&adapter, context());
-    let table = prepare_typed_staged_table(&request, "s3://warehouse").unwrap();
-    let failure = match prepare_rest_staged_table(
-        &runtime,
-        Some(&context()),
-        None,
-        ConnectorMutationOperationId::new(),
-        novarocks_spi::connector::LakePublicationId::new_v7(),
-        "db",
-        "t",
-        table,
-    ) {
-        Ok(_) => panic!("Hadoop must not expose a REST staged-create surface"),
-        Err(failure) => failure,
-    };
-    // `Unsupported`, not `KnownUncommitted`: the two arms differ in what
-    // they promise. Both say nothing was published, but only this one says
-    // nothing was attempted, and a caller may act on that.
-    // The catalog owner explains itself now, so the refusal names the
-    // missing protocol rather than only repeating the word "unsupported".
-    assert!(matches!(
-        failure,
-        RestStagedPrepareFailure::Unsupported(message)
-            if message.contains("staged-create protocol")
-    ));
-}
-
 fn ordinary_ctas_lease(
     adapter: &IcebergStagedCreateAdapter,
 ) -> novarocks_spi::connector::ConnectorStagedCreateSession {
@@ -1614,35 +1554,6 @@ fn staged_adapter_attaches_on_every_generation() {
         let adapter = adapter_for(Arc::new(runtime));
         let _ = adapter;
     }
-}
-
-/// A Hadoop catalog refuses CTAS before the statement can do anything.
-#[test]
-fn hadoop_refuses_ctas_at_admission_with_a_typed_unsupported() {
-    let runtime = Arc::new(hadoop_runtime());
-    let unsupported = runtime
-        .novarocks_catalog()
-        .admit(
-            &crate::catalog::admission::CatalogAdmissionRequest::statement(
-                crate::catalog::admission::CatalogOperation::CreateTable(
-                    crate::catalog::CatalogCreateIntent::CreateTableAsSelect,
-                ),
-                crate::catalog::CatalogTableName::new("db", "t"),
-            ),
-        )
-        .expect_err("Hadoop cannot publish a CTAS target atomically");
-    assert!(unsupported.message().contains("staged-create"));
-    runtime
-        .novarocks_catalog()
-        .admit(
-            &crate::catalog::admission::CatalogAdmissionRequest::statement(
-                crate::catalog::admission::CatalogOperation::CreateTable(
-                    crate::catalog::CatalogCreateIntent::EmptyTable,
-                ),
-                crate::catalog::CatalogTableName::new("db", "t"),
-            ),
-        )
-        .expect("an empty-table create is atomic on this catalog");
 }
 
 #[test]

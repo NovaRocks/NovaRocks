@@ -354,8 +354,7 @@ mod keyed_publication_trace_tests {
         load_modes: Arc<Mutex<Vec<crate::catalog::SnapshotLoading>>>,
     }
 
-    /// Hadoop intentionally does not grant document-management admission in
-    /// production. This test capability replaces only the admission decision;
+    /// This test capability replaces only the document-management admission decision;
     /// the real Iceberg document preparation still produces the carrier that
     /// the real write session binds and commits.
     #[derive(Clone)]

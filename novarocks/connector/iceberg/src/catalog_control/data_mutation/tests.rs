@@ -299,29 +299,6 @@ pub(super) fn exact_provider_with_table(
     (executor, warehouse, provider)
 }
 
-pub(super) fn exact_hadoop_provider_with_table(
-    version: FormatVersion,
-    field: NestedField,
-    properties: Vec<(String, String)>,
-    object_store: Option<novarocks_fs::ObjectStoreConfig>,
-) -> (
-    tokio::runtime::Runtime,
-    tempfile::TempDir,
-    Arc<IcebergMetadata>,
-) {
-    let warehouse = tempfile::tempdir().unwrap();
-    let definition = [
-        (
-            "iceberg.catalog.warehouse".into(),
-            warehouse.path().display().to_string(),
-        ),
-        ("iceberg.add-files-procedure.enabled".into(), "true".into()),
-    ];
-    let (executor, provider) =
-        provider_with_table(version, field, properties, object_store, &definition);
-    (executor, warehouse, provider)
-}
-
 fn provider_with_table(
     version: FormatVersion,
     field: NestedField,
@@ -1095,104 +1072,50 @@ fn assert_admission_left_no_io(warehouse: &tempfile::TempDir, listener: &std::ne
 }
 
 #[test]
-fn planning_refuses_hms_and_background_hadoop_before_backend_io() {
-    for catalog_type in ["hive", "hadoop"] {
-        let (_executor, warehouse, runtime, listener) = admission_runtime(catalog_type, false);
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-            instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-        };
-        let provider = Arc::new(IcebergMetadata::new(
-            descriptor,
-            ProviderBindingEpoch::from_bytes([8; 16]),
-            runtime,
-        ));
-        let adapter = IcebergDataMutationAdapter::try_new(provider).expect("adapter");
-        for operation in [
-            ConnectorDataMutationOperation::DeleteByCondition {
-                table: admission_table(adapter.key.instance_id.clone()),
-                condition: ConnectorDeleteCondition::AllRows,
-            },
-            ConnectorDataMutationOperation::truncate(
-                admission_table(adapter.key.instance_id.clone()),
-                "main",
-            )
-            .expect("truncate"),
-            ConnectorDataMutationOperation::register_existing_files(
-                admission_table(adapter.key.instance_id.clone()),
-                Some(warehouse.path().join("source").display().to_string().into()),
-                Some(ConnectorAddFilesFormat::Parquet),
-                ConnectorAddFilesRecursion::Fail,
-            ),
-        ] {
-            let request = ConnectorDataMutationPlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
-                adapter.key.clone(),
-                operation,
-                admission_context(catalog_type),
-            )
-            .expect("request");
-            let error = adapter
-                .plan_mutation(request)
-                .expect_err("catalog admission must refuse planning");
-            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-            assert!(error.to_string().contains(if catalog_type == "hive" {
-                "read-only compatibility entry"
-            } else {
-                "background"
-            }));
-            assert!(adapter.plans.lock().expect("plans").is_empty());
-            assert_admission_left_no_io(&warehouse, &listener);
-        }
-    }
-}
-
-#[test]
-fn cached_plan_cannot_bypass_background_hadoop_admission() {
-    let (_executor, _warehouse, provider) = exact_hadoop_provider_with_table(
-        FormatVersion::V2,
-        NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
-        Vec::new(),
-        None,
-    );
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).expect("adapter");
-    let metadata = provider
-        .load_table(
-            ConnectorTableRequest {
-                table: ConnectorTableIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    namespace: Arc::from("db"),
-                    table: Arc::from("t"),
-                },
-                resolution: ConnectorTableResolution::StrictBaseTable,
-                context: table_context(),
-            },
-            &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
-                &mut |_| Ok(()),
-                &mut |_| Ok(()),
-            ),
+fn planning_refuses_hms_before_backend_io() {
+    let (_executor, warehouse, runtime, listener) = admission_runtime("hive", false);
+    let descriptor = ConnectorInstanceDescriptor {
+        provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
+        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+    };
+    let provider = Arc::new(IcebergMetadata::new(
+        descriptor,
+        ProviderBindingEpoch::from_bytes([8; 16]),
+        runtime,
+    ));
+    let adapter = IcebergDataMutationAdapter::try_new(provider).expect("adapter");
+    for operation in [
+        ConnectorDataMutationOperation::DeleteByCondition {
+            table: admission_table(adapter.key.instance_id.clone()),
+            condition: ConnectorDeleteCondition::AllRows,
+        },
+        ConnectorDataMutationOperation::truncate(
+            admission_table(adapter.key.instance_id.clone()),
+            "main",
         )
-        .expect("table");
-    let mut request = ConnectorDataMutationPlanningRequest::try_new(
-        ConnectorMutationOperationId::new(),
-        adapter.key.clone(),
-        ConnectorDataMutationOperation::truncate(metadata.table, "main").expect("truncate"),
-        table_context(),
-    )
-    .expect("request");
-    adapter
-        .plan_mutation(request.clone())
-        .expect("statement admission");
-    request.context = request
-        .context
-        .with_initiation(novarocks_spi::connector::ConnectorRequestInitiation::Background);
-    let error = adapter
-        .plan_mutation(request)
-        .expect_err("cached plan must not authorize a background request");
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    assert!(error.to_string().contains("background"));
-    assert_eq!(adapter.plans.lock().expect("plans").len(), 1);
+        .expect("truncate"),
+        ConnectorDataMutationOperation::register_existing_files(
+            admission_table(adapter.key.instance_id.clone()),
+            Some(warehouse.path().join("source").display().to_string().into()),
+            Some(ConnectorAddFilesFormat::Parquet),
+            ConnectorAddFilesRecursion::Fail,
+        ),
+    ] {
+        let request = ConnectorDataMutationPlanningRequest::try_new(
+            ConnectorMutationOperationId::new(),
+            adapter.key.clone(),
+            operation,
+            admission_context("hive"),
+        )
+        .expect("request");
+        let error = adapter
+            .plan_mutation(request)
+            .expect_err("catalog admission must refuse planning");
+        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+        assert!(error.to_string().contains("read-only compatibility entry"));
+        assert!(adapter.plans.lock().expect("plans").is_empty());
+        assert_admission_left_no_io(&warehouse, &listener);
+    }
 }
 
 #[test]

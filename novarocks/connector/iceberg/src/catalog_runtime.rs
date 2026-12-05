@@ -34,7 +34,6 @@ use crate::catalog_config::{
 /// Production has no generic REST SDK facade or second configuration owner.
 pub struct IcebergCatalogClient {
     hms: Option<Arc<crate::iceberg_catalog_hms::HmsCatalog>>,
-    generic: Option<Arc<dyn crate::iceberg::Catalog>>,
     rest_endpoints: Option<Arc<crate::rest_protocol::endpoints::RestEndpoints>>,
     rest_access_delegation: RestAccessDelegationMode,
 }
@@ -50,10 +49,6 @@ pub(crate) enum RestAccessDelegationMode {
 impl IcebergCatalogClient {
     pub(crate) fn hms(&self) -> Option<&Arc<crate::iceberg_catalog_hms::HmsCatalog>> {
         self.hms.as_ref()
-    }
-
-    pub fn generic(&self) -> Option<&Arc<dyn crate::iceberg::Catalog>> {
-        self.generic.as_ref()
     }
 
     pub(crate) fn rest_endpoints(
@@ -324,7 +319,6 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
             .await?;
             Ok(IcebergCatalogClient {
                 hms: None,
-                generic: None,
                 rest_endpoints: Some(endpoints),
                 rest_access_delegation,
             })
@@ -332,7 +326,6 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
         IcebergCatalogKind::Hive => {
             let hms = Arc::new(build_hms_catalog(configuration, binding, runtime).await?);
             Ok(IcebergCatalogClient {
-                generic: Some(hms.clone() as Arc<dyn crate::iceberg::Catalog>),
                 hms: Some(hms),
                 rest_endpoints: None,
                 rest_access_delegation: RestAccessDelegationMode::Static,

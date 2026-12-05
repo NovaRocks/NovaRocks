@@ -92,7 +92,6 @@ impl NovaRocksCatalogFactory {
             crate::catalog_runtime::RestAccessDelegationMode::Vended,
         ))
     }
-
 }
 
 #[cfg(test)]
@@ -434,8 +433,8 @@ mod tests {
                     ));
                     if kind == "hive" {
                         let refused = result.unwrap_err();
-                            assert!(refused.message().contains("read-only compatibility entry"));
-                            assert!(refused.message().contains(operation.name()));
+                        assert!(refused.message().contains("read-only compatibility entry"));
+                        assert!(refused.message().contains(operation.name()));
                     } else {
                         assert_eq!(result.unwrap(), CatalogAdmission::Admitted);
                     }

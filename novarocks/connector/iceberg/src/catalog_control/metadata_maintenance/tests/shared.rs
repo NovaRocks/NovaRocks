@@ -319,7 +319,7 @@ fn inventory_without_private_artifacts(root: &std::path::Path) -> Vec<std::path:
     inventory
 }
 
-// Responsibility: real Hadoop/FileIO adapter behavior, including no-op and
+// Responsibility: real REST/FileIO adapter behavior, including no-op and
 // rejected plans. SQL/system tests own the distributed product surface.
 #[test]
 fn metadata_maintenance_keeps_plans_and_receipts_out_of_table_locations() {
@@ -1003,44 +1003,38 @@ fn assert_admission_left_no_io(warehouse: &tempfile::TempDir, listener: &std::ne
 }
 
 #[test]
-fn planning_refuses_hms_and_background_hadoop_before_maintenance_artifacts() {
-    for catalog_type in ["hive", "hadoop"] {
-        let (executor, warehouse, runtime, listener) = admission_runtime(catalog_type);
-        let key = ConnectorProviderBindingKey {
-            instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-            incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
-        };
-        let adapter =
-            IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
-        for operation in [
-            ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(admission_table(
-                key.instance_id.clone(),
-            ))
-            .expect("rewrite manifests"),
-            ConnectorMetadataMaintenanceOperation::expire_table_versions(
-                admission_table(key.instance_id.clone()),
-                None,
-                Some(1),
-            )
-            .expect("expire snapshots"),
-        ] {
-            let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
-                key.clone(),
-                operation,
-                admission_context(catalog_type),
-            )
-            .expect("request");
-            let error = executor
-                .block_on(adapter.plan_maintenance(request))
-                .expect_err("catalog admission must refuse planning");
-            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-            assert!(error.to_string().contains(if catalog_type == "hive" {
-                "read-only compatibility entry"
-            } else {
-                "background"
-            }));
-            assert_admission_left_no_io(&warehouse, &listener);
-        }
+fn planning_refuses_hms_before_maintenance_artifacts() {
+    let (executor, warehouse, runtime, listener) = admission_runtime("hive");
+    let key = ConnectorProviderBindingKey {
+        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+        incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+    };
+    let adapter =
+        IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
+    for operation in [
+        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(admission_table(
+            key.instance_id.clone(),
+        ))
+        .expect("rewrite manifests"),
+        ConnectorMetadataMaintenanceOperation::expire_table_versions(
+            admission_table(key.instance_id.clone()),
+            None,
+            Some(1),
+        )
+        .expect("expire snapshots"),
+    ] {
+        let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
+            ConnectorMutationOperationId::new(),
+            key.clone(),
+            operation,
+            admission_context("hive"),
+        )
+        .expect("request");
+        let error = executor
+            .block_on(adapter.plan_maintenance(request))
+            .expect_err("catalog admission must refuse planning");
+        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+        assert!(error.to_string().contains("read-only compatibility entry"));
+        assert_admission_left_no_io(&warehouse, &listener);
     }
 }

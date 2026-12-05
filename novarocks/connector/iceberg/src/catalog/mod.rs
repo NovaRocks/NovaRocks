@@ -546,7 +546,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     }
 
     /// Retain the read's authorized metadata I/O while selecting its snapshot
-    /// scope. REST overrides this; filesystem catalogs still return all facts.
+    /// scope. REST overrides this; HMS returns all facts.
     async fn load_table_for_read_with_snapshots(
         &self,
         table: CatalogTableName,
@@ -557,8 +557,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     }
 
     /// Load one table for an admitted read without retaining that read's
-    /// control in the catalog generation. A filesystem catalog overrides this
-    /// to bind its metadata and version-hint reads to the caller's FileIO.
+    /// control in the catalog generation.
     async fn load_table_for_read(
         &self,
         table: CatalogTableName,

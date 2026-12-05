@@ -727,61 +727,52 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
 }
 
 #[test]
-fn planning_refuses_hms_and_background_hadoop_before_rewrite_artifacts() {
+fn planning_refuses_hms_before_rewrite_artifacts() {
     use novarocks_spi::connector::{
         ConnectorInstanceId, ConnectorProviderId, ConnectorWriteOperationId,
     };
-    for catalog_type in ["hive", "hadoop"] {
-        let (_executor, warehouse, runtime, listener) = admission_runtime(catalog_type);
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-            instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+    let (_executor, warehouse, runtime, listener) = admission_runtime("hive");
+    let descriptor = ConnectorInstanceDescriptor {
+        provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
+        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+    };
+    let incarnation = ProviderBindingEpoch::from_bytes([8; 16]);
+    let provider = Arc::new(IcebergMetadata::new(
+        descriptor.clone(),
+        incarnation,
+        runtime.clone(),
+    ));
+    let adapter = IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, provider)
+        .expect("adapter");
+    {
+        let operation = ConnectorDistributedRewriteOperation::OptimizeDataFiles {
+            table: admission_table(adapter.key.instance_id.clone()),
+            file_size_threshold_bytes: 1024,
         };
-        let incarnation = ProviderBindingEpoch::from_bytes([8; 16]);
-        let provider = Arc::new(IcebergMetadata::new(
-            descriptor.clone(),
-            incarnation,
-            runtime.clone(),
-        ));
-        let adapter =
-            IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, provider)
-                .expect("adapter");
-        {
-            let operation = ConnectorDistributedRewriteOperation::OptimizeDataFiles {
-                table: admission_table(adapter.key.instance_id.clone()),
-                file_size_threshold_bytes: 1024,
-            };
-            let request = ConnectorDistributedRewritePlanningRequest::try_new(
-                ConnectorWriteOperationId::new(),
-                adapter.key.clone(),
-                operation,
-                admission_context(catalog_type),
-            )
-            .expect("request");
-            let mut layout = |_| Ok(());
-            let mut work = |_| Ok(());
-            let mut creation =
-                novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
-                    &mut layout,
-                    &mut work,
-                );
-            let error = adapter
-                .plan_rewrite(request, &mut creation)
-                .expect_err("catalog admission must refuse planning");
-            let novarocks_connector_contract::PureProviderCompileError::Provider(error) = error
-            else {
-                panic!("catalog admission must retain its provider cause");
-            };
-            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-            assert!(error.to_string().contains(if catalog_type == "hive" {
-                "read-only compatibility entry"
-            } else {
-                "background"
-            }));
-            // Rejected requests retain no attempt content in the adapter.
-            assert_admission_left_no_io(&warehouse, &listener);
-        }
+        let request = ConnectorDistributedRewritePlanningRequest::try_new(
+            ConnectorWriteOperationId::new(),
+            adapter.key.clone(),
+            operation,
+            admission_context("hive"),
+        )
+        .expect("request");
+        let mut layout = |_| Ok(());
+        let mut work = |_| Ok(());
+        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            &mut layout,
+            &mut work,
+        );
+        let error = adapter
+            .plan_rewrite(request, &mut creation)
+            .expect_err("catalog admission must refuse planning");
+        let novarocks_connector_contract::PureProviderCompileError::Provider(error) = error else {
+            panic!("catalog admission must retain its provider cause");
+        };
+        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+        assert!(error.to_string().contains("read-only compatibility entry"));
+        // Rejected requests retain no attempt content in the adapter.
+        assert_admission_left_no_io(&warehouse, &listener);
     }
 }
 #[test]

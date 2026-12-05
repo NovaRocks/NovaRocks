@@ -3629,7 +3629,10 @@ fn finish_reconciliation_observation(
     entry: crate::commit::attempt::observation::JournalEntryRef,
     descriptor: &crate::commit::publication_descriptor::PublicationDescriptor,
     evidence: &ExternalMutationEvidence,
-    observed: Result<Option<crate::commit::publication_descriptor::PositiveAttributionObservation>, ConnectorError>,
+    observed: Result<
+        Option<crate::commit::publication_descriptor::PositiveAttributionObservation>,
+        ConnectorError,
+    >,
 ) -> ReconciliationOutcome {
     let observation = match observed {
         Ok(Some(value)) => value,

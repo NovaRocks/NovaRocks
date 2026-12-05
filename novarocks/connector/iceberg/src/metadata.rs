@@ -1282,7 +1282,7 @@ impl ConnectorMetadata for IcebergMetadata {
         let (table_name, metadata_table_type) =
             resolve_table_request(&request.table.table, request.resolution)?;
         // A metadata load is the Provider's observation boundary for catalog
-        // truth. External engines can evolve a REST/Hadoop table without going
+        // truth. External engines can evolve a REST table without going
         // through this process, so a process-lifetime physical cache entry must
         // not seal an obsolete schema or snapshot into a new SQL statement.
         self.runtime
@@ -4505,7 +4505,7 @@ mod plan_splits_pruning_tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        for catalog_type in ["hive", "hadoop", "rest"] {
+        for catalog_type in ["hive", "rest"] {
             let (_executor, warehouse, provider) = provider_with_catalog(catalog_type, &address);
             {
                 let job = ConnectorTableJobKind::Statistics;
@@ -4524,7 +4524,6 @@ mod plan_splits_pruning_tests {
                         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
                         assert!(error.message().contains("read-only compatibility entry"));
                     }
-                    "hadoop" => answer.unwrap(),
                     "rest" => answer.unwrap(),
                     _ => unreachable!(),
                 }

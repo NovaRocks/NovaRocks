@@ -422,7 +422,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replay.properties().handle(), &selected);
-
     }
 
     #[test]

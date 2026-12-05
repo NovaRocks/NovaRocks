@@ -52,7 +52,6 @@ pub(crate) mod catalog;
 pub mod catalog_cache;
 pub mod catalog_config;
 pub mod catalog_control;
-mod catalog_metadata_root;
 pub use catalog_control::metadata_maintenance::metadata_maintenance_io_geometry;
 pub use commit::write_stack::control::write_control_io_geometry;
 pub mod catalog_runtime;

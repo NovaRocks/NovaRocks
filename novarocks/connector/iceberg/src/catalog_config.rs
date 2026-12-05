@@ -26,8 +26,7 @@ use std::fmt::{Debug, Formatter};
 
 use novarocks_fs::{
     AliyunEcsStorageScope, ObjectStoreConfig, ObjectStoreEndpointConfig,
-    normalize_aws_s3_catalog_properties,
-    object_store_config_from_aws_s3_catalog_properties,
+    normalize_aws_s3_catalog_properties, object_store_config_from_aws_s3_catalog_properties,
 };
 
 use novarocks_spi::connector::{ConnectorMaintenanceDuration, SelectedThriftServiceOrigin};
@@ -841,11 +840,7 @@ pub fn parse_catalog_configuration_with_object_store_binding(
     properties: &[(String, String)],
     injected_object_store_config: Option<&ObjectStoreConfig>,
 ) -> Result<IcebergCatalogConfiguration, String> {
-    parse_catalog_configuration_with_binding_facts(
-        properties,
-        injected_object_store_config,
-        None,
-    )
+    parse_catalog_configuration_with_binding_facts(properties, injected_object_store_config, None)
 }
 
 /// Parse using only an already admitted endpoint. No credential material is

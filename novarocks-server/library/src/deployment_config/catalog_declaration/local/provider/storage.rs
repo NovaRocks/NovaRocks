@@ -46,7 +46,6 @@ impl IcebergRoleInputs {
         })
         .map_err(|error| self.provider_error(error.property_key(), error))
     }
-
 }
 
 #[cfg(test)]
@@ -117,5 +116,4 @@ mod tests {
             assert_eq!(role.scope_prefixes()[0].as_str(), prefix);
         }
     }
-
 }

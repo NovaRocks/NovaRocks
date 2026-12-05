@@ -91,10 +91,7 @@ pub(super) fn reconcile_async<'a>(
                 }
             );
         let table = evidence.operation_kind() == "create-table"
-            && matches!(
-                &target,
-                IcebergMutationEvidenceTarget::Table { .. }
-            );
+            && matches!(&target, IcebergMutationEvidenceTarget::Table { .. });
         if !namespace && !table {
             return Err(unsupported(
                 "asynchronous reconciliation requires ordinary CREATE TABLE, CREATE SCHEMA or exact keyed mutation evidence",
@@ -117,7 +114,9 @@ pub(super) fn reconcile_async<'a>(
             // this publication. Keep the original journal verdict.
             return Ok(journal.catalog_entry_outcome(entry));
         }
-        Err(internal("Ordinary catalog creation requires observe-only attribution"))
+        Err(internal(
+            "Ordinary catalog creation requires observe-only attribution",
+        ))
     })
 }
 

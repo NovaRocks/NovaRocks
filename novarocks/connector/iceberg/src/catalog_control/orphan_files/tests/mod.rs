@@ -408,7 +408,6 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
         "data/historical.parquet",
         "extra/historical.parquet",
         "data/equality-delete.parquet",
-        "metadata/version-hint.text",
     ];
     for name in protected {
         fixture.write(name, b"x", EARLY);
@@ -417,7 +416,8 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
         ("metadata/00000-b15a.metadata.json", b"abc".as_slice()),
         ("data/deleted-entry.parquet", b"xx".as_slice()),
         ("data/early.parquet", b"".as_slice()),
-        ("data/v42.metadata.json", b"x".as_slice()),
+        ("metadata/v42.metadata.json", b"x".as_slice()),
+        ("metadata/version-hint.text", b"x".as_slice()),
     ];
     for (name, bytes) in orphans {
         fixture.write(name, bytes, EARLY);
@@ -438,8 +438,8 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
             processed_manifests: 2,
             active_files: 10,
             scanned_files: 18,
-            deleted_files: 4,
-            deleted_bytes: 6,
+            deleted_files: 5,
+            deleted_bytes: 7,
         }
     );
     assert!(
@@ -464,73 +464,6 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
     for (name, _) in orphans {
         assert!(!fixture.exists(name), "{name} must be deleted");
     }
-}
-
-#[tokio::test]
-async fn hadoop_stale_hint_can_still_discover_latest_after_cleanup() {
-    let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
-    let properties = [(
-        "iceberg.catalog.warehouse".into(),
-        warehouse.path().display().to_string(),
-    )];
-    let fixture = Fixture::with_catalog(warehouse, &properties);
-    let list = "metadata/snap-1.avro";
-    fixture.manifest_list(list, 1, Vec::new()).await;
-    // The current document has no log entry for v1. Its discovery hint still
-    // points to v1, which must remain probing-visible even when older than cutoff.
-    let old = fixture.base(true);
-    let current = old
-        .clone()
-        .into_builder(None)
-        .add_snapshot(snapshot(1, fixture.path(list)))
-        .unwrap()
-        .set_ref("main", reference(1))
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
-    fixture.write(
-        "metadata/v1.metadata.json",
-        &serde_json::to_vec(&old).unwrap(),
-        EARLY,
-    );
-    fixture.write(
-        "metadata/v2.metadata.json",
-        &serde_json::to_vec(&current).unwrap(),
-        EARLY,
-    );
-    fixture.write("metadata/version-hint.text", b"1\n", EARLY);
-    fixture.write("metadata/not-in-log.metadata.json", b"x", EARLY);
-    let load = || {
-        fixture
-            .runtime
-            .observe_table_original_for_request_with_snapshots_async(
-                "n",
-                "t",
-                &fixture.context,
-                SnapshotLoading::All,
-            )
-    };
-    let before = load().await.unwrap();
-    assert!(before.table.metadata().metadata_log().is_empty());
-    let metrics = fixture
-        .scan()
-        .execute(&before.table, &object_id(&before.table), CUTOFF)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(metrics.deleted_files, 1);
-    assert!(fixture.exists("metadata/v1.metadata.json"));
-    assert!(!fixture.exists("metadata/not-in-log.metadata.json"));
-    let after = load().await.unwrap();
-    assert_eq!(after.table.metadata().current_snapshot_id(), Some(1));
-    assert!(
-        after
-            .table
-            .metadata_location()
-            .unwrap()
-            .ends_with("v2.metadata.json")
-    );
 }
 
 #[tokio::test]

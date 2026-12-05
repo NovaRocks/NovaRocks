@@ -824,12 +824,6 @@ impl IcebergCommitOperation {
             async move {
                 let object = record.object.clone();
                 let result = async {
-                    if crate::catalog_metadata_root::is_catalog_metadata_root(object.path()) {
-                        return Err(CleanupRemainingReason::DeleteFailed(
-                            "catalog metadata discovery root is protected from artifact cleanup"
-                                .into(),
-                        ));
-                    }
                     let exit_failure = match operation.inner.exit_failures.lock() {
                         Ok(failures) => failures.get(&object).cloned(),
                         Err(_) => Some(StreamExitFailure::Unconfirmed),

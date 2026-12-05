@@ -927,19 +927,6 @@ mod tests {
         .unwrap()
     }
 
-    fn hadoop_runtime() -> (
-        tokio::runtime::Runtime,
-        tempfile::TempDir,
-        IcebergMetadataContext,
-    ) {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let (executor, runtime) = runtime_for_view_tests(&[(
-            "iceberg.catalog.warehouse".to_string(),
-            warehouse.path().display().to_string(),
-        )]);
-        (executor, warehouse, runtime)
-    }
-
     pub(super) fn rest_runtime() -> (
         tokio::runtime::Runtime,
         crate::testkit::rest_catalog::RestTestCatalog,
@@ -980,66 +967,6 @@ mod tests {
         (executor, runtime)
     }
 
-    /// A catalog that cannot hold views says so, instead of answering.
-    ///
-    /// This test previously asserted the opposite for the probes: that
-    /// `view_exists` returned `false` and `list_views` returned an empty list
-    /// on a Hadoop catalog. Both are indistinguishable from an authoritative
-    /// answer, and `DROP DATABASE ... FORCE` consumed the empty list as exactly
-    /// that. The catalog now reports that it cannot answer, and the caller
-    /// decides what to do with that.
-    #[test]
-    fn hadoop_reports_unsupported_rather_than_answering_view_questions() {
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
-        let assert_unsupported_outcome =
-            |result: Result<CatalogOutcome<crate::catalog::transaction::CommitProof>, String>| {
-                let outcome = result.expect("a view mutation reaches the owner");
-                assert!(
-                    matches!(outcome, CatalogOutcome::Unsupported(_)),
-                    "expected an unsupported refusal, got: {outcome:?}"
-                );
-            };
-        assert_unsupported_outcome(create_view(
-            &runtime,
-            "db",
-            "v",
-            &novarocks_definition("select 1 as a"),
-            None,
-            false,
-            &[],
-            &test_context(),
-        ));
-        assert_unsupported_outcome(drop_view(&runtime, "db", "v"));
-        let loaded = load_view(&runtime, "db", "v", &test_context())
-            .expect_err("a catalog that cannot hold views must not load one");
-        assert_eq!(loaded.kind(), ConnectorErrorKind::Unsupported);
-        assert!(
-            loaded
-                .message()
-                .contains("load_view is not supported by this catalog"),
-            "{loaded}"
-        );
-
-        let exists = view_exists(&runtime, "db", "v", &test_context())
-            .expect_err("a probe must not be answered by a catalog that cannot hold views");
-        assert_eq!(exists.kind(), ConnectorErrorKind::Unsupported);
-
-        let listed = list_views(
-            &runtime,
-            "db",
-            novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
-            &novarocks_spi::connector::ConnectorRequestContext::try_new(
-                std::time::Instant::now() + std::time::Duration::from_secs(5),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
-                1024,
-                4096,
-            )
-            .unwrap(),
-        )
-        .expect_err("an enumeration must not be answered with an empty list");
-        assert_eq!(listed.kind(), ConnectorErrorKind::Unsupported);
-    }
-
     #[test]
     fn bridge_diagnostics_are_not_reclassified_as_sql_or_provider_facts() {
         for message in [
@@ -1066,50 +993,6 @@ mod tests {
         assert_eq!(catalog, "source_catalog");
         assert_eq!(namespace.to_string(), "source_namespace");
         assert_eq!(definition.raw_sql.as_ref(), "SELECT  /* preserve */ 1 AS a");
-    }
-
-    /// The SPI keeps the owner's `Unsupported`: callers read it as "no such
-    /// view" instead of failing on an `Unavailable` catalog.
-    #[test]
-    fn spi_load_view_on_hadoop_is_unsupported() {
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
-        let provider = IcebergMetadata::new(
-            novarocks_spi::connector::ConnectorInstanceDescriptor {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
-            },
-            ProviderBindingEpoch::from_bytes([3; 16]),
-            Arc::new(runtime),
-        );
-        let error = crate::metadata::with_pure_schema_creation(&test_context(), |creation| {
-            ConnectorViewMetadata::load_view(
-                &provider,
-                ConnectorViewRequest {
-                    view: ConnectorViewIdentity {
-                        instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice")
-                            .unwrap(),
-                        namespace: Arc::from("db"),
-                        view: Arc::from("v"),
-                    },
-                    context: novarocks_spi::connector::ConnectorRequestContext::try_new(
-                        std::time::Instant::now() + std::time::Duration::from_secs(5),
-                        novarocks_spi::connector::ConnectorStopOwner::new().view(),
-                        1024,
-                        4096,
-                    )
-                    .unwrap(),
-                },
-                creation,
-            )
-            .map_err(crate::metadata::metadata_creation_error)
-        })
-        .expect_err("Hadoop holds no views");
-        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-        assert_eq!(
-            error.message(),
-            "load_view is not supported by this catalog"
-        );
     }
 
     mod local_refusal {
