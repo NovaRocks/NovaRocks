@@ -513,10 +513,12 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
             )
             .map_err(MvProjectionError::from)?
             .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
-            novarocks_mv::persistence::keyed_documents::resolve_current_view_documents(
+            crate::mv::domain::lake_rebuild::current_from_storage_documents(
+                &lease,
+                &binding.metadata,
                 view,
-                request.catalog().clone(),
                 public,
+                request.context().clone(),
             )
             .map_err(MvProjectionError::from)?
         } else {

@@ -1434,7 +1434,7 @@ fn verify_late_definition_publication(
     rest: &str,
     catalog: &str,
 ) -> Result<()> {
-    use crate::actors::sql::single_integer;
+    use crate::actors::sql::{expect_update_count, single_integer};
     use novarocks_cluster_harness::mv_snapshot_oracle::RefreshState;
 
     let client = Client::builder()
@@ -1571,9 +1571,10 @@ fn verify_late_definition_publication(
             a.execute(format!("REFRESH MATERIALIZED VIEW {target}"))?
         };
         ensure!(
-            settled.update_count == Some(1) && single_integer(&settled)? == 1,
-            "the replacement V's full refresh did not count its single published result row",
+            settled.update_type.as_deref() == Some("REFRESH MATERIALIZED VIEW"),
+            "expected the replacement V's REFRESH completion: {settled:?}"
         );
+        expect_update_count(&settled, 1)?;
         let final_s = load_metadata(context, rest, "ns", &storage)?;
         ensure!(
             published_version(&final_s)? == v2

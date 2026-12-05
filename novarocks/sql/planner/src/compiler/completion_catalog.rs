@@ -51,6 +51,8 @@ pub(super) struct CatalogCompletionState {
     discovered_views: HashMap<TableIdentity, std::sync::Arc<crate::catalog::SqlViewDefinition>>,
     root_local_view_shadow: bool,
     definition_target: Option<TableIdentity>,
+    deferred_rewrite_relations: Vec<TableIdentity>,
+    completing_rewrite_relations: bool,
     discovery_round: bool,
     exchange_budget: Option<super::completion::CatalogExchangeBudget>,
     next_need_ordinal: u32,
@@ -177,11 +179,25 @@ impl CatalogCompletionState {
             discovered_views: HashMap::new(),
             root_local_view_shadow: true,
             definition_target: None,
+            deferred_rewrite_relations: Vec::new(),
+            completing_rewrite_relations: false,
             discovery_round: false,
             exchange_budget: None,
             needs,
             next_need_ordinal,
         })
+    }
+
+    /// Complete the executable query first. Optional rewrite inputs must not
+    /// apply a view reader's policy or take an exact key from a named read later
+    /// revealed by expansion of the executable query.
+    pub(super) fn with_deferred_rewrite_relations(mut self, relations: Vec<TableIdentity>) -> Self {
+        self.deferred_rewrite_relations = relations;
+        self
+    }
+
+    pub(super) const fn is_query_catalog_round(&self) -> bool {
+        !self.completing_rewrite_relations
     }
 
     pub(super) fn allow_fresh_mv_storage(&mut self) {
@@ -365,6 +381,17 @@ impl CatalogCompletionState {
             collector.keys = keys;
             collector.next_need_ordinal = next;
             collector.needs.extend(needs);
+        }
+        if collector.needs.is_empty() && !self.deferred_rewrite_relations.is_empty() {
+            self.completing_rewrite_relations = true;
+            for relation in std::mem::take(&mut self.deferred_rewrite_relations) {
+                collector.add_need(
+                    relation,
+                    CatalogLookupTarget::Table {
+                        mode: self.lookup_mode,
+                    },
+                )?;
+            }
         }
         let keys = std::mem::take(&mut collector.keys);
         let (needs, next) = collector.finish()?;

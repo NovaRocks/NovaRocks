@@ -183,9 +183,10 @@ impl CatalogRelationNeed {
     }
 
     pub(super) fn with_fresh_mv_storage(mut self) -> Self {
-        self.allow_fresh_mv_storage = matches!(self.target, CatalogLookupTarget::Table { .. })
-            && self.version().is_none()
-            && !self.definition_context;
+        // Exact name resolution inside a saved definition does not change
+        // whether the requested relation will be read by the user's query.
+        self.allow_fresh_mv_storage =
+            matches!(self.target, CatalogLookupTarget::Table { .. }) && self.version().is_none();
         self
     }
 
