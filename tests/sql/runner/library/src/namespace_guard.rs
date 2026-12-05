@@ -347,13 +347,11 @@ impl NamespaceGuard {
     fn require_writable_catalog(&self, catalog: &str, namespace: &str) -> Result<()> {
         match self.catalog_fact(catalog)? {
             Some(Catalog::ReadyDataset) => anyhow::bail!("prepared benchmark catalog is read-only"),
-            Some(Catalog::Rest(base)) => {
-                if !self.facts.private_rest(&base)? {
-                    ensure!(
-                        self.owned(namespace),
-                        "shared REST write requires an exact namespace of the admitted run"
-                    );
-                }
+            Some(Catalog::Rest(base)) if !self.facts.private_rest(&base)? => {
+                ensure!(
+                    self.owned(namespace),
+                    "shared REST write requires an exact namespace of the admitted run"
+                );
             }
             _ => {}
         }
