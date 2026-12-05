@@ -109,6 +109,34 @@ impl RestTestCatalog {
         ]
     }
 
+    /// Observe the published pointer and full catalog metadata over HTTP.
+    pub async fn load_table(&self, namespace: &str, table: &str) -> (String, TableMetadata) {
+        let mut url = url::Url::parse(&self.uri()).expect("fixture URL");
+        url.path_segments_mut().expect("fixture URL path").extend([
+            "v1",
+            "namespaces",
+            namespace,
+            "tables",
+            table,
+        ]);
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("fixture HTTP client")
+            .get(url)
+            .send()
+            .await
+            .expect("load fixture table")
+            .error_for_status()
+            .expect("fixture table exists");
+        let body = response.bytes().await.expect("fixture table response");
+        let table: LoadTableResult = serde_json::from_slice(&body).expect("fixture table JSON");
+        (
+            table.metadata_location.expect("published table pointer"),
+            table.metadata,
+        )
+    }
+
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.server.requests()
     }
@@ -132,7 +160,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 struct CatalogState {
     catalog: MemoryCatalog,
     warehouse: String,
-    staged: HashMap<TableIdent, TableMetadata>,
+    staged: HashMap<(TableIdent, uuid::Uuid), String>,
     file_io: FileIO,
 }
 
@@ -301,7 +329,8 @@ impl CatalogState {
             let metadata = TableMetadataBuilder::from_table_creation(creation)?
                 .build()?
                 .metadata;
-            self.staged.insert(ident, metadata.clone());
+            self.staged
+                .insert((ident, metadata.uuid()), metadata.location().to_owned());
             Ok(metadata_reply(None, metadata))
         } else {
             Ok(table_reply(
@@ -377,10 +406,18 @@ impl CatalogState {
         for requirement in &request.requirements {
             requirement.check(None)?;
         }
-        let staged = self
+        let uuid = request
+            .updates
+            .iter()
+            .find_map(|update| match update {
+                TableUpdate::AssignUuid { uuid } => Some(*uuid),
+                _ => None,
+            })
+            .ok_or_else(|| invalid("Missing staged create initialization: assign-uuid"))?;
+        let staged_location = self
             .staged
-            .get(ident)
-            .ok_or_else(|| invalid("Missing stage-create state for assert-create"))?;
+            .get(&(ident.clone(), uuid))
+            .ok_or_else(|| invalid("Missing stage-create state for assert-create UUID"))?;
         // Upstream new() needs the first schema, spec and sort order. Seed
         // those exclusively from the wire initialization, with no published
         // catalog state, then apply all updates through the upstream builder.
@@ -413,15 +450,21 @@ impl CatalogState {
             schema,
             spec,
             order,
-            staged.location().to_owned(),
+            staged_location.clone(),
             FormatVersion::V1,
             HashMap::new(),
         )?;
         let metadata = apply_updates(builder, request.updates)?;
+        if metadata.uuid() != uuid || metadata.location() != staged_location {
+            return Err(invalid(
+                "Create initialization differs from the staged UUID or location",
+            ));
+        }
         let location = MetadataLocation::try_new_with_metadata(&metadata)?;
         metadata.write_to(&self.file_io, &location).await?;
         let reply = self.register(ident, location.to_string()).await?;
-        self.staged.remove(ident);
+        self.staged
+            .retain(|(staged_ident, _), _| staged_ident != ident);
         Ok(reply)
     }
 }

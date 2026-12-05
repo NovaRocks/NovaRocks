@@ -218,6 +218,18 @@ async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() 
     )
     .await;
     let table = format!("{TABLES}/staged");
+    let contender_location = format!("{}/contender-staging", fixture.warehouse());
+    let mut contender = table_request("staged", true);
+    contender["location"] = json!(contender_location);
+    let contender = send(&client, &fixture, POST, TABLES, Some(contender), 200).await;
+    assert_ne!(
+        stage["metadata"]["table-uuid"],
+        contender["metadata"]["table-uuid"]
+    );
+    assert_ne!(
+        stage["metadata"]["location"],
+        contender["metadata"]["location"]
+    );
     assert!(stage["metadata-location"].is_null());
     send(&client, &fixture, GET, &table, None, 404).await;
     let initial: TableMetadata = serde_json::from_value(stage["metadata"].clone()).unwrap();
@@ -225,6 +237,21 @@ async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() 
     updates.push(TableUpdate::SetProperties {
         updates: HashMap::from([("owner".to_owned(), "wire-commit".to_owned())]),
     });
+    let mut wrong_stage = updates.clone();
+    wrong_stage.push(TableUpdate::SetLocation {
+        location: contender_location,
+    });
+    send(
+        &client,
+        &fixture,
+        POST,
+        &table,
+        Some(json!({
+            "requirements":[TableRequirement::NotExist], "updates":wrong_stage
+        })),
+        400,
+    )
+    .await;
     let body = json!({"requirements":[TableRequirement::NotExist],"updates":updates});
     let created = send(&client, &fixture, POST, &table, Some(body.clone()), 200).await;
     assert_eq!(
