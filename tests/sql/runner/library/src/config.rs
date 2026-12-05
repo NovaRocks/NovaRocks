@@ -30,13 +30,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn env_or_default(key: &str, default: &str) -> String {
-    env::var(key)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
-
 pub fn env_optional(key: &str) -> Option<String> {
     env::var(key)
         .ok()

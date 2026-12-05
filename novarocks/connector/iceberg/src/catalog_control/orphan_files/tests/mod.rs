@@ -31,7 +31,6 @@ use novarocks_spi::connector::{
 };
 
 use super::*;
-use crate::catalog::SnapshotLoading;
 use crate::catalog_config::parse_catalog_configuration;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::iceberg::spec::{

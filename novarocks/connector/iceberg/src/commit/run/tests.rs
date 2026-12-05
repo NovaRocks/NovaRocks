@@ -179,7 +179,7 @@ async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
         table,
         provider: crate::metadata::IcebergMetadata::new(descriptor, incarnation, runtime),
         catalog_handle,
-        _warehouse: tempfile::tempdir().unwrap(),
+        _warehouse: None,
         load_modes: Arc::new(Mutex::new(Vec::new())),
     }
 }

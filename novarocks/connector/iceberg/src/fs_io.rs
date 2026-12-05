@@ -1280,8 +1280,8 @@ mod tests {
     };
 
     use super::{
-        IcebergFsStorage, build_file_io_for_location, format_resolved_location,
-        resolve_access_for_location, resolve_access_for_locations,
+        build_file_io_for_location, format_resolved_location, resolve_access_for_location,
+        resolve_access_for_locations,
     };
 
     #[derive(Debug)]

@@ -83,27 +83,49 @@ fn file_path(location: &serde_json::Value) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish_drop_and_purge() {
-    use reqwest::Method::{DELETE, GET, POST};
-
     let fixture = RestTestCatalog::start();
     let client = client();
     assert_eq!(
-        send(&client, &fixture, GET, "/v1/config", None, 200).await["defaults"]["warehouse"],
+        send(
+            &client,
+            &fixture,
+            reqwest::Method::GET,
+            "/v1/config",
+            None,
+            200
+        )
+        .await["defaults"]["warehouse"],
         fixture.warehouse()
     );
     create_namespace(&client, &fixture).await;
     assert_eq!(
-        send(&client, &fixture, GET, NAMESPACES, None, 200).await["namespaces"],
+        send(
+            &client,
+            &fixture,
+            reqwest::Method::GET,
+            NAMESPACES,
+            None,
+            200
+        )
+        .await["namespaces"],
         json!([["db"]])
     );
     assert_eq!(
-        send(&client, &fixture, GET, "/v1/namespaces/db", None, 200).await["properties"]["fixture"],
+        send(
+            &client,
+            &fixture,
+            reqwest::Method::GET,
+            "/v1/namespaces/db",
+            None,
+            200
+        )
+        .await["properties"]["fixture"],
         "owned"
     );
     let table = send(
         &client,
         &fixture,
-        POST,
+        reqwest::Method::POST,
         TABLES,
         Some(table_request("t", false)),
         200,
@@ -111,11 +133,19 @@ async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish
     .await;
     let table_path = format!("{TABLES}/t");
     assert_eq!(
-        send(&client, &fixture, GET, &table_path, None, 200).await,
+        send(
+            &client,
+            &fixture,
+            reqwest::Method::GET,
+            &table_path,
+            None,
+            200
+        )
+        .await,
         table
     );
     assert_eq!(
-        send(&client, &fixture, GET, TABLES, None, 200).await["identifiers"],
+        send(&client, &fixture, reqwest::Method::GET, TABLES, None, 200).await["identifiers"],
         json!([{"namespace":["db"],"name":"t"}])
     );
     let original = file_path(&table["metadata-location"]);
@@ -125,7 +155,7 @@ async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish
     let conflict = send(
         &client,
         &fixture,
-        POST,
+        reqwest::Method::POST,
         &table_path,
         Some(
             json!({"requirements":[{"type":"assert-table-uuid","uuid":uuid::Uuid::nil()}],
@@ -136,7 +166,15 @@ async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish
     .await;
     assert_eq!(conflict["error"]["type"], "CommitFailedException");
     assert_eq!(
-        send(&client, &fixture, GET, &table_path, None, 200).await,
+        send(
+            &client,
+            &fixture,
+            reqwest::Method::GET,
+            &table_path,
+            None,
+            200
+        )
+        .await,
         table
     );
     assert_eq!(
@@ -146,7 +184,7 @@ async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish
         1
     );
 
-    let update = send(&client, &fixture, POST, &table_path,
+    let update = send(&client, &fixture, reqwest::Method::POST, &table_path,
         Some(json!({"requirements":[{"type":"assert-table-uuid","uuid":table["metadata"]["table-uuid"]}],
                     "updates":updates})), 200).await;
     assert_eq!(update["metadata"]["properties"]["owner"], "updated");
@@ -160,19 +198,43 @@ async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish
         table["metadata-location"]
     );
     assert_eq!(
-        send(&client, &fixture, GET, &table_path, None, 200).await,
+        send(
+            &client,
+            &fixture,
+            reqwest::Method::GET,
+            &table_path,
+            None,
+            200
+        )
+        .await,
         update
     );
     let latest = file_path(&update["metadata-location"]);
     assert!(latest.is_file());
 
-    send(&client, &fixture, DELETE, &table_path, None, 204).await;
-    send(&client, &fixture, GET, &table_path, None, 404).await;
+    send(
+        &client,
+        &fixture,
+        reqwest::Method::DELETE,
+        &table_path,
+        None,
+        204,
+    )
+    .await;
+    send(
+        &client,
+        &fixture,
+        reqwest::Method::GET,
+        &table_path,
+        None,
+        404,
+    )
+    .await;
     assert!(latest.is_file());
     let register = send(
         &client,
         &fixture,
-        POST,
+        reqwest::Method::POST,
         "/v1/namespaces/db/register",
         Some(json!({"name":"again","metadata-location":update["metadata-location"]})),
         200,
@@ -182,7 +244,7 @@ async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish
     send(
         &client,
         &fixture,
-        DELETE,
+        reqwest::Method::DELETE,
         &format!("{TABLES}/again?purgeRequested=true"),
         None,
         204,
@@ -191,27 +253,33 @@ async fn catalog_routes_preserve_pointer_on_requirement_conflict_and_distinguish
     send(
         &client,
         &fixture,
-        GET,
+        reqwest::Method::GET,
         &format!("{TABLES}/again"),
         None,
         404,
     )
     .await;
     assert!(!latest.exists());
-    send(&client, &fixture, DELETE, "/v1/namespaces/db", None, 204).await;
+    send(
+        &client,
+        &fixture,
+        reqwest::Method::DELETE,
+        "/v1/namespaces/db",
+        None,
+        204,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() {
-    use reqwest::Method::{GET, POST};
-
     let fixture = RestTestCatalog::start();
     let client = client();
     create_namespace(&client, &fixture).await;
     let stage = send(
         &client,
         &fixture,
-        POST,
+        reqwest::Method::POST,
         TABLES,
         Some(table_request("staged", true)),
         200,
@@ -221,7 +289,15 @@ async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() 
     let contender_location = format!("{}/contender-staging", fixture.warehouse());
     let mut contender = table_request("staged", true);
     contender["location"] = json!(contender_location);
-    let contender = send(&client, &fixture, POST, TABLES, Some(contender), 200).await;
+    let contender = send(
+        &client,
+        &fixture,
+        reqwest::Method::POST,
+        TABLES,
+        Some(contender),
+        200,
+    )
+    .await;
     assert_ne!(
         stage["metadata"]["table-uuid"],
         contender["metadata"]["table-uuid"]
@@ -231,7 +307,7 @@ async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() 
         contender["metadata"]["location"]
     );
     assert!(stage["metadata-location"].is_null());
-    send(&client, &fixture, GET, &table, None, 404).await;
+    send(&client, &fixture, reqwest::Method::GET, &table, None, 404).await;
     let initial: TableMetadata = serde_json::from_value(stage["metadata"].clone()).unwrap();
     let mut updates = crate::commit::staging::staged_create_updates(&initial).unwrap();
     updates.push(TableUpdate::SetProperties {
@@ -244,7 +320,7 @@ async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() 
     send(
         &client,
         &fixture,
-        POST,
+        reqwest::Method::POST,
         &table,
         Some(json!({
             "requirements":[TableRequirement::NotExist], "updates":wrong_stage
@@ -253,7 +329,15 @@ async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() 
     )
     .await;
     let body = json!({"requirements":[TableRequirement::NotExist],"updates":updates});
-    let created = send(&client, &fixture, POST, &table, Some(body.clone()), 200).await;
+    let created = send(
+        &client,
+        &fixture,
+        reqwest::Method::POST,
+        &table,
+        Some(body.clone()),
+        200,
+    )
+    .await;
     assert_eq!(
         created["metadata"]["table-uuid"],
         stage["metadata"]["table-uuid"]
@@ -266,10 +350,18 @@ async fn assert_create_uses_wire_initialization_and_rejects_an_existing_table() 
     assert_eq!(created["metadata"]["format-version"], 3);
     assert_eq!(created["metadata"]["properties"]["owner"], "wire-commit");
     assert!(file_path(&created["metadata-location"]).is_file());
-    let conflict = send(&client, &fixture, POST, &table, Some(body), 409).await;
+    let conflict = send(
+        &client,
+        &fixture,
+        reqwest::Method::POST,
+        &table,
+        Some(body),
+        409,
+    )
+    .await;
     assert_eq!(conflict["error"]["type"], "CommitFailedException");
     assert_eq!(
-        send(&client, &fixture, GET, &table, None, 200).await,
+        send(&client, &fixture, reqwest::Method::GET, &table, None, 200).await,
         created
     );
 }

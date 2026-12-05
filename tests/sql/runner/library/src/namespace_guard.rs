@@ -18,7 +18,7 @@
 //! Runner-owned shared REST namespace and fixed run-storage checks.
 use crate::types::{ConnectionConfig, IcebergViewFixtureTarget};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{RunStorageScope, ScratchIdentity, canonical_s3};
+use novarocks_cluster_harness::fixture_run::{RunStorageScope, ScratchIdentity};
 use novarocks_cluster_harness::isolated_iceberg_rest::{RestObjectStoreOwner, RestStorageBinding};
 use novarocks_sql_parser::ast::{
     Expr, LiteralKind, ObjectName, Relation, TrinoCreateCatalog, TrinoStatement,
@@ -323,11 +323,6 @@ impl NamespaceGuard {
                         .bytes()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
             })
-    }
-    fn within(&self, uri: &str) -> Result<bool> {
-        let value = canonical_s3(uri)?;
-        Ok(value == self.identity.scope_root
-            || value.starts_with(&format!("{}/", self.identity.scope_root)))
     }
     fn ensure_write(&self, name: &ObjectName, database: bool) -> Result<()> {
         let Some((catalog, namespace, _)) = self.target(name, database)? else {

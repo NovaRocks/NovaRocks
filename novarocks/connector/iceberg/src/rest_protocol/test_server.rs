@@ -18,6 +18,7 @@
 //! Production REST session assembly for connector tests.
 
 use std::collections::HashMap;
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

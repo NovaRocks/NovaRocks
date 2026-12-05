@@ -350,7 +350,7 @@ mod keyed_publication_trace_tests {
         table: Table,
         provider: crate::metadata::IcebergMetadata,
         catalog_handle: novarocks_spi::connector::CatalogHandle,
-        _warehouse: crate::testkit::rest_catalog::RestTestCatalog,
+        _warehouse: Option<crate::testkit::rest_catalog::RestTestCatalog>,
         load_modes: Arc<Mutex<Vec<crate::catalog::SnapshotLoading>>>,
     }
 
@@ -534,7 +534,7 @@ mod keyed_publication_trace_tests {
             table,
             provider,
             catalog_handle,
-            _warehouse: warehouse,
+            _warehouse: Some(warehouse),
         }
     }
 
