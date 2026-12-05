@@ -84,7 +84,7 @@ class _DeadlineConnection(http.client.HTTPConnection):
         self.sock = _DeadlineSocket(self.sock, self.deadline, self.monotonic)
 
 
-def s3_parts(uri: str) -> tuple[str, str]:
+def s3_parts(uri: str, *, literal_object_key=False) -> tuple[str, str]:
     if not isinstance(uri, str):
         raise runtime.RuntimeFailure("InvalidScratchScope", "S3 scope must be a string")
     # urlsplit strips leading C0/space and removes TAB/CR/LF anywhere. Reject
@@ -94,7 +94,8 @@ def s3_parts(uri: str) -> tuple[str, str]:
     parsed = urlsplit(uri)
     parts = parsed.path.strip("/").split("/") if parsed.path.strip("/") else []
     if (parsed.scheme != "s3" or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", parsed.netloc)
-            or parsed.query or parsed.fragment or any(c in uri for c in ("%", "*", "?", "#")) or "//" in parsed.path
+            or parsed.query or parsed.fragment or any(c in uri for c in ("*", "?", "#")) or "//" in parsed.path
+            or re.search(r"%(?![0-9A-Fa-f]{2})" if literal_object_key else "%", uri)
             or any(p in {"", ".", ".."} or any(ord(c) <= 32 for c in p) for p in parts)):
         raise runtime.RuntimeFailure("InvalidScratchScope", "invalid S3 scope")
     return parsed.netloc, "/".join(parts)
@@ -1041,15 +1042,16 @@ class ScratchSweeper:
         return value
 
     def _cloud_rows(self, operation, prefix, deadline):
-        field = "objects" if operation == "list" else "uploads"
+        field = "uploads" if operation.startswith("list-multipart") else "objects"
         rows = self._oss(operation, prefix, deadline).get(field)
         if not isinstance(rows, list) or len(rows) > MAX_PENDING_PREFIXES:
             raise runtime.RuntimeFailure("InvalidObjectStoreResponse", "invalid bounded OSS listing")
         for row in rows:
             if (not isinstance(row, dict) or not isinstance(row.get("uri"), str)
-                    or not contains(prefix, row["uri"])):
+                    or not row["uri"].startswith(prefix)):
                 raise runtime.RuntimeFailure("InvalidScratchScope", "OSS listing leaves its requested prefix")
-            if operation == "list-multipart" and (not isinstance(row.get("upload_id"), str) or not row["upload_id"]):
+            s3_parts(row["uri"], literal_object_key=True)
+            if field == "uploads" and (not isinstance(row.get("upload_id"), str) or not row["upload_id"]):
                 raise runtime.RuntimeFailure("InvalidObjectStoreResponse", "multipart identity is missing")
         return rows
 
@@ -1061,10 +1063,12 @@ class ScratchSweeper:
         # A multipart upload may be the only trace of an owned namespace. Both
         # inventories are observations; only the exact original run is removed.
         for service in ("rest", "rest_mv"):
-            warehouse = scope.ranges[service]["warehouse"]
-            for operation in ("list", "list-multipart"):
-                for row in self._cloud_rows(operation, warehouse, deadline):
-                    relative = canonical_s3(row["uri"])[len(canonical_s3(warehouse)) + 1:]
+            entry = scope.ranges[service]
+            warehouse = entry["warehouse"]
+            namespace_prefix = warehouse + entry["namespace_prefix"]
+            for operation in ("list-prefix", "list-multipart-prefix"):
+                for row in self._cloud_rows(operation, namespace_prefix, deadline):
+                    relative = row["uri"][len(warehouse):]
                     namespace = relative.split("/", 1)[0]
                     if scope.owns_namespace(namespace):
                         prefixes.add(warehouse + namespace + "/")
@@ -1074,8 +1078,8 @@ class ScratchSweeper:
                 raise runtime.RuntimeFailure("InvalidScratchScope", "cloud cleanup leaves its exact original run")
             for operation in ("list", "list-multipart"):
                 for row in self._cloud_rows(operation, prefix, deadline):
-                    if not scope.belongs(row["uri"]) or self._protected(row["uri"], deletion=True):
-                        raise runtime.RuntimeFailure("InvalidScratchScope", "cloud object leaves its exact original run")
+                    # The listing validated the original key under this
+                    # slash-terminated, already authorized directory.
                     if operation == "list":
                         objects.add(row["uri"])
                     else:

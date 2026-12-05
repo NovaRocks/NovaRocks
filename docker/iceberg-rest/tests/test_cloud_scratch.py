@@ -52,10 +52,10 @@ class Store:
     def run_oss(self, _record, args, *, deadline):
         self.calls.append((list(args), deadline))
         operation, _, uri = args[:3]
-        if operation == "list":
+        if operation in {"list", "list-prefix"}:
             return json.dumps(dict(ok=True, objects=[dict(uri=value) for value in sorted(self.objects)
                                                      if value.startswith(uri)]))
-        if operation == "list-multipart":
+        if operation in {"list-multipart", "list-multipart-prefix"}:
             return json.dumps(dict(ok=True, uploads=[dict(uri=value, upload_id=identity)
                              for value, identity in sorted(self.uploads) if value.startswith(uri)]))
         if operation == "delete":
@@ -114,11 +114,12 @@ class CloudCleanupTests(unittest.TestCase):
         report["catalog_barrier"][run] = dict(complete=True)
 
     def test_exact_cleanup_retains_other_runs_and_protected_data(self):
-        own = self.record["server_warehouses"]["rest"] + "/" + self.identity.resource_name("sql") + "/table/metadata"
+        warehouse = self.record["server_warehouses"]["rest"] + "/"
+        own = warehouse + self.identity.resource_name("sql") + "/table/event=23%3A59/data.parquet"
         other = self.record["server_warehouses"]["rest"] + "/foreign/metadata"
         protected = self.record["config"]["benchmark_root"] + "/READY"
         self.store.objects.update([self.identity.scope_root + "/data", own, other, protected])
-        multipart = self.record["server_warehouses"]["rest-mv"] + "/" + self.identity.resource_name("mv") + "/part"
+        multipart = self.record["server_warehouses"]["rest-mv"] + "/" + self.identity.resource_name("mv") + "/part%2Fdata"
         self.store.uploads.add((multipart, "upload-1"))
         with patch.object(self.sweeper, "_catalog_inventory", return_value={}), \
              patch.object(self.sweeper, "_catalog_run", side_effect=self.barrier):
@@ -127,6 +128,9 @@ class CloudCleanupTests(unittest.TestCase):
         self.assertEqual(self.store.objects, {other, protected})
         self.assertEqual(self.store.uploads, set())
         self.assertTrue(all(deadline == 120 for _, deadline in self.store.calls))
+        self.assertIn((["list-prefix", "--uri", warehouse + self.identity.run_id + "_"], 120), self.store.calls)
+        self.assertIn((["delete", "--uri", own], 120), self.store.calls)
+        self.assertIn((["abort-multipart", "--uri", multipart, "--upload-id", "upload-1"], 120), self.store.calls)
 
     def test_missing_catalog_barrier_and_iam_pairs_cannot_reach_object_deletion(self):
         for users in [[], [{"user": "foreign", "policy": "foreign"}]]:

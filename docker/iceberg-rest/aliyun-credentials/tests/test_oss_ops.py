@@ -171,6 +171,18 @@ class OssOperationsTest(unittest.TestCase):
         self.assertEqual(self.bucket.calls[0][1]["prefix"], "test-root/run/")
         self.assertEqual(self.bucket.calls[1][1]["continuation_token"], "next")
 
+    def test_partial_prefix_preserves_literal_partition_keys_for_deletion(self):
+        raw_key = "test-root/run_sql/table/event=23%3A59/data%2F1.parquet"
+        slash_key = "test-root/run_sql/table/event=23%3A59/data/1.parquet"
+        self.bucket.objects.update({raw_key: b"remove", slash_key: b"keep"})
+        row = SimpleNamespace(key=raw_key, size=6, etag="etag", last_modified=1)
+        self.bucket.pages = [SimpleNamespace(object_list=[row], is_truncated=False)]
+        objects = self.ops.list("s3://fixture-bucket/test-root/run_", partial_prefix=True)
+        self.assertEqual(self.bucket.calls[-1][1]["prefix"], "test-root/run_")
+        self.ops.delete(objects["objects"][0]["uri"])
+        self.assertEqual(self.bucket.calls[-1], ("delete", raw_key))
+        self.assertEqual(self.bucket.objects, {slash_key: b"keep"})
+
     def test_raw_controls_cannot_be_stripped_into_an_authorized_uri(self):
         for uri in ["s3://fixture-bucket/test-root/ru\nn/object",
                     "\ts3://fixture-bucket/test-root/run/object",

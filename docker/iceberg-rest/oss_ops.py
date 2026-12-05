@@ -39,8 +39,9 @@ class OpsError(Exception):
         self.code = code
 
 
-def _component_path(value):
-    if (not isinstance(value, str) or not value or any(c in value for c in "%*?#")
+def _component_path(value, *, literal_object_key=False):
+    if (not isinstance(value, str) or not value or any(c in value for c in "*?#")
+            or (re.search(r"%(?![0-9A-Fa-f]{2})" if literal_object_key else "%", value) is not None)
             or any(ord(c) < 32 or ord(c) == 127 for c in value)):
         raise OpsError("InvalidStorageScope")
     result = value.removesuffix("/")
@@ -111,7 +112,7 @@ class OssOperations:
                 raise
         self.bucket = bucket
 
-    def _key(self, uri):
+    def _key(self, uri, *, literal_object_key=False):
         if self.closed:
             raise OpsError("ObjectStoreClosed")
         if not isinstance(uri, str):
@@ -123,7 +124,7 @@ class OssOperations:
                 or parsed.query or parsed.fragment or not parsed.path.startswith("/")):
             raise OpsError("ObjectOutsideStorageScope")
         key = parsed.path[1:]
-        _component_path(key)
+        _component_path(key, literal_object_key=literal_object_key)
         if not key.startswith(self.config["root_prefix"]):
             raise OpsError("ObjectOutsideStorageScope")
         return key
@@ -133,7 +134,9 @@ class OssOperations:
 
     def _uri(self, key):
         uri = "s3://" + self.config["bucket"] + "/" + key
-        self._key(uri)
+        # OSS supplies the exact key. For example, an Iceberg partition can
+        # contain a literal %3A. Pass those bytes back to the SDK unchanged.
+        self._key(uri, literal_object_key=True)
         return uri
 
     def put(self, uri, source):
@@ -182,8 +185,8 @@ class OssOperations:
                 raise
             return {"exists": False, "status": 404}
 
-    def list(self, uri):
-        prefix = self._directory(uri)
+    def list(self, uri, *, partial_prefix=False):
+        prefix = self._key(uri) if partial_prefix else self._directory(uri)
         token = ""
         objects = []
         while True:
@@ -200,11 +203,11 @@ class OssOperations:
             token = result.next_continuation_token
 
     def delete(self, uri):
-        result = self.bucket.delete_object(self._key(uri))
+        result = self.bucket.delete_object(self._key(uri, literal_object_key=True))
         return {"status": result.status}
 
-    def list_multipart(self, uri):
-        prefix = self._directory(uri)
+    def list_multipart(self, uri, *, partial_prefix=False):
+        prefix = self._key(uri) if partial_prefix else self._directory(uri)
         key_marker = upload_marker = ""
         uploads = []
         while True:
@@ -225,7 +228,7 @@ class OssOperations:
     def abort_multipart(self, uri, upload_id):
         if not isinstance(upload_id, str) or not upload_id:
             raise OpsError("InvalidUploadIdentity")
-        result = self.bucket.abort_multipart_upload(self._key(uri), upload_id)
+        result = self.bucket.abort_multipart_upload(self._key(uri, literal_object_key=True), upload_id)
         return {"status": result.status}
 
     def close(self):
@@ -258,7 +261,8 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     parser.add_argument("--timeout-seconds", type=float)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ["put", "get", "stat", "list", "delete", "list-multipart", "abort-multipart"]:
+    for name in ["put", "get", "stat", "list", "list-prefix", "delete",
+                 "list-multipart", "list-multipart-prefix", "abort-multipart"]:
         command = commands.add_parser(name)
         command.add_argument("--uri", required=True)
         if name == "put":
@@ -277,8 +281,10 @@ def main(argv=None):
             methods = {"put": lambda: ops.put(args.uri, args.input),
                        "get": lambda: ops.download(args.uri, args.output),
                        "stat": lambda: ops.stat(args.uri), "list": lambda: ops.list(args.uri),
+                       "list-prefix": lambda: ops.list(args.uri, partial_prefix=True),
                        "delete": lambda: ops.delete(args.uri),
                        "list-multipart": lambda: ops.list_multipart(args.uri),
+                       "list-multipart-prefix": lambda: ops.list_multipart(args.uri, partial_prefix=True),
                        "abort-multipart": lambda: ops.abort_multipart(args.uri, args.upload_id)}
             result = methods[args.command]()
         print(json.dumps({"ok": True, **result}, sort_keys=True))

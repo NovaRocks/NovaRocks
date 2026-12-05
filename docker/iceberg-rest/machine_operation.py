@@ -347,14 +347,15 @@ def validate_sdk_arguments(arguments):
         raise runtime.RuntimeFailure("InvalidConfiguration", "invalid host SDK arguments")
     command = arguments[0]
     extra = {"put": "--input", "get": "--output", "abort-multipart": "--upload-id"}
-    if command not in {"put", "get", "stat", "list", "delete", "list-multipart", "abort-multipart"}:
+    if command not in {"put", "get", "stat", "list", "list-prefix", "delete",
+                       "list-multipart", "list-multipart-prefix", "abort-multipart"}:
         raise runtime.RuntimeFailure("InvalidConfiguration", "unsupported host SDK operation")
     expected = 5 if command in extra else 3
     if len(arguments) != expected or arguments[1] != "--uri" or (command in extra and arguments[3] != extra[command]):
         raise runtime.RuntimeFailure("InvalidConfiguration", "host SDK arguments differ from the closed grammar")
     # Validate before the real provider/metadata endpoint can be reached.
     from scratch import s3_parts
-    s3_parts(arguments[2])
+    s3_parts(arguments[2], literal_object_key=command in {"delete", "abort-multipart"})
     return list(arguments)
 
 
@@ -369,7 +370,7 @@ def run_owned_host_sdk_operation(backend, record, args, *, deadline=None):
     # Pure URI validation with a sentinel transport; it creates no SDK/client.
     try:
         with OssOperations(record["config"]["object_store"], bucket=object()) as scope:
-            scope._key(arguments[2])
+            scope._key(arguments[2], literal_object_key=arguments[0] in {"delete", "abort-multipart"})
     except OpsError as error:
         raise runtime.RuntimeFailure("InvalidScratchScope", "host SDK target leaves the closed cloud owner") from error
     limits = [time.monotonic() + backend.timeout]
