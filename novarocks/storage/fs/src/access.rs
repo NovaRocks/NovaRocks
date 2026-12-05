@@ -1065,9 +1065,7 @@ pub struct ObjectStoreConfig {
 pub enum ObjectStoreProtocol {
     #[default]
     S3,
-    Oss {
-        conditional_create: bool,
-    },
+    Oss,
 }
 
 /// Non-secret object-store configuration that participates in provider reuse.
@@ -1638,7 +1636,7 @@ impl ObjectStoreEndpointIdentity {
                 region.unwrap_or("us-east-1"),
                 !prefer_virtual_host_style(&endpoint),
             ),
-            ObjectStoreProtocol::Oss { .. } => (
+            ObjectStoreProtocol::Oss => (
                 region
                     .ok_or_else(|| FileError::invalid("OSS storage requires an explicit region"))?,
                 false,
@@ -2445,7 +2443,7 @@ fn build_object_store_operator(
             }
             Operator::new(builder)
         }
-        ObjectStoreProtocol::Oss { conditional_create } => {
+        ObjectStoreProtocol::Oss => {
             let builder = opendal::services::Oss::default()
                 .endpoint(&endpoint.endpoint)
                 .bucket(&endpoint.bucket)
@@ -2456,17 +2454,15 @@ fn build_object_store_operator(
                 })
                 .skip_signature();
             Operator::new(builder).map(|op| {
-                op.layer(opendal::layers::CapabilityOverrideLayer::new(
-                    move |mut cap| {
-                        cap.write_with_if_not_exists = conditional_create;
-                        cap.presign = false;
-                        cap.presign_read = false;
-                        cap.presign_write = false;
-                        cap.presign_stat = false;
-                        cap.presign_delete = false;
-                        cap
-                    },
-                ))
+                op.layer(opendal::layers::CapabilityOverrideLayer::new(|mut cap| {
+                    cap.write_with_if_not_exists = false;
+                    cap.presign = false;
+                    cap.presign_read = false;
+                    cap.presign_write = false;
+                    cap.presign_stat = false;
+                    cap.presign_delete = false;
+                    cap
+                }))
             })
         }
     }
@@ -4155,19 +4151,11 @@ mod tests {
     }
 
     #[test]
-    fn provider_pool_keeps_same_bucket_protocol_and_oss_install_capability_separate() {
+    fn provider_pool_keeps_same_bucket_protocols_separate() {
         let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default()).unwrap();
         let mut endpoint = endpoint_config("http://localhost:9000");
         let credentials = static_source("one");
-        for protocol in [
-            ObjectStoreProtocol::S3,
-            ObjectStoreProtocol::Oss {
-                conditional_create: false,
-            },
-            ObjectStoreProtocol::Oss {
-                conditional_create: true,
-            },
-        ] {
+        for protocol in [ObjectStoreProtocol::S3, ObjectStoreProtocol::Oss] {
             endpoint.protocol = protocol;
             pool.acquire(
                 domain(1),
@@ -4181,7 +4169,7 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(pool.metrics_snapshot().unwrap().operator_constructions, 3);
+        assert_eq!(pool.metrics_snapshot().unwrap().operator_constructions, 2);
     }
 
     #[test]

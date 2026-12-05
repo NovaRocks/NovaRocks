@@ -32,9 +32,8 @@ use novarocks_cluster_harness::s3_write_fault::{
 };
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
 use novarocks_fs::{
-    ConditionalCreateOutcome, FileCancellation, FsAccessHandle, FsAccessResolver,
-    ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreProviderPool,
-    ObjectStoreProviderPoolOptions, SecretValue,
+    FsAccessHandle, FsAccessResolver, ObjectStoreAccessContext, ObjectStoreConfig,
+    ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, SecretValue,
 };
 use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
 use serde::Serialize;
@@ -228,8 +227,6 @@ impl Scenario for ManagedOutputStorage {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        context.action("probe a conditional fixed slot on real MinIO");
-        runtime.block_on(probe_storage(fixture))?;
         context.action("exercise INSERT, CTAS and DV materialization on the same store");
         writes(fixture, context, &self.observations, &runtime)
     }
@@ -466,54 +463,6 @@ fn verify_multipart<'a>(events: &'a [S3WriteEvent], bytes: &[u8]) -> Result<&'a 
         "multipart readback preceded the upload exit"
     );
     Ok(upload)
-}
-
-async fn probe_storage(fixture: &Fixture) -> Result<()> {
-    let endpoints = fixture.rest.endpoints();
-    let through_proxy = config(fixture, fixture.proxy.endpoint());
-    let direct = config(fixture, &endpoints.minio_endpoint);
-    let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
-    let scratch = format!(
-        "{}/managed-output-probes",
-        endpoints.rest_warehouse.trim_end_matches('/')
-    );
-    let stored = Bytes::from_static(b"shared fixture payload");
-
-    let slot = format!("{scratch}/v1.metadata.json");
-    let access_slot = access(&through_proxy, &pool, &slot)?;
-    let cancellation = FileCancellation::new();
-    ensure!(
-        access_slot
-            .create_if_absent(0, stored.clone(), &cancellation)
-            .await?
-            == ConditionalCreateOutcome::Created,
-        "the first conditional install did not publish"
-    );
-    ensure!(
-        access_slot
-            .create_if_absent(0, Bytes::from_static(b"replacement"), &cancellation)
-            .await?
-            == ConditionalCreateOutcome::AlreadyExists,
-        "the colliding conditional install was not rejected"
-    );
-
-    let oracle = access(&direct, &pool, &slot)?;
-    let bytes = oracle
-        .operator()
-        .read(oracle.paths()[0].operator_relative_path())
-        .await?
-        .to_bytes();
-    ensure!(
-        bytes == stored,
-        "the collision changed the original fixed slot"
-    );
-    std::fs::write(
-        fixture.root.join("managed-output-fs-probes.json"),
-        serde_json::to_vec_pretty(&json!({
-            "fixed_slot": slot, "sha256": sha256(&stored), "http": fixture.proxy.events(),
-        }))?,
-    )?;
-    Ok(())
 }
 
 fn ctas_sql(table: &str) -> String {

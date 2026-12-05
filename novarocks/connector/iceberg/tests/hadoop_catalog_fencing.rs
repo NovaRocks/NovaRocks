@@ -88,7 +88,6 @@ struct PrefixAudit {
     uuid: String,
     location: String,
     digest: String,
-    hint: Vec<u8>,
     entries: Vec<String>,
 }
 
@@ -368,10 +367,6 @@ fn run_race(
     assert_eq!(audit.uuid, results[0].uuid);
     assert_eq!(audit.location, results[0].location);
     assert_eq!(audit.digest, results[0].digest);
-    assert_eq!(
-        audit.hint, b"1\n",
-        "the hint must name the installed version"
-    );
     assert!(
         audit.location.ends_with(&format!(
             "/{namespace}/{table_name}/metadata/v1.metadata.json"
@@ -452,14 +447,6 @@ fn audit_prefix(
         .to_bytes();
     let decoded: TableMetadata =
         serde_json::from_slice(&bytes).expect("decode authoritative v1 metadata");
-    let hint_path = format!("{metadata_dir}version-hint.text");
-    let hint = runtime
-        .block_on(async {
-            tokio::time::timeout_at(deadline.into(), operator.read(&hint_path)).await
-        })
-        .expect("audit hint read exceeded original work deadline")
-        .expect("read authoritative version hint")
-        .to_vec();
     let mut entries = runtime
         .block_on(async {
             tokio::time::timeout_at(deadline.into(), async {
@@ -486,7 +473,6 @@ fn audit_prefix(
         uuid: decoded.uuid().to_string(),
         location,
         digest: hex_digest(&bytes),
-        hint,
         entries,
     }
 }

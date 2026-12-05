@@ -33,9 +33,6 @@ use novarocks_spi::connector::{
     ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization,
 };
 
-pub(super) const CONDITIONAL_INSTALL_REQUIRED: &str = "Hadoop catalog storage requires native conditional install. For OSS, declare \
-     s3.oss.conditional-create.enabled=true on a supported bucket. See docs/guides/deployment/catalogs.md";
-
 pub(super) fn connector_error(error: ConnectorError) -> Error {
     Error::new(
         ErrorKind::Unexpected,
@@ -534,9 +531,11 @@ impl HadoopFileSystemCatalog {
             .resolve_access(&install.location)
             .map_err(connector_error)?;
         if !supports_install(&access) {
-            return Err(
-                Error::new(ErrorKind::FeatureUnsupported, CONDITIONAL_INSTALL_REQUIRED).into(),
-            );
+            return Err(Error::new(
+                ErrorKind::FeatureUnsupported,
+                "Hadoop storage lacks native conditional install",
+            )
+            .into());
         }
         let snapshot_id = crate::catalog::dispatch::committed_snapshot_id(
             &metadata,

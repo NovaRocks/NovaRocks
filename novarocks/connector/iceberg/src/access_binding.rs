@@ -3125,7 +3125,6 @@ mod deployment_tests {
             region: Some("local-signing-region"),
             path_style_access: Some(true),
             protocol: None,
-            oss_conditional_create: None,
             access_key: None,
             secret_key: None,
             session_token: None,

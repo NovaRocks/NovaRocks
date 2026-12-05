@@ -123,7 +123,7 @@ impl ObjectStoreRequestSigner {
                 ObjectStoreProtocol::S3 => {
                     ProtocolSigner::S3(reqsign::AwsV4Signer::new("s3", &endpoint.region))
                 }
-                ObjectStoreProtocol::Oss { .. } => ProtocolSigner::Oss {
+                ObjectStoreProtocol::Oss => ProtocolSigner::Oss {
                     endpoint: Url::parse(&endpoint.endpoint)
                         .map_err(|_| FileError::invalid("invalid OSS endpoint"))?,
                     signer: super::oss_signing::OssV4Signer::new(
@@ -520,8 +520,6 @@ impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
                         .and_then(|value| value.split_ascii_whitespace().next())
                         .filter(|scheme| *scheme == "OSS4-HMAC-SHA256")
                         .unwrap_or("unknown"),
-                    conditional_create = replay.headers().get("x-oss-forbid-overwrite")
-                        .is_some_and(|value| value == "true"),
                     status = response.status().as_u16(),
                     request_id = response.headers().get("x-oss-request-id")
                         .and_then(|value| value.to_str().ok())
@@ -1015,9 +1013,7 @@ mod tests {
     async fn oss_v4_binds_actual_origin_and_each_object_before_reading_authority() {
         let mut endpoint = endpoint("one", "https://oss-cn-beijing-internal.example.test", false);
         endpoint.region = "cn-beijing".into();
-        endpoint.protocol = ObjectStoreProtocol::Oss {
-            conditional_create: false,
-        };
+        endpoint.protocol = ObjectStoreProtocol::Oss;
         let authority = node_local_authority("s3://one/allowed/");
         let signer = ObjectStoreRequestSigner::new(
             &endpoint,

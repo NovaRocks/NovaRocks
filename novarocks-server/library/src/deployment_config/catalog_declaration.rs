@@ -46,7 +46,6 @@ const CATALOG_TYPE: &str = "iceberg.catalog.type";
 const S3_ENABLED: &str = "fs.s3.enabled";
 const S3_PATH_STYLE: &str = "s3.path-style-access";
 const STORAGE_PROTOCOL: &str = "s3.storage-protocol";
-const OSS_CONDITIONAL_CREATE: &str = "s3.oss.conditional-create.enabled";
 const REST_SECURITY: &str = "iceberg.rest-catalog.security";
 const REST_SESSION: &str = "iceberg.rest-catalog.session";
 const REST_VENDING: &str = "iceberg.rest-catalog.vended-credentials-enabled";
@@ -270,7 +269,6 @@ fn is_storage_extension(key: &str) -> bool {
             | ICEBERG_METADATA_SCOPE_FILE
             | ICEBERG_DATA_SCOPE_FILE
             | STORAGE_PROTOCOL
-            | OSS_CONDITIONAL_CREATE
     )
 }
 
@@ -381,7 +379,7 @@ fn definition_value<'a>(
     use IcebergCatalogDefinitionValue::*;
     let references = References::scan(&property.text);
     if references.shape() != ReferenceShape::Literal {
-        if matches!(key, STORAGE_PROTOCOL | OSS_CONDITIONAL_CREATE) {
+        if key == STORAGE_PROTOCOL {
             bail!("requires a literal value shared by all roles");
         }
         if proprietary && key == CATALOG_TYPE {
@@ -432,11 +430,6 @@ fn definition_value<'a>(
         STORAGE_PROTOCOL => match text {
             "s3" | "oss" => text,
             _ => bail!("requires s3 or oss"),
-        },
-        OSS_CONDITIONAL_CREATE => match parse_boolean(text) {
-            Ok(true) => "true",
-            Ok(false) => "false",
-            Err(_) => bail!("requires true or false"),
         },
         REST_VIEW_ENDPOINTS_ENABLED_PROPERTY | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY => {
             match parse_boolean(text) {
@@ -493,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_protocol_and_oss_create_declaration_are_bound_to_each_role() {
+    fn storage_protocol_is_bound_to_each_role() {
         use novarocks_fs::ObjectStoreProtocol;
 
         const REST: &str = concat!(
@@ -517,16 +510,7 @@ mod tests {
             (
                 "oss",
                 Some("s3.storage-protocol=oss\n"),
-                ObjectStoreProtocol::Oss {
-                    conditional_create: false,
-                },
-            ),
-            (
-                "qualified",
-                Some("s3.storage-protocol=oss\ns3.oss.conditional-create.enabled=true\n"),
-                ObjectStoreProtocol::Oss {
-                    conditional_create: true,
-                },
+                ObjectStoreProtocol::Oss,
             ),
         ] {
             let declaration = prepare(root.path(), name, &public, ext).unwrap();
@@ -546,24 +530,10 @@ mod tests {
 
         for ext in [
             "s3.storage-protocol=swift\n",
-            "s3.storage-protocol=oss\ns3.oss.conditional-create.enabled=maybe\n",
+            "s3.oss.conditional-create.enabled=true\n",
         ] {
             assert!(prepare(root.path(), "invalid", &public, Some(ext)).is_err());
         }
-        let wrong_protocol = prepare(
-            root.path(),
-            "wrong-protocol",
-            &public,
-            Some("s3.storage-protocol=s3\ns3.oss.conditional-create.enabled=false\n"),
-        )
-        .unwrap();
-        assert!(
-            wrong_protocol
-                .resolve_role_inputs(&registry, ClusterRole::Fe, None, |_| None)
-                .unwrap()
-                .prepare_storage()
-                .is_err()
-        );
         let disabled = prepare(
             root.path(),
             "disabled",

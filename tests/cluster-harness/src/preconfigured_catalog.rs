@@ -38,7 +38,6 @@ pub struct PublishedRoleCatalogs {
 struct PublishedOssStorage {
     role_name: String,
     native_endpoint: String,
-    conditional_create: bool,
 }
 
 impl PublishedRoleCatalogs {
@@ -96,11 +95,6 @@ impl PublishedRoleCatalogs {
                 manifest.get("minio").is_none(),
                 "fixture publication has multiple object-store authorities"
             );
-            let conditional_create = match object_store["bucket_preflight"]["decision"].as_str() {
-                Some("DeclareConditionalCreate") => true,
-                Some("WithholdConditionalCreate") => false,
-                _ => anyhow::bail!("published ECS fixture omitted the bucket preflight decision"),
-            };
             Some(PublishedOssStorage {
                 role_name: object_store["config"]["role_name"]
                     .as_str()
@@ -112,7 +106,6 @@ impl PublishedRoleCatalogs {
                     .filter(|endpoint| !endpoint.is_empty())
                     .context("published ECS fixture omitted its native OSS endpoint")?
                     .to_owned(),
-                conditional_create,
             })
         } else {
             anyhow::ensure!(
@@ -136,17 +129,13 @@ impl PublishedRoleCatalogs {
         self.oss.is_some()
     }
 
-    pub fn require_oss_storage(
-        &self,
-        native_endpoint: &str,
-        conditional_create: bool,
-    ) -> Result<()> {
+    pub fn require_oss_storage(&self, native_endpoint: &str) -> Result<()> {
         let oss = self
             .oss
             .as_ref()
             .context("publication does not own OSS storage")?;
         anyhow::ensure!(
-            oss.native_endpoint == native_endpoint && oss.conditional_create == conditional_create,
+            oss.native_endpoint == native_endpoint,
             "native OSS storage configuration differs from the READY fixture publication"
         );
         Ok(())
@@ -454,8 +443,7 @@ mod published_role_catalog_tests {
                 "novarocks": {"role_etc_dirs": {"fe":frontend,"be0":backends[0],"be1":backends[1],"be2":backends[2]}},
                 "object_store": {
                     "config": {"role_name": "fixture-role"},
-                    "native_endpoint": "https://oss-cn-beijing-internal.aliyuncs.com",
-                    "bucket_preflight": {"decision": "WithholdConditionalCreate"}
+                    "native_endpoint": "https://oss-cn-beijing-internal.aliyuncs.com"
                 },
             })).unwrap(),
         ).unwrap();
@@ -463,11 +451,10 @@ mod published_role_catalog_tests {
         let catalogs = PublishedRoleCatalogs::read(&env_file, &frontend, backend_paths).unwrap();
         assert!(catalogs.is_node_local());
         let native = "https://oss-cn-beijing-internal.aliyuncs.com";
-        assert!(catalogs.require_oss_storage(native, false).is_ok());
-        assert!(catalogs.require_oss_storage(native, true).is_err());
+        assert!(catalogs.require_oss_storage(native).is_ok());
         assert!(
             catalogs
-                .require_oss_storage("https://s3.oss-cn-beijing-internal.aliyuncs.com", false)
+                .require_oss_storage("https://s3.oss-cn-beijing-internal.aliyuncs.com")
                 .is_err()
         );
         for (role, prefix) in [
