@@ -49,12 +49,21 @@ const PUBLISHED_FIELDS: &[(&str, Roles)] = &[
     ("node.internal-address", Roles::Both),
     ("node.bind-ip", Roles::Both),
     ("http-server.http.port", Roles::Both),
-    ("novarocks.native.port", Roles::Both),
-    ("novarocks.native.control-port", Roles::Be),
-    ("novarocks.native.bind-ip", Roles::Both),
-    ("novarocks.native.frontend-endpoint", Roles::Be),
-    ("novarocks.native.advertise-port", Roles::Both),
-    ("novarocks.native.advertise-control-port", Roles::Be),
+    ("novarocks.internal-communication.port", Roles::Both),
+    ("novarocks.internal-communication.control-port", Roles::Be),
+    ("novarocks.internal-communication.bind-ip", Roles::Both),
+    (
+        "novarocks.internal-communication.frontend-endpoint",
+        Roles::Be,
+    ),
+    (
+        "novarocks.internal-communication.advertise-port",
+        Roles::Both,
+    ),
+    (
+        "novarocks.internal-communication.advertise-control-port",
+        Roles::Be,
+    ),
     ("novarocks.local-client.port", Roles::Fe),
 ];
 
@@ -507,7 +516,7 @@ impl RoleDirectory {
                 .registry
                 .declaration(source.purpose, canonical)
                 .is_some_and(|entry| entry.sensitive)
-            || canonical == "novarocks.native.tls.private-key-path"
+            || canonical == "novarocks.internal-communication.tls.private-key-path"
             || (!published_field && shape != ReferenceUse::Literal);
         let text = if literal {
             value.to_owned()

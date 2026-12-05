@@ -547,12 +547,12 @@ mod tests {
             format!("novarocks.local-client.port={secondary}")
         } else {
             format!(
-                "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=localhost:19080"
+                "novarocks.internal-communication.control-port={secondary}\nnovarocks.internal-communication.frontend-endpoint=localhost:19080"
             )
         };
         fs::write(
             path.join("novarocks.properties"),
-            format!("novarocks.native.port={rpc_port}\n{role}\n{sidecar}"),
+            format!("novarocks.internal-communication.port={rpc_port}\n{role}\n{sidecar}"),
         )
         .unwrap();
     }
@@ -691,12 +691,12 @@ mod tests {
         }
         fs::write(
             fixture.path().join("novarocks.properties"),
-            "novarocks.native.frontend-endpoint=localhost:19080\n",
+            "novarocks.internal-communication.frontend-endpoint=localhost:19080\n",
         )
         .unwrap();
         let message = launch_error(single(ServerLaunchMode::Be, fixture.path()));
         assert!(
-            message.contains("novarocks.native.control-port"),
+            message.contains("novarocks.internal-communication.control-port"),
             "{message}"
         );
     }

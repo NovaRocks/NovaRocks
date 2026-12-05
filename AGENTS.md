@@ -860,7 +860,7 @@ and [role deployment](docs/guides/deployment/standalone.md).
 - `node.environment` and `internal-communication.shared-secret` are required in both
   roles. Derived deployment domains bind JWT, KDF and membership. The original environment
   and installation ID belong to public HTTP and process launch observations.
-  `novarocks.native.transport` defaults to authenticated h2c. `automatic` and `pem`
+  `novarocks.internal-communication.transport` defaults to authenticated h2c. `automatic` and `pem`
   add TLS 1.3/h2 to RPC. See
   [RPC trust](docs/guides/deployment/internal-communication.md) and ADR-0110.
 - `http-server.http.port` selects each role's primary listener. FE SQL binds

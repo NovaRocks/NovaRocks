@@ -39,9 +39,9 @@ cargo build -p novarocks-server
 
 FE 在 `novarocks.properties` 指定本机 SQL 端口 `novarocks.local-client.port`，
 `novarocks.local-client.user` 缺省为 `root`。FE 与 BE 各使用
-`http-server.http.port` 声明主监听，RPC 的 `novarocks.native.port` 独立配置。
-BE 还须提供 `novarocks.native.control-port` 与
-`novarocks.native.frontend-endpoint`。Data 和 Control 对外共用通告主机，
+`http-server.http.port` 声明主监听，RPC 的 `novarocks.internal-communication.port` 独立配置。
+BE 还须提供 `novarocks.internal-communication.control-port` 与
+`novarocks.internal-communication.frontend-endpoint`。Data 和 Control 对外共用通告主机，
 各有自己的端口。
 
 两份角色目录均预检成功后才初始化共享日志、内存与执行服务。共享设置需要一致。
@@ -52,7 +52,7 @@ BE 还须提供 `novarocks.native.control-port` 与
 ## 启动
 
 ```bash
-export NOVAROCKS_NATIVE_SHARED_SECRET="$(openssl rand -hex 32)"
+export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET="$(openssl rand -hex 32)"
 NO_PROXY=127.0.0.1,localhost \
 ./target/debug/novarocks standalone --role all-in-one \
   --fe-etc-dir ./novarocks-fe.example \
@@ -92,8 +92,8 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 
 | Role | RPC listener | 主 HTTP |
 | --- | --- | --- |
-| FE | `novarocks.native.port` 接收 report 与 announce | `http-server.http.port` 提供健康探针及管理读取 |
-| BE | `novarocks.native.port` 为 Data，`novarocks.native.control-port` 为 Control | `http-server.http.port` 提供健康探针及管理读取 |
+| FE | `novarocks.internal-communication.port` 接收 report 与 announce | `http-server.http.port` 提供健康探针及管理读取 |
+| BE | `novarocks.internal-communication.port` 为 Data，`novarocks.internal-communication.control-port` 为 Control | `http-server.http.port` 提供健康探针及管理读取 |
 
 两个角色的主监听均开放匿名 `GET/HEAD /v1/info`。`nodeId` 取本角色的安装标识。
 `starting` 在本次角色完成启动后保持 `false`，排空与最终清理阶段的 `state` 为

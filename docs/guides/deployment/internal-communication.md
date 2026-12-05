@@ -30,7 +30,7 @@ under the License.
 `config.properties` 中配置共享材料。
 
 ```properties
-internal-communication.shared-secret=${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}
+internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}
 ```
 
 环境名使用 `[a-z0-9][_a-z0-9]*`。NovaRocks 对带版本前缀的完整环境名做 SHA-256，
@@ -53,18 +53,18 @@ deployment secret。
 
 ## BE Data／Control 的准确入口
 
-每个 BE 显式配置两个独立 RPC listener：Data 使用 `novarocks.native.port`，Control
-必须配置非零 `novarocks.native.control-port`，并与 Data、management HTTP 端口不同。
+每个 BE 显式配置两个独立 RPC listener：Data 使用 `novarocks.internal-communication.port`，Control
+必须配置非零 `novarocks.internal-communication.control-port`，并与 Data、management HTTP 端口不同。
 两者使用同一 `node.internal-address` 的准确 IP/DNS reference host；Data 的外部端口
-由 `novarocks.native.advertise-port` 指定，Control 的外部端口可由
-`novarocks.native.advertise-control-port` 单独指定，未写时使用显式的 Control bind 端口。
+由 `novarocks.internal-communication.advertise-port` 指定，Control 的外部端口可由
+`novarocks.internal-communication.advertise-control-port` 单独指定，未写时使用显式的 Control bind 端口。
 Control 不从 Data 端口猜测，也不会在不可达时降级为 Data。
 
 `ApplyTaskControlOperations`、`Heartbeat` 只在 BE Control endpoint 接受；task
 submission、status/result、普通 split/domain updates、catalog prune、peer exchange/runtime-filter
 使用 BE Data endpoint。每个 RPC 都先认证，再按唯一 method manifest 检查
 endpoint domain；错误域在 body decode 与 handler 调用前拒绝。BE announce 仍发往
-`novarocks.native.frontend-endpoint` 指定的 FE 原有 RPC listener，其 manifest domain 是
+`novarocks.internal-communication.frontend-endpoint` 指定的 FE 原有 RPC listener，其 manifest domain 是
 `FrontendMembership`，不是 BE Control。
 
 BE announce 的不可变 descriptor 包含 process identity、Data endpoint、mandatory
@@ -95,13 +95,13 @@ mode；系统不做 mode negotiation、h2c fallback 或 TLS 1.2 fallback。
 
 | mode | 配置 | RPC transport | 适用边界 |
 | --- | --- | --- | --- |
-| `h2c` | 省略 `novarocks.native.transport` 或显式设置为 `h2c` | authenticated plaintext h2c | 仅限可信内网 |
+| `h2c` | 省略 `novarocks.internal-communication.transport` 或显式设置为 `h2c` | authenticated plaintext h2c | 仅限可信内网 |
 | `automatic` | 下方 automatic 示例 | TLS 1.3 + ALPN `h2` | 需要自动派生的 server identity |
 | `pem` | 下方 PEM 示例 | TLS 1.3 + ALPN `h2` | 使用 operator/企业 PKI |
 
 ### 默认：authenticated plaintext h2c
 
-缺省 `novarocks.native.transport=h2c`。它仍拒绝没有有效 JWT 的 RPC，适合
+缺省 `novarocks.internal-communication.transport=h2c`。它仍拒绝没有有效 JWT 的 RPC，适合
 内部可信网络的低运维部署；但它**不提供** body/query/result 的保密性、gRPC body integrity、
 server cryptographic identity、监听后的 bearer-token replay 防护或主动中间人修改防护。JWT
 签署 claims，而不是 protobuf body。存在被动监听者、重放风险或 active on-path attacker 时必须启用
@@ -117,7 +117,7 @@ automatic mode 从同一 部署域与 shared secret 派生 deployment-wide Ed255
 在每份 `novarocks.properties` 中配置：
 
 ```properties
-novarocks.native.transport=automatic
+novarocks.internal-communication.transport=automatic
 ```
 
 不需要 operator 提供 PEM。自动证书只覆盖精确 advertised IP SAN 或 canonical DNS SAN；不要把
@@ -131,10 +131,10 @@ PEM mode 使用 operator 显式提供的 server chain、private key 与 outbound
 prompt：
 
 ```properties
-novarocks.native.transport=pem
-novarocks.native.tls.certificate-chain-path=/run/novarocks/tls/server-chain.pem
-novarocks.native.tls.private-key-path=/run/novarocks/tls/server-key.pem
-novarocks.native.tls.trust-roots-path=/run/novarocks/tls/native-roots.pem
+novarocks.internal-communication.transport=pem
+novarocks.internal-communication.tls.certificate-chain-path=/run/novarocks/tls/server-chain.pem
+novarocks.internal-communication.tls.private-key-path=/run/novarocks/tls/server-key.pem
+novarocks.internal-communication.tls.trust-roots-path=/run/novarocks/tls/native-roots.pem
 ```
 
 TLS 相对路径以各角色的配置目录为基准。
@@ -177,7 +177,7 @@ secret/certificate hot reload、old/new secret overlap、rolling upgrade 或 per
 | `Unauthenticated` RPC | 检查所有 role 是否使用同一 deployment secret、时钟是否合理、没有重复/格式错误 authorization metadata；不要以 subject 做 membership 或 authorization 判断。 |
 | automatic TLS handshake failure | 检查 advertise/peer endpoint 不是 wildcard，IP/DNS reference 与 automatic SAN 精确匹配，且所有 role 都为 `automatic`。 |
 | PEM TLS handshake failure | 检查 cert/key match、chain、显式 roots、serverAuth EKU、有效期与 exact IP/DNS SAN；不要依赖系统 roots 或 CN fallback。 |
-| Data 可达而 Heartbeat／Control 失败 | 检查 `novarocks.native.control-port`、可选 advertised Control port 和独立 NAT／防火墙路径；不要把 Control 拨号改回 Data。 |
+| Data 可达而 Heartbeat／Control 失败 | 检查 `novarocks.internal-communication.control-port`、可选 advertised Control port 和独立 NAT／防火墙路径；不要把 Control 拨号改回 Data。 |
 | 启动拒绝 RPC 文件描述符基线 | 在启动环境配置 BE soft FD limit ≥1024、FE ≥2048；查询不会提高或预留限制。 |
 | 想立即拒绝已移除/泄露的节点 | Backend drain/终止只改变 future admission。轮换 deployment secret 并 homogeneous restart 才是当前完整 transport-trust revoke。 |
 

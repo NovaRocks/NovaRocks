@@ -82,18 +82,18 @@ pub(crate) fn write_role_directory(
     }
 
     sidecar.insert(
-        "novarocks.native.port".to_owned(),
+        "novarocks.internal-communication.port".to_owned(),
         scalar(server, "grpc_port")?,
     );
     if let Some(control) = server.get("control_grpc_port") {
         sidecar.insert(
-            "novarocks.native.control-port".to_owned(),
+            "novarocks.internal-communication.control-port".to_owned(),
             scalar_value(control)?,
         );
     }
     let mode = scalar(transport, "mode")?;
     sidecar.insert(
-        "novarocks.native.transport".to_owned(),
+        "novarocks.internal-communication.transport".to_owned(),
         if mode == "disabled" {
             "h2c".to_owned()
         } else {
@@ -107,7 +107,10 @@ pub(crate) fn write_role_directory(
     ] {
         if let Some(value) = transport.get(name) {
             sidecar.insert(
-                format!("novarocks.native.tls.{}", name.replace('_', "-")),
+                format!(
+                    "novarocks.internal-communication.tls.{}",
+                    name.replace('_', "-")
+                ),
                 scalar_value(value)?,
             );
         }
@@ -119,7 +122,10 @@ pub(crate) fn write_role_directory(
     ] {
         if let Some(value) = cluster.get(name) {
             sidecar.insert(
-                format!("novarocks.native.{}", name.replace('_', "-")),
+                format!(
+                    "novarocks.internal-communication.{}",
+                    name.replace('_', "-")
+                ),
                 scalar_value(value)?,
             );
         }

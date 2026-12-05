@@ -156,7 +156,7 @@ fn wrong_field_and_mixed_or_case_changed_reference_refuse_without_lookup() {
         ),
         (
             "${ENV:NAME}",
-            "novarocks.public-source.novarocks.native.control-port=env:NAME",
+            "novarocks.public-source.novarocks.internal-communication.control-port=env:NAME",
         ),
         (
             "blue_${ENV:NAME}",

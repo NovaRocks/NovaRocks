@@ -41,8 +41,8 @@ NovaRocks role=be  +  NovaRocks role=be  +  ...
 
 | 角色 | 作用 | 对外端口 |
 | --- | --- | --- |
-| `fe` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | Trino HTTP：`novarocks.local-client.port`；协调回报 gRPC：`novarocks.native.port`；FE 主 HTTP：`http-server.http.port` |
-| `be` | 执行 FE 下发的 fragment，处理 exchange、结果回传和 lifecycle control | Data gRPC：`novarocks.native.port`；Control gRPC：`novarocks.native.control-port`；BE 主 HTTP：`http-server.http.port` |
+| `fe` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | Trino HTTP：`novarocks.local-client.port`；协调回报 gRPC：`novarocks.internal-communication.port`；FE 主 HTTP：`http-server.http.port` |
+| `be` | 执行 FE 下发的 fragment，处理 exchange、结果回传和 lifecycle control | Data gRPC：`novarocks.internal-communication.port`；Control gRPC：`novarocks.internal-communication.control-port`；BE 主 HTTP：`http-server.http.port` |
 
 ## 前提条件
 
@@ -86,7 +86,7 @@ cargo build
 ```properties
 coordinator=false
 http-server.http.port=8040
-internal-communication.shared-secret=${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}
+internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}
 catalog.management=static
 ```
 
@@ -104,25 +104,25 @@ node.bind-ip=0.0.0.0
 BE 宣告使用的 FE endpoint。Control 端口须显式给出非零值。
 
 ```properties
-novarocks.native.port=9080
-novarocks.native.control-port=9081
-novarocks.native.frontend-endpoint=fe.native.example:9080
-novarocks.runtime.native-ingress.worker-threads=8
-novarocks.runtime.native-ingress.max-blocking-threads=64
-novarocks.runtime.native-ingress.ordinary-running=8
-novarocks.runtime.native-ingress.ordinary-waiting=8
-novarocks.runtime.native-ingress.control-worker-threads=4
-novarocks.runtime.native-ingress.control-running=4
-novarocks.runtime.native-ingress.control-waiting=4
-novarocks.runtime.native-ingress.ordinary-request-max-bytes=67108864
-novarocks.runtime.native-ingress.ordinary-response-max-bytes=67108864
-novarocks.runtime.native-ingress.control-request-max-bytes=1048576
-novarocks.runtime.native-ingress.control-response-max-bytes=67108864
+novarocks.internal-communication.port=9080
+novarocks.internal-communication.control-port=9081
+novarocks.internal-communication.frontend-endpoint=fe.native.example:9080
+novarocks.runtime.internal-communication-ingress.worker-threads=8
+novarocks.runtime.internal-communication-ingress.max-blocking-threads=64
+novarocks.runtime.internal-communication-ingress.ordinary-running=8
+novarocks.runtime.internal-communication-ingress.ordinary-waiting=8
+novarocks.runtime.internal-communication-ingress.control-worker-threads=4
+novarocks.runtime.internal-communication-ingress.control-running=4
+novarocks.runtime.internal-communication-ingress.control-waiting=4
+novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes=67108864
+novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes=67108864
+novarocks.runtime.internal-communication-ingress.control-request-max-bytes=1048576
+novarocks.runtime.internal-communication-ingress.control-response-max-bytes=67108864
 ```
 
 同一 BE 通告地址上的 Data 与 Control 使用各自的端口。NAT 可分别用
-`novarocks.native.advertise-port` 与 `novarocks.native.advertise-control-port` 配置。
-未指定映射时，通告端口取各自的绑定端口。使用 `novarocks.native.bind-ip` 可为 RPC
+`novarocks.internal-communication.advertise-port` 与 `novarocks.internal-communication.advertise-control-port` 配置。
+未指定映射时，通告端口取各自的绑定端口。使用 `novarocks.internal-communication.bind-ip` 可为 RPC
 监听单独指定绑定地址。端口冲突取决于地址族、地址覆盖和端口。
 
 RPC ingress 的 BE 容量按 listener 生效。提高 ordinary request 上限时，核对
@@ -204,7 +204,7 @@ node-scheduler.include-coordinator=false
 http-server.http.port=8040
 query.client.timeout=5m
 query.max-length=1000000
-internal-communication.shared-secret=${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}
+internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}
 catalog.management=static
 ```
 
@@ -214,17 +214,17 @@ catalog.management=static
 `fe/novarocks.properties` 指定本机客户端、RPC 端口和本地状态库。
 
 ```properties
-novarocks.native.port=9080
+novarocks.internal-communication.port=9080
 novarocks.local-client.port=8080
 novarocks.local-client.user=root
 novarocks.state-store.cluster-id=production-cluster
 novarocks.state-store.path=meta/fe-state-store.sqlite
-novarocks.runtime.native-ingress.worker-threads=8
-novarocks.runtime.native-ingress.max-blocking-threads=64
-novarocks.runtime.native-ingress.ordinary-request-max-bytes=67108864
-novarocks.runtime.native-ingress.ordinary-response-max-bytes=67108864
-novarocks.runtime.native-ingress.control-request-max-bytes=1048576
-novarocks.runtime.native-ingress.control-response-max-bytes=67108864
+novarocks.runtime.internal-communication-ingress.worker-threads=8
+novarocks.runtime.internal-communication-ingress.max-blocking-threads=64
+novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes=67108864
+novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes=67108864
+novarocks.runtime.internal-communication-ingress.control-request-max-bytes=1048576
+novarocks.runtime.internal-communication-ingress.control-response-max-bytes=67108864
 novarocks.cluster.heartbeat-interval-ms=1000
 novarocks.cluster.heartbeat-timeout-retries=3
 novarocks.cluster.backend-announce-lease-ttl-ms=5000
@@ -409,7 +409,7 @@ unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复�
 `internal-communication.shared-secret`。使用密码学随机数生成至少 32 字节随机材料，
 通过本机凭据引用供每个角色启动时解析。
 
-`novarocks.native.transport` 缺省为 `h2c`，通过部署 JWT 认证。需要 TLS 1.3 时
+`novarocks.internal-communication.transport` 缺省为 `h2c`，通过部署 JWT 认证。需要 TLS 1.3 时
 整组使用 `automatic` 或 `pem`。RPC 证书、精确 IP/DNS reference 与轮换要求见
 [RPC trust、JWT 与可选 TLS](internal-communication.md)。
 
@@ -516,7 +516,7 @@ identity 的不同 descriptor announce 也会拒绝。只有确认同版本并�
 | Trino 返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有拉取或心跳；这与查询执行超时不同。 |
 | 查询报 `role=fe: no live backend available` | 当前 FE 没有可调度的 live BE；先恢复或注册 BE。 |
 | FE 启动时提示缺少 catalog source | StaticFile mode 必须提供可读、完整的 snapshot file；DynamicStateStore mode 必须配置 `[state_store]`。不要使用 core metadata 或内存 registry 作为 fallback。 |
-| BE 启动时配置校验失败 | `role=be` 必须配置 `[cluster].frontend_endpoint` 和非零独立 `novarocks.native.control-port`，且不能配置 FE heartbeat 或 lease 设置。 |
+| BE 启动时配置校验失败 | `role=be` 必须配置 `[cluster].frontend_endpoint` 和非零独立 `novarocks.internal-communication.control-port`，且不能配置 FE heartbeat 或 lease 设置。 |
 | RPC 或 management endpoint 冲突 | 让 FE Trino、FE GRPC、FE management HTTP、BE Data gRPC、BE Control gRPC、BE management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |
 | 启动拒绝 RPC 文件描述符基线 | 检查 BE soft `RLIMIT_NOFILE` 至少 1024、FE 至少 2048；在启动环境设置，不依赖 Server 自动提高。 |
 | `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `http-server.http.port`；metrics 使用 role-local registry，不会跨 FE/BE 混合。 |

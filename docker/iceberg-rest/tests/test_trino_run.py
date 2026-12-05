@@ -114,7 +114,7 @@ class TrinoTests(unittest.TestCase):
                 "export NOVAROCKS_SPARK_REST_URI=http://rest:8181\n"
                 "export NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181\n"
                 "export NOVAROCKS_SPARK_S3_ENDPOINT=http://minio:9000\n"
-                "export NOVAROCKS_NATIVE_SHARED_SECRET=private-native-secret\n"
+                "export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET=private-native-secret\n"
                 "export NOVA_ENV_FE_HTTP_PORT=18888\n"
             )
         for instance in ("fe", "be0", "be1", "be2"):

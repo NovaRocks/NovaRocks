@@ -107,7 +107,7 @@ def role_mounts(env_file, manifest):
 def stock_environment(values, names, coordinator_port, instance):
     required = {
         "NOVAROCKS_SPARK_REST_URI", "NOVAROCKS_SPARK_S3_ENDPOINT",
-        "NOVAROCKS_NATIVE_SHARED_SECRET", "AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY",
+        "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET", "AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY",
     }
     missing = required.difference(values)
     if missing:
@@ -118,7 +118,7 @@ def stock_environment(values, names, coordinator_port, instance):
         "NOVA_TRINO_NODE_ADDRESS": names[instance],
         "NOVAROCKS_ICEBERG_REST_URI": values["NOVAROCKS_SPARK_REST_URI"],
         "AWS_S3_ENDPOINT": values["NOVAROCKS_SPARK_S3_ENDPOINT"],
-        "NOVAROCKS_NATIVE_SHARED_SECRET": values["NOVAROCKS_NATIVE_SHARED_SECRET"],
+        "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET": values["NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET"],
         "AWS_S3_ACCESS_KEY_ID": values["AWS_S3_ACCESS_KEY_ID"],
         "AWS_S3_SECRET_ACCESS_KEY": values["AWS_S3_SECRET_ACCESS_KEY"],
     }

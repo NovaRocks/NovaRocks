@@ -84,12 +84,12 @@ fn write_config(
         )
     } else {
         format!(
-            "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=127.0.0.1:{fe_rpc}"
+            "novarocks.internal-communication.control-port={secondary}\nnovarocks.internal-communication.frontend-endpoint=127.0.0.1:{fe_rpc}"
         )
     };
     std::fs::write(
         root.path().join("novarocks.properties"),
-        format!("novarocks.native.port={rpc}\n{settings}\n{extra_sidecar}"),
+        format!("novarocks.internal-communication.port={rpc}\n{settings}\n{extra_sidecar}"),
     )
     .expect("write sidecar");
     root

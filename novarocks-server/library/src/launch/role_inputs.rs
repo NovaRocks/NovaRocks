@@ -114,7 +114,7 @@ pub(super) fn apply_endpoints(
     input.report_mut().node.clone_from(&installation_id);
     input.record_default(
         FilePurpose::Sidecar,
-        "novarocks.effective.native-domain",
+        "novarocks.effective.internal-communication-domain",
         RuntimeState::Effective(domain.as_str().to_owned()),
         DefaultSource::DerivedByOwner,
         "RPC JWT, key derivation and membership domain",
@@ -140,45 +140,67 @@ pub(super) fn apply_endpoints(
             8080
         }
     };
-    config.server.grpc_port = sidecar(input, "novarocks.native.port", Roles::Both, "RPC port")?
-        .unwrap_or_else(|| {
-            fixed(input, "novarocks.native.port", 9080, "RPC port");
-            9080
-        });
+    config.server.grpc_port = sidecar(
+        input,
+        "novarocks.internal-communication.port",
+        Roles::Both,
+        "RPC port",
+    )?
+    .unwrap_or_else(|| {
+        fixed(
+            input,
+            "novarocks.internal-communication.port",
+            9080,
+            "RPC port",
+        );
+        9080
+    });
     let advertise_port = sidecar(
         input,
-        "novarocks.native.advertise-port",
+        "novarocks.internal-communication.advertise-port",
         Roles::Both,
         "Advertised RPC port",
     )?
     .unwrap_or(config.server.grpc_port);
     let control_port = sidecar(
         input,
-        "novarocks.native.control-port",
+        "novarocks.internal-communication.control-port",
         Roles::Be,
         "Control port",
     )?;
     let advertise_control_port = sidecar(
         input,
-        "novarocks.native.advertise-control-port",
+        "novarocks.internal-communication.advertise-control-port",
         Roles::Be,
         "Advertised Control port",
     )?
     .or(control_port);
-    let endpoint = input.take_sidecar("novarocks.native.frontend-endpoint", Roles::Be)?;
+    let endpoint = input.take_sidecar(
+        "novarocks.internal-communication.frontend-endpoint",
+        Roles::Be,
+    )?;
     if role == ClusterRole::Be {
-        config.server.control_grpc_port = Some(
-            control_port.ok_or_else(|| missing(input, "novarocks.native.control-port", false))?,
-        );
-        let endpoint =
-            endpoint.ok_or_else(|| missing(input, "novarocks.native.frontend-endpoint", false))?;
+        config.server.control_grpc_port = Some(control_port.ok_or_else(|| {
+            missing(
+                input,
+                "novarocks.internal-communication.control-port",
+                false,
+            )
+        })?);
+        let endpoint = endpoint.ok_or_else(|| {
+            missing(
+                input,
+                "novarocks.internal-communication.frontend-endpoint",
+                false,
+            )
+        })?;
         let typed = endpoint
             .as_str()
             .parse::<RpcEndpoint>()
             .map_err(|_| invalid(input, &endpoint, "Expected an addressable FE RPC endpoint"))?;
         public_record(
             input,
-            "novarocks.native.frontend-endpoint",
+            "novarocks.internal-communication.frontend-endpoint",
             &endpoint,
             &typed,
             "FE discovery endpoint",
@@ -272,7 +294,8 @@ pub(super) fn apply_endpoints(
         RuntimeState::Redacted,
         "RPC authentication material",
     );
-    let transport = input.take_sidecar("novarocks.native.transport", Roles::Both)?;
+    let transport =
+        input.take_sidecar("novarocks.internal-communication.transport", Roles::Both)?;
     let mode = match &transport {
         Some(value) => match value.as_str() {
             "h2c" => RpcTransportMode::Disabled,
@@ -285,13 +308,18 @@ pub(super) fn apply_endpoints(
     if let Some(value) = transport {
         public_record(
             input,
-            "novarocks.native.transport",
+            "novarocks.internal-communication.transport",
             &value,
             value.as_str(),
             "RPC transport",
         );
     } else {
-        fixed(input, "novarocks.native.transport", "h2c", "RPC transport");
+        fixed(
+            input,
+            "novarocks.internal-communication.transport",
+            "h2c",
+            "RPC transport",
+        );
     }
     let mut material = RpcTrustTransportConfig {
         mode,
@@ -327,7 +355,7 @@ pub(super) fn apply_endpoints(
                 .error(
                     &value.source,
                     DiagnosticKind::WrongBinding,
-                    Some("Manual PEM files require novarocks.native.transport=pem"),
+                    Some("Manual PEM files require novarocks.internal-communication.transport=pem"),
                 )
                 .into());
         }
@@ -357,7 +385,8 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
     let source = input.take_public("node.internal-address-source")?;
     let prefer_ipv6 = input.take_public("node.prefer-ipv6-address")?;
     let bind_ip = input.take_public("node.bind-ip")?;
-    let rpc_bind_ip = input.take_sidecar("novarocks.native.bind-ip", Roles::Both)?;
+    let rpc_bind_ip =
+        input.take_sidecar("novarocks.internal-communication.bind-ip", Roles::Both)?;
     let source_setting = source
         .as_ref()
         .map(|value| scalar::<NodeAddressSource>(input, value, "Invalid node address source"))
@@ -405,7 +434,7 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
             "Primary HTTP bind address",
         ),
         (
-            "novarocks.native.bind-ip",
+            "novarocks.internal-communication.bind-ip",
             rpc_bind_ip,
             selected.rpc_bind_ip.to_string(),
             "RPC bind address",
@@ -620,7 +649,7 @@ fn sidecar(
         .take_sidecar(key, roles)?
         .map(|value| {
             let parsed: u16 = scalar(input, &value, "Invalid sidecar setting value")?;
-            if key.starts_with("novarocks.native.") && parsed == 0 {
+            if key.starts_with("novarocks.internal-communication.") && parsed == 0 {
                 return Err(invalid(input, &value, "A RPC port must be nonzero").into());
             }
             public_record(input, key, &value, parsed, description);

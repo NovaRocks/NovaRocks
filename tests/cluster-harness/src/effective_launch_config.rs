@@ -34,8 +34,8 @@ const FORMAL_SECRET_ENVIRONMENT: &[&str] = &[
     "AWS_S3_ACCESS_KEY_ID",
     "AWS_S3_SECRET_ACCESS_KEY",
     "NOVAROCKS_PREPARATION_DIAGNOSTIC_SECRET",
-    "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET",
-    "NOVAROCKS_NATIVE_SHARED_SECRET",
+    "NOVAROCKS_SYSTEM_RPC_TRUST_SECRET",
+    "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET",
     "NOVAROCKS_UEA1_PERF_S3_ACCESS_KEY_ID",
     "NOVAROCKS_UEA1_PERF_S3_SECRET_ACCESS_KEY",
     "NOVAROCKS_UEA4A4_S3_ACCESS_KEY_ID",
@@ -682,7 +682,7 @@ mod tests {
              [standalone_server]\n{trino}\n\
              [cluster]\nrole = \"{role}\"\n{role_fields}\
              [runtime]\noperator_buffer_chunks = 1000\n{extra}\n\
-             [native_trust]\ndeployment_id = \"novarocks-system-tests\"\nshared_secret = \"${{ENV:NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET}}\"\n\
+             [native_trust]\ndeployment_id = \"novarocks-system-tests\"\nshared_secret = \"${{ENV:NOVAROCKS_SYSTEM_RPC_TRUST_SECRET}}\"\n\
              [native_trust.transport]\nmode = \"{transport_mode}\"\n"
         )
     }
@@ -749,7 +749,7 @@ mod tests {
             advertised_control_port,
         });
         let mut environments = BTreeMap::from([(
-            "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET".to_string(),
+            "NOVAROCKS_SYSTEM_RPC_TRUST_SECRET".to_string(),
             secret.to_string(),
         )]);
         if let Some((name, value)) = additional_environment {
@@ -1133,7 +1133,7 @@ mod tests {
             })
         );
         let environments = BTreeMap::from([(
-            "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET".to_string(),
+            "NOVAROCKS_SYSTEM_RPC_TRUST_SECRET".to_string(),
             "secret".to_string(),
         )]);
         let backend_configs = vec![config(TestRoleConfig {

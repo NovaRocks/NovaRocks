@@ -287,7 +287,7 @@ pub(crate) fn apply_runtime_and_state(
         "io-coalesce-read-max-buffer-size" => io_coalesce_read_max_buffer_size: "Bytes",
         "io-coalesce-read-max-distance-size" => io_coalesce_read_max_distance_size: "Bytes",
     });
-    settings!("novarocks.runtime.native-ingress.", runtime.native_ingress, Both, {
+    settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Both, {
         "worker-threads" => worker_threads: "Count",
         "max-blocking-threads" => max_blocking_threads: "Count",
         "ordinary-running" => ordinary_running: "Count",
@@ -297,7 +297,7 @@ pub(crate) fn apply_runtime_and_state(
         "control-request-max-bytes" => control_request_max_bytes: "Bytes",
         "control-response-max-bytes" => control_response_max_bytes: "Bytes",
     });
-    settings!("novarocks.runtime.native-ingress.", runtime.native_ingress, Be, {
+    settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Be, {
         "control-worker-threads" => control_worker_threads: "Count",
         "control-running" => control_running: "Count",
         "control-waiting" => control_waiting: "Count",

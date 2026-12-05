@@ -174,7 +174,7 @@ novarocks standalone --role all-in-one --fe-etc-dir ./novarocks-fe.example --be-
 For the local examples, provide one random shared secret to both roles.
 
 ```bash
-export NOVAROCKS_NATIVE_SHARED_SECRET="$(openssl rand -hex 32)"
+export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET="$(openssl rand -hex 32)"
 
 # One process that supervises the normal FE and BE role runners.
 cargo run -p novarocks-server -- standalone --role all-in-one \

@@ -142,8 +142,6 @@ NAME_TOKENS_TO_KEEP = {
     "native-adapter", "novarocks-native-adapter", "novarocks_native_adapter",
     "native_adapter", "native_proto", "NATIVE20",
     "STATE_ENCODING_NATIVE_COLUMN_V1", "StateEncodingNativeColumnV1", "NativeColumnV1",
-    "NOVAROCKS_NATIVE_SHARED_SECRET", "NOVAROCKS_NATIVE_TRUST_REST_BEARER",
-    "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET",
     "NOVAROCKS_NATIVE_BUILD_IDENTITY",
     "NOVA_CI_NATIVE_CROSS_PROCESS_CORE", "NOVA_CI_NATIVE_CROSS_PROCESS_FULL",
     "NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED", "native_proxy", "native-roots",
@@ -392,8 +390,6 @@ def rationale(token, category):
     if category == "exception":
         if token in {"native-adapter", "novarocks-native-adapter", "novarocks_native_adapter", "native_adapter"}:
             return "CPA-12 §2.2: Cargo package and Rust crate identity retained for CPA-10"
-        if token == "native_trust" or "NATIVE_TRUST" in token:
-            return "CPA-12 §2.2: configuration identity retained for CFG-3d"
         if token == "native_ingress":
             return "CPA-12 §2.2: CFG-owned runtime key, or stable saturation metric label"
         if token in {"native_query_contexts_active", "native_query_active_tasks"}:

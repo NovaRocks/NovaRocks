@@ -83,7 +83,7 @@ pub type PrelaunchConfigCheck<'a> = &'a dyn Fn(&EffectiveLaunchConfigEvidence) -
 pub type ProcessLogOwnerCheck<'a> = &'a dyn Fn(&str, &ManagedProcessLogSource) -> Result<()>;
 
 const LIFECYCLE_CONVERGENCE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
-const SYSTEM_RPC_TRUST_SECRET_ENV: &str = "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET";
+const SYSTEM_RPC_TRUST_SECRET_ENV: &str = "NOVAROCKS_SYSTEM_RPC_TRUST_SECRET";
 const MAX_FAILURE_LOG_REDACTION_VALUE_BYTES: usize = 64 * 1024;
 const PREPARATION_DIAGNOSTIC_SECRET_ENV: &str = "NOVAROCKS_PREPARATION_DIAGNOSTIC_SECRET";
 
@@ -4122,12 +4122,14 @@ impl CrossProcessCluster {
                 .map_err(anyhow::Error::msg)
                 .context("published fixture RPC reference")?;
             rpc_trust_fixture.fixture.advertise_host = roles.advertise_host.clone();
-            const PUBLISHED_SECRET: &str = "NOVAROCKS_NATIVE_SHARED_SECRET";
+            const PUBLISHED_SECRET: &str = "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET";
             rpc_trust_fixture.shared_secret = fe_environment
                 .get(PUBLISHED_SECRET)
                 .cloned()
                 .or_else(|| std::env::var(PUBLISHED_SECRET).ok())
-                .context("published roles require NOVAROCKS_NATIVE_SHARED_SECRET")?;
+                .context(
+                    "published roles require NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET",
+                )?;
             fe_environment.insert(
                 PUBLISHED_SECRET.to_owned(),
                 rpc_trust_fixture.shared_secret.clone(),
@@ -9438,7 +9440,7 @@ access_key_secret = "admin123"
             Value::String(fixture.fixture.advertise_host().to_string()),
         );
         let rendered = toml::to_string(root).expect("serialize rendered fixture config");
-        assert!(rendered.contains("${ENV:NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET}"));
+        assert!(rendered.contains("${ENV:NOVAROCKS_SYSTEM_RPC_TRUST_SECRET}"));
         assert_eq!(
             root["native_trust"]["transport"]["mode"].as_str(),
             Some("automatic")
