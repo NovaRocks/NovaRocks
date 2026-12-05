@@ -9,7 +9,7 @@ partially-supersedes:
   - id: ADR-0228
     scope: "Conditional writes and creation marker attribution for managed object output; actual upload exit and position-effect rules remain active."
     link: "ADR-0228-iceberg-position-delete-materialization.md"
-related: [ADR-0171, ADR-0196, ADR-0234, ADR-0262]
+related: [ADR-0171, ADR-0303, ADR-0234, ADR-0262]
 date: 2026-12-05
 provenance:
   - "discussion: 2026-12-05 exclusive managed output and exact object recovery"
@@ -25,7 +25,7 @@ Iceberg 的多个写者如何在同一 warehouse 分配不可变文件，在上�
 
 ## 背景与执行事实
 
-Parquet 和 Puffin 的物理键可由实际 writer 自行选择。一个 writer 的滚动文件各有独立的分配记录，多个 DV 可以共享一个 Puffin 与同一份物理回执。Hadoop 的 `vN.metadata.json` 固定版本槽由目录协议决定，沿 [ADR-0196](ADR-0196-hadoop-test-catalog-complete-version-installation.md) 安装。
+Parquet 和 Puffin 的物理键可由实际 writer 自行选择。一个 writer 的滚动文件各有独立的分配记录，多个 DV 可以共享一个 Puffin 与同一份物理回执。
 
 受管文件已经写成时，客户端仍可能丢失单次 PUT 或 multipart Complete 应答。Complete 重试可能得到 `NoSuchUpload`。原上传退出只回答该上传是否已收束，完整对象内容仍须单独确认。
 
@@ -40,11 +40,11 @@ Parquet 和 Puffin 的物理键可由实际 writer 自行选择。一个 writer 
 1. **每个物理文件单独分配。** writer 实例取得独立命名空间，文件序号参与最终键。原 journal 在打开前记下最终物理键与从原写入上下文、路径和格式派生的身份。同一键只允许原写者重发相同字节。替换 attempt 或重开 writer 分配新键。
 2. **只认可完整写与实际退出。** 对象使用普通 PUT 或 multipart。正常关闭通过实际退出核对后封存回执。不明结果在原分配有效且上传退出获证后，以 HEAD 返回的 ETag 发起 `If-Match` GET，流式核对全部字节的长度与 SHA-256。缺少 ETag、对象缺失、精确读失败及失去恢复权限时保留未证实状态。内容不符返回数据错误并保留对象。
 3. **回执随物理键核对。** 回执保留实际 writer、派生身份、长度和内容摘要。FE 重算身份并要求同一路径的回执一致。多个 Puffin 引用共用同一份事实。`create_id` 与创建标记退役，原 wire 字段保留编号。
-4. **原操作控制清理。** 只清理原责任链中确认属于自己且允许删除的键。上传退出未证实、归属未证实或发布未知时保留对象。LocalFS 继续私有临时文件和 inode 原子安装，固定版本槽继续走目录条件安装。
+4. **原操作控制清理。** 只清理原责任链中确认属于自己且允许删除的键。上传退出未证实、归属未证实或发布未知时保留对象。LocalFS 继续私有临时文件和 inode 原子安装。
 
 ## 接受的妥协
 
-warehouse 允许其他引擎选择新键追加。已分配键从打开到合法回收须保持不可变，外部原位替换超出归属恢复合同。版本桶删除只影响当前路径可见性，历史版本和 delete marker 由桶生命周期管理。
+warehouse 允许其他引擎选择新键追加。ADR-0262 的准确清理依赖写者从分配到合法回收期间独占其物理键。已分配键从打开到合法回收须保持不可变，外部原位替换超出归属恢复合同。版本桶删除只影响当前路径可见性，历史版本和 delete marker 由桶生命周期管理。
 
 ## 何时重新评估
 

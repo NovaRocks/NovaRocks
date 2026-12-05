@@ -483,7 +483,6 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/catalog_complex_type`
 - `sql-case:iceberg-ddl/catalog_time_type`
 - `sql-case:iceberg-ddl/create_table_like`
-- `sql-case:iceberg-ddl/full_metadata_depth64_hadoop`
 - `sql-case:iceberg-ddl/pkfk_property`
 - `sql-case:iceberg-ddl/table_properties_combined_reject`
 - `sql-case:iceberg-ddl/table_properties_reject_document_prefix`
@@ -571,7 +570,6 @@ Iceberg insert, update, merge, and write-side value adaptation
 **SQL primary**
 
 - `sql-case:iceberg-compatibility/connector_data_mutation_add_files`
-- `sql-case:iceberg-compatibility/connector_data_mutation_add_files_hadoop`
 - `sql-case:iceberg-compatibility/connector_data_mutation_add_files_nested`
 - `sql-case:iceberg-ddl/truncate`
 - `sql-case:iceberg-dml/create_insert_select`
@@ -724,7 +722,6 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 **SQL primary**
 
-- `sql-case:iceberg-ddl/hadoop_atomic_create_fencing`
 - `sql-case:lake-publication/iru5_append_reprepare`
 - `sql-case:lake-publication/iru5_read_dependency_conflict`
 - `sql-case:lake-publication/rwm12_dangling_dv`
@@ -964,7 +961,6 @@ Materialized view definition eligibility and explicit capability rejection
 **SQL primary**
 
 - `sql-case:iceberg-ivm/iceberg_backed_mv_pk_invalid`
-- `sql-case:iceberg-ivm/iceberg_ivm_hadoop_catalog_refuses_managed_mv`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_reject_unsupported`
 - `sql-case:iceberg-ivm/iceberg_ivm_rejects_non_v3_base`
 - `sql-case:iceberg-ivm/iceberg_ivm_source_v2_admission`

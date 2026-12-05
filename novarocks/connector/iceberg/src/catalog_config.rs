@@ -862,6 +862,7 @@ pub fn parse_catalog_configuration_with_object_store_endpoint_binding(
     parse_catalog_configuration_with_binding_facts(properties, None, endpoint_binding)
 }
 
+// Design: ADR-0303 (docs/adr/ADR-0303-iceberg-writes-through-rest-catalogs.md)
 fn parse_catalog_configuration_with_binding_facts(
     properties: &[(String, String)],
     injected_object_store_config: Option<&ObjectStoreConfig>,

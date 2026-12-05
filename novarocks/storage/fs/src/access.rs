@@ -2311,7 +2311,7 @@ fn object_store_handle(
     ))
 }
 
-// Design: ADR-0302 (docs/adr/ADR-0302-declare-oss-protocol-and-conditional-create.md)
+// Design: ADR-0302 (docs/adr/ADR-0302-declare-oss-protocol-and-sign-actual-requests.md)
 fn build_object_store_operator(
     endpoint: &ObjectStoreEndpointIdentity,
     credentials: &ObjectStoreCredentialSource,

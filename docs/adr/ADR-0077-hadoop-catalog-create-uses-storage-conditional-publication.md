@@ -2,13 +2,10 @@
 id: ADR-0077
 title: "Hadoop catalog table creation uses storage conditional publication"
 domain: [provider-spi]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0303
 partially-superseded-by:
-  - id: ADR-0302
-    scope: "The OSS conditional-create prerequisite is an explicit deployment declaration."
-    link: "ADR-0302-declare-oss-protocol-and-conditional-create.md"
   - id: ADR-0196
     scope: "Complete installation and physical discovery; conditional creation and exact attribution remain active"
     link: "ADR-0196-hadoop-test-catalog-complete-version-installation.md"
