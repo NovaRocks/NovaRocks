@@ -89,60 +89,9 @@ impl IcebergMetadata {
         let complete = if observation.snapshots == SnapshotLoading::All {
             (**access).clone()
         } else {
-            let original_location = access
-                .metadata_location()
-                .filter(|location| !location.is_empty())
-                .ok_or_else(|| {
-                    frozen_observation_unavailable("the held metadata location is missing")
-                })?;
-            let resources = self.runtime.resources();
-            let binding = resources.planning_binding().for_request(context.clone());
-            let loaded = self
-                .runtime
-                .novarocks_catalog()
-                .load_table_for_read_with_snapshots(
-                    CatalogTableName::new(
-                        original.identity.namespace.as_ref(),
-                        original.identity.table.as_ref(),
-                    ),
-                    binding,
-                    SnapshotLoading::All,
-                )
-                .await
-                .map_err(|error| {
-                    if error.kind() == ConnectorErrorKind::NotFound {
-                        frozen_observation_unavailable("the table no longer resolves by name")
-                    } else {
-                        error
-                    }
-                })?;
-            if loaded.metadata().uuid() != access.metadata().uuid() {
-                return Err(frozen_observation_unavailable(
-                    "the name resolves to another table UUID",
-                ));
-            }
-            match loaded
-                .metadata_location()
-                .filter(|location| !location.is_empty())
-            {
-                Some(location) if location == original_location => {}
-                Some(_) => {
-                    return Err(frozen_observation_unavailable(
-                        "the metadata location advanced",
-                    ));
-                }
-                None => {
-                    return Err(frozen_observation_unavailable(
-                        "the supplemental metadata location is missing",
-                    ));
-                }
-            }
-
-            // Only the additional metadata survives this load. Keep the
-            // original renewal provenance even if the response vends access.
-            (**access)
-                .clone()
-                .with_complete_metadata(Arc::new(loaded.metadata().clone()))
+            self.runtime
+                .complete_frozen_table_access(access, &context)
+                .await?
         };
         let request = ConnectorTableRequest {
             table: original.identity.clone(),
@@ -198,6 +147,76 @@ impl IcebergMetadata {
             incarnation: self.incarnation,
             generation_owner: Arc::clone(&self.generation_owner),
         })
+    }
+}
+
+impl crate::metadata_context::IcebergMetadataContext {
+    pub(crate) async fn complete_frozen_table_access(
+        &self,
+        access: &IcebergAttemptTableAccess,
+        context: &ConnectorRequestContext,
+    ) -> Result<IcebergAttemptTableAccess, ConnectorError> {
+        let original_location = access
+            .metadata_location()
+            .filter(|location| !location.is_empty())
+            .ok_or_else(|| {
+                frozen_observation_unavailable("the held metadata location is missing")
+            })?;
+        let resources = self.resources();
+        let binding = resources.planning_binding().for_request(context.clone());
+        let loaded = self
+            .novarocks_catalog()
+            .load_table_for_read_with_snapshots(
+                CatalogTableName::new(
+                    access.identifier().namespace().to_url_string(),
+                    access.identifier().name(),
+                ),
+                binding,
+                SnapshotLoading::All,
+            )
+            .await
+            .map_err(|error| {
+                if error.kind() == ConnectorErrorKind::NotFound {
+                    frozen_observation_unavailable("the table no longer resolves by name")
+                } else {
+                    error
+                }
+            })?;
+        if loaded.metadata().uuid() != access.metadata().uuid() {
+            return Err(frozen_observation_unavailable(
+                "the name resolves to another table UUID",
+            ));
+        }
+        match loaded
+            .metadata_location()
+            .filter(|location| !location.is_empty())
+        {
+            Some(location) if location == original_location => {}
+            Some(_) => {
+                return Err(frozen_observation_unavailable(
+                    "the metadata location advanced",
+                ));
+            }
+            None => {
+                return Err(frozen_observation_unavailable(
+                    "the supplemental metadata location is missing",
+                ));
+            }
+        }
+
+        if loaded.metadata().current_snapshot_id() != access.metadata().current_snapshot_id()
+            || loaded.metadata().current_schema() != access.metadata().current_schema()
+        {
+            return Err(frozen_observation_unavailable(
+                "the supplemental metadata changes the original Current snapshot or schema",
+            ));
+        }
+
+        // Only the additional metadata survives this load. Keep the
+        // original renewal provenance even if the response vends access.
+        Ok(access
+            .clone()
+            .with_complete_metadata(Arc::new(loaded.metadata().clone())))
     }
 }
 
