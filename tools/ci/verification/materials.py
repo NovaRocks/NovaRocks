@@ -307,8 +307,13 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
             if selection.get(field):
                 errors.append("unresolved SQL selection {}: {}".format(field, selection[field]))
     observations = []
-    scratch_cleanup = next((value.get("scratch_cleanup", {}).get("status") for value in reversed(records)
-                            if value.get("kind") == "end"), None)
+    run_end = records[-1] if records and records[-1].get("kind") == "end" else {}
+    scratch_cleanup = run_end.get("scratch_cleanup", {}).get("status")
+    functional_side = invocation is not None and invocation.get("kind") == "functional-sql"
+    if functional_side:
+        code = invocation.get("exit", {}).get("code")
+        exited = type(code) is int and "ended_at" in invocation
+        scratch_settled = exited and scratch_cleanup in {"ok", "not_needed"}
     for selection, suite in ((selection, suite) for selection in selections
                              for suite in selection.get("suites", [])):
         if (not isinstance(suite, dict) or not isinstance(suite.get("suite"), str)
@@ -320,6 +325,8 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
         name = suite["suite"]
         batch_records = [value for value in records if value.get("batch") == selection.get("batch")]
         cleanup = "violation" if scratch_cleanup == "failed" else sql_cleanup(batch_records)
+        if functional_side and not scratch_settled and cleanup != "violation":
+            cleanup = "unknown"
         if invocation is not None and invocation.get("materials", {}).get("external_fixture"):
             external = invocation.get("cleanup", {}).get("summary", "unknown")
             if external == "violation":
@@ -363,7 +370,9 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                     {"oracle": value.get("oracle"), "reason": value.get("reason"), "raw": value,
                      "inputs_observed": stable, "native_lifecycle": lifecycle}))
     if not selections and invocation is not None:
-        cleanup = sql_cleanup(records)
+        cleanup = "violation" if scratch_cleanup == "failed" else sql_cleanup(records)
+        if functional_side and not scratch_settled and cleanup != "violation":
+            cleanup = "unknown"
         for native in invocation.get("units", []):
             unit = UnitKey.parse(native)
             observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
@@ -372,21 +381,20 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                 {"reason": "selection was not reached", "raw": records}))
     # Fixture startup may fail before selection. The caller's saved selection
     # still defines required units; no phantom execution is invented here.
-    if invocation is not None and invocation.get("kind") == "functional-sql":
-        end = records[-1] if records and records[-1].get("kind") == "end" else {}
-        code = invocation.get("exit", {}).get("code")
+    if functional_side:
         expected = {UnitKey.parse(unit) for unit in invocation.get("units", [])}
         if any(obs.unit not in expected for obs in observations):
             errors.append("SQL results contain a member outside the frozen invocation")
-        complete = bool(end and end.get("completed") is True
-                        and type(code) is int and end.get("exit_code") == code and not errors)
+        complete = bool(run_end.get("completed") is True and exited
+                        and run_end.get("exit_code") == code and not errors)
         if complete and code == 0 and not _sql_functional_batches(run, records, invocation):
             errors.append("completed SQL invocation does not match the frozen native batches")
         for obs in observations:
             if obs.scope == "functional:sql":
                 obs.lifecycle = invocation["invocation_id"]
             obs.detail.update(invocation=invocation, side_terminal=complete,
-                              side_passed=complete and code == 0 and not errors,
+                              side_passed=complete and code == 0 and scratch_settled and not errors,
+                              invocation_exited=exited, scratch_cleanup=scratch_cleanup,
                               budget={"request": run.get("fixture_budget_request"),
                                       "effective": run.get("fixture_run")})
         seen = {obs.unit for obs in observations}
@@ -648,6 +656,10 @@ def read_functional_system(path, invocation, declarations):
             cleanup = "ok"
         elif invocation.get("execution", {}).get("started") is False:
             cleanup = "ok"
+        details["member_cleanup"] = cleanup
+        if (cleanup != "violation" and invocation.get("execution", {}).get("started") is not False
+                and (not witnessed_exit or process_cleanup not in {"ok", "owner_lost_reaped"})):
+            cleanup = "unknown"
         details.update(invocation=dict(invocation, materials=material), evidence=evidence)
         observations.append(Observation(
             unit, _scope_for(unit, declarations), attempt_id, invocation_id, run_id,

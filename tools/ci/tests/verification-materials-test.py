@@ -25,6 +25,7 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification.compose import compose
+from verification import run
 from verification.materials import (MaterialError, read_json, read_rust, read_sql,
                                     read_invocation, sql_obligation,
                                     system_cleanup, sql_cleanup, read_monitor_cleanup)
@@ -88,10 +89,11 @@ class Materials(unittest.TestCase):
         batch = {'profile': 'fault-scenario', 'fixture': 'shared-rest', 'members': members}
         rows[0]['selection'] = {'batches': [batch]}
         rows.insert(1, {'kind': 'batch_start', 'planned': batch})
+        rows[-1]['scratch_cleanup'] = {'status': 'ok'}
         invocation = {**identity, 'kind': 'functional-sql', 'units': members,
                       'batch_requirements': [{'suite': 's', 'cases': ['a', 'b'],
                                               'profile': 'fault-scenario', 'fixture': 'shared-rest'}],
-                      'exit': {'code': 0}}
+                      'exit': {'code': 0}, 'ended_at': 'now'}
         scope = Scope('functional:sql', tuple(members))
 
         def inspect():
@@ -107,8 +109,14 @@ class Materials(unittest.TestCase):
         self.assertEqual([obs.result for obs in observations], ['pass', 'pass'])
         self.assertFalse(result['layer_ok'])
         self.assertIn('frozen native batches', errors[0])
+        rows[1]['planned'] = batch
         rows.pop()
-        _, result, _ = inspect()
+        observations, result, _ = inspect()
+        self.assertEqual([obs.result for obs in observations], ['pass', 'pass'])
+        self.assertEqual([obs.cleanup for obs in observations], ['unknown', 'unknown'])
+        self.assertTrue(result['scopes'][0]['cleanup_obligations'])
+        self.assertEqual(run.pending_scopes(result), set())
+        self.assertFalse(run._producer_cleanup_checks(observations[0], self.root, None, {})[0]['ok'])
         self.assertFalse(result['layer_ok'])
 
     def test_sql_pure_expected_error_and_explain_oracles_satisfy(self):
@@ -410,7 +418,7 @@ class Materials(unittest.TestCase):
         return path, Scope('functional:system', tuple(row['id'] for row in rows))
 
     def test_system_boundary_exit_keeps_terminal_member_and_clean_unstarted_tail(self):
-        path, scope = self.functional_system()
+        path, scope = self.functional_system(process_closed=True)
         observations, errors = read_invocation(path, 'now', [scope])
         self.assertEqual(errors, [])
         self.assertEqual([obs.result for obs in observations], ['pass', 'not_run'])
@@ -420,7 +428,8 @@ class Materials(unittest.TestCase):
     def test_system_hard_interruption_requires_the_original_owner_scope_to_close(self):
         path, scope = self.functional_system(second_state='started')
         observations, _ = read_invocation(path, 'now', [scope])
-        self.assertEqual([obs.cleanup for obs in observations], ['ok', 'unknown'])
+        self.assertEqual([obs.cleanup for obs in observations], ['unknown', 'unknown'])
+        self.assertEqual([obs.detail['member_cleanup'] for obs in observations], ['ok', 'unknown'])
         path, scope = self.functional_system(second_state='started', process_closed=True)
         observations, _ = read_invocation(path, 'now', [scope])
         self.assertEqual([obs.cleanup for obs in observations], ['ok', 'ok'])

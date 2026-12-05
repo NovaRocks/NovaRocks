@@ -744,6 +744,11 @@ def _producer_cleanup_checks(observation, attempt, run_command, cache):
                 result.extend(registration(ref))
         return result
     if observation.unit.kind=='system-scenario':
+        if invocation.get('kind') == 'functional-system' and (
+                observation.detail.get('invocation_exited') is not True
+                or observation.detail.get('process_cleanup') not in {'ok', 'owner_lost_reaped'}):
+            return [{'ref': observation.ref, 'ok': False,
+                     'reason': 'the original System process owner must close its managed process registry'}]
         ref=materials.get('teardown')
         if not ref:
             return [{'ref':observation.ref,'ok':False,'reason':'System teardown reference is missing'}]
@@ -775,6 +780,11 @@ def _producer_cleanup_checks(observation, attempt, run_command, cache):
             checks.append({'ref':str(path),'ok':False,'error':str(error)})
         return checks
     if observation.unit.kind=='sql-case':
+        if invocation.get('kind') == 'functional-sql' and (
+                observation.detail.get('invocation_exited') is not True
+                or observation.detail.get('scratch_cleanup') not in {'ok', 'not_needed'}):
+            return [{'ref': observation.ref, 'ok': False,
+                     'reason': 'the original SQL process exit and run scratch cleanup are required'}]
         path=Path(observation.ref.split('#',1)[0])
         try:
             raw=path.read_bytes()
