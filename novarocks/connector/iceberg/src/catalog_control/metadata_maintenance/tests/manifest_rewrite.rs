@@ -132,7 +132,7 @@ fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
                 );
             }
             foreign_properties(
-                executor.clone(),
+                adapter.runtime.resources().catalog_runtime().clone(),
                 competing_adapter(&adapter),
                 table.identifier().clone(),
                 properties,
