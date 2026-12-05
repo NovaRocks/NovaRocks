@@ -822,12 +822,14 @@ fn multipart_insert(
     use parquet::file::reader::{FileReader, SerializedFileReader};
     use parquet::record::RowAccessor;
 
-    // Two SHA-512 columns resist Parquet compression and cross S3's 5 MiB
-    // part size even when the three BEs each receive an equal share.
+    // Incompressible rows exceed the S3 part size even when spread across
+    // three BEs. Small row groups make Parquet flush multiple buffers so the
+    // SDK exercises multipart instead of closing after one large write.
     const ROWS: i64 = 196_608;
     let table = format!("{CATALOG}.managed_objects.multipart");
     sql.execute(format!(
-        "CREATE TABLE {table} (id BIGINT, first_payload VARBINARY, second_payload VARBINARY)"
+        "CREATE TABLE {table} (id BIGINT, first_payload VARBINARY, second_payload VARBINARY) \
+         WITH (parquet_writer_row_group_size = '1MB')"
     ))?;
     sql::expect_update_count(
         &sql.execute(format!(
@@ -852,10 +854,13 @@ fn multipart_insert(
          sha512(to_utf8('second-' || CAST(n AS VARCHAR))) FROM TABLE(sequence(1, {ROWS})) AS input(n)"
     ))?, ROWS as u64)?;
     let trace = fixture.proxy.events();
-    let original = trace[start..]
+    let writes = &trace[start..];
+    let original = writes
         .iter()
         .find(|event| event.operation == S3Operation::Complete && event.downstream_response_dropped)
-        .context("managed INSERT did not trigger the armed multipart Complete fault")?;
+        .with_context(|| {
+            format!("managed INSERT did not trigger the armed multipart Complete fault: {writes:?}")
+        })?;
     let location = object_uri(&original.object_path);
     let events = trace[start..]
         .iter()
