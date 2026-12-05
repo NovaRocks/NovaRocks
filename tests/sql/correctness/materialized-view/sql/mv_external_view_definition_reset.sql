@@ -18,7 +18,7 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- Only a REST commit changes V. Before refresh, SQL runs the new definition.
--- Refresh uses the same binding and layout to replace the result in one publication.
+-- Refresh rebinds the changed definition on the same storage layout and publishes one full result.
 
 -- query 1
 -- @skip_result_check=true
@@ -109,7 +109,13 @@ root = "novarocks.doc.v2.root.novarocks.mv"
 reset = "novarocks.doc.v2.record.novarocks.mv~storage-reset"
 publication = "novarocks.doc.v2.record.novarocks.mv~publication"
 standard = "refresh-state"
-assert current["properties"][root] == prior["properties"][root]
+old_root, new_root = prior["properties"][root], current["properties"][root]
+assert old_root != new_root
+assert all(current[key] == prior[key] for key in ("current-schema-id", "default-spec-id", "default-sort-order-id"))
+assert current["schemas"] == prior["schemas"]
+for binding in (old_root, new_root):
+    envelope = json.loads(current["properties"]["novarocks.doc.v2.rev." + binding])
+    assert envelope["id"] == binding and envelope["name"] == "binding"
 history = {item["snapshot-id"]: item for item in current["snapshots"]}
 retained = {item["snapshot-id"]: item for item in prior["snapshots"]}
 assert all(history[snapshot_id] == item for snapshot_id, item in retained.items())
@@ -121,7 +127,10 @@ assert delete["summary"]["operation"] == "delete"
 assert append["summary"]["operation"] == "append"
 assert all(key not in delete["summary"] for key in (reset, publication, standard))
 assert reset not in append["summary"] and publication in append["summary"]
-old = json.loads(retained[prior["current-snapshot-id"]]["summary"][standard])
+original_summary = retained[prior["current-snapshot-id"]]["summary"]
+assert original_summary[publication].split(".")[1] == old_root
+assert append["summary"][publication].split(".")[1] == new_root
+old = json.loads(original_summary[standard])
 new = json.loads(append["summary"][standard])
 assert new["view-version-id"] == original["version"]["version-id"]
 assert old["view-version-id"] != new["view-version-id"]

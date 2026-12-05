@@ -336,9 +336,44 @@ impl SourceFixture {
         &self,
         requested: &ConnectorViewIdentity,
     ) -> Option<ConnectorCurrentView> {
-        let public =
-            fixture_public_view(&self.current.view.table, self.projection.facts.definition());
-        (&public.identity == requested).then_some(public)
+        use crate::mv::domain::rewrite::context::arrow_type_from_provider_type;
+        use novarocks_type_contract::FunctionValueType;
+
+        let facts = &self.projection.facts;
+        let mut public = fixture_public_view(&self.current.view.table, facts.definition());
+        if &public.identity != requested {
+            return None;
+        }
+        let target_fields = self.target_fields();
+        let columns = facts
+            .binding()
+            .outputs
+            .iter()
+            .map(|output| {
+                let mapping = facts
+                    .versions()
+                    .mapping_document
+                    .columns
+                    .iter()
+                    .find(|mapping| mapping.output_ordinal == output.ordinal)
+                    .expect("fixture output has a storage mapping");
+                let (_, field) = target_fields
+                    .iter()
+                    .find(|(_, field)| {
+                        field.provider_field_id().as_ref() == mapping.storage_field_id.as_bytes()
+                    })
+                    .expect("fixture mapping names a declared storage field");
+                ConnectorViewColumn {
+                    name: output.name.clone().into(),
+                    value_type: FunctionValueType::new(
+                        arrow_type_from_provider_type(field.source_type()).unwrap(),
+                        field.nullable(),
+                    ),
+                }
+            })
+            .collect::<Vec<_>>();
+        public.metadata.as_mut().unwrap().definition.columns = columns.into();
+        Some(public)
     }
 
     fn object(&self) -> ConnectorTableObjectId {
@@ -1625,6 +1660,11 @@ async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_sto
         .await
         .unwrap()
         .unwrap();
+    let [column] = view.definition.columns.as_ref() else {
+        panic!("the fixture's public view must retain the single mapped output");
+    };
+    assert_eq!(column.name.as_ref(), "amount");
+    assert_eq!(column.value_type.data_type(), &DataType::Float64);
     let public = view.current.as_ref().unwrap();
     let head = observe_mv_storage_candidate_in_query(&view, None, &bindings, context.clone())
         .await

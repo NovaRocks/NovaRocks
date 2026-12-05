@@ -62,16 +62,21 @@ impl RefreshState {
         let Some(raw) = summary.get(REFRESH_STATE) else {
             return Ok(None);
         };
-        let value = serde_json::from_str::<Self>(
+        Self::from_summary_text(
             raw.as_str()
                 .context("Iceberg refresh-state is not summary text")?,
         )
-        .context("invalid Iceberg refresh-state JSON")?;
+        .map(Some)
+    }
+
+    pub(crate) fn from_summary_text(raw: &str) -> Result<Self> {
+        let value =
+            serde_json::from_str::<Self>(raw).context("invalid Iceberg refresh-state JSON")?;
         ensure!(
             value.view_version_id > 0,
             "refresh-state has invalid V version"
         );
-        Ok(Some(value))
+        Ok(value)
     }
 
     pub fn table_snapshot(
@@ -106,6 +111,14 @@ impl RefreshState {
         );
         Ok(snapshot)
     }
+}
+
+/// Hash the ordered source facts without recording their values in proxy logs.
+pub fn ordered_source_states_sha256(sources: &[SourceState]) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(sources)?)
+    ))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -582,7 +582,10 @@ mod pure_document_fixture_tests {
         f.binding.occurrences.iter().for_each(|occurrence| {
             let raw = super::super::exact_revision::restore_persisted_object(&occurrence.object_id)
                 .unwrap();
-            assert_eq!(raw.as_bytes().as_ref(), &[11]);
+            assert_eq!(
+                raw.as_bytes().as_ref(),
+                b"0b0b0b0b-0b0b-0b0b-0b0b-0b0b0b0b0b0b",
+            );
             let exact = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
                 ConnectorProviderId::parse("iceberg").unwrap(),
                 &raw,

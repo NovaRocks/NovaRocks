@@ -148,7 +148,12 @@ pub(super) fn verify(
         .aggregate_publication
         .as_ref()
         .context("A has no original private publication")?;
-    ensure!(a_p.state_snapshot == t6 && a_p.ordered_inputs_sha256 == endpoint_digest(a_to));
+    let computation = state_evidence(&leading, t6, &bound)?;
+    ensure!(
+        a_p.state_snapshot == t6
+            && a_p.view_version_id == computation.view_version_id
+            && a_p.ordered_inputs_sha256 == endpoint_digest(a_to, [left_uuid, right_uuid])?
+    );
 
     peer.execute(format!("INSERT INTO {right} VALUES (2)"))?;
     let r1 = window_snapshot(&load_metadata(context, rest, "ns", RIGHT)?)?;
@@ -168,11 +173,24 @@ pub(super) fn verify(
     ensure!(count_commits(&c_trace, &state, RetainedMvCommit::AggregateState) == 0);
     ensure!(load_metadata(context, rest, "ns", &state)? == leading);
     let (c_req_id, c_commit) = one_commit(&c_trace, &storage, RetainedMvCommit::Publication)?;
+    let c_p = c_commit
+        .aggregate_publication
+        .as_ref()
+        .context("C has no original private publication")?;
+    let c_summary = summary(&c_result, c_s)?;
+    let c_frame = c_summary[RECORD].as_str().context("C's S has no P")?;
+    let c_published = record(c_frame)?;
+    let c_refresh = RefreshState::from_summary(c_summary)?.context("C's S has no refresh-state")?;
+    let c_expected = endpoint_digest(c_to, [left_uuid, right_uuid])?;
     ensure!(
         response(&c_trace, c_req_id)? == 200
-            && c_commit.aggregate_publication.as_ref().is_some_and(
-                |p| p.state_snapshot == t5 && p.ordered_inputs_sha256 == endpoint_digest(c_to)
-            )
+            && c_p.state_snapshot == t5
+            && c_p.view_version_id == c_refresh.view_version_id
+            && c_p.refresh_start_timestamp_ms == c_refresh.refresh_start_timestamp_ms
+            && c_p.publication_id == compact_publication(&c_published.payload, true)?.id
+            && c_commit.snapshot_record_sha256.get(RECORD) == Some(&hex_digest(c_frame))
+            && c_p.ordered_inputs_sha256 == c_expected
+            && ordered_source_states_sha256(&c_refresh.source_states)? == c_expected
     );
     let current = SourcePair {
         left: l1,
@@ -373,7 +391,6 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
     id: i64,
 ) -> Result<(i64, SourcePair, [BoundOccurrence; 2])> {
     use crate::scenarios::mv_uea7_documents::wire::{Version, iceberg_object_fact_value};
-    use novarocks_cluster_harness::mv_snapshot_oracle::{RefreshState, compact_publication};
 
     let summary = summary(metadata, id)?;
     let p = record(summary[RECORD].as_str().context("missing P")?)?;
@@ -512,11 +529,18 @@ fn field(fields: &[(u64, Vec<u8>)], tag: u64) -> Result<&[u8]> {
         .with_context(|| format!("missing required aggregate document field {tag}"))
 }
 
-fn endpoint_digest(pair: SourcePair) -> String {
-    let mut bytes = vec![0, 2];
-    for id in [pair.left, pair.right] {
-        bytes.extend_from_slice(&[0, 9, 1]);
-        bytes.extend_from_slice(&id.to_be_bytes());
-    }
-    format!("{:x}", Sha256::digest(bytes))
+fn endpoint_digest(pair: SourcePair, [left_uuid, right_uuid]: [&str; 2]) -> Result<String> {
+    let sources = [
+        (LEFT, left_uuid, pair.left),
+        (RIGHT, right_uuid, pair.right),
+    ]
+    .map(|(name, uuid, snapshot)| SourceState::Table {
+        catalog: CATALOG.into(),
+        namespace: vec!["ns".into()],
+        name: name.into(),
+        uuid: uuid.into(),
+        snapshot_id: Some(snapshot),
+        reference: Some("main".into()),
+    });
+    ordered_source_states_sha256(&sources)
 }

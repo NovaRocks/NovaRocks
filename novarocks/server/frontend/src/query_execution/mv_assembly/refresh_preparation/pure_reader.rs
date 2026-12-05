@@ -2348,9 +2348,13 @@ async fn prepare_frontend_incremental_write(
                     planning,
                     connector_context.clone(),
                 )?;
-                match planning
-                    .derive_document_storage_lease()?
-                    .prepare_mv_partition_removal(target_binding.metadata(), &proof.target, context)
+                match io
+                    .prepare_partition_removal(
+                        planning.derive_document_storage_lease()?,
+                        target_binding.metadata(),
+                        &proof.target,
+                        context,
+                    )
                     .await
                 {
                     Ok(removal) => Some((removal, proof.reads.clone())),
