@@ -61,6 +61,7 @@ pub enum MarkerFamily {
     Process,
     MaterializedView,
     Fixture,
+    Storage,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,6 +101,7 @@ use ObservationAction::{
 };
 
 marker_registry! {
+    NATIVE_OSS_RESPONSE => ("NOVAROCKS_NATIVE_OSS_RESPONSE", Storage, Unconditional, ["host", "method", "signing", "conditional_create", "status", "request_id"]),
     BACKEND_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_BACKEND_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
     MANAGEMENT_HTTP_WRITE_EXPIRED => ("NOVAROCKS_MANAGEMENT_HTTP_WRITE_EXPIRED", Process, Unconditional, ["peer_port", "pid"]),
     ROLE_LIFECYCLE_HELD => ("NOVAROCKS_ROLE_LIFECYCLE_HELD", Process, FaultInjection, ["pid", "point"]),

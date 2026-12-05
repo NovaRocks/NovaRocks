@@ -510,6 +510,26 @@ impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
                 replay.extensions_mut().insert(context);
             }
             let response = self.inner.fetch(request).await?;
+            if matches!(self.signer.protocol, ProtocolSigner::Oss { .. }) {
+                tracing::trace!(
+                    marker = novarocks_failpoint::observation_marker::NATIVE_OSS_RESPONSE,
+                    host = selected.actual().host_str().unwrap_or_default(),
+                    method = %replay.method(),
+                    signing = replay.headers().get(header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.split_ascii_whitespace().next())
+                        .filter(|scheme| *scheme == "OSS4-HMAC-SHA256")
+                        .unwrap_or("unknown"),
+                    conditional_create = replay.headers().get("x-oss-forbid-overwrite")
+                        .is_some_and(|value| value == "true"),
+                    status = response.status().as_u16(),
+                    request_id = response.headers().get("x-oss-request-id")
+                        .and_then(|value| value.to_str().ok())
+                        .filter(|id| id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                        .unwrap_or_default(),
+                    "Native OSS response"
+                );
+            }
             let response = retain_response_phase(response, permit);
             if !matches!(
                 response.status(),
