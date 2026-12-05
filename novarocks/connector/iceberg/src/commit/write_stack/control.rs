@@ -2413,7 +2413,6 @@ impl IcebergWriteSessionControl {
                 self.runtime.novarocks_catalog().as_ref(),
                 namespace,
                 table_name,
-                &request.context,
             )?;
         }
         if let ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. } =

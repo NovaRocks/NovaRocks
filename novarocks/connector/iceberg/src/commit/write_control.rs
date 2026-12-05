@@ -153,7 +153,6 @@ impl ConnectorWriteControl for IcebergWriteControl {
                 catalog,
                 &table.namespace,
                 &table.table,
-                request.context(),
             )?;
         }
         let table_info = table.table_info.ok_or_else(|| {
