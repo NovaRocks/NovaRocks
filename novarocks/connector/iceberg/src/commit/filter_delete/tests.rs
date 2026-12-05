@@ -809,19 +809,15 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
         ],
     );
     engine.stage(&FullRefreshAppendFixture(None)).await.unwrap();
-    assert_summary(
-        engine.metadata(),
-        &[
-            (
-                "refresh-state",
-                r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#,
-            ),
-            (
-                "novarocks.doc.v2.record.novarocks.mv~publication",
-                "exact-publication-frame",
-            ),
-        ],
-        &[],
+    let summary = engine.metadata().current_snapshot().unwrap().summary();
+    assert_eq!(summary.operation, Operation::Append);
+    assert_eq!(
+        summary.additional_properties["refresh-state"],
+        r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#,
+    );
+    assert_eq!(
+        summary.additional_properties["novarocks.doc.v2.record.novarocks.mv~publication"],
+        "exact-publication-frame",
     );
     let metadata = engine.metadata().clone();
     assert_eq!(

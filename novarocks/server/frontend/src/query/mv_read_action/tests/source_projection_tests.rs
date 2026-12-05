@@ -762,6 +762,27 @@ impl ConnectorMetadata for SourceFixture {
     ) -> CompileResult<ConnectorTableMetadata> {
         panic!("no synchronous catalog fallback")
     }
+    fn observed_read_references(
+        &self,
+        original: &ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<(ConnectorReadReferenceFacts, bool), ConnectorError> {
+        assert_eq!(original.identity, self.current.view.table);
+        assert_eq!(original.table.payload().as_ref(), b"original-target-11");
+        let snapshot = self.current.view.current_snapshot.unwrap();
+        let facts = ConnectorReadReferenceFacts::try_new(
+            vec![snapshot],
+            vec![],
+            vec![ConnectorReadNamedReference {
+                name: "main".into(),
+                kind: ConnectorReadReferenceKind::Branch,
+                snapshot_id: snapshot,
+            }],
+            Some(snapshot),
+            context,
+        )?;
+        Ok((facts, true))
+    }
     fn exact_semantic_revision(
         &self,
         table: &novarocks_spi::connector::ConnectorTableHandle,
@@ -1466,6 +1487,21 @@ impl ConnectorDocumentStorageObservation for SourceFixture {
         assert_eq!(table.identity, request.target);
         assert_eq!(table.table.payload().as_ref(), b"original-target-11");
         Ok(self.current.view.clone())
+    }
+    fn project_keyed_snapshot(
+        &self,
+        table: &ConnectorTableMetadata,
+        snapshot_id: i64,
+        include_private_records: bool,
+        _: &ConnectorRequestContext,
+    ) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError> {
+        assert_eq!(table.identity, self.current.view.table);
+        assert_eq!(table.table.payload().as_ref(), b"original-target-11");
+        assert!(include_private_records);
+        Ok(crate::mv::domain::test_admission::fixture_head_snapshot(
+            &self.current.view,
+            snapshot_id,
+        ))
     }
     fn observe_full_keyed_documents(
         &self,

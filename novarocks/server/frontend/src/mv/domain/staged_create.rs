@@ -366,6 +366,34 @@ fn validate_current_capture_target(
     Ok(())
 }
 
+/// Compare object evidence before asking the Provider for any ancestors.
+fn current_for_captured_view(
+    lease: &ConnectorControlPlanningPin,
+    binding: &novarocks_spi::connector::ConnectorTableObjectBinding,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
+    context: ConnectorRequestContext,
+) -> Result<
+    Option<novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments>,
+    novarocks_mv::readiness::MvProjectionError,
+> {
+    use crate::mv::domain::lake_rebuild::{current_from_storage_documents, named_document_view};
+    let Some(view) = named_document_view(lease, &binding.metadata, context.clone())? else {
+        return Ok(None);
+    };
+    if view.object_id != binding.object_id {
+        return Err(current_projection_conflict(
+            "MV Current differs from its captured object",
+        ));
+    }
+    Ok(Some(current_from_storage_documents(
+        lease,
+        &binding.metadata,
+        view,
+        public,
+        context,
+    )?))
+}
+
 fn validate_current_publication_carrier(
     published: Option<PublishedOutput>,
     observed: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
@@ -506,21 +534,8 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
             .map_err(current_metadata_cpu::CaptureFailure::into_projection)?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
         let observed = if let Some(public) = self.public {
-            let view = crate::mv::domain::lake_rebuild::named_document_view(
-                &lease,
-                &binding.metadata,
-                request.context().clone(),
-            )
-            .map_err(MvProjectionError::from)?
-            .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
-            crate::mv::domain::lake_rebuild::current_from_storage_documents(
-                &lease,
-                &binding.metadata,
-                view,
-                public,
-                request.context().clone(),
-            )
-            .map_err(MvProjectionError::from)?
+            current_for_captured_view(&lease, &binding, public, request.context().clone())?
+                .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?
         } else {
             #[cfg(test)]
             let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
@@ -532,13 +547,15 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
             #[cfg(not(test))]
             return Err(conflict("MV Current lacks its observed public view".into()));
             #[cfg(test)]
-            observed
+            {
+                if observed.view.object_id != binding.object_id {
+                    return Err(conflict(
+                        "MV Current differs from its captured object".into(),
+                    ));
+                }
+                observed
+            }
         };
-        if observed.view.object_id != binding.object_id {
-            return Err(conflict(
-                "MV Current differs from its captured object".into(),
-            ));
-        }
         validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
         self.convergence
             .verify_marker(&observed)
@@ -603,18 +620,15 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource for ManagedTargetCu
             )
             .map_err(|e| conflict(e.to_string()))?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
-        let observed = super::lake_rebuild::current_for_observed_storage(
-            &lease,
-            &binding.metadata,
-            self.public,
-            request.context().clone(),
-        )
-        .map_err(MvProjectionError::from)?;
-        if observed.view.object_id != binding.object_id {
-            return Err(conflict(
-                "MV Current differs from its captured object".into(),
-            ));
-        }
+        let observed =
+            current_for_captured_view(&lease, &binding, self.public, request.context().clone())?
+                .ok_or_else(|| {
+                    MvProjectionError::from(
+                        novarocks_mv::persistence::documents::MvDocumentError::Contract(
+                            "Materialized view storage has no managed binding".into(),
+                        ),
+                    )
+                })?;
         validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
         self.convergence
             .verify_marker(&observed)

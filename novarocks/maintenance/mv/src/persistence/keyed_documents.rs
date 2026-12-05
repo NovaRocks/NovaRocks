@@ -1127,6 +1127,13 @@ impl MvHistoricalPublication {
             } => Some((publication, evidence)),
             _ => None,
         });
+        let Some(current_view) = current
+            .public_view
+            .as_ref()
+            .filter(|view| view.version.uuid == evidence.view_uuid)
+        else {
+            return contract("MV strict recovery has a foreign public view");
+        };
         let applicable = match current.applicable_publication() {
             ApplicablePublication::Bound(id) => id == publication,
             ApplicablePublication::Unattributed => true,
@@ -1148,10 +1155,6 @@ impl MvHistoricalPublication {
                 .refresh_state
                 .as_ref()
                 .is_none_or(|state| state.view_version_id != evidence.view_version_id)
-            || current.public_view.as_ref().is_none_or(|view| {
-                view.version.uuid != evidence.view_uuid
-                    || view.version.version_id != evidence.view_version_id
-            })
             || self.publication.publication_id != *publication
             || self.versions != current.versions
             || revision(self.versions.mapping.identity()) != evidence.mapping_revision
@@ -1161,6 +1164,11 @@ impl MvHistoricalPublication {
             || current.versions.binding_document.aggregate_state.is_some()
         {
             return contract("MV strict recovery has a foreign Current, baseline or Pending");
+        }
+        if current_view.version.version_id != evidence.view_version_id {
+            return contract(
+                "MV strict recovery cannot replay the original view version and requires an explicit rebuild",
+            );
         }
         Ok(MvStrictRecoveryPublication {
             current_source: current.accelerator_source_revision(),
@@ -2255,6 +2263,16 @@ pub(crate) mod tests {
             .for_strict_recovery(&observed, &publication.publication_id, &evidence)
             .unwrap();
         assert_eq!(recovery.baseline_publication(), publication);
+        let mut newer_view = observed.clone();
+        newer_view.public_view.as_mut().unwrap().version.version_id += 1;
+        let error = baseline
+            .for_strict_recovery(&newer_view, &publication.publication_id, &evidence)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "cannot replay the original view version and requires an explicit rebuild"
+            )
+        );
         let projection = MvKeyedDocumentProjection::try_from_current(observed.clone()).unwrap();
         assert!(projection.publication().is_none());
         assert_eq!(

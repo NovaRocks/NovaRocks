@@ -341,7 +341,7 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         &seed_intent,
         77,
         Operation::Append,
-        sources.clone(),
+        sources,
         seed_summary,
         false,
     )
@@ -350,13 +350,20 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     seed.stage_change(change).unwrap();
     let pre_replace_version =
         observation::committed_version_from_metadata(seed.metadata(), Some(base_location)).unwrap();
+    let committed_manifests = crate::manifest::load_manifest_list(
+        seed.metadata().current_snapshot().unwrap(),
+        &artifacts.io,
+        seed.metadata(),
+    )
+    .await
+    .unwrap();
     let annotation = keys::record_key("novarocks.test", "annotation");
     let external_replacement = crate::commit::overwrite::prepare_snapshot_change(
         &seed.view(),
         &seed_intent,
         78,
         Operation::Replace,
-        sources,
+        committed_manifests.entries().to_vec(),
         HashMap::from([(annotation.clone(), expected_records[&annotation].clone())]),
         false,
     )

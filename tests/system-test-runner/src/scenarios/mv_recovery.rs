@@ -1702,6 +1702,7 @@ fn replay_replaced_aggregate_after_state_commit(
         "start the successor after the V2 private state commit",
     )?;
     *conn = connect(context)?;
+    select_catalog_and_database(context, conn, catalog)?;
     let terminal = conn.execute(format!("REFRESH MATERIALIZED VIEW {catalog}.ns.{name}"))?;
     let published = load_metadata(context, rest, "ns", storage)?;
     let new_summary = private_aggregate::summary(&published, window_snapshot(&published)?)?;

@@ -208,6 +208,9 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 out="$workspace/logs/sql-mv-content-interop/${uuid0}"
 mkdir -p "$out"
 storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'pending_versioned_mv' --name)"
+curl --silent --show-error --fail \
+  '${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/tables/recovery_source' \
+  > "$out/versioned-source-from.json"
 scala="$out/rewrite-versioned-baseline.scala"
 cat "$workspace/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$scala"
 cat >> "$scala" <<SPARK_SCALA
@@ -257,9 +260,13 @@ table="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_r
 view='${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/views/pending_versioned_mv'
 curl --silent --show-error --fail "$table" > "$out/versioned-s-pending.json"
 curl --silent --show-error --fail "$view" > "$out/versioned-v-original.json"
-python3 - "$out/versioned-s-pending.json" "$out/versioned-v-original.json" <<'PY'
+curl --silent --show-error --fail \
+  '${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/tables/recovery_source' \
+  > "$out/versioned-source-to.json"
+python3 - "$out" <<'PY'
 import base64
 import json
+import pathlib
 import sys
 import uuid
 
@@ -297,8 +304,23 @@ def protobuf_fields(data):
 def signed(value):
     return (value >> 1) ^ -(value & 1)
 
-storage = json.load(open(sys.argv[1], encoding="utf-8"))["metadata"]
-view = json.load(open(sys.argv[2], encoding="utf-8"))["metadata"]
+def iceberg_snapshot_fact(snapshot_id):
+    provider, fact_format = b"iceberg", b"connector-snapshot-id"
+    value = b"\x01" + snapshot_id.to_bytes(8, "big", signed=True)
+    return (b"NRMVFCT1" + len(provider).to_bytes(2, "big") + provider
+            + len(fact_format).to_bytes(2, "big") + fact_format
+            + b"\x00\x01" + len(value).to_bytes(2, "big") + value)
+
+
+out = pathlib.Path(sys.argv[1])
+
+
+def metadata(name):
+    return json.loads((out / f"versioned-{name}.json").read_text(encoding="utf-8"))["metadata"]
+
+
+storage, view = metadata("s-pending"), metadata("v-original")
+source_from, source_to = metadata("source-from"), metadata("source-to")
 snapshots = {item["snapshot-id"]: item for item in storage["snapshots"]}
 replacement = snapshots[storage["current-snapshot-id"]]
 assert replacement["summary"]["operation"] == "replace"
@@ -306,6 +328,9 @@ carrier = snapshots[replacement["parent-snapshot-id"]]
 assert "novarocks.doc.v2.record.novarocks.mv~publication" in carrier["summary"]
 refresh_state = json.loads(carrier["summary"]["refresh-state"])
 assert refresh_state["view-version-id"] == view["current-version-id"]
+assert len(refresh_state["source-states"]) == 1
+assert refresh_state["source-states"][0]["uuid"] == source_from["table-uuid"]
+assert refresh_state["source-states"][0]["snapshot-id"] == source_from["current-snapshot-id"]
 pending = [json.loads(value) for name, value in storage["properties"].items()
            if name.startswith("novarocks.doc.v2.mark.novarocks.mv~pending~")]
 assert len(pending) == 1 and pending[0]["format"]["version"] == 2, pending
@@ -322,7 +347,11 @@ assert list(map(signed, evidence[11])) == [view["current-version-id"]]
 assert evidence[12][0] >= refresh_state["refresh-start-timestamp-ms"]
 assert len(evidence[3]) == 1
 window = protobuf_fields(evidence[3][0])
-assert len(window[2][0]) == len(window[3][0]) == 32 and window[2] != window[3]
+assert window[1] == [0]
+assert source_from["table-uuid"] == source_to["table-uuid"]
+assert source_from["current-snapshot-id"] != source_to["current-snapshot-id"]
+assert window[2] == [iceberg_snapshot_fact(source_from["current-snapshot-id"])]
+assert window[3] == [iceberg_snapshot_fact(source_to["current-snapshot-id"])]
 print("PENDING_VERSIONED_BASELINE_CAPTURED")
 PY
 
@@ -358,7 +387,7 @@ PY
 
 -- query 24
 -- @retry_count=1
--- @expect_error=MV strict recovery has a foreign Current, baseline or Pending
+-- @expect_error=MV strict recovery cannot replay the original view version and requires an explicit rebuild
 REFRESH MATERIALIZED VIEW ice_rest_mv.${case_db}.pending_versioned_mv;
 
 -- query 25
@@ -391,6 +420,65 @@ ALTER MATERIALIZED VIEW ice_rest_mv.${case_db}.pending_versioned_mv EXECUTE rebu
 SELECT k FROM ice_rest_mv.${case_db}.pending_versioned_mv ORDER BY k;
 
 -- query 28
+-- @skip_result_check=true
+-- @result_contains=SPARK_PENDING_VERSIONED_REBUILT_OK
+shell: set -eu
+workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+out="$workspace/logs/sql-mv-content-interop/${uuid0}"
+storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'pending_versioned_mv' --name)"
+curl --silent --show-error --fail '${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/views/pending_versioned_mv' \
+  > "$out/versioned-v-rebuilt.json"
+curl --silent --show-error --fail "${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/tables/$storage" \
+  > "$out/versioned-s-rebuilt.json"
+python3 - "$out" <<'PY'
+import json
+import pathlib
+import sys
+
+out = pathlib.Path(sys.argv[1])
+
+
+def metadata(name):
+    return json.loads((out / f"versioned-{name}.json").read_text(encoding="utf-8"))["metadata"]
+
+
+cold_storage = metadata("s-cold")
+storage = metadata("s-rebuilt")
+view = metadata("v-rebuilt")
+source = metadata("source-to")
+assert view == metadata("v-cold"), "Rebuild changed the public definition"
+assert storage["table-uuid"] == cold_storage["table-uuid"]
+assert storage["current-snapshot-id"] != cold_storage["current-snapshot-id"]
+assert not any(name.startswith("novarocks.doc.v2.mark.novarocks.mv~pending~")
+               for name in storage["properties"]), "Rebuild retained the resolved Pending"
+current = next(item for item in storage["snapshots"]
+               if item["snapshot-id"] == storage["current-snapshot-id"])
+assert "novarocks.doc.v2.record.novarocks.mv~publication" in current["summary"]
+state = json.loads(current["summary"]["refresh-state"])
+assert state["view-version-id"] == view["current-version-id"]
+assert len(state["source-states"]) == 1
+assert state["source-states"][0]["uuid"] == source["table-uuid"]
+assert state["source-states"][0]["snapshot-id"] == source["current-snapshot-id"]
+PY
+scala="$out/versioned-rebuilt.scala"
+cat "$workspace/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$scala"
+cat >> "$scala" <<SPARK_SCALA
+Iru5SparkCommitInterop.checked("SPARK_PENDING_VERSIONED_REBUILT_OK") {
+  val rows = spark.sql("SELECT k FROM ice_rest_mv.${case_db}.$storage ORDER BY k")
+    .collect().map(_.getLong(0)).toVector
+  require(rows == Vector(60L, 61L), "Rebuild must publish the current source bag")
+}
+SPARK_SCALA
+"$workspace/docker/iceberg-rest/spark-shell.sh" "$scala" > "$out/versioned-rebuilt.log" 2>&1 || {
+  cat "$out/versioned-rebuilt.log"
+  exit 1
+}
+tr '\r' '\n' < "$out/versioned-rebuilt.log" | grep -Fx SPARK_PENDING_VERSIONED_REBUILT_OK || {
+  cat "$out/versioned-rebuilt.log"
+  exit 1
+}
+
+-- query 29
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.pending_versioned_mv;

@@ -225,7 +225,7 @@ impl MaintenanceEngine {
                 &namespace,
                 &table_name,
                 &request.context,
-                SnapshotLoading::All,
+                maintenance_snapshot_loading(request.operation().kind()),
             )
             .await
             .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
@@ -485,29 +485,51 @@ impl MaintenanceEngine {
         context.check_active()?;
         let token = OperationToken::from_mutation(plan.operation_id());
         let runtime = self.runtime.resources().catalog_runtime();
-        let initial = runtime
-            .observe_preparation_async(
-                async {
+        let observe = |snapshot_loading| {
+            runtime.observe_preparation_async(
+                async move {
                     self.runtime
                         .observe_table_classified_for_request_with_snapshots_async(
                             &payload.namespace,
                             &payload.table,
                             context,
-                            SnapshotLoading::All,
+                            snapshot_loading,
                         )
                         .await
                         .map_err(|(kind, message)| ConnectorError::new(kind, message))
                 },
                 connector_failure,
             )
-            .await?;
+        };
+        let initial = observe(maintenance_snapshot_loading(plan.operation_kind())).await?;
         if initial.table.metadata().uuid().to_string() != payload.table_uuid {
             return Ok(rejected(invalid(
                 "Iceberg maintenance table UUID was replaced",
             )));
         }
-        let managed_mv = plan.operation_kind()
-            == novarocks_spi::connector::REWRITE_METADATA_LAYOUT_KIND
+        let is_rewrite =
+            plan.operation_kind() == novarocks_spi::connector::REWRITE_METADATA_LAYOUT_KIND;
+        let mv_root = crate::document_storage::keyed::keys::root_key(
+            novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER,
+        );
+        let initial = if is_rewrite && initial.table.metadata().properties().contains_key(&mv_root)
+        {
+            let complete = observe(SnapshotLoading::All).await?;
+            use crate::document_storage::observation::committed_version;
+            if committed_version(&complete.table)? != committed_version(&initial.table)? {
+                return Ok(ExternalMutationOutcome::KnownUncommitted {
+                    failure: crate::commit::commit_failure::validation_failure(
+                        CommitOperation::OptimizeManifests,
+                        "Iceberg MV metadata changed while authenticating the original maintenance base",
+                    ),
+                    cleanup: ExternalMutationFinalization::Complete,
+                });
+            }
+            complete
+        } else {
+            initial
+        };
+        let managed_mv = is_rewrite
             && crate::document_storage::keyed::view::mv_binding_root(initial.table.metadata())
                 .map_err(crate::document_storage::observation::keyed_read_error)?
                 .is_some();
@@ -572,7 +594,11 @@ impl MaintenanceEngine {
             token,
         })
         .map_err(iceberg_error)?
-        .with_snapshot_loading(SnapshotLoading::All);
+        .with_snapshot_loading(if managed_mv {
+            SnapshotLoading::All
+        } else {
+            SnapshotLoading::Refs
+        });
         let evidence = self.evidence(plan, payload)?;
         let seed = ReceiptSeed {
             descriptor: self.descriptor.clone(),
@@ -1300,6 +1326,15 @@ impl ReceiptSeed {
         )
     }
 }
+/// Planning and ordinary rewrites consume ref heads. Expiry needs complete history.
+fn maintenance_snapshot_loading(operation_kind: &str) -> SnapshotLoading {
+    if operation_kind == novarocks_spi::connector::REWRITE_METADATA_LAYOUT_KIND {
+        SnapshotLoading::Refs
+    } else {
+        SnapshotLoading::All
+    }
+}
+
 fn rewrite_summary(
     request: &FrozenRequest,
     sql_execute: bool,

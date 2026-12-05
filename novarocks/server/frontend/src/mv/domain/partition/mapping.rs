@@ -415,12 +415,14 @@ mod tests {
     use novarocks_mv::persistence::identity::FieldIdentity;
     use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
     use novarocks_mv::persistence::schema::MvPartitionFieldContract;
-    use novarocks_mv::persistence::test_support::{fixture_mapping, fixture_type};
+    use novarocks_mv::persistence::test_support::{
+        fixture_mapping, fixture_type, source_object_identity,
+    };
     use novarocks_mv::product::MvTarget;
     use novarocks_spi::connector::{
         ConnectorChangePartition, ConnectorChangePartitionField, ConnectorChangePartitionTransform,
         ConnectorChangePartitionValue, ConnectorInstanceId, ConnectorRequestContext,
-        ConnectorTableIdentity, ConnectorTableObjectId, MvObservedSourceField,
+        ConnectorTableIdentity, MvObservedSourceField,
     };
     use std::sync::Arc;
 
@@ -446,8 +448,12 @@ mod tests {
         }
     }
 
-    fn observation(object: &'static [u8]) -> MvSourceSchemaObservation {
+    fn observation(object: u8) -> MvSourceSchemaObservation {
         let context = context();
+        let object = novarocks_mv::persistence::exact_revision::restore_persisted_object(
+            &source_object_identity(object),
+        )
+        .unwrap();
         crate::mv::domain::storage_observation::source_schema_from_spi(
             novarocks_spi::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
@@ -455,7 +461,7 @@ mod tests {
                     namespace: Arc::from("sales"),
                     table: Arc::from("orders"),
                 },
-                ConnectorTableObjectId::try_new(Bytes::from_static(object)).unwrap(),
+                object,
                 Bytes::from_static(&[1]),
                 novarocks_spi::connector::MvSourceFormatVersion::V3,
                 Some(1),
@@ -554,7 +560,7 @@ mod tests {
             map_partition_fields(
                 &projection,
                 7,
-                &observation(&[11]),
+                &observation(11),
                 &target_partition(),
                 &partition(),
                 Some(&direct_source(&projection)),
@@ -582,7 +588,7 @@ mod tests {
         let original = map_partition_fields(
             &projection,
             7,
-            &observation(&[11]),
+            &observation(11),
             &target_partition(),
             &partition(),
             Some(&direct_source(&projection)),
@@ -591,7 +597,7 @@ mod tests {
         let changed = map_partition_fields(
             &projection,
             7,
-            &observation(&[11]),
+            &observation(11),
             &target_partition(),
             &changed_spec,
             Some(&direct_source(&projection)),
@@ -609,7 +615,7 @@ mod tests {
         let fields = exact_source_partition_fields(
             &projection,
             7,
-            &observation(&[11]),
+            &observation(11),
             &target_partition(),
             &direct_source(&projection),
         )
@@ -625,7 +631,7 @@ mod tests {
             exact_source_partition_fields(
                 &projection,
                 7,
-                &observation(&[11]),
+                &observation(11),
                 &target_partition(),
                 &MvDirectOutputSources::new(),
             )
@@ -644,7 +650,7 @@ mod tests {
         let error = map_partition_fields(
             &projection,
             7,
-            &observation(&[11]),
+            &observation(11),
             &target_partition,
             &partition(),
             Some(&direct_source(&projection)),
@@ -655,7 +661,7 @@ mod tests {
         let error = map_partition_fields(
             &projection,
             7,
-            &observation(&[12]),
+            &observation(12),
             &target_partition,
             &partition(),
             Some(&direct_source(&projection)),
@@ -677,7 +683,7 @@ mod tests {
             derive_prepared_partition_impact(
                 &projection,
                 7,
-                &observation(&[11]),
+                &observation(11),
                 &target,
                 &ConnectorChangeWindowPartitionImpact::Unpartitioned,
                 None,
@@ -702,7 +708,7 @@ mod tests {
         let result = derive_prepared_partition_impact(
             &projection,
             7,
-            &observation(&[11]),
+            &observation(11),
             &target,
             &impact,
             None,
