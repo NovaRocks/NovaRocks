@@ -38,6 +38,7 @@ use novarocks_failpoint::observation_marker::{
     TASK_TERMINAL_RETAINED, TASK_VALUES_CAST_SOURCE, TASK_VALUES_SOURCE,
 };
 use novarocks_result_types::RootProfileV1;
+use novarocks_types::StageId;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -936,7 +937,7 @@ fn arm_json_path_fault(
                     && source.stage_id().get() == edge.source_stage
                     && destination.stage_id().get() == edge.destination_stage
                     && stream.destination_node().get() == edge.node,
-                "captured Data RPC does not match the explained cross-BE JSON path cut: {candidate:?}"
+                "captured Data RPC does not match the explained cross-BE JSON path cut {edge:?}: {candidate:?}"
             );
             let mut granted = BTreeSet::new();
             for index in 0..context.handle().be_count() {
@@ -1005,6 +1006,9 @@ fn cancel_json_path(
         ExchangeFaultAction::HoldDataBeforeForward,
         ExchangeFaultSelector {
             destination_node: Some(edge.node),
+            source_stage: Some(StageId::new(edge.source_stage)?),
+            destination_stage: Some(StageId::new(edge.destination_stage)?),
+            cross_backend_only: true,
             ..Default::default()
         },
         capture_deadline,

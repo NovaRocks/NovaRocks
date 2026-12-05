@@ -87,10 +87,12 @@ hmac = "0.12"
 http = "1"
 hyper = { version = "1", features = ["http2", "server"] }
 hyper-util = "0.1"
+icu_properties = "=2.1.2"
 libc = "0.2"
 loom = "0.7.2"
 md-5 = "0.10"
 mur3 = "0.1"
+num-bigint = "0.5.1"
 num-traits = "0.2"
 once_cell = "1.19"
 opendal = { version = "=0.58.1", default-features = false, features = ["executors-tokio", "layers-concurrent-limit", "layers-retry", "layers-timeout"] }

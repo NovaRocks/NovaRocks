@@ -26,7 +26,7 @@ use novarocks_failpoint::observation_marker::{
     ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
 };
 
-const RETAINED_TABLE: &str = "exchange_flow.native_flow.retained_rows";
+const RETAINED_TABLE: &str = "retained_rows";
 const PARTITIONS_PER_INSERT: i64 = 72;
 const PARTITION_ROWS: i64 = 64;
 const PAYLOAD_PREFIX: i64 = 512;
@@ -348,8 +348,9 @@ fn target_sql(case: Case) -> String {
     } else {
         String::new()
     };
+    let table = qualified_table(RETAINED_TABLE);
     format!(
-        "WITH shared AS (SELECT k, payload{probe_column} FROM {RETAINED_TABLE}) \
+        "WITH shared AS (SELECT k, payload{probe_column} FROM {table}) \
          SELECT CASE WHEN b.payload = ('{build_prefix}' || CAST(p.k AS VARCHAR)){probe_test} \
          THEN p.k ELSE -p.k END FROM shared p LEFT JOIN shared b ON p.k = b.k"
     )
@@ -376,8 +377,9 @@ fn seed_retained_table(context: &mut ScenarioContext, case: Case) -> Result<()> 
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
     create_catalog(&mut control, CATALOG, &warehouse)?;
     control.execute(format!("CREATE SCHEMA {CATALOG}.{DATABASE}"))?;
+    let table = qualified_table(RETAINED_TABLE);
     control.execute(format!(
-        "CREATE TABLE {RETAINED_TABLE} (k BIGINT NOT NULL, payload VARCHAR NOT NULL, probe_payload VARCHAR NOT NULL, p BIGINT NOT NULL) \
+        "CREATE TABLE {table} (k BIGINT NOT NULL, payload VARCHAR NOT NULL, probe_payload VARCHAR NOT NULL, p BIGINT NOT NULL) \
          WITH (partitioning = ARRAY['p'])"
     ))?;
     for partition in (0..case.partition_count()).step_by(PARTITIONS_PER_INSERT as usize) {
@@ -390,7 +392,7 @@ fn seed_retained_table(context: &mut ScenarioContext, case: Case) -> Result<()> 
             1
         };
         control.execute(format!(
-            "INSERT INTO {RETAINED_TABLE} \
+            "INSERT INTO {table} \
              SELECT sequential_number, rpad('z', {PAYLOAD_PREFIX}, 'z') || CAST(sequential_number AS VARCHAR), \
              rpad('p', {probe_width}, 'p') || CAST(sequential_number AS VARCHAR), \
              (sequential_number - 1) / {PARTITION_ROWS} \
@@ -399,7 +401,7 @@ fn seed_retained_table(context: &mut ScenarioContext, case: Case) -> Result<()> 
     }
     let files = file_geometry(&control.execute(format!(
         "SELECT content,file_path,file_format,record_count,file_size_in_bytes \
-         FROM {CATALOG}.{DATABASE}.\"retained_rows$files\" ORDER BY file_path"
+         FROM {CATALOG}.{DATABASE}.\"{RETAINED_TABLE}$files\" ORDER BY file_path"
     ))?)?;
     retain(context, "cte-retained-original-split-files.json", &files)?;
     ensure!(
@@ -799,8 +801,9 @@ fn verify_stopped_cleanup(
 
 fn coupled_control(context: &mut ScenarioContext, case: Case) -> Result<()> {
     let rows = case.rows();
+    let table = qualified_table(RETAINED_TABLE);
     let sql = format!(
-        "WITH shared AS (SELECT k FROM {RETAINED_TABLE}) \
+        "WITH shared AS (SELECT k FROM {table}) \
          SELECT k FROM shared UNION ALL SELECT k + {rows} FROM shared"
     );
     let plan = explain_retained(context, &sql, None)?;

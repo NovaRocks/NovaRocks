@@ -38,9 +38,9 @@ arrow-ord.workspace = true
 regex.workspace = true
 regex-syntax = "=0.8.8"
 # Reuse the locked Unicode property author for Trino's BMP decimal digits.
-icu_properties = "=2.1.2"
+icu_properties.workspace = true
 icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data", "utf8_iter"] }
-num-bigint = "0.5.1"
+num-bigint.workspace = true
 icu_casemap = "=2.1.1"
 roaring.workspace = true
 serde = { workspace = true, features = ["derive"] }

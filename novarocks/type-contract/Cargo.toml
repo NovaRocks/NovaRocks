@@ -14,8 +14,8 @@ doctest = false
 novarocks-failure-types.workspace = true
 novarocks-result-types.workspace = true
 arrow-schema.workspace = true
-icu_properties = "=2.1.2"
-num-bigint = "0.5.1"
+icu_properties.workspace = true
+num-bigint.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []
