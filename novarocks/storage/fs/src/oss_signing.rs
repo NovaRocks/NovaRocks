@@ -18,7 +18,7 @@
 //! Native OSS V4 request adaptation. Authorization and credential lifetime
 //! remain with the original object-store signing transport.
 
-use http::{Method, Request};
+use http::{HeaderValue, Method, Request, header};
 use opendal::Buffer;
 use reqsign_aliyun_oss::{Credential, RequestSigner, SigningVersion};
 use reqsign_core::{Context, SignRequest};
@@ -42,6 +42,16 @@ impl OssV4Signer {
         request: &mut Request<Buffer>,
         material: &ObjectStoreSecretMaterial,
     ) -> opendal::Result<()> {
+        // The OSS signer emits AdditionalHeaders even when it is empty.
+        // Sign the authorized HTTP authority so OSS receives a valid field.
+        let host = request
+            .uri()
+            .authority()
+            .ok_or_else(|| invalid("OSS signing requires an HTTP authority"))?;
+        let host = HeaderValue::from_str(host.as_str())
+            .map_err(|error| invalid("invalid OSS Host header").set_source(error))?;
+        request.headers_mut().insert(header::HOST, host);
+
         let credential = Credential {
             access_key_id: material.access_key_id.expose_secret().to_owned(),
             access_key_secret: material.access_key_secret.expose_secret().to_owned(),

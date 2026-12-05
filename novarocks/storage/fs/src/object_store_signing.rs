@@ -379,13 +379,15 @@ impl ObjectStoreRequestSigner {
             .get::<novarocks_spi::connector::ConnectorRequestContext>();
         let credential = self.credential_in(context).await?;
         match &self.protocol {
-            ProtocolSigner::S3(signer) => signer
-                .sign(request, &aws_credential(&credential))
-                .map_err(|error| invalid("sign actual S3 request").set_source(error))?,
+            ProtocolSigner::S3(signer) => {
+                signer
+                    .sign(request, &aws_credential(&credential))
+                    .map_err(|error| invalid("sign actual S3 request").set_source(error))?;
+                // Match the S3 SDK's original HTTP/2-compatible host handling.
+                request.headers_mut().remove(header::HOST);
+            }
             ProtocolSigner::Oss { signer, .. } => signer.sign(request, &credential).await?,
         }
-        // Match the SDK's original HTTP/2-compatible host handling.
-        request.headers_mut().remove(header::HOST);
         Ok(())
     }
 

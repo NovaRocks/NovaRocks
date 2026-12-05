@@ -25,14 +25,16 @@ use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId}
 use opendal::ErrorKind;
 
 #[test]
-fn native_oss_signs_ordinary_writes_and_preserves_upstream_error_kinds() {
+fn native_oss_signs_lists_and_ordinary_writes_and_preserves_upstream_error_kinds() {
+    use futures::StreamExt;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let host = listener.local_addr().unwrap();
+    let endpoint = format!("http://{host}");
     let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default()).unwrap();
     let fs = FsAccessResolver::new();
     let access = {
@@ -88,13 +90,14 @@ fn native_oss_signs_ordinary_writes_and_preserves_upstream_error_kinds() {
         ),
     ];
     let server = std::thread::spawn(move || {
-        for (status, code, _) in cases {
+        let listing = ("200 OK", "", None);
+        for (index, (status, code, _)) in std::iter::once(listing).chain(cases).enumerate() {
             let deadline = Instant::now() + Duration::from_secs(5);
             let (mut socket, _) = loop {
                 match listener.accept() {
                     Ok(client) => break client,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "expected the signed OSS PUT");
+                        assert!(Instant::now() < deadline, "expected a signed OSS request");
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("accept OSS request: {error}"),
@@ -112,14 +115,25 @@ fn native_oss_signs_ordinary_writes_and_preserves_upstream_error_kinds() {
                 request.extend_from_slice(&buffer[..size]);
             }
             let headers = String::from_utf8(request).unwrap().to_ascii_lowercase();
-            assert!(headers.starts_with("put /warehouse/data/file.parquet http/1.1\r\n"));
+            if index == 0 {
+                let request_line = headers.lines().next().unwrap();
+                assert!(request_line.starts_with("get /warehouse?"));
+                assert!(request_line.contains("list-type=2"));
+                assert!(request_line.contains("max-keys=1"));
+            } else {
+                assert!(headers.starts_with("put /warehouse/data/file.parquet http/1.1\r\n"));
+            }
+            assert!(headers.contains(&format!("\r\nhost: {host}\r\n")));
             assert!(!headers.contains("\r\nx-oss-forbid-overwrite:"));
             assert!(
                 headers.contains("\r\nauthorization: oss4-hmac-sha256 credential=fixture-key/")
             );
+            assert!(headers.contains("additionalheaders=host"));
             assert!(headers.contains("/cn-beijing/oss/aliyun_v4_request"));
             assert!(headers.contains("\r\nx-oss-security-token: fixture-token\r\n"));
-            let body = if code.is_empty() {
+            let body = if index == 0 {
+                "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>".into()
+            } else if code.is_empty() {
                 String::new()
             } else {
                 format!("<Error><Code>{code}</Code><Message>fixture</Message></Error>")
@@ -143,6 +157,15 @@ fn native_oss_signs_ordinary_writes_and_preserves_upstream_error_kinds() {
     }) {
         assert_eq!(error.kind(), opendal::ErrorKind::Unsupported);
     }
+    runtime.block_on(async {
+        let mut entries = op
+            .lister_with("data/")
+            .recursive(true)
+            .limit(1)
+            .await
+            .unwrap();
+        assert!(entries.next().await.is_none());
+    });
     for (_, code, expected) in cases {
         let result = runtime.block_on(op.write("data/file.parquet", Bytes::from_static(b"data")));
         match expected {

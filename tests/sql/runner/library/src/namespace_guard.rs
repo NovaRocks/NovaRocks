@@ -708,7 +708,9 @@ mod tests {
         let namespace = format!("{}_case", guard.identity.run_id);
         guard.set_session_context(Some("catalog".into()), Some(namespace.clone()));
         let endpoint = "http://127.0.0.1:1";
-        guard.after("CREATE CATALOG catalog USING iceberg WITH (\"iceberg.catalog.warehouse\" = 's3://novarocks/guard-tests')").unwrap();
+        guard
+            .after(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'hive', "hive.metastore.uris" = 'thrift://127.0.0.1:1')"#)
+            .unwrap();
         assert!(
             guard
                 .orphan_fixture_table_url(None, &namespace, "test", endpoint)
